@@ -52,17 +52,55 @@ final class KeychainNativeTestSupport {
                          keychain: PinnedAppKeychain(fileURL: pinnedURL))
     }
 
-    func addPolicy(_ data: Data, outside: Bool = false, permissive: Bool = false) throws -> NativeItem {
+    func addPolicy(_ data: Data, outside: Bool = false, permissive: Bool = false,
+                   trusting trusted: URL? = nil) throws -> NativeItem {
         try add(data, service: service, account: "agent-access-policy", outside: outside,
-                permissive: permissive)
+                permissive: permissive, trusting: trusted)
     }
 
-    func addItem(_ data: Data, account: String, outside: Bool = false, permissive: Bool = false) throws -> NativeItem {
-        try add(data, service: service, account: account, outside: outside, permissive: permissive)
+    func addItem(_ data: Data, account: String, outside: Bool = false, permissive: Bool = false,
+                 trusting trusted: URL? = nil) throws -> NativeItem {
+        try add(data, service: service, account: account, outside: outside, permissive: permissive, trusting: trusted)
     }
 
-    func addVaultKey(_ data: Data, suffix: String = "", outside: Bool = false) throws {
-        _ = try add(data, service: service + suffix, account: "vault-key", outside: outside)
+    func addVaultKey(_ data: Data, suffix: String = "", outside: Bool = false, trusting trusted: URL? = nil) throws {
+        _ = try add(data, service: service + suffix, account: "vault-key", outside: outside, trusting: trusted)
+    }
+
+    /// The test runner copied under another file name in this fixture's
+    /// root: the same code, as another build of the App with another bundle
+    /// name would be (#368).
+    func copyOfTestRunner(named name: String) throws -> URL {
+        let directory = root.appendingPathComponent("other-build")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let copy = directory.appendingPathComponent(name)
+        try FileManager.default.copyItem(at: application.resolvingSymlinksInPath(), to: copy)
+        return copy
+    }
+
+    func itemData(account: String, suffix: String = "") throws -> Data? {
+        var query = query(service: service + suffix, account: account, outside: false)
+        query[kSecReturnData as String] = true
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        try check(status)
+        return try XCTUnwrap(result as? Data)
+    }
+
+    /// What `SecItemDelete` itself returns for the pinned item, without the App's code.
+    func secItemDeleteStatus(account: String) -> OSStatus {
+        SecItemDelete(query(service: service, account: account, outside: false) as CFDictionary)
+    }
+
+    /// Runs `body` with Keychain interaction not allowed in this process: an
+    /// operation that would need a prompt fails instead of showing one.
+    func withInteractionNotAllowed(_ body: () throws -> Void) throws {
+        var allowed = DarwinBoolean(true)
+        try check(SecKeychainGetUserInteractionAllowed(&allowed))
+        try check(SecKeychainSetUserInteractionAllowed(false))
+        defer { SecKeychainSetUserInteractionAllowed(allowed.boolValue) }
+        try body()
     }
 
     func policyData(outside: Bool = false) throws -> Data? {
@@ -128,8 +166,8 @@ final class KeychainNativeTestSupport {
     }
 
     private func add(_ data: Data, service: String, account: String, outside: Bool,
-                     permissive: Bool = false) throws -> NativeItem {
-        let access = try AppKeychainAccess.make(application: application)
+                     permissive: Bool = false, trusting trusted: URL? = nil) throws -> NativeItem {
+        let access = try AppKeychainAccess.make(application: trusted ?? application)
         if permissive {
             var entries: CFArray?
             try check(SecAccessCopyACLList(access, &entries))

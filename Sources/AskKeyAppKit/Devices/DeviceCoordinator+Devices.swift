@@ -62,6 +62,7 @@ extension DeviceCoordinator {
         do {
             outcome = try await services.registry.apply(.rename(row.id, pairingID: row.pairingID, displayName: displayName))
         } catch {
+            environment.log(.renameFailed(AppKeyStoreLog.summary(of: error)))
             lastIssue = .actionFailed
             await publish()
             return false
@@ -96,6 +97,7 @@ extension DeviceCoordinator {
             removed = true
             if lifecycle == self.lifecycle { identityBecameUnusable() }
         } catch {
+            environment.log(.removalFailed(AppKeyStoreLog.summary(of: error)))
             if lifecycle == self.lifecycle { lastIssue = .actionFailed }
         }
         guard lifecycle == self.lifecycle else { return removed }

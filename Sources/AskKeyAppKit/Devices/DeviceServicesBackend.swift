@@ -157,6 +157,12 @@ package enum DeviceServicesEvent: Hashable, Sendable {
     case remoteRequestNotSealed
     case closedMessageNotSealed
     case knownRecordFetchFailed
+    /// Renaming or removing a device failed with an unexpected error, which
+    /// the Devices section shows only as "That didn't work". The payload is
+    /// `AppKeyStoreLog.summary(of:)`: the error's type and case, with the
+    /// OSStatus of a keychain failure, never a value or name.
+    case renameFailed(String)
+    case removalFailed(String)
 
     package static let systemLog: @Sendable (DeviceServicesEvent) -> Void = { event in
         let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "AskKeyAppKit", category: "Devices")
