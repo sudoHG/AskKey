@@ -26,6 +26,7 @@ CJK_ALLOWLIST = {
     "site/privacy/index.html",  # Language switcher on the English privacy policy (#318).
     "site/zh/privacy/index.html",  # Simplified Chinese privacy policy (#318).
     "site/iphone-soon/index.html",  # Bilingual placeholder for the /iphone link (#318).
+    "site/pair.html",  # Bilingual page behind the pairing QR code's link (#304).
     "docs/glossary.md",  # Chinese UI terms alongside English glossary prose (#67).
     "Sources/AskKeyAppKit/Resources/zh-Hans.lproj/InfoPlist.strings",  # Localized product name.
     "iOS/AskKeyiOSKit/Resources/Localizable.xcstrings",  # English and Simplified Chinese iPhone UI catalog (#289).
