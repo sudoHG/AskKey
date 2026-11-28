@@ -1,7 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// The pairing sheet: scanner, pairing code, and the outcome.
+/// The pairing sheet: scanner or a pairing link's confirmation, pairing
+/// code, and the outcome.
 struct PairingFlowView: View {
     let model: PairingFlowModel
     let onClose: () -> Void
@@ -10,22 +11,32 @@ struct PairingFlowView: View {
         content
             .screenScaffold()
             .interactiveDismissDisabled(model.isSessionOpen)
-            .task { await model.prepareCamera() }
-            .task { await model.run() }
+            .task(id: model.stage == .scanning) {
+                // The camera is asked for only when the scanner shows, not for a link.
+                if model.stage == .scanning { await model.prepareCamera() }
+            }
+            .task(id: model.runGeneration) { await model.run() }
     }
 
     @ViewBuilder private var content: some View {
         switch model.stage {
         case .scanning, .sending:
             ScannerContent(camera: model.camera, problem: model.scanProblem, isSending: model.stage == .sending,
-                           onDismissProblem: model.dismissScanProblem, onCancel: onClose) {
+                           onDismissProblem: model.dismissScanProblem, onCancel: onClose,
+                           linkRefused: model.linkRefused, onDismissLinkRefusal: model.dismissLinkRefusal) {
                 QRScannerView { text in Task { await model.handleScanned(text) } }
             }
+        case .confirmingLink:
+            PairingLinkContent(onContinue: { Task { await model.continueWithLink() } }, onCancel: onClose)
+        case .linkProblem(let problem):
+            PairingLinkProblemContent(problem: problem, onDone: onClose)
         case .waitingForCode:
-            PairingCodeContent(display: nil, isConfirming: false, problem: nil, onConfirm: {}, onCancel: onClose)
+            PairingCodeContent(display: nil, isConfirming: false, problem: nil, onConfirm: {}, onCancel: onClose,
+                               linkRefused: model.linkRefused, onDismissLinkRefusal: model.dismissLinkRefusal)
         case .code(let display):
             PairingCodeContent(display: display, isConfirming: model.isConfirming, problem: model.confirmProblem,
-                               onConfirm: { Task { await model.confirm() } }, onCancel: onClose)
+                               onConfirm: { Task { await model.confirm() } }, onCancel: onClose,
+                               linkRefused: model.linkRefused, onDismissLinkRefusal: model.dismissLinkRefusal)
         case .paired(let name):
             PairingResultContent(outcome: .paired(macName: name), onDone: onClose)
         case .failed(let failure):
@@ -42,10 +53,14 @@ struct ScannerContent<Preview: View>: View {
     let isSending: Bool
     let onDismissProblem: () -> Void
     let onCancel: () -> Void
+    /// A pairing link arrived while this pairing's request is being sent (#304).
+    var linkRefused = false
+    var onDismissLinkRefusal: () -> Void = {}
     @ViewBuilder var preview: Preview
 
     var body: some View {
         ScreenContent(title: "scanner.title") {
+            if linkRefused { LinkRefusedNotice(onDismiss: onDismissLinkRefusal) }
             NoticeCard(symbol: "qrcode.viewfinder", tone: .warning, text: Text("scanner.instruction", bundle: .kit))
             Color.clear
                 .aspectRatio(1, contentMode: .fit)
@@ -125,9 +140,13 @@ struct PairingCodeContent: View {
     let problem: ConfirmProblem?
     let onConfirm: () -> Void
     let onCancel: () -> Void
+    /// A pairing link arrived while this pairing is open (#304).
+    var linkRefused = false
+    var onDismissLinkRefusal: () -> Void = {}
 
     var body: some View {
         ScreenContent(title: "pairing.title") {
+            if linkRefused { LinkRefusedNotice(onDismiss: onDismissLinkRefusal) }
             if let display {
                 VStack(alignment: .leading, spacing: 12) {
                     // The code is display text only: no identifier, never logged.
@@ -228,6 +247,59 @@ struct PairingResultContent: View {
         case .deviceLimitReached: return "pairing.failed.deviceLimitReached"
         case .keyConflict: return "pairing.failed.keyConflict"
         case .ended: return "pairing.failed.ended"
+        }
+    }
+}
+
+/// A pairing link opened outside the scanner (#304, ADR 0013 → iPhone app):
+/// it says where pairing came from and repeats the scanner's instruction,
+/// and nothing is sent before **Continue**. The link appears nowhere on the
+/// screen or in its accessibility values.
+struct PairingLinkContent: View {
+    let onContinue: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        ScreenContent(title: "pairing.link.title") {
+            NoticeCard(symbol: "link", text: Text("pairing.link.source", bundle: .kit))
+            NoticeCard(symbol: "qrcode.viewfinder", tone: .warning, text: Text("pairing.link.instruction", bundle: .kit))
+            Button(action: onContinue) { Text("pairing.link.continue", bundle: .kit) }
+                .buttonStyle(ActionButtonStyle())
+            Text("pairing.link.footnote", bundle: .kit)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: onCancel) { Text("common.cancel", bundle: .kit) }
+                .buttonStyle(ActionButtonStyle(kind: .secondary))
+        }
+    }
+}
+
+/// A pairing link that does not decode or has expired, with the scanner's
+/// explanation; the camera stays off.
+struct PairingLinkProblemContent: View {
+    let problem: ScanProblem
+    let onDone: () -> Void
+
+    var body: some View {
+        ScreenContent(title: "pairing.link.problem.title") {
+            NoticeCard(symbol: "xmark.octagon.fill", tone: .warning,
+                       text: Text(ScannerContent<EmptyView>.explanation(problem), bundle: .kit))
+            Button(action: onDone) { Text("common.done", bundle: .kit) }
+                .buttonStyle(ActionButtonStyle())
+        }
+    }
+}
+
+/// A pairing link was refused because this pairing is open (#304).
+struct LinkRefusedNotice: View {
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            NoticeCard(symbol: "hand.raised.fill", tone: .warning, text: Text("pairing.link.refused", bundle: .kit))
+            Button(action: onDismiss) { Text("common.dismiss", bundle: .kit) }
+                .buttonStyle(ActionButtonStyle(kind: .secondary))
         }
     }
 }

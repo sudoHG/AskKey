@@ -9,11 +9,21 @@ import Observation
 /// messenger reports `showingCode`, which it does after a verified challenge
 /// that matches the QR code and after CloudKit saved this iPhone's reveal.
 /// The code never goes into a notification, a log or a test identifier.
+///
+/// A pairing link opened outside the scanner (#304, ADR 0013 → iPhone app)
+/// shows a confirmation first, and only **Continue** does what a scan does.
+/// The link's text is kept only in memory and out of `Stage`, so printing a
+/// stage never reveals it.
 @MainActor
 @Observable
 public final class PairingFlowModel: Identifiable {
     public enum Stage: Hashable, Sendable {
         case scanning
+        /// A pairing link was opened: nothing is sent until **Continue**.
+        case confirmingLink
+        /// A pairing link that does not decode or has expired, with the
+        /// scanner's explanation for it.
+        case linkProblem(ScanProblem)
         /// The scanned code is being checked and the request created.
         case sending
         /// The request is sent; there is no code yet.
@@ -30,8 +40,16 @@ public final class PairingFlowModel: Identifiable {
     public internal(set) var confirmProblem: ConfirmProblem?
     public internal(set) var isConfirming = false
     public internal(set) var camera: CameraAccess
+    /// A pairing link was refused because this session is open; the screen
+    /// says to finish or cancel this pairing first.
+    public internal(set) var linkRefused = false
+    /// Changes when a finished flow takes a new link, so the screen runs
+    /// the polling loop again.
+    public internal(set) var runGeneration = 0
 
     @ObservationIgnored private let messenger: DeviceMessenger
+    /// The link waiting for **Continue**, in memory only.
+    @ObservationIgnored private var linkText: String?
     @ObservationIgnored private let cameraAccess: any CameraAccessChecking
     @ObservationIgnored private let deviceName: String
     @ObservationIgnored private weak var host: AppModel?
@@ -56,7 +74,7 @@ public final class PairingFlowModel: Identifiable {
     public var isSessionOpen: Bool {
         switch stage {
         case .sending, .waitingForCode, .code: return true
-        case .scanning, .paired, .failed: return false
+        case .scanning, .confirmingLink, .linkProblem, .paired, .failed: return false
         }
     }
 
@@ -71,9 +89,26 @@ public final class PairingFlowModel: Identifiable {
     }
 
     /// A QR code was read. Anything but a current Ask Key pairing code is
-    /// refused with its own message, and the scanner keeps running.
+    /// refused with its own message, and the scanner keeps running. The
+    /// scanner already shows the instruction, so a pairing link read here
+    /// needs no confirmation (#304).
     public func handleScanned(_ text: String) async {
         guard stage == .scanning, !finished, text != rejectedText else { return }
+        await send(text) { problem in
+            self.stage = .scanning
+            self.rejectedText = text
+            self.scanProblem = problem
+        }
+    }
+
+    public func dismissScanProblem() {
+        scanProblem = nil
+        rejectedText = nil
+    }
+
+    /// Checks the code and sends the pairing request, as a scan does; a
+    /// refused code goes to `refused` with its explanation.
+    private func send(_ text: String, refused: (ScanProblem) -> Void) async {
         stage = .sending
         scanProblem = nil
         do {
@@ -89,20 +124,73 @@ public final class PairingFlowModel: Identifiable {
             stage = .waitingForCode
             await refresh()
         } catch {
-            stage = .scanning
             if error as? DeviceIdentityError == .unusable {
+                stage = .scanning
                 host?.identityBecameUnusable()
                 return
             }
-            rejectedText = text
-            scanProblem = ScanProblem(error)
-            if scanProblem == .failed { AppLog.failure("Starting pairing", error) }
+            let problem = ScanProblem(error)
+            if problem == .failed { AppLog.failure("Starting pairing", error) }
+            refused(problem)
         }
     }
 
-    public func dismissScanProblem() {
-        scanProblem = nil
+    // MARK: Pairing links
+
+    /// A pairing link that decoded and has not expired (#304): the
+    /// confirmation, in place of the scanner, a confirmation or a finished
+    /// pairing's result. Never while a session is open.
+    func showLink(_ text: String) {
+        guard !isSessionOpen else { return refuseLink() }
+        startOver()
+        linkText = text
+        stage = .confirmingLink
+    }
+
+    /// A pairing link that does not decode or has expired: the scanner's
+    /// explanation, without turning the camera on.
+    func showLinkProblem(_ problem: ScanProblem) {
+        guard !isSessionOpen else { return refuseLink() }
+        startOver()
+        stage = .linkProblem(problem)
+    }
+
+    /// A link opened while this session is open changes nothing; the screen
+    /// says to finish or cancel this pairing first.
+    func refuseLink() {
+        linkRefused = true
+    }
+
+    public func dismissLinkRefusal() {
+        linkRefused = false
+    }
+
+    /// Whether the confirmation already shows this link, which arrives
+    /// twice when the system delivers it both as a URL and as an activity.
+    func showsLink(_ text: String) -> Bool {
+        stage == .confirmingLink && linkText == text
+    }
+
+    /// **Continue**: exactly what a scan does with the link, including the
+    /// expiry check. A refused code shows its explanation.
+    public func continueWithLink() async {
+        guard stage == .confirmingLink, let text = linkText, !finished else { return }
+        linkText = nil
+        await send(text) { problem in self.stage = .linkProblem(problem) }
+    }
+
+    /// Clears what an earlier scan, link or ended session left. A finished
+    /// flow's polling loop has stopped, so the screen starts it again.
+    private func startOver() {
+        if finished { runGeneration += 1 }
+        finished = false
+        joined = false
+        linkText = nil
         rejectedText = nil
+        scanProblem = nil
+        confirmProblem = nil
+        isConfirming = false
+        linkRefused = false
     }
 
     // MARK: Session

@@ -1735,6 +1735,125 @@
         }
       }
     },
+    "pairing.link.continue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continue"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续"
+          }
+        }
+      }
+    },
+    "pairing.link.footnote": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing is sent to the Mac until you tap Continue."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轻点“继续”之前，不会向 Mac 发送任何内容。"
+          }
+        }
+      }
+    },
+    "pairing.link.instruction": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pair only with the QR code shown in Ask Key's pairing window on your own Mac, never one someone sends you. If you haven't just opened Pair a Device… on your Mac, tap Cancel."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只与你自己的 Mac 上请旨配对窗口里显示的二维码配对，别人发给你的一律不要用。如果你没有刚刚在 Mac 上打开“配对设备…”，请轻点“取消”。"
+          }
+        }
+      }
+    },
+    "pairing.link.problem.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can't Pair with This Code"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法用这个二维码配对"
+          }
+        }
+      }
+    },
+    "pairing.link.refused": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A pairing link was opened, but this pairing isn't finished. Finish or cancel this pairing first, then open the link again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刚才打开了一个配对链接，但当前的配对还没有结束。请先完成或取消当前配对，再重新打开链接。"
+          }
+        }
+      }
+    },
+    "pairing.link.source": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You opened pairing from a QR code or a link."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你是通过二维码或链接打开配对的。"
+          }
+        }
+      }
+    },
+    "pairing.link.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pair with a Mac?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要与 Mac 配对吗？"
+          }
+        }
+      }
+    },
     "pairing.noCode.detail": {
       "extractionState": "manual",
       "localizations": {
@@ -3645,13 +3764,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This QR code has expired. On your Mac, start pairing again and scan the new QR code."
+            "value": "This QR code has expired. On your Mac, click New QR Code, then scan the new QR code."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这个二维码已过期。请在 Mac 上重新开始配对，然后扫描新的二维码。"
+            "value": "这个二维码已过期。请在 Mac 上点击“生成新二维码”，然后扫描新的二维码。"
           }
         }
       }

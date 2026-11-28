@@ -30,8 +30,11 @@ public final class AppModel {
     public internal(set) var decidingRequest: String?
     public internal(set) var decisionProblems: [String: DecisionProblem] = [:]
     /// A Face ID or Touch ID prompt for the approval key is open; the
-    /// privacy cover stays off while the app is inactive for it.
-    public internal(set) var isAuthenticating = false
+    /// privacy cover stays off while the app is inactive for it. A pairing
+    /// link that waited for the prompt shows once it ends (#304).
+    public internal(set) var isAuthenticating = false {
+        didSet { if oldValue, !isAuthenticating { presentHeldPairingLink() } }
+    }
     /// The request a tapped notification opened; its sheet shows at once.
     public var openedRequest: OpenedRequest?
     /// The tapped record while its request has no card yet.
@@ -104,6 +107,9 @@ public final class AppModel {
     @ObservationIgnored var knownList: PairedDeviceList?
     /// Launch reopened the stored requests; cards that appear from now on arrived.
     @ObservationIgnored var storedRequestsRestored = false
+    /// The latest pairing link not shown yet, in memory only and never
+    /// logged (#304, `AppModel+Links.swift`).
+    @ObservationIgnored var heldPairingLink: String?
     // History (#349, `AppModel+History.swift`).
     /// Completed entries, most recently ended first, as History shows them.
     var history: [HistoryEntry] = []
@@ -215,6 +221,8 @@ public final class AppModel {
         await refreshList()
         await restoreApprovals(services)
         storedRequestsRestored = true
+        // A pairing link that arrived before the app was set up (#304).
+        presentHeldPairingLink()
     }
 
     // MARK: Welcome

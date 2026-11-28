@@ -100,6 +100,25 @@ final class ScreenRenderTests: XCTestCase {
         try render("10-pairing-paired", PairingResultContent(outcome: .paired(macName: Self.mac), onDone: {}))
     }
 
+    /// #304: a pairing link's confirmation, a link refused while a pairing
+    /// is open (waiting for the code and showing it), and a link whose code
+    /// expired or can't be read.
+    func testPairingLink() throws {
+        for symbol in ["link", "hand.raised.fill", "qrcode.viewfinder", "xmark.octagon.fill"] {
+            XCTAssertNotNil(UIImage(systemName: symbol), symbol)
+        }
+        try render("11-pairing-link-confirmation", PairingLinkContent(onContinue: {}, onCancel: {}))
+        let display = PairingCodeDisplay(digits: "123 456", macName: Self.mac, confirmed: false)
+        try render("12-pairing-link-refused",
+                   PairingCodeContent(display: display, isConfirming: false, problem: nil, onConfirm: {}, onCancel: {},
+                                      linkRefused: true))
+        try render("15-pairing-link-refused-no-code-yet",
+                   PairingCodeContent(display: nil, isConfirming: false, problem: nil, onConfirm: {}, onCancel: {},
+                                      linkRefused: true))
+        try render("13-pairing-link-expired", PairingLinkProblemContent(problem: .expired, onDone: {}))
+        try render("27-pairing-link-invalid", PairingLinkProblemContent(problem: .invalid, onDone: {}))
+    }
+
     /// #351: the reset screen, its confirmation, the reset running and
     /// failed, and the Touch ID cause.
     func testUnusableIdentity() throws {
