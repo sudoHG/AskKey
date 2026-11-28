@@ -1,0 +1,15 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["{{ASKKEY_APPLE_TEAM_ID}}.com.sudohg.askkey.ios"],
+        "components": [
+          {
+            "/": "/pair",
+            "comment": "The Mac's pairing QR code (ADR 0013, #304). No other path opens the app."
+          }
+        ]
+      }
+    ]
+  }
+}

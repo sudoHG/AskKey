@@ -1412,19 +1412,19 @@
         }
       }
     },
-    "pairing.approval %@": {
+    "pairing.approval": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirming lets this iPhone approve agents' requests to use credentials on “%@”. Each request shows the agent, the credential, the command and folder, and the names it's delivered as, never a credential value. Allowing always needs Face ID or Touch ID."
+            "value": "Once confirmed, this iPhone can approve this Mac's agent requests."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认后，这台 iPhone 可以审批 Agent 使用“%@”上凭证的请求。每个请求会显示 Agent、凭证、命令、目录和交出的名称，绝不包括凭证的值。允许时始终需要面容 ID 或触控 ID。"
+            "value": "确认后，这台 iPhone 可以审批这台 Mac 的 Agent 请求。"
           }
         }
       }
@@ -1452,30 +1452,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enter this code in Ask Key on “%@”."
+            "value": "Enter this code on “%@”."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在“%@”上的请旨中输入这个配对码。"
-          }
-        }
-      }
-    },
-    "pairing.code.onlyHere": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The pairing code appears only on this screen. Ask Key never sends it in a notification or a message."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "配对码只会显示在这个页面上。请旨绝不会通过通知或消息发送配对码。"
+            "value": "请在“%@”上输入这个配对码。"
           }
         }
       }
@@ -1503,13 +1486,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Face ID or Touch ID was cancelled. Nothing was sent; you can confirm again."
+            "value": "Face ID or Touch ID was cancelled; you can confirm again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "面容 ID 或触控 ID 已取消，没有发送任何内容。你可以再次确认。"
+            "value": "面容 ID 或触控 ID 已取消，可以再次确认。"
           }
         }
       }
@@ -1520,30 +1503,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Face ID or Touch ID didn't succeed. Nothing was sent; you can confirm again."
+            "value": "Face ID or Touch ID didn't succeed; you can confirm again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "面容 ID 或触控 ID 验证未通过，没有发送任何内容。你可以再次确认。"
-          }
-        }
-      }
-    },
-    "pairing.confirm.footnote": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Confirming asks for Face ID or Touch ID."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "确认时需要面容 ID 或触控 ID。"
+            "value": "面容 ID 或触控 ID 验证未通过，可以再次确认。"
           }
         }
       }
@@ -1571,13 +1537,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Face ID or Touch ID isn't available to Ask Key right now. Check Settings → Ask Key. Nothing was sent."
+            "value": "Face ID or Touch ID isn't available; check Settings → Ask Key."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请旨暂时无法使用面容 ID 或触控 ID。请检查“设置”→“请旨”。没有发送任何内容。"
+            "value": "面容 ID 或触控 ID 不可用，请检查“设置”→“请旨”。"
           }
         }
       }
@@ -1588,13 +1554,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirmed on this iPhone. Enter the code on your Mac to finish pairing. Agent requests from that Mac will then appear in Ask Key."
+            "value": "Confirmed; enter the code on your Mac to finish."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已在这台 iPhone 上确认。请在 Mac 上输入配对码以完成配对，之后那台 Mac 上 Agent 的请求会出现在请旨里。"
+            "value": "已确认，请在 Mac 上输入配对码完成配对。"
           }
         }
       }
@@ -1605,13 +1571,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pairing was cancelled on the Mac. Nothing was stored."
+            "value": "Pairing was cancelled on the Mac."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对已在 Mac 上取消，没有保存任何内容。"
+            "value": "配对已在 Mac 上取消。"
           }
         }
       }
@@ -1622,13 +1588,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pairing stopped because a different answer arrived for this pairing. Nothing was stored. Cancel on your Mac and start again."
+            "value": "A different answer arrived, so pairing stopped; start again on your Mac."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这次配对收到了另一个不同的回应，配对已停止，没有保存任何内容。请在 Mac 上取消后重新开始。"
+            "value": "收到了不同的回应，配对已停止，请在 Mac 上重新开始。"
           }
         }
       }
@@ -1639,13 +1605,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This iPhone is already paired with 8 Macs. Remove one, then pair again."
+            "value": "This iPhone is already paired with 8 Macs; remove one first."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台 iPhone 已与 8 台 Mac 配对。请先移除一台，再重新配对。"
+            "value": "这台 iPhone 已与 8 台 Mac 配对，请先移除一台。"
           }
         }
       }
@@ -1656,13 +1622,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pairing ended. Nothing was stored."
+            "value": "Pairing ended."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对已结束，没有保存任何内容。"
+            "value": "配对已结束。"
           }
         }
       }
@@ -1673,13 +1639,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The pairing session expired. Nothing was stored. Start again on your Mac."
+            "value": "Pairing expired; start again on your Mac."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对已超时，没有保存任何内容。请在 Mac 上重新开始。"
+            "value": "配对已超时，请在 Mac 上重新开始。"
           }
         }
       }
@@ -1690,13 +1656,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This Mac's keys conflict with a device that is already paired. Nothing was stored."
+            "value": "This Mac's keys conflict with a paired device."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台 Mac 的密钥与已配对的设备冲突，没有保存任何内容。"
+            "value": "这台 Mac 的密钥与已配对的设备冲突。"
           }
         }
       }
@@ -1707,13 +1673,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your Mac didn't answer within 60 seconds, so this iPhone withdrew its request. Cancel pairing on your Mac, and don't enter any code there."
+            "value": "Your Mac didn't answer; cancel pairing there and don't enter any code."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mac 在 60 秒内没有回应，这台 iPhone 已撤回请求。请在 Mac 上取消配对，不要在 Mac 上输入任何配对码。"
+            "value": "Mac 没有回应，请在 Mac 上取消配对，不要输入任何配对码。"
           }
         }
       }
@@ -1735,19 +1701,155 @@
         }
       }
     },
+    "pairing.link.continue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continue"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续"
+          }
+        }
+      }
+    },
+    "pairing.link.expired.detail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click New QR Code on the Mac."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 Mac 上生成新二维码。"
+          }
+        }
+      }
+    },
+    "pairing.link.expired.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR Code Expired"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二维码已过期"
+          }
+        }
+      }
+    },
+    "pairing.link.invalid.detail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start pairing again on the Mac."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 Mac 上重新开始配对。"
+          }
+        }
+      }
+    },
+    "pairing.link.invalid.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can't Read This QR Code"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法识别这个二维码"
+          }
+        }
+      }
+    },
+    "pairing.link.problem.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can't Pair"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法配对"
+          }
+        }
+      }
+    },
+    "pairing.link.refused": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This pairing isn't finished; finish or cancel it first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前配对还没结束，请先完成或取消。"
+          }
+        }
+      }
+    },
+    "pairing.link.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pair with a Mac?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与 Mac 配对？"
+          }
+        }
+      }
+    },
     "pairing.noCode.detail": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for your Mac to answer. Don't enter any code on your Mac until it appears here."
+            "value": "Don't enter any code on your Mac until one appears here."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在等待 Mac 回应。配对码出现在这里之前，不要在 Mac 上输入任何配对码。"
+            "value": "配对码出现在这里之前，不要在 Mac 上输入任何配对码。"
           }
         }
       }
@@ -1775,13 +1877,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This iPhone and “%@” are paired. Agent requests from that Mac will appear in Ask Key. Allowing always needs Face ID or Touch ID."
+            "value": "Agent requests from “%@” will appear in Ask Key."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台 iPhone 已与“%@”配对。那台 Mac 上 Agent 的请求会出现在请旨里。允许时始终需要面容 ID 或触控 ID。"
+            "value": "“%@”的 Agent 请求会出现在请旨里。"
           }
         }
       }
@@ -3594,13 +3696,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Scan only the QR code that Ask Key shows on your own Mac. Never scan a QR code that someone sends you."
+            "value": "Only scan the QR code shown on your own Mac."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "只扫描你自己的 Mac 上请旨显示的二维码。别人发给你的二维码，一律不要扫。"
+            "value": "只扫你自己 Mac 上显示的二维码。"
           }
         }
       }
@@ -3628,30 +3730,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This iPhone is already paired with 8 Macs. Remove one before pairing another."
+            "value": "This iPhone is already paired with 8 Macs; remove one first."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台 iPhone 已与 8 台 Mac 配对。请先移除一台，再配对新的。"
-          }
-        }
-      }
-    },
-    "scanner.problem.expired": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This QR code has expired. On your Mac, start pairing again and scan the new QR code."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这个二维码已过期。请在 Mac 上重新开始配对，然后扫描新的二维码。"
+            "value": "这台 iPhone 已与 8 台 Mac 配对，请先移除一台。"
           }
         }
       }
@@ -3662,30 +3747,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pairing couldn't start. Try again."
+            "value": "Pairing couldn't start; try again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法开始配对。请重试。"
-          }
-        }
-      }
-    },
-    "scanner.problem.invalid": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This QR code can't be read. On your Mac, start pairing again and scan the new QR code."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法读取这个二维码。请在 Mac 上重新开始配对，然后扫描新的二维码。"
+            "value": "无法开始配对，请重试。"
           }
         }
       }
@@ -3713,13 +3781,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This isn't an Ask Key pairing QR code. Scan the QR code in Ask Key on your own Mac."
+            "value": "This isn't an Ask Key pairing QR code."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这不是请旨的配对二维码。请扫描你自己的 Mac 上请旨显示的二维码。"
+            "value": "这不是请旨的配对二维码。"
           }
         }
       }

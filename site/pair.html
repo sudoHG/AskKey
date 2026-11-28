@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <script>
+    // The fragment carries the Mac's pairing payload (ADR 0013 → Pairing, #304).
+    // Before anything else, take it out of the address bar and this history
+    // entry. Nothing on this page reads it or sends it anywhere.
+    if (location.hash) history.replaceState(null, "", location.pathname);
+  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>Ask Key</title>
+  <!-- No third-party script, font or analytics on this page, unlike the others (#304). -->
+  <style>
+    :root {
+      --paper: #ffffff;
+      --ink: #1a1a1a;
+      --gray: #6e6e6e;
+      --zhu: #b8281e;
+      --sans: -apple-system, "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+      --song: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+    }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 17px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    /* One block, centered in the viewport (#304). */
+    main {
+      min-height: 100vh;
+      min-height: 100svh;
+      display: flex; flex-direction: column; justify-content: center; align-items: center;
+      max-width: 34em; margin: 0 auto; padding: 48px 28px; text-align: center;
+    }
+    [hidden] { display: none !important; }
+    .mark { width: 88px; height: 88px; border-radius: 20px; margin-bottom: 28px; }
+    h1 { margin: 0; font-size: 26px; line-height: 1.35; font-weight: 600; }
+    :lang(zh) h1 { font-family: var(--song); font-weight: 500; letter-spacing: 0.04em; }
+    p { margin: 12px 0 0; color: var(--gray); }
+    .button {
+      display: inline-block; margin-top: 32px; padding: 13px 28px; border-radius: 14px;
+      background: var(--zhu); color: #fff; font-weight: 600; text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <img class="mark" src="/assets/icon-256.png" width="88" height="88" alt="">
+
+    <div lang="en" data-lang="en">
+      <section data-variant="iphone">
+        <h1>Install Ask Key first</h1>
+        <p>Then scan the QR code on your Mac again with the Camera.</p>
+        <a class="button" href="/iphone">Install Ask Key</a>
+      </section>
+      <section data-variant="wechat" hidden>
+        <h1>WeChat can't open Ask Key; scan with the iPhone Camera.</h1>
+      </section>
+      <section data-variant="other" hidden>
+        <h1>Ask Key's phone app is iPhone-only for now.</h1>
+      </section>
+    </div>
+
+    <div lang="zh-Hans" data-lang="zh" hidden>
+      <section data-variant="iphone">
+        <h1>先安装请旨</h1>
+        <p>装好后，用相机再扫一次 Mac 上的二维码。</p>
+        <a class="button" href="/iphone">安装请旨</a>
+      </section>
+      <section data-variant="wechat" hidden>
+        <h1>微信无法打开请旨，请用 iPhone 相机扫码。</h1>
+      </section>
+      <section data-variant="other" hidden>
+        <h1>请旨手机版目前只支持 iPhone。</h1>
+      </section>
+    </div>
+  </main>
+  <script>
+    (function () {
+      var zh = /^zh/i.test(navigator.language || "");
+      var ua = navigator.userAgent || "";
+      var wechat = /MicroMessenger/i.test(ua);
+      var iphone = /iPhone|iPod/.test(ua);
+      if (zh) {
+        document.documentElement.lang = "zh-Hans";
+        document.title = "请旨";
+      }
+      document.querySelectorAll("[data-lang]").forEach(function (block) {
+        block.hidden = block.getAttribute("data-lang") !== (zh ? "zh" : "en");
+      });
+      // One line each: a device that is not an iPhone is told the app is
+      // iPhone-only, WeChat on an iPhone to use the Camera, and an iPhone
+      // otherwise to install the app.
+      var shown = !iphone ? "other" : wechat ? "wechat" : "iphone";
+      document.querySelectorAll("[data-variant]").forEach(function (section) {
+        section.hidden = section.getAttribute("data-variant") !== shown;
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -2,28 +2,32 @@ import CryptoKit
 import Foundation
 
 public enum PairingQRPayloadError: Error, Equatable, Sendable {
-    /// The text is not an Ask Key pairing code.
+    /// The text is not an Ask Key pairing link: it does not start with
+    /// exactly `https://askkey.sudohg.com/pair#`.
     case notAPairingCode
-    /// The text starts with the prefix but does not decode to a version 1
-    /// payload with valid keys.
+    /// The text starts with the link's prefix, but its fragment does not
+    /// decode to a version 1 payload with valid keys.
     case malformed
     /// The code's expiry has passed.
     case expired
 }
 
-/// The QR code the initiator shows (ADR 0013 → Pairing, step 1): the text
-/// prefix `ASKKEY-PAIR1:` followed by unpadded Base64url of the binary
-/// payload, 123 bytes:
+/// The QR code the initiator shows (ADR 0013 → Pairing, step 1, amended by
+/// #304): the pairing link `https://askkey.sudohg.com/pair#` followed by
+/// unpadded Base64url of the binary payload, 123 bytes:
 ///
 ///     version (1) || session ID (16) || pairing secret (32) || QR expiry (8)
 ///     || the initiator's message and key-agreement public keys (33 bytes each, compressed)
 ///
-/// It is not a URL and holds no names. The text is 177 characters.
+/// The payload is only in the link's fragment, which a browser never sends
+/// to the site, and holds no names. The text is 195 characters. Only the
+/// text wrapper is a link: the transcript hash covers the binary payload.
 public struct PairingQRPayload: Hashable, Sendable {
-    public static let prefix = "ASKKEY-PAIR1:"
+    /// Scheme, host, path and the fragment's `#`: no user, port or query.
+    public static let prefix = "https://askkey.sudohg.com/pair#"
     public static let version: UInt8 = 1
     public static let byteCount = 123
-    public static let textLength = 177
+    public static let textLength = 195
     public static let maximumTextLength = 200
 
     public let sessionID: PairingSessionID
@@ -53,11 +57,18 @@ public struct PairingQRPayload: Hashable, Sendable {
         bytes = writer.data
     }
 
-    /// Decodes scanned text strictly. It does not check the expiry.
+    /// Decodes scanned text or an opened link strictly, byte for byte:
+    /// exactly the prefix's scheme, host and path with no user, port or
+    /// query, then a fragment that decodes to exactly 123 bytes. Anything
+    /// without the exact prefix is not a pairing code. It does not check
+    /// the expiry.
     public init(text: String) throws {
-        guard text.hasPrefix(Self.prefix) else { throw PairingQRPayloadError.notAPairingCode }
-        guard text.utf8.count == Self.textLength,
-              let binary = Base64URL.decode(String(text.dropFirst(Self.prefix.count))),
+        let utf8 = Array(text.utf8)
+        let prefix = Array(Self.prefix.utf8)
+        guard utf8.starts(with: prefix) else { throw PairingQRPayloadError.notAPairingCode }
+        guard utf8.count == Self.textLength,
+              let fragment = String(bytes: utf8.dropFirst(prefix.count), encoding: .utf8),
+              let binary = Base64URL.decode(fragment),
               binary.count == Self.byteCount else {
             throw PairingQRPayloadError.malformed
         }

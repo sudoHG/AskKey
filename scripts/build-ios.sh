@@ -281,10 +281,14 @@ shared = {
     'keychain-access-groups': [group],
 }
 # The app receives the pushes; the extension has no push entitlement, and
-# neither asks for notification filtering (ADR 0014, decision 7).
+# neither asks for notification filtering (ADR 0014, decision 7). Only the app
+# opens the pairing link (ADR 0013 → iPhone app, #304).
 targets = [
-    ('app', 'app', app, bundle_id, {**shared, 'aps-environment': 'production'}, set()),
-    ('extension', 'extension', appex, extension_id, shared, {'aps-environment'}),
+    ('app', 'app', app, bundle_id,
+     {**shared, 'aps-environment': 'production',
+      'com.apple.developer.associated-domains': ['applinks:askkey.sudohg.com']}, set()),
+    ('extension', 'extension', appex, extension_id, shared,
+     {'aps-environment', 'com.apple.developer.associated-domains'}),
 ]
 problems = []
 for name, prefix, bundle, identifier, expected, absent in targets:

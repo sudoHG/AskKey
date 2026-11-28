@@ -262,7 +262,13 @@ extension DeviceCoordinator {
             // that closed first is covered by the next list read.
             pairingAdded(pairingID)
         case .ended(let reason):
-            pairing = .ended(reason)
+            // A QR code that expired before any request was frozen keeps
+            // offering a new one after its session's own expiry (#304).
+            if reason == .expired, case .showingQRCode = current {
+                pairing = .qrCodeExpired
+            } else {
+                pairing = .ended(reason)
+            }
             environment.log(.pairingEnded(reason))
             finishPairingSession()
             if reason == .identityUnusable { identityBecameUnusable() }

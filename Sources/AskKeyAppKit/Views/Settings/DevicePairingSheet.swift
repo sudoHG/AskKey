@@ -4,8 +4,10 @@ import SwiftUI
 /// The **Pair a Device…** sheet (ADR 0013 → Pairing): the QR code, then the
 /// device that scanned it, then the code the iPhone shows, then the result.
 /// It says before the QR code, and again before the person confirms, that
-/// the iPhone will approve this Mac's agent requests (ADR 0014, #336). It
-/// never shows the Mac's code: no state it reads carries one.
+/// the iPhone will approve this Mac's agent requests (ADR 0014, #336). The
+/// QR code is a pairing link for the iPhone Camera, and an expired one
+/// offers **New QR Code** (#304). Each step says one short sentence (#304).
+/// It never shows the Mac's code: no state it reads carries one.
 struct DevicePairingSheet: View {
     @Bindable var model: DevicesSettingsModel
     /// The last state, kept while the sheet animates away after the session closed.
@@ -34,8 +36,8 @@ struct DevicePairingSheet: View {
     @ViewBuilder
     private func content(_ sheet: PairingSheetPresentation) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
-            if sheet.showsInstallReminder {
-                installReminder
+            if sheet.showsApprovalStatement {
+                approvalStatement
             }
             switch sheet.stage {
             case .preparing:
@@ -44,6 +46,8 @@ struct DevicePairingSheet: View {
                     .frame(maxWidth: .infinity)
             case .qrCode(let text, let expiresAt):
                 qrCode(text: text, expiresAt: expiresAt)
+            case .qrCodeExpired:
+                qrArea(text: nil, countdown: nil)
             default:
                 EmptyView()
             }
@@ -54,10 +58,6 @@ struct DevicePairingSheet: View {
             if sheet.stage == .codeEntry(accepted: false) {
                 codeField
             }
-            if let contents = sheet.requestContents {
-                BackupNotice(text: contents, isWarning: false)
-                    .accessibilityIdentifier("devices-pairing-request-contents")
-            }
             if let feedback = sheet.feedback {
                 Text(feedback)
                     .font(Theme.Fonts.secondary)
@@ -65,65 +65,85 @@ struct DevicePairingSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("devices-pairing-feedback")
             }
-            if let notice = sheet.notice {
-                BackupNotice(text: notice)
-            }
         }
     }
 
     private func qrCode(text: String, expiresAt: Date) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let expired = context.date >= expiresAt
-            VStack(spacing: Theme.Spacing.sm) {
-                if expired {
-                    Text(appLocalized("This QR code has expired. Pair again to get a new one."))
-                        .font(Theme.Fonts.body)
-                        .foregroundStyle(Theme.warning)
-                        .frame(maxWidth: .infinity, minHeight: 120)
-                } else if let image = model.qrImage(for: text) {
-                    Image(nsImage: image)
-                        .interpolation(.none)
-                        .resizable()
-                        .frame(width: 184, height: 184)
-                        .padding(Theme.Spacing.md)
-                        .background(Color.white, in: .rect(cornerRadius: Theme.Radius.control))
-                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).stroke(Theme.separator))
-                        // The label names the image only; the payload holds the pairing secret.
-                        .accessibilityLabel(appLocalized("QR code for pairing"))
-                        .accessibilityIdentifier("devices-pairing-qr")
-                    Text(appLocalizedFormat("Expires in %@", FrozenCountdown.format(deadline: expiresAt, now: context.date)))
-                        .font(Theme.Fonts.secondary.monospacedDigit())
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-            .frame(maxWidth: .infinity)
+            qrArea(text: expired ? nil : text,
+                   countdown: expired ? nil : FrozenCountdown.format(deadline: expiresAt, now: context.date))
         }
     }
 
-    /// The iPhone app comes from a fixed link (ADR 0014 → Mac App), and the
-    /// iPhone paired here becomes an approver (#336).
-    private var installReminder: some View {
+    /// The QR code's frame, the same size before and after expiry, so the
+    /// sheet keeps its height (#304). Once the code has expired, the frame
+    /// shows a faded, blurred placeholder pattern (`expiredQRImage`), never
+    /// the expired payload,
+    /// with "QR code expired." and **New QR Code** on top, as an expired
+    /// login code looks elsewhere.
+    private func qrArea(text: String?, countdown: String?) -> some View {
+        VStack(spacing: Theme.Spacing.sm) {
+            ZStack {
+                if let text, let image = model.qrImage(for: text) {
+                    Image(nsImage: image)
+                        .interpolation(.none)
+                        .resizable()
+                        // The label names the image only; the payload holds the pairing secret.
+                        .accessibilityLabel(appLocalized("QR code for pairing"))
+                        .accessibilityIdentifier("devices-pairing-qr")
+                } else if text == nil, let placeholder = DevicesSettingsModel.expiredQRImage {
+                    Image(nsImage: placeholder)
+                        .resizable()
+                        .opacity(0.3)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(width: 184, height: 184)
+            .padding(Theme.Spacing.md)
+            .background(Color.white, in: .rect(cornerRadius: Theme.Radius.control))
+            .clipShape(.rect(cornerRadius: Theme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).stroke(Theme.separator))
+            .overlay {
+                if text == nil {
+                    VStack(spacing: Theme.Spacing.md) {
+                        Text(PairingSheetPresentation.expiredQRCode)
+                            .font(Theme.Fonts.body.weight(.semibold))
+                            .foregroundStyle(Color.black)
+                            .multilineTextAlignment(.center)
+                            .accessibilityIdentifier("devices-pairing-qr-expired")
+                        Button(appLocalized("New QR Code")) { Task { await model.pairAgain() } }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Theme.accent)
+                            .keyboardShortcut(.defaultAction)
+                            .accessibilityIdentifier("devices-pairing-new-qr-code")
+                    }
+                    .padding(Theme.Spacing.md)
+                }
+            }
+            // The countdown's line stays when it is hidden, so nothing moves.
+            Text(appLocalizedFormat("Expires in %@", countdown ?? "0:00"))
+                .font(Theme.Fonts.secondary.monospacedDigit())
+                .foregroundStyle(Theme.textSecondary)
+                .opacity(countdown == nil ? 0 : 1)
+                .accessibilityHidden(countdown == nil)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// The iPhone paired here becomes an approver (ADR 0014 → Mac App,
+    /// #336). The QR code itself leads to installing the iPhone app (#304).
+    private var approvalStatement: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) {
             Image(systemName: "info.circle.fill")
                 .font(Theme.Fonts.secondary)
                 .foregroundStyle(Theme.accent)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(PairingSheetPresentation.installReminder)
-                        .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Link(PairingSheetPresentation.installLinkText, destination: PairingSheetPresentation.installURL)
-                        .font(Theme.Fonts.secondary)
-                        .accessibilityIdentifier("devices-pairing-install-link")
-                }
-                Text(PairingSheetPresentation.approvalStatement)
-                    .font(Theme.Fonts.secondary)
-                    .foregroundStyle(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("devices-pairing-approval-statement")
-            }
+            Text(PairingSheetPresentation.approvalStatement)
+                .font(Theme.Fonts.secondary)
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("devices-pairing-approval-statement")
             Spacer(minLength: 0)
         }
         .padding(Theme.Spacing.md)
@@ -208,14 +228,8 @@ struct DevicePairingSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(!model.canConfirm)
                 .accessibilityIdentifier("devices-pairing-confirm")
-        case .qrCode(_, let expiresAt):
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                HStack(spacing: Theme.Spacing.sm) {
-                    cancelButton
-                    if context.date >= expiresAt { pairAgainButton }
-                }
-            }
-        case .preparing, .waitingForIPhone, .waitingForIPhoneConfirmation:
+        case .qrCode, .qrCodeExpired, .preparing, .waitingForIPhone, .waitingForIPhoneConfirmation:
+            // An expired QR code's **New QR Code** sits in its frame (#304).
             cancelButton
         }
     }

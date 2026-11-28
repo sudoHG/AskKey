@@ -1,5 +1,7 @@
+import AppKit
 import AskKeyDevicesTestSupport
 import AskKeyTestSupport
+import CoreImage
 import Foundation
 import XCTest
 @testable import AskKeyAppKit
@@ -55,11 +57,82 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         XCTAssertFalse(model.isSheetPresented)
     }
 
+    /// #304: the QR code is a pairing link for the iPhone Camera, and the
+    /// sheet says so in one line instead of showing the install link; the
+    /// one-line approval statement stays, the warning box is gone.
+    func testTheQRCodeIsAPairingLinkWithTheCameraInstruction() async throws {
+        await model.pairDevice()
+        let sheet = try XCTUnwrap(model.sheet)
+        guard case .qrCode(let text, _) = sheet.stage else { return XCTFail("the QR code") }
+        XCTAssertTrue(text.hasPrefix("https://askkey.sudohg.com/pair#"))
+        XCTAssertEqual(text.count, 195)
+        XCTAssertEqual(sheet.title, "Scan with Your iPhone")
+        XCTAssertEqual(sheet.message, "Scan with the iPhone Camera. If Ask Key isn't installed, scanning leads you to install it.")
+        XCTAssertTrue(sheet.showsApprovalStatement)
+        XCTAssertEqual(PairingSheetPresentation.approvalStatement, "Once paired, this iPhone can approve agent requests.")
+        XCTAssertFalse(sheet.message?.contains("askkey.sudohg.com") ?? true)
+        await model.closeSheet()
+    }
+
+    /// #304: a QR code that expired before a request was frozen offers
+    /// **New QR Code**, which starts a new session in place with a new
+    /// session ID and secret, also once the old session reached its own
+    /// expiry; it keeps the management-session rule.
+    func testAnExpiredQRCodeOffersANewQRCodeWithANewSession() async throws {
+        await model.pairDevice()
+        guard case .qrCode(let first, let expiresAt) = try XCTUnwrap(model.sheet).stage else { return XCTFail("a QR code") }
+        let firstPayload = try PairingQRPayload(text: first)
+
+        // The QR code expired; the session is still open.
+        harness.clock.advance(by: expiresAt.timeIntervalSince(harness.clock.now()) + 1)
+        await harness.coordinator.refresh()
+        guard case .qrCode(first, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("the expired QR code") }
+        await model.pairAgain()
+        guard case .qrCode(let second, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("a new QR code") }
+        let secondPayload = try PairingQRPayload(text: second)
+        XCTAssertNotEqual(secondPayload.sessionID, firstPayload.sessionID)
+        XCTAssertNotEqual(secondPayload.bytes[17..<49], firstPayload.bytes[17..<49], "a new pairing secret")
+        XCTAssertTrue(model.isSheetPresented)
+
+        // The session reached its own expiry with nothing frozen.
+        harness.clock.advance(by: 11 * 60)
+        await harness.coordinator.refresh()
+        let expired = try XCTUnwrap(model.sheet)
+        XCTAssertEqual(expired.stage, .qrCodeExpired)
+        XCTAssertEqual(expired.title, "Scan with Your iPhone")
+        XCTAssertTrue(expired.showsApprovalStatement)
+        XCTAssertEqual(PairingSheetPresentation.expiredQRCode, "QR code expired.")
+        // The expired frame draws a pattern blurred in the bitmap itself: no
+        // QR reader finds a code in it, while it finds one unblurred.
+        let detector = try XCTUnwrap(CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
+                                                options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]))
+        func codes(in image: NSImage?) throws -> Int {
+            let cgImage = try XCTUnwrap(image?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            return detector.features(in: CIImage(cgImage: cgImage)).count
+        }
+        XCTAssertEqual(try codes(in: DevicesSettingsModel.makeQRImage(String(repeating: "x", count: 195))), 1)
+        XCTAssertEqual(try codes(in: DevicesSettingsModel.expiredQRImage), 0)
+        await model.pairAgain()
+        guard case .qrCode(let third, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("a new QR code") }
+        XCTAssertNotEqual(try PairingQRPayload(text: third).sessionID, secondPayload.sessionID)
+
+        // New QR Code needs the management session, like Pair a Device….
+        harness.clock.advance(by: 11 * 60)
+        await harness.coordinator.refresh()
+        XCTAssertEqual(model.sheet?.stage, .qrCodeExpired)
+        harness.script.managementActive = false
+        await model.pairAgain()
+        XCTAssertEqual(model.sheet?.stage, .failed)
+        XCTAssertEqual(model.sheet?.message, "Unlock credential management to pair a device.")
+        XCTAssertTrue(harness.coordinator.devices.isEmpty)
+        await model.closeSheet()
+        XCTAssertFalse(model.isSheetPresented)
+    }
+
     func testTheCodeFieldAppearsOnlyAfterTheVerifiedReveal() async throws {
         await model.pairDevice()
         guard case .qrCode(let text, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("the QR code") }
         XCTAssertNotNil(model.qrImage(for: text), "Core Image draws the QR code")
-        XCTAssertEqual(model.sheet?.notice, "Scan only the QR code in this window. Never scan a QR code that someone sends you.")
         XCTAssertFalse(try XCTUnwrap(model.sheet).shownText.contains { $0.contains(text) }, "the payload is drawn, never written")
 
         try await harness.phone.scan(text)
@@ -68,7 +141,7 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         XCTAssertEqual(waiting.stage, .waitingForIPhone, "no field before the reveal")
         XCTAssertEqual(waiting.peer?.displayName, "Synthetic Phone")
         XCTAssertTrue(waiting.shownText.contains("iPhone (not verified)"), "the platform is never shown as verified")
-        XCTAssertEqual(waiting.notice, "If the iPhone has shown a code for more than about 10 seconds while this window still waits, cancel and pair again.")
+        XCTAssertEqual(waiting.message, "If the iPhone has shown a code for over 10 seconds, cancel and pair again.")
         model.codeEntry = "123456"
         XCTAssertFalse(model.canConfirm)
         await model.confirm()
@@ -77,7 +150,7 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         try await harness.phone.poll()
         await harness.coordinator.refresh()
         XCTAssertEqual(model.sheet?.stage, .codeEntry(accepted: false))
-        XCTAssertEqual(model.sheet?.message, PairingSheetPresentation.codeInstruction)
+        XCTAssertEqual(model.sheet?.message, "Enter only the code shown in Ask Key on the iPhone.")
         await model.closeSheet()
     }
 
@@ -113,9 +186,9 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
                        "the matching code asks for system authentication with the pairing reason at once")
         XCTAssertEqual(model.sheet?.stage, .codeEntry(accepted: true))
         XCTAssertEqual(model.sheet?.title, "Confirm Pairing")
-        XCTAssertEqual(model.sheet?.message, "The code matches. If you confirm, “Synthetic Phone” can approve agents' requests to use credentials on this Mac, with Face ID or Touch ID. Ask Key then asks for system authentication.")
-        XCTAssertNotNil(model.sheet?.requestContents, "it says what a request sends before system authentication")
-        XCTAssertEqual(model.sheet?.feedback, "System authentication was cancelled. Nothing was sent; you can confirm again.")
+        XCTAssertEqual(model.sheet?.message, "Once confirmed, “Synthetic Phone” can approve this Mac's agent requests.",
+                       "it says the iPhone will approve before system authentication")
+        XCTAssertEqual(model.sheet?.feedback, "System authentication was cancelled; you can confirm again.")
         XCTAssertEqual(model.codeEntry, "", "the accepted entry is not shown again")
         XCTAssertTrue(model.canConfirm, "confirming again needs no new entry")
         XCTAssertTrue(harness.macConfirmations().isEmpty)
@@ -123,7 +196,7 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         XCTAssertNil(harness.library.keys.deviceItems[.pairedDevices], "a cancelled authentication stores nothing")
 
         await model.confirm()
-        XCTAssertEqual(model.sheet?.feedback, "System authentication didn't succeed. Nothing was sent; you can confirm again.")
+        XCTAssertEqual(model.sheet?.feedback, "System authentication didn't succeed; you can confirm again.")
         XCTAssertTrue(harness.macConfirmations().isEmpty)
 
         await model.confirm()
@@ -146,14 +219,16 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
             await model.confirm()
         }
         XCTAssertEqual(model.sheet?.stage, .ended(canPairAgain: true))
-        XCTAssertEqual(model.sheet?.message, "The code didn't match three times, so this pairing ended. Nothing was stored. Pair again to get a new QR code.")
+        XCTAssertEqual(model.sheet?.message, "The code didn't match three times, so pairing ended.")
 
         await model.pairAgain()
         guard case .qrCode(let text, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("a new QR code") }
         XCTAssertTrue(model.isSheetPresented)
         harness.clock.advance(by: 11 * 60)
         await harness.coordinator.refresh()
-        XCTAssertEqual(model.sheet?.message, "The pairing session expired. Nothing was stored. Pair again to get a new QR code.")
+        // Nothing was frozen: still the expired QR code with New QR Code (#304).
+        XCTAssertEqual(model.sheet?.stage, .qrCodeExpired)
+        XCTAssertEqual(model.sheet?.message, PairingSheetPresentation.cameraInstruction)
 
         await model.pairAgain()
         guard case .qrCode(let second, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("a new QR code") }
@@ -162,7 +237,7 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         try await harness.phone.scan(second)
         try await other.scan(second, name: "Synthetic Other Phone")
         await harness.coordinator.refresh()
-        XCTAssertEqual(model.sheet?.message, "A second device answered this QR code, so this pairing ended. Nothing was stored. Pair again, and make sure nobody else can see the QR code.")
+        XCTAssertEqual(model.sheet?.message, "Another device also scanned this QR code, so pairing ended.")
 
         XCTAssertTrue(harness.coordinator.devices.isEmpty)
         XCTAssertNil(harness.library.keys.deviceItems[.pairedDevices])
@@ -401,7 +476,7 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
 extension PairingSheetPresentation {
     /// Every piece of text the sheet shows, for the check that none carries a code.
     var shownText: [String] {
-        var texts = [title, message, notice, feedback].compactMap { $0 }
+        var texts = [title, message, feedback].compactMap { $0 }
         if let peer { texts += [peer.displayName, Self.peerPlatform(peer)] }
         return texts
     }

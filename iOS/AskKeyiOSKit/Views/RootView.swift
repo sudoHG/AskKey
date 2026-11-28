@@ -27,6 +27,12 @@ public struct AskKeyRootView: View {
             PairingFlowView(model: flow, onClose: model.closePairing)
                 .privacyCover(isAuthenticating: model.isAuthenticating)
         }
+        // A pairing link (#304): a universal link arrives as a URL, or as a
+        // browsing-web activity; the model ignores the second delivery.
+        .onOpenURL { model.openPairingLink($0) }
+        .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+            if let url = activity.webpageURL { model.openPairingLink(url) }
+        }
         .task { await model.start() }
         .task(id: model.stage == .ready && scenePhase == .active) {
             // The foreground poll: every 10 seconds, every 2 while a request waits.
@@ -67,7 +73,7 @@ struct HomeTabs: View {
                     .tag(HomeTab.macs)
             }
         }
-        .sheet(item: $model.openedRequest) { opened in
+        .sheet(item: $model.openedRequest, onDismiss: model.requestPageDismissed) { opened in
             OpenedRequestView(model: model, id: opened.id) { model.openedRequest = nil }
                 .privacyCover(isAuthenticating: model.isAuthenticating)
         }

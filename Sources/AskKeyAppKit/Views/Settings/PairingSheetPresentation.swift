@@ -7,10 +7,17 @@ import Foundation
 /// Mac, nothing says whether the iPhone has confirmed. Pairing an iPhone
 /// makes it an approver (ADR 0014, #336), so the sheet says so before the
 /// QR code and again before the system authentication that confirms it.
+/// The QR code is a pairing link that the iPhone Camera opens, and an
+/// expired one offers **New QR Code** (#304). Each step says one short
+/// sentence (the maintainer's cut, #304).
 struct PairingSheetPresentation: Equatable {
     enum Stage: Equatable {
         case preparing
+        /// The QR code until `expiresAt`; after it, the expired QR code.
         case qrCode(text: String, expiresAt: Date)
+        /// The QR code expired before a request was frozen, and its session
+        /// has ended too: still the expired QR code with **New QR Code**.
+        case qrCodeExpired
         case waitingForIPhone
         /// The six-digit field. `accepted` once the code matched: the field
         /// takes no further entry and **Confirm** asks for system authentication.
@@ -26,11 +33,6 @@ struct PairingSheetPresentation: Equatable {
     let message: String?
     /// The device that scanned the QR code, as it describes itself.
     let peer: PairingPeer?
-    /// A warning shown on the subtle warning surface.
-    let notice: String?
-    /// What a request sends to the iPhone, shown before the person confirms
-    /// a pairing that makes it an approver.
-    let requestContents: String?
     /// The result of the person's last action, shown under the field.
     let feedback: String?
     /// A wrong or malformed entry, or a cancelled or failed authentication.
@@ -38,8 +40,6 @@ struct PairingSheetPresentation: Equatable {
 
     init(state: PairingSheetState, feedback: PairingFeedback?, isAuthenticating: Bool) {
         var peer: PairingPeer?
-        var notice: String?
-        var requestContents: String?
         var feedbackText: String?
         var feedbackIsWarning = true
         let stage: Stage
@@ -53,14 +53,16 @@ struct PairingSheetPresentation: Equatable {
         case .showingQRCode(let text, let expiresAt):
             stage = .qrCode(text: text, expiresAt: expiresAt)
             title = appLocalized("Scan with Your iPhone")
-            message = appLocalized("In Ask Key on your iPhone, tap Pair a Mac, then scan this QR code.")
-            notice = appLocalized("Scan only the QR code in this window. Never scan a QR code that someone sends you.")
+            message = Self.cameraInstruction
+        case .qrCodeExpired:
+            stage = .qrCodeExpired
+            title = appLocalized("Scan with Your iPhone")
+            message = Self.cameraInstruction
         case .waitingForIPhone(let waitingPeer, _):
             stage = .waitingForIPhone
             peer = waitingPeer
             title = appLocalized("Waiting for the iPhone")
-            message = appLocalized("The iPhone shows a pairing code once it has answered, and this window then asks for it.")
-            notice = appLocalized("If the iPhone has shown a code for more than about 10 seconds while this window still waits, cancel and pair again.")
+            message = Self.waitingInstruction
         case .enteringCode(let enteringPeer, _):
             stage = .codeEntry(accepted: false)
             peer = enteringPeer
@@ -71,12 +73,9 @@ struct PairingSheetPresentation: Equatable {
             stage = .codeEntry(accepted: true)
             peer = acceptedPeer
             title = appLocalized("Confirm Pairing")
-            if Self.becomesApprover(acceptedPeer) {
-                message = appLocalizedFormat("The code matches. If you confirm, “%@” can approve agents' requests to use credentials on this Mac, with Face ID or Touch ID. Ask Key then asks for system authentication.", acceptedPeer.displayName)
-                requestContents = Self.requestContentsText
-            } else {
-                message = appLocalized("The code matches. Confirm to finish pairing; Ask Key asks for system authentication.")
-            }
+            message = Self.becomesApprover(acceptedPeer)
+                ? appLocalizedFormat("Once confirmed, “%@” can approve this Mac's agent requests.", acceptedPeer.displayName)
+                : appLocalized("Confirm to finish pairing.")
             if isAuthenticating {
                 feedbackText = appLocalized("Waiting for system authentication…")
                 feedbackIsWarning = false
@@ -87,13 +86,13 @@ struct PairingSheetPresentation: Equatable {
             stage = .waitingForIPhoneConfirmation
             peer = confirmingPeer
             title = appLocalized("Confirm on the iPhone")
-            message = appLocalized("Confirmed on this Mac. Tap Confirm Pairing on the iPhone to finish.")
+            message = appLocalized("Tap Confirm Pairing on the iPhone to finish.")
         case .paired(let pairedPeer):
             stage = .paired
             title = appLocalized("Paired")
             message = Self.becomesApprover(pairedPeer)
-                ? appLocalizedFormat("This Mac and “%@” are paired. The iPhone can now approve agents' requests to use credentials on this Mac. Ask Key sent a delivery check; until the iPhone answers, it shows as “Not reached yet”.", pairedPeer.displayName)
-                : appLocalizedFormat("This Mac and “%@” are paired. Ask Key sent a delivery check; until the device answers, it shows as “Not reached yet”.", pairedPeer.displayName)
+                ? appLocalizedFormat("“%@” can now approve this Mac's agent requests.", pairedPeer.displayName)
+                : appLocalizedFormat("This Mac and “%@” are paired.", pairedPeer.displayName)
         case .ended(let reason):
             stage = .ended(canPairAgain: reason != .identityUnusable && reason != .deviceLimitReached)
             title = appLocalized("Pairing Ended")
@@ -107,37 +106,40 @@ struct PairingSheetPresentation: Equatable {
         self.title = title
         self.message = message
         self.peer = peer
-        self.notice = notice
-        self.requestContents = requestContents
         self.feedback = feedbackText
         self.feedbackIsWarning = feedbackIsWarning
     }
 
-    /// Before the QR code: install the iPhone app first (ADR 0014 → Mac App).
-    var showsInstallReminder: Bool {
+    /// Before the QR code, and while it is expired: the iPhone will approve
+    /// this Mac's agent requests (ADR 0014 → Mac App, #336).
+    var showsApprovalStatement: Bool {
         switch stage {
-        case .preparing, .qrCode: return true
+        case .preparing, .qrCode, .qrCodeExpired: return true
         default: return false
         }
     }
 
-    /// A redirect the maintainer points at the public TestFlight link, later
-    /// at the App Store (`site/_redirects`).
-    static let installURL = URL(string: "https://askkey.sudohg.com/iphone")!
-    static let installLinkText = "askkey.sudohg.com/iphone"
-
-    static var installReminder: String {
-        appLocalized("Before you scan, install Ask Key on the iPhone:")
+    /// The QR code is a pairing link (ADR 0013 → Pairing, step 1, #304):
+    /// the iPhone Camera opens it in Ask Key or, without the app, on a page
+    /// that leads to installing it, so the sheet shows no install link.
+    static var cameraInstruction: String {
+        appLocalized("Scan with the iPhone Camera. If Ask Key isn't installed, scanning leads you to install it.")
     }
 
-    /// Next to the install reminder, before the QR code.
+    /// In place of an expired QR code, above **New QR Code**.
+    static var expiredQRCode: String {
+        appLocalized("QR code expired.")
+    }
+
+    /// Before the QR code, and while it is expired.
     static var approvalStatement: String {
-        appLocalized("The iPhone you pair can approve agents' requests to use credentials on this Mac. Pair only your own iPhone.")
+        appLocalized("Once paired, this iPhone can approve agent requests.")
     }
 
-    /// What leaves the Mac in a request, encrypted to the iPhone.
-    static var requestContentsText: String {
-        appLocalized("Sent to this iPhone, encrypted: the agent's name, the credential's name, the command and folder, and the names the credential is delivered as. Never a credential value.")
+    /// While the Mac waits for the iPhone's verified reveal (ADR 0013 →
+    /// Pairing, step 4).
+    static var waitingInstruction: String {
+        appLocalized("If the iPhone has shown a code for over 10 seconds, cancel and pair again.")
     }
 
     /// A pairing with a device whose card says iOS adds it with the approval
@@ -146,8 +148,10 @@ struct PairingSheetPresentation: Equatable {
         peer.platform == .iOS
     }
 
+    /// Only the iPhone's own pairing screen shows the code (ADR 0013 →
+    /// Pairing, step 5); Ask Key never sends it in a notification or a message.
     static var codeInstruction: String {
-        appLocalized("Enter the code shown on the iPhone's Ask Key pairing screen. Never enter a code from a notification or a message. If that screen shows no code, cancel.")
+        appLocalized("Enter only the code shown in Ask Key on the iPhone.")
     }
 
     /// "iPhone (not verified)": the platform is what the device says about itself.
@@ -171,9 +175,9 @@ struct PairingSheetPresentation: Equatable {
     static func authenticationFeedback(_ feedback: PairingFeedback?) -> String? {
         switch feedback {
         case .authenticationCancelled:
-            return appLocalized("System authentication was cancelled. Nothing was sent; you can confirm again.")
+            return appLocalized("System authentication was cancelled; you can confirm again.")
         case .authenticationFailed:
-            return appLocalized("System authentication didn't succeed. Nothing was sent; you can confirm again.")
+            return appLocalized("System authentication didn't succeed; you can confirm again.")
         case .invalidCodeFormat, .wrongCode, nil:
             return nil
         }
@@ -182,27 +186,27 @@ struct PairingSheetPresentation: Equatable {
     static func endMessage(_ reason: PairingEndReason) -> String {
         switch reason {
         case .cancelled:
-            return appLocalized("Pairing was cancelled. Nothing was stored.")
+            return appLocalized("Pairing was cancelled.")
         case .codeMismatch:
-            return appLocalized("The code didn't match three times, so this pairing ended. Nothing was stored. Pair again to get a new QR code.")
+            return appLocalized("The code didn't match three times, so pairing ended.")
         case .commitmentMismatch, .conflictingChallenge:
-            return appLocalized("The iPhone's answer didn't match its request, so this pairing ended. Nothing was stored. Pair again, and scan only the QR code in this window.")
+            return appLocalized("The iPhone's answer didn't match, so pairing ended.")
         case .cancelledByPeer, .noChallenge:
-            return appLocalized("Pairing was cancelled on the iPhone. Nothing was stored.")
+            return appLocalized("Pairing was cancelled on the iPhone.")
         case .undoneByPeer:
-            return appLocalized("The iPhone cancelled this pairing after it finished, so the device was removed again.")
+            return appLocalized("The iPhone undid this pairing, so the device was removed.")
         case .secondRequest:
-            return appLocalized("A second device answered this QR code, so this pairing ended. Nothing was stored. Pair again, and make sure nobody else can see the QR code.")
+            return appLocalized("Another device also scanned this QR code, so pairing ended.")
         case .expired:
-            return appLocalized("The pairing session expired. Nothing was stored. Pair again to get a new QR code.")
+            return appLocalized("The pairing session expired.")
         case .deviceLimitReached:
-            return appLocalized("8 devices are already paired, the most Ask Key allows. Nothing was stored. Remove one, then pair again.")
+            return appLocalized("8 devices are already paired; remove one to pair another.")
         case .keyConflict:
-            return appLocalized("This device's keys conflict with a device that is already paired. Nothing was stored.")
+            return appLocalized("This device's keys conflict with a paired device.")
         case .peerRemoved:
-            return appLocalized("The device was removed while pairing, so this pairing ended. Nothing was stored.")
+            return appLocalized("The device was removed while pairing, so pairing ended.")
         case .identityUnusable:
-            return appLocalized("This Mac's device keys no longer work. Nothing was stored. Reset the device identity in Settings, then pair again.")
+            return appLocalized("This Mac's device keys no longer work; reset the device identity in Settings.")
         }
     }
 
@@ -214,15 +218,15 @@ struct PairingSheetPresentation: Equatable {
             return appLocalized("This Mac has no Secure Enclave, so it can't keep device keys safe and can't pair.")
         case .accountUnavailable(let status):
             return DevicesPresentation.accountMessage(status)
-                ?? appLocalized("Ask Key can't reach iCloud right now, so devices can't be reached. Check the connection.")
+                ?? appLocalized("Ask Key can't reach iCloud right now; check the connection.")
         case .iCloudUnavailable:
-            return appLocalized("Ask Key couldn't prepare its iCloud inbox. Check the connection, then try again.")
+            return appLocalized("Ask Key couldn't prepare its iCloud inbox; check the connection and try again.")
         case .identityUnusable:
-            return appLocalized("This Mac's device keys no longer work, for example after Migration Assistant or a restore. Reset the device identity, then pair your devices again.")
+            return appLocalized("This Mac's device keys no longer work; reset the device identity, then pair again.")
         case .storageUnavailable:
-            return appLocalized("Ask Key couldn't read or save this Mac's device keys. Try again.")
+            return appLocalized("Ask Key couldn't read or save this Mac's device keys; try again.")
         case .keyCreationFailed:
-            return appLocalized("The Secure Enclave didn't create the keys. Try again.")
+            return appLocalized("The Secure Enclave didn't create the keys; try again.")
         }
     }
 }

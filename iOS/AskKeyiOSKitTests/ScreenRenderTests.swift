@@ -71,33 +71,66 @@ final class ScreenRenderTests: XCTestCase {
         try render("88-welcome-largest-text", screen().environment(\.dynamicTypeSize, .accessibility5))
     }
 
+    /// The pairing sheet's screens (#304) are drawn in the sheet's frame, so
+    /// a render shows where the centered content and the bottom actions sit.
     func testScanner() throws {
-        try render("03-scanner-camera-unavailable",
-                   ScannerContent(camera: .unavailable, problem: nil, isSending: false, onDismissProblem: {},
-                                  onCancel: {}) { EmptyView() })
-        try render("04-scanner-expired-code",
-                   ScannerContent(camera: .unavailable, problem: .expired, isSending: false, onDismissProblem: {},
-                                  onCancel: {}) { EmptyView() })
+        try render("03-scanner-camera-unavailable", SheetStandIn {
+            ScannerContent(camera: .unavailable, problem: nil, isSending: false, onDismissProblem: {},
+                           onCancel: {}) { EmptyView() }
+        })
+        try render("04-scanner-expired-code", SheetStandIn {
+            ScannerContent(camera: .unavailable, problem: .expired, isSending: false, onDismissProblem: {},
+                           onCancel: {}) { EmptyView() }
+        })
     }
 
     func testPairingCode() throws {
         let display = PairingCodeDisplay(digits: "123 456", macName: Self.mac, confirmed: false)
-        try render("05-pairing-no-code-yet",
-                   PairingCodeContent(display: nil, isConfirming: false, problem: nil, onConfirm: {}, onCancel: {}))
-        try render("06-pairing-code",
-                   PairingCodeContent(display: display, isConfirming: false, problem: nil, onConfirm: {}, onCancel: {}))
-        try render("07-pairing-face-id-cancelled",
-                   PairingCodeContent(display: display, isConfirming: false, problem: .cancelled, onConfirm: {},
-                                      onCancel: {}))
-        try render("08-pairing-confirmed",
-                   PairingCodeContent(display: PairingCodeDisplay(digits: "123 456", macName: Self.mac, confirmed: true),
-                                      isConfirming: false, problem: nil, onConfirm: {}, onCancel: {}))
+        try render("05-pairing-no-code-yet", SheetStandIn {
+            PairingCodeContent(display: nil, isConfirming: false, problem: nil, onConfirm: {}, onCancel: {})
+        })
+        try render("06-pairing-code", SheetStandIn {
+            PairingCodeContent(display: display, isConfirming: false, problem: nil, onConfirm: {}, onCancel: {})
+        })
+        try render("07-pairing-face-id-cancelled", SheetStandIn {
+            PairingCodeContent(display: display, isConfirming: false, problem: .cancelled, onConfirm: {}, onCancel: {})
+        })
+        try render("08-pairing-confirmed", SheetStandIn {
+            PairingCodeContent(display: PairingCodeDisplay(digits: "123 456", macName: Self.mac, confirmed: true),
+                               isConfirming: false, problem: nil, onConfirm: {}, onCancel: {})
+        })
     }
 
     func testPairingOutcome() throws {
-        try render("09-pairing-failed-no-challenge",
-                   PairingResultContent(outcome: .failed(.noChallenge), onDone: {}))
-        try render("10-pairing-paired", PairingResultContent(outcome: .paired(macName: Self.mac), onDone: {}))
+        try render("09-pairing-failed-no-challenge", SheetStandIn {
+            PairingResultContent(outcome: .failed(.noChallenge), onDone: {})
+        })
+        try render("10-pairing-paired", SheetStandIn {
+            PairingResultContent(outcome: .paired(macName: Self.mac), onDone: {})
+        })
+    }
+
+    /// #304: a pairing link's confirmation, a link refused while a pairing
+    /// is open (waiting for the code and showing it), and a link whose code
+    /// expired or can't be read.
+    func testPairingLink() throws {
+        for symbol in ["laptopcomputer.and.iphone", "hand.raised.fill", "clock.badge.exclamationmark",
+                       "qrcode.viewfinder", "exclamationmark.triangle.fill", "checkmark.circle.fill",
+                       "xmark.circle.fill", "hourglass"] {
+            XCTAssertNotNil(UIImage(systemName: symbol), symbol)
+        }
+        try render("11-pairing-link-confirmation", SheetStandIn { PairingLinkContent(onContinue: {}, onCancel: {}) })
+        let display = PairingCodeDisplay(digits: "123 456", macName: Self.mac, confirmed: false)
+        try render("12-pairing-link-refused", SheetStandIn {
+            PairingCodeContent(display: display, isConfirming: false, problem: nil, onConfirm: {}, onCancel: {},
+                               linkRefused: true)
+        })
+        try render("15-pairing-link-refused-no-code-yet", SheetStandIn {
+            PairingCodeContent(display: nil, isConfirming: false, problem: nil, onConfirm: {}, onCancel: {},
+                               linkRefused: true)
+        })
+        try render("13-pairing-link-expired", SheetStandIn { PairingLinkProblemContent(problem: .expired, onDone: {}) })
+        try render("27-pairing-link-invalid", SheetStandIn { PairingLinkProblemContent(problem: .invalid, onDone: {}) })
     }
 
     /// #351: the reset screen, its confirmation, the reset running and

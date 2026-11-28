@@ -18,6 +18,27 @@ https://askkey.pages.dev/*
 /fonts/*
   Cache-Control: public, max-age=31536000, immutable
 
+# The pairing link's page, site/pair.html, served at /pair (#304). Its
+# address carries the Mac's pairing payload in the fragment, which the page
+# removes at once and never sends. Keep the page out of caches, search
+# results and Referer headers, and let it load nothing from elsewhere and
+# send nothing anywhere. /pair.html only redirects to /pair.
+/pair
+  Referrer-Policy: no-referrer
+  X-Robots-Tag: noindex
+  Cache-Control: no-store
+  Content-Security-Policy: default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+/pair.html
+  Referrer-Policy: no-referrer
+  X-Robots-Tag: noindex
+  Cache-Control: no-store
+
+# The universal links association file (#304). scripts/prepare-site.sh
+# writes it into the deployed copy of site/; Apple reads it as JSON, served
+# directly without a redirect.
+/.well-known/apple-app-site-association
+  Content-Type: application/json
+
 # Pictures keep their names when they change, so cache them for a week.
 /assets/*
   Cache-Control: public, max-age=604800

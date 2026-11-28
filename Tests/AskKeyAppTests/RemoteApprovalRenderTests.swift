@@ -78,7 +78,7 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
         }
         let files = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".png") }
         XCTAssertEqual(Set(files), Set(names.map { $0 + ".png" }))
-        XCTAssertEqual(names.count, rendersWindow ? 38 : 36)
+        XCTAssertEqual(names.count, rendersWindow ? 40 : 38)
     }
 
     // MARK: Settings → Devices
@@ -157,9 +157,10 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
 
     // MARK: Pairing sheet
 
-    /// Every step of the pairing sheet: the QR code with the install reminder
-    /// and the approval statement, the code matched with what a request
-    /// sends, system authentication, waiting for the iPhone, and paired.
+    /// Every step of the pairing sheet: the QR code with the Camera
+    /// instruction and the approval statement (#304), the code matched with
+    /// the approval statement, system authentication, waiting for the iPhone,
+    /// paired, and an expired QR code with **New QR Code** (#304).
     private func renderPairingSheet(tag: String) async throws -> [String] {
         let harness = try DeviceCoordinatorHarness()
         defer { try? harness.close() }
@@ -174,7 +175,8 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
         }
         await model.pairDevice()
         guard case .qrCode(let text, _) = try XCTUnwrap(model.sheet).stage else { throw SyntheticRemoteFailure() }
-        XCTAssertEqual(model.sheet?.showsInstallReminder, true)
+        XCTAssertEqual(model.sheet?.showsApprovalStatement, true)
+        XCTAssertTrue(text.hasPrefix(PairingQRPayload.prefix))
         try sheet(4, "qr-code")
         try await harness.phone.scan(text)
         await coordinator.refresh()
@@ -188,7 +190,8 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
         model.codeEntry = try XCTUnwrap(shown)
         await model.confirm()
         coordinator.pairingFeedback = nil
-        XCTAssertNotNil(model.sheet?.requestContents, "the sheet says what a request sends")
+        XCTAssertEqual(model.sheet?.message?.contains("Synthetic Phone"), true,
+                       "the sheet names the iPhone that will approve, in one line (#304)")
         try sheet(7, "code-accepted")
         coordinator.isAuthenticatingPairing = true
         try sheet(8, "authenticating")
@@ -201,6 +204,14 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
         await coordinator.refresh()
         guard case .paired = coordinator.pairing else { throw SyntheticRemoteFailure() }
         try sheet(10, "paired")
+        await model.closeSheet()
+        // A QR code that expired before any request was frozen, after its
+        // session's own expiry too: New QR Code (#304).
+        await model.pairDevice()
+        harness.clock.advance(by: 11 * 60)
+        await coordinator.refresh()
+        XCTAssertEqual(model.sheet?.stage, .qrCodeExpired)
+        try sheet(20, "qr-expired-new-qr-code")
         await model.closeSheet()
         return names
     }
