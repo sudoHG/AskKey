@@ -103,6 +103,11 @@ final class WelcomeTests: XCTestCase {
         XCTAssertEqual(world.cloud.preparedDevices, [try world.phone.deviceID])
     }
 
+    func testDroppedConnectionIsANetworkFailure() async {
+        let (_, step) = await failure { $0.cloud.prepareError = .connectionLost }
+        XCTAssertEqual(step, .failed(.networkUnavailable))
+    }
+
     func testOtherICloudFailuresAndPendingSubscriptions() async {
         let (_, quota) = await failure { $0.cloud.prepareError = .quotaExceeded }
         XCTAssertEqual(quota, .failed(.iCloudFailed))

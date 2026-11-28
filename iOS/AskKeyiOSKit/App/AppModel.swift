@@ -338,7 +338,7 @@ public final class AppModel {
         environment.localState.inboxPosition = InboxPosition(userRecordName: userRecordName, token: nil)
         do {
             guard try await setup.transport.prepareInbox().isComplete else { return .iCloudFailed }
-        } catch DeviceTransportError.networkUnavailable {
+        } catch DeviceTransportError.networkUnavailable, DeviceTransportError.connectionLost {
             return .networkUnavailable
         } catch {
             AppLog.failure("Creating the inbox", error)

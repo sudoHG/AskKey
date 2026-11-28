@@ -222,6 +222,44 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         XCTAssertEqual(Set(firstDigests + secondDigests), Set(entries.map(\.requestDigest)))
     }
 
+    func testFirstUploadThatLostItsConnectionIsSentAgainAtOnce() async throws {
+        try await harness.pairApprover()
+        harness.transport.failNextSends(with: [.connectionLost])
+        let created = harness.clock.now()
+        let pending = try harness.submitRead()
+        // No turn of the schedule runs and the clock never moves.
+        try await harness.waitUntil { harness.entries(pending).first?.delivery == .sent }
+        let sent = harness.macSent(.approvalRequest)
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent.first, sent.last, "a resend uses the same bytes")
+        XCTAssertEqual(harness.entries(pending).first?.sentAt, created)
+        let requests = try await harness.phoneRequests()
+        XCTAssertEqual(requests.count, 1)
+    }
+
+    func testFailuresAfterTheImmediateResendKeepTheIntervalAndRetryAfter() async throws {
+        try await harness.pairApprover()
+        harness.transport.failNextSends(with: [.connectionLost, .rateLimited(retryAfter: 10)])
+        let created = harness.clock.now()
+        let pending = try harness.submitRead()
+        try await harness.waitUntil {
+            harness.macSent(.approvalRequest).count == 2 && harness.entries(pending).first?.delivery != .sending
+        }
+        XCTAssertEqual(harness.entries(pending).first?.delivery, .retry(at: created.addingTimeInterval(10)))
+        // A scheduled resend that loses its connection waits the usual 2 seconds.
+        harness.transport.failNextSends(with: [.connectionLost])
+        harness.clock.advance(by: 10)
+        await harness.coordinator.remoteApprovalTick()
+        try await harness.waitUntil {
+            harness.macSent(.approvalRequest).count == 3 && harness.entries(pending).first?.delivery != .sending
+        }
+        XCTAssertEqual(harness.entries(pending).first?.delivery, .retry(at: created.addingTimeInterval(12)))
+        harness.clock.advance(by: 2)
+        await harness.coordinator.remoteApprovalTick()
+        try await harness.waitUntil { harness.entries(pending).first?.delivery == .sent }
+        XCTAssertEqual(harness.macSent(.approvalRequest).count, 4)
+    }
+
     func testKnownRecordsAreFetchedEverySecondForAMinuteThenEveryThreeSeconds() async throws {
         try await harness.pairApprover()
         try harness.submitRead()

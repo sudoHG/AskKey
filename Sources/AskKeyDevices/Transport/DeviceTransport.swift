@@ -58,6 +58,9 @@ public enum DeviceTransportError: Error, Equatable, Sendable {
     /// The recipient's inbox does not exist.
     case recipientUnreachable
     case networkUnavailable
+    /// The connection dropped during the request, or the server's response
+    /// was lost; the same request often succeeds at once on a new connection.
+    case connectionLost
     case rateLimited(retryAfter: TimeInterval?)
     case quotaExceeded
     case notAuthenticated

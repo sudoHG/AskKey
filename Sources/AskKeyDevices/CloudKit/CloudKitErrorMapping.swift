@@ -26,14 +26,30 @@ enum CloudKitErrorMapping {
         cloudKitError(error)?.code == .unknownItem
     }
 
+    /// `NSURLErrorNetworkConnectionLost` (-1005), as the error itself or one
+    /// of the errors underneath it, the way a `networkFailure` carries it.
+    private static func isConnectionLost(_ error: Error) -> Bool {
+        var current: NSError? = error as NSError
+        for _ in 0..<4 {
+            guard let error = current else { return false }
+            if error.domain == NSURLErrorDomain, error.code == NSURLErrorNetworkConnectionLost { return true }
+            current = (error.userInfo[NSUnderlyingErrorKey] as? Error).map { $0 as NSError }
+        }
+        return false
+    }
+
     static func transportError(for error: Error) -> Error {
         if error is DeviceTransportError { return error }
         guard let ckError = cloudKitError(error) else {
-            return (error as NSError).domain == NSURLErrorDomain ? DeviceTransportError.networkUnavailable
-                : DeviceTransportError.serviceUnavailable
+            guard (error as NSError).domain == NSURLErrorDomain else { return DeviceTransportError.serviceUnavailable }
+            return isConnectionLost(error) ? DeviceTransportError.connectionLost : DeviceTransportError.networkUnavailable
         }
         switch ckError.code {
-        case .networkUnavailable, .networkFailure, .serverResponseLost:
+        case .serverResponseLost:
+            return DeviceTransportError.connectionLost
+        case .networkFailure where isConnectionLost(ckError):
+            return DeviceTransportError.connectionLost
+        case .networkUnavailable, .networkFailure:
             return DeviceTransportError.networkUnavailable
         case .requestRateLimited, .zoneBusy:
             return DeviceTransportError.rateLimited(retryAfter: ckError.retryAfterSeconds)
