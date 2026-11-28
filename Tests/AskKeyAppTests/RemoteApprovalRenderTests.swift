@@ -159,7 +159,7 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
 
     /// Every step of the pairing sheet: the QR code with the Camera
     /// instruction and the approval statement (#304), the code matched with
-    /// what a request sends, system authentication, waiting for the iPhone,
+    /// the approval statement, system authentication, waiting for the iPhone,
     /// paired, and an expired QR code with **New QR Code** (#304).
     private func renderPairingSheet(tag: String) async throws -> [String] {
         let harness = try DeviceCoordinatorHarness()
@@ -190,7 +190,8 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
         model.codeEntry = try XCTUnwrap(shown)
         await model.confirm()
         coordinator.pairingFeedback = nil
-        XCTAssertNotNil(model.sheet?.requestContents, "the sheet says what a request sends")
+        XCTAssertEqual(model.sheet?.message?.contains("Synthetic Phone"), true,
+                       "the sheet names the iPhone that will approve, in one line (#304)")
         try sheet(7, "code-accepted")
         coordinator.isAuthenticatingPairing = true
         try sheet(8, "authenticating")

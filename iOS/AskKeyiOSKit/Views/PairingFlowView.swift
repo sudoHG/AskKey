@@ -130,10 +130,10 @@ struct ScannerContent<Preview: View>: View {
 }
 
 /// The pairing code to enter on the Mac. Before the challenge and the
-/// reveal it says there is no code yet; in both states it says the code
-/// appears only here and is never sent in a notification or a message.
-/// Before **Confirm Pairing** it says that confirming makes this iPhone
-/// approve that Mac's agent requests (ADR 0014, #336).
+/// reveal it says there is no code yet and not to enter one on the Mac.
+/// Before **Confirm Pairing** it says in one line that confirming makes this
+/// iPhone approve that Mac's agent requests (ADR 0014, #336; shortened in
+/// #304). Ask Key never sends the code in a notification or a message.
 struct PairingCodeContent: View {
     let display: PairingCodeDisplay?
     let isConfirming: Bool
@@ -178,12 +178,14 @@ struct PairingCodeContent: View {
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(Color(uiColor: .secondarySystemGroupedBackground)))
             }
-            NoticeCard(symbol: "lock.fill", text: Text("pairing.code.onlyHere", bundle: .kit))
             if let display {
                 if display.confirmed {
                     NoticeCard(symbol: "checkmark.circle.fill", tone: .success, text: Text("pairing.confirmed", bundle: .kit))
                 } else {
-                    NoticeCard(symbol: "checkmark.shield", text: Text("pairing.approval \(display.macName)", bundle: .kit))
+                    Text("pairing.approval", bundle: .kit)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let problem {
                         NoticeCard(symbol: "exclamationmark.triangle.fill", tone: .warning,
                                    text: Text(Self.explanation(problem), bundle: .kit))
@@ -191,10 +193,6 @@ struct PairingCodeContent: View {
                     Button(action: onConfirm) { Text("pairing.confirm", bundle: .kit) }
                         .buttonStyle(ActionButtonStyle())
                         .disabled(isConfirming)
-                    Text("pairing.confirm.footnote", bundle: .kit)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Button(action: onCancel) { Text("pairing.cancel", bundle: .kit) }
@@ -252,41 +250,49 @@ struct PairingResultContent: View {
 }
 
 /// A pairing link opened outside the scanner (#304, ADR 0013 → iPhone app):
-/// it says where pairing came from and repeats the scanner's instruction,
-/// and nothing is sent before **Continue**. The link appears nowhere on the
-/// screen or in its accessibility values.
+/// the scanner's one-line instruction, and nothing is sent before
+/// **Continue**. The link appears nowhere on the screen or in its
+/// accessibility values.
 struct PairingLinkContent: View {
     let onContinue: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
-        ScreenContent(title: "pairing.link.title") {
-            NoticeCard(symbol: "link", text: Text("pairing.link.source", bundle: .kit))
-            NoticeCard(symbol: "qrcode.viewfinder", tone: .warning, text: Text("pairing.link.instruction", bundle: .kit))
+        ScreenContent(title: "pairing.link.title", subtitle: "scanner.instruction") {
             Button(action: onContinue) { Text("pairing.link.continue", bundle: .kit) }
                 .buttonStyle(ActionButtonStyle())
-            Text("pairing.link.footnote", bundle: .kit)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             Button(action: onCancel) { Text("common.cancel", bundle: .kit) }
                 .buttonStyle(ActionButtonStyle(kind: .secondary))
         }
     }
 }
 
-/// A pairing link that does not decode or has expired, with the scanner's
-/// explanation; the camera stays off.
+/// A pairing link that does not decode or has expired, in one line; the
+/// camera stays off.
 struct PairingLinkProblemContent: View {
     let problem: ScanProblem
     let onDone: () -> Void
 
     var body: some View {
-        ScreenContent(title: "pairing.link.problem.title") {
-            NoticeCard(symbol: "xmark.octagon.fill", tone: .warning,
-                       text: Text(ScannerContent<EmptyView>.explanation(problem), bundle: .kit))
+        ScreenContent(title: Self.title(problem), subtitle: Self.detail(problem)) {
             Button(action: onDone) { Text("common.done", bundle: .kit) }
                 .buttonStyle(ActionButtonStyle())
+        }
+    }
+
+    static func title(_ problem: ScanProblem) -> LocalizedStringKey {
+        switch problem {
+        case .expired: return "pairing.link.expired.title"
+        case .notAPairingCode, .invalid: return "pairing.link.invalid.title"
+        case .keyConflict, .deviceLimitReached, .failed: return "pairing.link.problem.title"
+        }
+    }
+
+    static func detail(_ problem: ScanProblem) -> LocalizedStringKey {
+        switch problem {
+        case .expired: return "pairing.link.expired.detail"
+        case .notAPairingCode, .invalid: return "pairing.link.invalid.detail"
+        case .keyConflict, .deviceLimitReached, .failed: return ScannerContent<EmptyView>.explanation(problem)
         }
     }
 }
@@ -298,7 +304,7 @@ struct LinkRefusedNotice: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             NoticeCard(symbol: "hand.raised.fill", tone: .warning, text: Text("pairing.link.refused", bundle: .kit))
-            Button(action: onDismiss) { Text("common.dismiss", bundle: .kit) }
+            Button(action: onDismiss) { Text("common.close", bundle: .kit) }
                 .buttonStyle(ActionButtonStyle(kind: .secondary))
         }
     }

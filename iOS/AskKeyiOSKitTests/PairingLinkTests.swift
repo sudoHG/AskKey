@@ -295,20 +295,34 @@ final class PairingLinkTests: XCTestCase {
         XCTAssertEqual(scanner.stage, .scanning)
     }
 
-    func testTheConfirmationSaysWhereItCameFromAndRepeatsTheInstruction() throws {
+    /// The maintainer's one-line copy (#304): the confirmation repeats only
+    /// the scanner's instruction, and each link page says one short thing.
+    func testTheLinkScreensSayOneShortLine() throws {
         let english = try table("en")
         let chinese = try table("zh-Hans")
-        XCTAssertTrue(try XCTUnwrap(english["pairing.link.source"]).contains("QR code or a link"))
-        let instruction = try XCTUnwrap(english["pairing.link.instruction"])
-        XCTAssertTrue(instruction.contains("on your own Mac"))
-        XCTAssertTrue(instruction.contains("never one someone sends you"))
-        XCTAssertTrue(instruction.contains("Pair a Device…"))
-        XCTAssertTrue(instruction.contains("Cancel"))
-        XCTAssertTrue(try XCTUnwrap(english["pairing.link.refused"]).contains("Finish or cancel this pairing first"))
-        XCTAssertTrue(try XCTUnwrap(english["scanner.problem.expired"]).contains("New QR Code"))
-        for key in ["pairing.link.title", "pairing.link.source", "pairing.link.instruction", "pairing.link.continue",
-                    "pairing.link.footnote", "pairing.link.refused", "pairing.link.problem.title"] {
+        let expected: [String: String] = [
+            "pairing.link.title": "Pair with a Mac?",
+            "scanner.instruction": "Only scan the QR code shown on your own Mac.",
+            "pairing.link.continue": "Continue",
+            "pairing.link.refused": "This pairing isn't finished; finish or cancel it first.",
+            "pairing.link.expired.title": "QR Code Expired",
+            "pairing.link.expired.detail": "Click New QR Code on the Mac.",
+            "pairing.link.invalid.title": "Can't Read This QR Code",
+            "pairing.link.invalid.detail": "Start pairing again on the Mac.",
+            "pairing.approval": "Once confirmed, this iPhone can approve this Mac's agent requests.",
+            "pairing.code.instruction %@": "Enter this code on “%@”.",
+        ]
+        for (key, value) in expected {
+            XCTAssertEqual(english[key], value, key)
             XCTAssertNotNil(chinese[key], key)
         }
+        for retired in ["pairing.link.source", "pairing.link.footnote", "pairing.link.instruction", "pairing.code.onlyHere",
+                        "pairing.confirm.footnote", "pairing.approval %@"] {
+            XCTAssertNil(english[retired], retired)
+        }
+        XCTAssertEqual(PairingLinkProblemContent.title(.expired), "pairing.link.expired.title")
+        XCTAssertEqual(PairingLinkProblemContent.title(.invalid), "pairing.link.invalid.title")
+        XCTAssertEqual(PairingLinkProblemContent.title(.notAPairingCode), "pairing.link.invalid.title")
+        XCTAssertEqual(PairingLinkProblemContent.detail(.deviceLimitReached), "scanner.problem.deviceLimitReached")
     }
 }

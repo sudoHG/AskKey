@@ -11,14 +11,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex">
-  <title>Pair with your Mac · Ask Key</title>
+  <title>Ask Key</title>
   <!-- No third-party script, font or analytics on this page, unlike the others (#304). -->
   <style>
     :root {
       --paper: #ffffff;
       --ink: #1a1a1a;
       --gray: #6e6e6e;
-      --line: #e7e7e7;
       --zhu: #b8281e;
       --sans: -apple-system, "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
       --song: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", serif;
@@ -37,26 +36,13 @@
     main { max-width: 34em; margin: 0 auto; padding: 48px 24px 56px; }
     [hidden] { display: none !important; }
     .mark { width: 56px; height: 56px; border-radius: 13px; margin-bottom: 24px; }
-    h1 { margin: 0 0 12px; font-size: 26px; line-height: 1.3; font-weight: 600; }
+    h1 { margin: 0 0 20px; font-size: 26px; line-height: 1.3; font-weight: 600; }
     :lang(zh) h1 { font-family: var(--song); font-weight: 500; letter-spacing: 0.04em; }
-    p { margin: 0 0 16px; }
-    .lead { color: var(--gray); }
-    ol { margin: 28px 0; padding: 0; list-style: none; counter-reset: step; }
-    ol li { position: relative; margin: 0 0 22px; padding-left: 40px; counter-increment: step; }
-    ol li::before {
-      content: counter(step);
-      position: absolute; left: 0; top: 1px;
-      width: 26px; height: 26px; border-radius: 50%;
-      background: var(--ink); color: var(--paper);
-      font-size: 14px; font-weight: 600; line-height: 26px; text-align: center;
-    }
+    p { margin: 20px 0 0; color: var(--gray); }
     .button {
-      display: inline-block; margin-top: 12px; padding: 12px 22px; border-radius: 12px;
+      display: inline-block; padding: 12px 22px; border-radius: 12px;
       background: var(--zhu); color: #fff; font-weight: 600; text-decoration: none;
     }
-    .note { margin-top: 28px; padding: 14px 16px; border-left: 3px solid var(--zhu); background: #faf6f5; }
-    .notice { padding: 18px 18px 6px; border-radius: 14px; background: #faf6f5; }
-    .foot { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--gray); font-size: 14px; }
   </style>
 </head>
 <body>
@@ -65,46 +51,30 @@
 
     <div lang="en" data-lang="en">
       <section data-variant="iphone">
-        <h1>Pair this iPhone with your Mac</h1>
-        <p class="lead">This link comes from the pairing QR code in Ask Key on your Mac. To use it, Ask Key has to be on this iPhone.</p>
-        <ol>
-          <li>Install Ask Key on this iPhone.<br><a class="button" href="/iphone">Install Ask Key</a></li>
-          <li>Then go back to your Mac and scan its QR code again with the iPhone Camera. If the QR code has expired, click <b>New QR Code</b> on the Mac.</li>
-          <li>If Ask Key is already installed, open it, go to <b>Macs</b> → <b>Pair a Mac</b>, and scan the QR code from there.</li>
-        </ol>
-        <p class="note">Pair only with the QR code shown in Ask Key's pairing window on your own Mac, never one someone sends you.</p>
+        <h1>Install Ask Key first</h1>
+        <a class="button" href="/iphone">Install Ask Key</a>
+        <p>Then scan the QR code on your Mac again with the Camera.</p>
       </section>
-      <section class="notice" data-variant="wechat" hidden>
-        <h1>WeChat can't open Ask Key</h1>
-        <p>Leave WeChat, open the Camera on your iPhone, and scan the QR code on your Mac again. If it has expired, click <b>New QR Code</b> on the Mac.</p>
+      <section data-variant="wechat" hidden>
+        <h1>WeChat can't open Ask Key; scan with the iPhone Camera.</h1>
       </section>
-      <section class="notice" data-variant="other" hidden>
-        <h1>Ask Key's phone app is iPhone-only for now</h1>
-        <p>To pair, scan the QR code on your Mac with an iPhone's Camera.</p>
+      <section data-variant="other" hidden>
+        <h1>Ask Key's phone app is iPhone-only for now.</h1>
       </section>
-      <p class="foot">This page keeps nothing from the QR code: it removed it from the address bar and sends it nowhere.</p>
     </div>
 
     <div lang="zh-Hans" data-lang="zh" hidden>
       <section data-variant="iphone">
-        <h1>把这台 iPhone 与你的 Mac 配对</h1>
-        <p class="lead">这个链接来自你 Mac 上请旨的配对二维码。要使用它，这台 iPhone 上需要先装好请旨。</p>
-        <ol>
-          <li>在这台 iPhone 上安装请旨。<br><a class="button" href="/iphone">安装请旨</a></li>
-          <li>然后回到 Mac，用 iPhone 的相机再扫一次那个二维码。如果二维码已过期，请在 Mac 上点击<b>“生成新二维码”</b>。</li>
-          <li>如果已经装好了请旨，打开它，进入<b>“Mac”</b>→<b>“配对 Mac”</b>，在那里扫描二维码。</li>
-        </ol>
-        <p class="note">只与你自己的 Mac 上请旨配对窗口里显示的二维码配对，别人发给你的一律不要用。</p>
+        <h1>先安装请旨</h1>
+        <a class="button" href="/iphone">安装请旨</a>
+        <p>装好后，用相机再扫一次 Mac 上的二维码。</p>
       </section>
-      <section class="notice" data-variant="wechat" hidden>
-        <h1>微信无法打开请旨</h1>
-        <p>请离开微信，打开 iPhone 上的相机，再扫一次 Mac 上的二维码。如果二维码已过期，请在 Mac 上点击<b>“生成新二维码”</b>。</p>
+      <section data-variant="wechat" hidden>
+        <h1>微信无法打开请旨，请用 iPhone 相机扫码。</h1>
       </section>
-      <section class="notice" data-variant="other" hidden>
-        <h1>请旨的手机版目前只支持 iPhone</h1>
-        <p>要配对，请用 iPhone 的相机扫描 Mac 上的二维码。</p>
+      <section data-variant="other" hidden>
+        <h1>请旨手机版目前只支持 iPhone。</h1>
       </section>
-      <p class="foot">这个页面不保留二维码里的任何内容：它已经从地址栏中移除，也不会发送到任何地方。</p>
     </div>
   </main>
   <script>
@@ -115,16 +85,17 @@
       var iphone = /iPhone|iPod/.test(ua);
       if (zh) {
         document.documentElement.lang = "zh-Hans";
-        document.title = "与 Mac 配对 · 请旨";
+        document.title = "请旨";
       }
       document.querySelectorAll("[data-lang]").forEach(function (block) {
         block.hidden = block.getAttribute("data-lang") !== (zh ? "zh" : "en");
       });
-      // An iPhone outside WeChat gets the steps. WeChat cannot open Ask Key,
-      // and the phone app runs only on an iPhone; Android's WeChat gets both notes.
+      // One line each: a device that is not an iPhone is told the app is
+      // iPhone-only, WeChat on an iPhone to use the Camera, and an iPhone
+      // otherwise to install the app.
+      var shown = !iphone ? "other" : wechat ? "wechat" : "iphone";
       document.querySelectorAll("[data-variant]").forEach(function (section) {
-        var variant = section.getAttribute("data-variant");
-        section.hidden = !(variant === "iphone" ? iphone && !wechat : variant === "wechat" ? wechat : !iphone);
+        section.hidden = section.getAttribute("data-variant") !== shown;
       });
     })();
   </script>

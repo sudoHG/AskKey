@@ -17070,20 +17070,20 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Scan with Your iPhone!!]" } }
       }
     },
-    "Scan this QR code with the iPhone Camera. If Ask Key isn't on the iPhone yet, the Camera leads you to install it; after that, scan again.": {
+    "“%@” can now approve this Mac's agent requests.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Scan this QR code with the iPhone Camera. If Ask Key isn't on the iPhone yet, the Camera leads you to install it; after that, scan again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用 iPhone 的相机扫描这个二维码。如果 iPhone 上还没有请旨，相机会先引导你安装；装好后再扫一次。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Scan this QR code with the iPhone Camera. If Ask Key isn't on the iPhone yet, the Camera leads you to install it; after that, scan again.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "“%@” can now approve this Mac's agent requests." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%@”现在可以审批这台 Mac 的 Agent 请求。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!“%@” can now approve this Mac's agent requests.!!]" } }
       }
     },
-    "Scan only the QR code in this window. Never scan a QR code that someone sends you.": {
+    "This Mac and “%@” are paired.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Scan only the QR code in this window. Never scan a QR code that someone sends you." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "只扫描这个窗口中的二维码。别人发给你的二维码，一律不要扫。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Scan only the QR code in this window. Never scan a QR code that someone sends you.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac and “%@” are paired." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台 Mac 已与“%@”配对。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac and “%@” are paired.!!]" } }
       }
     },
     "Waiting for the iPhone": {
@@ -17094,20 +17094,20 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Waiting for the iPhone!!]" } }
       }
     },
-    "The iPhone shows a pairing code once it has answered, and this window then asks for it.": {
+    "Scan with the iPhone Camera. If Ask Key isn't installed, scanning leads you to install it.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The iPhone shows a pairing code once it has answered, and this window then asks for it." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "iPhone 回应后会显示配对码，这个窗口随后会请你输入。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The iPhone shows a pairing code once it has answered, and this window then asks for it.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Scan with the iPhone Camera. If Ask Key isn't installed, scanning leads you to install it." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用 iPhone 相机扫描。没装请旨的话，扫码后会引导安装。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Scan with the iPhone Camera. If Ask Key isn't installed, scanning leads you to install it.!!]" } }
       }
     },
-    "If the iPhone has shown a code for more than about 10 seconds while this window still waits, cancel and pair again.": {
+    "QR code expired.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "If the iPhone has shown a code for more than about 10 seconds while this window still waits, cancel and pair again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "如果 iPhone 已显示配对码超过约 10 秒，而这个窗口仍在等待，请取消并重新配对。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!If the iPhone has shown a code for more than about 10 seconds while this window still waits, cancel and pair again.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "QR code expired." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "二维码已过期。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!QR code expired.!!]" } }
       }
     },
     "Enter the Pairing Code": {
@@ -17126,20 +17126,20 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Waiting for system authentication…!!]" } }
       }
     },
-    "The code matches. Confirm to finish pairing; Ask Key asks for system authentication.": {
+    "If the iPhone has shown a code for over 10 seconds, cancel and pair again.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The code matches. Confirm to finish pairing; Ask Key asks for system authentication." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对码正确。确认后即可完成配对，请旨会要求系统验证。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The code matches. Confirm to finish pairing; Ask Key asks for system authentication.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "If the iPhone has shown a code for over 10 seconds, cancel and pair again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "如果 iPhone 显示配对码已超过 10 秒，请取消并重新配对。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!If the iPhone has shown a code for over 10 seconds, cancel and pair again.!!]" } }
       }
     },
-    "The code matches. If you confirm, “%@” can approve agents' requests to use credentials on this Mac, with Face ID or Touch ID. Ask Key then asks for system authentication.": {
+    "Once paired, this iPhone can approve agent requests.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The code matches. If you confirm, “%@” can approve agents' requests to use credentials on this Mac, with Face ID or Touch ID. Ask Key then asks for system authentication." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对码正确。确认后，“%@”可以用面容 ID 或触控 ID 审批 Agent 使用这台 Mac 上凭证的请求。接下来请旨会要求系统验证。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The code matches. If you confirm, “%@” can approve agents' requests to use credentials on this Mac, with Face ID or Touch ID. Ask Key then asks for system authentication.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Once paired, this iPhone can approve agent requests." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对后，这台 iPhone 可以审批 Agent 的请求。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Once paired, this iPhone can approve agent requests.!!]" } }
       }
     },
     "Confirm on the iPhone": {
@@ -17150,12 +17150,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Confirm on the iPhone!!]" } }
       }
     },
-    "Confirmed on this Mac. Tap Confirm Pairing on the iPhone to finish.": {
+    "Once confirmed, “%@” can approve this Mac's agent requests.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Confirmed on this Mac. Tap Confirm Pairing on the iPhone to finish." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已在这台 Mac 上确认。请在 iPhone 上轻点“确认配对”以完成配对。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Confirmed on this Mac. Tap Confirm Pairing on the iPhone to finish.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Once confirmed, “%@” can approve this Mac's agent requests." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "确认后，“%@”可以审批这台 Mac 的 Agent 请求。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Once confirmed, “%@” can approve this Mac's agent requests.!!]" } }
       }
     },
     "Paired": {
@@ -17166,20 +17166,20 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Paired!!]" } }
       }
     },
-    "This Mac and “%@” are paired. Ask Key sent a delivery check; until the device answers, it shows as “Not reached yet”.": {
+    "Tap Confirm Pairing on the iPhone to finish.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "This Mac and “%@” are paired. Ask Key sent a delivery check; until the device answers, it shows as “Not reached yet”." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台 Mac 已与“%@”配对。请旨已发送送达检查，在对方回应之前，它会显示为“还没联系上”。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac and “%@” are paired. Ask Key sent a delivery check; until the device answers, it shows as “Not reached yet”.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Tap Confirm Pairing on the iPhone to finish." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请在 iPhone 上轻点“确认配对”完成配对。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Tap Confirm Pairing on the iPhone to finish.!!]" } }
       }
     },
-    "This Mac and “%@” are paired. The iPhone can now approve agents' requests to use credentials on this Mac. Ask Key sent a delivery check; until the iPhone answers, it shows as “Not reached yet”.": {
+    "Confirm to finish pairing.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "This Mac and “%@” are paired. The iPhone can now approve agents' requests to use credentials on this Mac. Ask Key sent a delivery check; until the iPhone answers, it shows as “Not reached yet”." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台 Mac 已与“%@”配对，这台 iPhone 现在可以审批 Agent 使用这台 Mac 上凭证的请求。请旨已发送送达检查，在这台 iPhone 回应之前，它会显示为“还没联系上”。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac and “%@” are paired. The iPhone can now approve agents' requests to use credentials on this Mac. Ask Key sent a delivery check; until the iPhone answers, it shows as “Not reached yet”.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Confirm to finish pairing." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "确认以完成配对。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Confirm to finish pairing.!!]" } }
       }
     },
     "Pairing Ended": {
@@ -17198,12 +17198,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Pairing Couldn't Start!!]" } }
       }
     },
-    "Enter the code shown on the iPhone's Ask Key pairing screen. Never enter a code from a notification or a message. If that screen shows no code, cancel.": {
+    "Pairing was cancelled.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Enter the code shown on the iPhone's Ask Key pairing screen. Never enter a code from a notification or a message. If that screen shows no code, cancel." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请输入 iPhone 上请旨配对页面显示的配对码。切勿输入通知或消息里的任何数字。如果那个页面没有显示配对码，请取消。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Enter the code shown on the iPhone's Ask Key pairing screen. Never enter a code from a notification or a message. If that screen shows no code, cancel.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Pairing was cancelled." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对已取消。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Pairing was cancelled.!!]" } }
       }
     },
     "Enter the six half-width digits shown on the iPhone.": {
@@ -17214,108 +17214,108 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Enter the six half-width digits shown on the iPhone.!!]" } }
       }
     },
-    "System authentication was cancelled. Nothing was sent; you can confirm again.": {
+    "The code didn't match three times, so pairing ended.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "System authentication was cancelled. Nothing was sent; you can confirm again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "系统验证已取消，没有发送任何内容。你可以再次确认。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!System authentication was cancelled. Nothing was sent; you can confirm again.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "The code didn't match three times, so pairing ended." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对码 3 次都不正确，配对已结束。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The code didn't match three times, so pairing ended.!!]" } }
       }
     },
-    "System authentication didn't succeed. Nothing was sent; you can confirm again.": {
+    "The iPhone's answer didn't match, so pairing ended.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "System authentication didn't succeed. Nothing was sent; you can confirm again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "系统验证未通过，没有发送任何内容。你可以再次确认。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!System authentication didn't succeed. Nothing was sent; you can confirm again.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "The iPhone's answer didn't match, so pairing ended." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "iPhone 的回应不符，配对已结束。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The iPhone's answer didn't match, so pairing ended.!!]" } }
       }
     },
-    "Pairing was cancelled. Nothing was stored.": {
+    "Pairing was cancelled on the iPhone.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Pairing was cancelled. Nothing was stored." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对已取消，没有保存任何内容。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Pairing was cancelled. Nothing was stored.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Pairing was cancelled on the iPhone." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对已在 iPhone 上取消。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Pairing was cancelled on the iPhone.!!]" } }
       }
     },
-    "The code didn't match three times, so this pairing ended. Nothing was stored. Pair again to get a new QR code.": {
+    "The iPhone undid this pairing, so the device was removed.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The code didn't match three times, so this pairing ended. Nothing was stored. Pair again to get a new QR code." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对码 3 次都不正确，这次配对已结束，没有保存任何内容。请重新配对以获取新的二维码。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The code didn't match three times, so this pairing ended. Nothing was stored. Pair again to get a new QR code.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "The iPhone undid this pairing, so the device was removed." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "iPhone 撤销了这次配对，设备已移除。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The iPhone undid this pairing, so the device was removed.!!]" } }
       }
     },
-    "The iPhone's answer didn't match its request, so this pairing ended. Nothing was stored. Pair again, and scan only the QR code in this window.": {
+    "Another device also scanned this QR code, so pairing ended.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The iPhone's answer didn't match its request, so this pairing ended. Nothing was stored. Pair again, and scan only the QR code in this window." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "iPhone 的回应与它的请求不符，这次配对已结束，没有保存任何内容。请重新配对，并且只扫描这个窗口中的二维码。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The iPhone's answer didn't match its request, so this pairing ended. Nothing was stored. Pair again, and scan only the QR code in this window.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Another device also scanned this QR code, so pairing ended." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "另一台设备也扫描了这个二维码，配对已结束。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Another device also scanned this QR code, so pairing ended.!!]" } }
       }
     },
-    "Pairing was cancelled on the iPhone. Nothing was stored.": {
+    "The pairing session expired.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Pairing was cancelled on the iPhone. Nothing was stored." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对已在 iPhone 上取消，没有保存任何内容。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Pairing was cancelled on the iPhone. Nothing was stored.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "The pairing session expired." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对已超时。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The pairing session expired.!!]" } }
       }
     },
-    "The iPhone cancelled this pairing after it finished, so the device was removed again.": {
+    "8 devices are already paired; remove one to pair another.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The iPhone cancelled this pairing after it finished, so the device was removed again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "iPhone 在配对完成后取消了这次配对，因此这台设备已被移除。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The iPhone cancelled this pairing after it finished, so the device was removed again.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "8 devices are already paired; remove one to pair another." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已配对 8 台设备，请先移除一台。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!8 devices are already paired; remove one to pair another.!!]" } }
       }
     },
-    "A second device answered this QR code, so this pairing ended. Nothing was stored. Pair again, and make sure nobody else can see the QR code.": {
+    "This device's keys conflict with a paired device.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "A second device answered this QR code, so this pairing ended. Nothing was stored. Pair again, and make sure nobody else can see the QR code." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有第二台设备回应了这个二维码，这次配对已结束，没有保存任何内容。请重新配对，并确保别人看不到二维码。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!A second device answered this QR code, so this pairing ended. Nothing was stored. Pair again, and make sure nobody else can see the QR code.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "This device's keys conflict with a paired device." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台设备的密钥与已配对的设备冲突。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This device's keys conflict with a paired device.!!]" } }
       }
     },
-    "The pairing session expired. Nothing was stored. Pair again to get a new QR code.": {
+    "The device was removed while pairing, so pairing ended.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The pairing session expired. Nothing was stored. Pair again to get a new QR code." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对已超时，没有保存任何内容。请重新配对以获取新的二维码。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The pairing session expired. Nothing was stored. Pair again to get a new QR code.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "The device was removed while pairing, so pairing ended." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对过程中设备被移除，配对已结束。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The device was removed while pairing, so pairing ended.!!]" } }
       }
     },
-    "8 devices are already paired, the most Ask Key allows. Nothing was stored. Remove one, then pair again.": {
+    "This Mac's device keys no longer work; reset the device identity in Settings.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "8 devices are already paired, the most Ask Key allows. Nothing was stored. Remove one, then pair again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已配对 8 台设备，达到请旨的上限，没有保存任何内容。请先移除一台，再重新配对。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!8 devices are already paired, the most Ask Key allows. Nothing was stored. Remove one, then pair again.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac's device keys no longer work; reset the device identity in Settings." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台 Mac 的设备密钥已失效，请在“设置”中重置设备身份。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac's device keys no longer work; reset the device identity in Settings.!!]" } }
       }
     },
-    "This device's keys conflict with a device that is already paired. Nothing was stored.": {
+    "Ask Key can't reach iCloud right now; check the connection.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "This device's keys conflict with a device that is already paired. Nothing was stored." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台设备的密钥与已配对的设备冲突，没有保存任何内容。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This device's keys conflict with a device that is already paired. Nothing was stored.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key can't reach iCloud right now; check the connection." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨暂时无法连接 iCloud，请检查网络。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key can't reach iCloud right now; check the connection.!!]" } }
       }
     },
-    "The device was removed while pairing, so this pairing ended. Nothing was stored.": {
+    "Ask Key couldn't prepare its iCloud inbox; check the connection and try again.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The device was removed while pairing, so this pairing ended. Nothing was stored." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对过程中这台设备被移除，这次配对已结束，没有保存任何内容。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The device was removed while pairing, so this pairing ended. Nothing was stored.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key couldn't prepare its iCloud inbox; check the connection and try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨没能准备好 iCloud 收件箱，请检查网络后重试。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key couldn't prepare its iCloud inbox; check the connection and try again.!!]" } }
       }
     },
-    "This Mac's device keys no longer work. Nothing was stored. Reset the device identity in Settings, then pair again.": {
+    "This Mac's device keys no longer work; reset the device identity, then pair again.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "This Mac's device keys no longer work. Nothing was stored. Reset the device identity in Settings, then pair again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台 Mac 的设备密钥已失效，没有保存任何内容。请在“设置”中重置设备身份，然后重新配对。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac's device keys no longer work. Nothing was stored. Reset the device identity in Settings, then pair again.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac's device keys no longer work; reset the device identity, then pair again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台 Mac 的设备密钥已失效，请重置设备身份后重新配对。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac's device keys no longer work; reset the device identity, then pair again.!!]" } }
       }
     },
     "Unlock credential management to pair a device.": {
@@ -17334,12 +17334,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac has no Secure Enclave, so it can't keep device keys safe and can't pair.!!]" } }
       }
     },
-    "Ask Key couldn't prepare its iCloud inbox. Check the connection, then try again.": {
+    "Ask Key couldn't read or save this Mac's device keys; try again.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Ask Key couldn't prepare its iCloud inbox. Check the connection, then try again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨没能准备好 iCloud 收件箱。请检查网络后重试。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key couldn't prepare its iCloud inbox. Check the connection, then try again.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key couldn't read or save this Mac's device keys; try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨无法读取或保存这台 Mac 的设备密钥，请重试。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key couldn't read or save this Mac's device keys; try again.!!]" } }
       }
     },
     "This Mac's device keys no longer work, for example after Migration Assistant or a restore. Reset the device identity, then pair your devices again.": {
@@ -17350,20 +17350,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac's device keys no longer work, for example after Migration Assistant or a restore. Reset the device identity, then pair your devices again.!!]" } }
       }
     },
-    "Ask Key couldn't read or save this Mac's device keys. Try again.": {
+    "The Secure Enclave didn't create the keys; try again.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Ask Key couldn't read or save this Mac's device keys. Try again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨无法读取或保存这台 Mac 的设备密钥。请重试。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key couldn't read or save this Mac's device keys. Try again.!!]" } }
-      }
-    },
-    "The Secure Enclave didn't create the keys. Try again.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The Secure Enclave didn't create the keys. Try again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "安全隔区没有生成密钥。请重试。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The Secure Enclave didn't create the keys. Try again.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "The Secure Enclave didn't create the keys; try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "安全隔区没有生成密钥，请重试。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The Secure Enclave didn't create the keys; try again.!!]" } }
       }
     },
     "Devices": {
@@ -17438,12 +17430,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Test Delivery!!]" } }
       }
     },
-    "This QR code has expired. Click New QR Code to get a new one.": {
+    "Enter only the code shown in Ask Key on the iPhone.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "This QR code has expired. Click New QR Code to get a new one." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这个二维码已过期。请点击“生成新二维码”。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This QR code has expired. Click New QR Code to get a new one.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Enter only the code shown in Ask Key on the iPhone." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "只输入 iPhone 上请旨显示的配对码。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Enter only the code shown in Ask Key on the iPhone.!!]" } }
       }
     },
     "QR code for pairing": {
@@ -17662,12 +17654,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Sent to iPhone!!]" } }
       }
     },
-    "Sent to this iPhone, encrypted: the agent's name, the credential's name, the command and folder, and the names the credential is delivered as. Never a credential value.": {
+    "System authentication didn't succeed; you can confirm again.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Sent to this iPhone, encrypted: the agent's name, the credential's name, the command and folder, and the names the credential is delivered as. Never a credential value." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "会加密发到这台 iPhone 的内容：Agent、凭证名称、命令、目录和交出的名称，绝不包括凭证的值。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Sent to this iPhone, encrypted: the agent's name, the credential's name, the command and folder, and the names the credential is delivered as. Never a credential value.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "System authentication didn't succeed; you can confirm again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "系统验证未通过，可以再次确认。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!System authentication didn't succeed; you can confirm again.!!]" } }
       }
     },
     "New QR Code": {
@@ -17678,12 +17670,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!New QR Code!!]" } }
       }
     },
-    "The iPhone you pair can approve agents' requests to use credentials on this Mac. Pair only your own iPhone.": {
+    "System authentication was cancelled; you can confirm again.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The iPhone you pair can approve agents' requests to use credentials on this Mac. Pair only your own iPhone." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对的 iPhone 可以审批 Agent 使用这台 Mac 上凭证的请求。只配对你自己的 iPhone。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The iPhone you pair can approve agents' requests to use credentials on this Mac. Pair only your own iPhone.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "System authentication was cancelled; you can confirm again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "系统验证已取消，可以再次确认。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!System authentication was cancelled; you can confirm again.!!]" } }
       }
     }
   },

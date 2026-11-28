@@ -102,8 +102,10 @@ final class AppLanguageCatalogTests: AppLanguageExperienceTestSupport {
         XCTAssertEqual(english["push.message.title"], "Ask Key")
         XCTAssertEqual(chinese["push.message.body"], "一台已配对的设备发来一条消息。")
         XCTAssertEqual(english["push.message.body"], "A paired device sent a message.")
-        let qrEntries = english.filter { $0.value.contains("QR code") }
-        XCTAssertGreaterThanOrEqual(qrEntries.count, 6)
+        // The pairing sheet's copy was cut to one line per step (#304); New QR
+        // Code counts too.
+        let qrEntries = english.filter { $0.value.localizedCaseInsensitiveContains("QR code") }
+        XCTAssertGreaterThanOrEqual(qrEntries.count, 5)
         for (key, value) in qrEntries {
             let translation = chinese[key] ?? ""
             XCTAssertTrue(translation.contains("二维码"), "\(value) → \(translation)")

@@ -24,10 +24,13 @@ final class LocalizationTests: XCTestCase {
 
     func testCodeSourceAndScanningInstructionsSayWhatTheyMust() throws {
         let english = try table("en")
-        XCTAssertTrue(try XCTUnwrap(english["pairing.code.onlyHere"]).contains("never sends it in a notification or a message"))
-        XCTAssertTrue(try XCTUnwrap(english["scanner.instruction"]).contains("on your own Mac"))
-        XCTAssertTrue(try XCTUnwrap(english["scanner.instruction"]).contains("Never scan a QR code that someone sends you"))
+        // One line per screen (#304): the scanner and the link confirmation
+        // say to scan only the QR code on your own Mac; the no-code state and
+        // a withdrawn request say not to enter a code on the Mac.
+        XCTAssertEqual(english["scanner.instruction"], "Only scan the QR code shown on your own Mac.")
+        XCTAssertTrue(try XCTUnwrap(english["pairing.noCode.detail"]).contains("Don't enter any code on your Mac"))
         XCTAssertTrue(try XCTUnwrap(english["pairing.failed.noChallenge"]).contains("don't enter any code"))
+        XCTAssertNil(english["pairing.code.onlyHere"])
         // Before the wireless-data prompt is answered, the account check itself fails.
         XCTAssertTrue(try XCTUnwrap(english["welcome.failure.iCloudUnavailable"]).contains("Wireless Data"))
         XCTAssertTrue(try XCTUnwrap(english["welcome.failure.networkUnavailable"]).contains("Wireless Data"))

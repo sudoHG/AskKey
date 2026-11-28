@@ -6,8 +6,8 @@ import SwiftUI
 /// It says before the QR code, and again before the person confirms, that
 /// the iPhone will approve this Mac's agent requests (ADR 0014, #336). The
 /// QR code is a pairing link for the iPhone Camera, and an expired one
-/// offers **New QR Code** (#304). It never shows the Mac's code: no state it
-/// reads carries one.
+/// offers **New QR Code** (#304). Each step says one short sentence (#304).
+/// It never shows the Mac's code: no state it reads carries one.
 struct DevicePairingSheet: View {
     @Bindable var model: DevicesSettingsModel
     /// The last state, kept while the sheet animates away after the session closed.
@@ -58,19 +58,12 @@ struct DevicePairingSheet: View {
             if sheet.stage == .codeEntry(accepted: false) {
                 codeField
             }
-            if let contents = sheet.requestContents {
-                BackupNotice(text: contents, isWarning: false)
-                    .accessibilityIdentifier("devices-pairing-request-contents")
-            }
             if let feedback = sheet.feedback {
                 Text(feedback)
                     .font(Theme.Fonts.secondary)
                     .foregroundStyle(sheet.feedbackIsWarning ? Theme.warning : Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("devices-pairing-feedback")
-            }
-            if let notice = sheet.notice {
-                BackupNotice(text: notice)
             }
         }
     }
