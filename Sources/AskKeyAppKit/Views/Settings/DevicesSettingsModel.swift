@@ -154,17 +154,29 @@ final class DevicesSettingsModel {
         return image
     }
 
-    static func makeQRImage(_ text: String) -> NSImage? {
+    /// `blurSigma` blurs the bitmap itself, in pixels of the 8× image.
+    static func makeQRImage(_ text: String, blurSigma: Double = 0) -> NSImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
         filter.correctionLevel = "M"
         guard let output = filter.outputImage else { return nil }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        let drawn = blurSigma > 0
+            ? scaled.clampedToExtent().applyingGaussianBlur(sigma: blurSigma).cropped(to: scaled.extent)
+            : scaled
         // The software renderer needs no GPU and the image is a few hundred points.
         let context = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
-        guard let image = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        guard let image = context.createCGImage(drawn, from: scaled.extent) else { return nil }
         return NSImage(cgImage: image, size: scaled.extent.size)
     }
+
+    /// What an expired QR code's frame shows (#304): a QR code of text that
+    /// carries nothing and is not a link, at a pairing link's density,
+    /// blurred in the bitmap itself (almost two modules' worth) so that no camera
+    /// reads it, however the sheet is drawn. The expired payload is never
+    /// drawn again.
+    static let expiredQRImage = makeQRImage(String(String(repeating: "Ask Key expired QR code. ", count: 8).prefix(195)),
+                                            blurSigma: 14)
 
     // MARK: Rows
 

@@ -1,5 +1,7 @@
+import AppKit
 import AskKeyDevicesTestSupport
 import AskKeyTestSupport
+import CoreImage
 import Foundation
 import XCTest
 @testable import AskKeyAppKit
@@ -100,6 +102,16 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         XCTAssertEqual(expired.title, "Scan with Your iPhone")
         XCTAssertTrue(expired.showsApprovalStatement)
         XCTAssertEqual(PairingSheetPresentation.expiredQRCode, "QR code expired.")
+        // The expired frame draws a pattern blurred in the bitmap itself: no
+        // QR reader finds a code in it, while it finds one unblurred.
+        let detector = try XCTUnwrap(CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
+                                                options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]))
+        func codes(in image: NSImage?) throws -> Int {
+            let cgImage = try XCTUnwrap(image?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            return detector.features(in: CIImage(cgImage: cgImage)).count
+        }
+        XCTAssertEqual(try codes(in: DevicesSettingsModel.makeQRImage(String(repeating: "x", count: 195))), 1)
+        XCTAssertEqual(try codes(in: DevicesSettingsModel.expiredQRImage), 0)
         await model.pairAgain()
         guard case .qrCode(let third, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("a new QR code") }
         XCTAssertNotEqual(try PairingQRPayload(text: third).sessionID, secondPayload.sessionID)

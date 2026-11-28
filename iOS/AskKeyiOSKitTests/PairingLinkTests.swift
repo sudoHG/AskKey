@@ -320,9 +320,14 @@ final class PairingLinkTests: XCTestCase {
                         "pairing.confirm.footnote", "pairing.approval %@"] {
             XCTAssertNil(english[retired], retired)
         }
-        XCTAssertEqual(PairingLinkProblemContent.title(.expired), "pairing.link.expired.title")
-        XCTAssertEqual(PairingLinkProblemContent.title(.invalid), "pairing.link.invalid.title")
-        XCTAssertEqual(PairingLinkProblemContent.title(.notAPairingCode), "pairing.link.invalid.title")
-        XCTAssertEqual(PairingLinkProblemContent.detail(.deviceLimitReached), "scanner.problem.deviceLimitReached")
+        // The scanner and a link show a refused code the same way (#304).
+        XCTAssertEqual(PairingProblemMessage.title(.expired), "pairing.link.expired.title")
+        XCTAssertEqual(PairingProblemMessage.symbol(.expired), "clock.badge.exclamationmark")
+        XCTAssertEqual(PairingProblemMessage.title(.invalid), "pairing.link.invalid.title")
+        XCTAssertEqual(PairingProblemMessage.title(.notAPairingCode), "pairing.link.invalid.title")
+        XCTAssertEqual(PairingProblemMessage.detail(.notAPairingCode), "scanner.problem.notAPairingCode")
+        XCTAssertEqual(PairingProblemMessage.detail(.deviceLimitReached), "scanner.problem.deviceLimitReached")
+        XCTAssertNil(english["scanner.problem.expired"])
+        XCTAssertNil(english["scanner.problem.invalid"])
     }
 }

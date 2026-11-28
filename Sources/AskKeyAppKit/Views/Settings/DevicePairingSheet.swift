@@ -47,7 +47,7 @@ struct DevicePairingSheet: View {
             case .qrCode(let text, let expiresAt):
                 qrCode(text: text, expiresAt: expiresAt)
             case .qrCodeExpired:
-                expiredQRCode
+                qrArea(text: nil, countdown: nil)
             default:
                 EmptyView()
             }
@@ -71,39 +71,64 @@ struct DevicePairingSheet: View {
     private func qrCode(text: String, expiresAt: Date) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let expired = context.date >= expiresAt
-            VStack(spacing: Theme.Spacing.sm) {
-                if expired {
-                    expiredQRCode
-                } else if let image = model.qrImage(for: text) {
-                    Image(nsImage: image)
-                        .interpolation(.none)
-                        .resizable()
-                        .frame(width: 184, height: 184)
-                        .padding(Theme.Spacing.md)
-                        .background(Color.white, in: .rect(cornerRadius: Theme.Radius.control))
-                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).stroke(Theme.separator))
-                        // The label names the image only; the payload holds the pairing secret.
-                        .accessibilityLabel(appLocalized("QR code for pairing"))
-                        .accessibilityIdentifier("devices-pairing-qr")
-                    Text(appLocalizedFormat("Expires in %@", FrozenCountdown.format(deadline: expiresAt, now: context.date)))
-                        .font(Theme.Fonts.secondary.monospacedDigit())
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-            .frame(maxWidth: .infinity)
+            qrArea(text: expired ? nil : text,
+                   countdown: expired ? nil : FrozenCountdown.format(deadline: expiresAt, now: context.date))
         }
     }
 
-    /// In place of the QR code once it has expired, also after its session
-    /// ended; **New QR Code** below starts a new one (#304).
-    private var expiredQRCode: some View {
-        Text(PairingSheetPresentation.expiredQRCode)
-            .font(Theme.Fonts.body)
-            .foregroundStyle(Theme.warning)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, minHeight: 120)
-            .accessibilityIdentifier("devices-pairing-qr-expired")
+    /// The QR code's frame, the same size before and after expiry, so the
+    /// sheet keeps its height (#304). Once the code has expired, the frame
+    /// shows a faded, blurred placeholder pattern (`expiredQRImage`), never
+    /// the expired payload,
+    /// with "QR code expired." and **New QR Code** on top, as an expired
+    /// login code looks elsewhere.
+    private func qrArea(text: String?, countdown: String?) -> some View {
+        VStack(spacing: Theme.Spacing.sm) {
+            ZStack {
+                if let text, let image = model.qrImage(for: text) {
+                    Image(nsImage: image)
+                        .interpolation(.none)
+                        .resizable()
+                        // The label names the image only; the payload holds the pairing secret.
+                        .accessibilityLabel(appLocalized("QR code for pairing"))
+                        .accessibilityIdentifier("devices-pairing-qr")
+                } else if text == nil, let placeholder = DevicesSettingsModel.expiredQRImage {
+                    Image(nsImage: placeholder)
+                        .resizable()
+                        .opacity(0.3)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(width: 184, height: 184)
+            .padding(Theme.Spacing.md)
+            .background(Color.white, in: .rect(cornerRadius: Theme.Radius.control))
+            .clipShape(.rect(cornerRadius: Theme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).stroke(Theme.separator))
+            .overlay {
+                if text == nil {
+                    VStack(spacing: Theme.Spacing.md) {
+                        Text(PairingSheetPresentation.expiredQRCode)
+                            .font(Theme.Fonts.body.weight(.semibold))
+                            .foregroundStyle(Color.black)
+                            .multilineTextAlignment(.center)
+                            .accessibilityIdentifier("devices-pairing-qr-expired")
+                        Button(appLocalized("New QR Code")) { Task { await model.pairAgain() } }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Theme.accent)
+                            .keyboardShortcut(.defaultAction)
+                            .accessibilityIdentifier("devices-pairing-new-qr-code")
+                    }
+                    .padding(Theme.Spacing.md)
+                }
+            }
+            // The countdown's line stays when it is hidden, so nothing moves.
+            Text(appLocalizedFormat("Expires in %@", countdown ?? "0:00"))
+                .font(Theme.Fonts.secondary.monospacedDigit())
+                .foregroundStyle(Theme.textSecondary)
+                .opacity(countdown == nil ? 0 : 1)
+                .accessibilityHidden(countdown == nil)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     /// The iPhone paired here becomes an approver (ADR 0014 → Mac App,
@@ -203,17 +228,8 @@ struct DevicePairingSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(!model.canConfirm)
                 .accessibilityIdentifier("devices-pairing-confirm")
-        case .qrCode(_, let expiresAt):
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                HStack(spacing: Theme.Spacing.sm) {
-                    cancelButton
-                    if context.date >= expiresAt { newQRCodeButton }
-                }
-            }
-        case .qrCodeExpired:
-            cancelButton
-            newQRCodeButton
-        case .preparing, .waitingForIPhone, .waitingForIPhoneConfirmation:
+        case .qrCode, .qrCodeExpired, .preparing, .waitingForIPhone, .waitingForIPhoneConfirmation:
+            // An expired QR code's **New QR Code** sits in its frame (#304).
             cancelButton
         }
     }
@@ -222,16 +238,6 @@ struct DevicePairingSheet: View {
         Button(appLocalized("Cancel")) { Task { await model.closeSheet() } }
             .keyboardShortcut(.cancelAction)
             .accessibilityIdentifier("devices-pairing-cancel")
-    }
-
-    /// A new session in place, with a new session ID and secret (ADR 0013 →
-    /// Pairing, step 7); like **Pair a Device…** it needs the management session.
-    private var newQRCodeButton: some View {
-        Button(appLocalized("New QR Code")) { Task { await model.pairAgain() } }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.accent)
-            .keyboardShortcut(.defaultAction)
-            .accessibilityIdentifier("devices-pairing-new-qr-code")
     }
 
     private var pairAgainButton: some View {

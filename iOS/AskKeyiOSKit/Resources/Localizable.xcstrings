@@ -3741,23 +3741,6 @@
         }
       }
     },
-    "scanner.problem.expired": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This QR code has expired; click New QR Code on the Mac."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "二维码已过期，请在 Mac 上生成新二维码。"
-          }
-        }
-      }
-    },
     "scanner.problem.failed": {
       "extractionState": "manual",
       "localizations": {
@@ -3771,23 +3754,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法开始配对，请重试。"
-          }
-        }
-      }
-    },
-    "scanner.problem.invalid": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Can't read this QR code; start pairing again on the Mac."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法识别这个二维码，请在 Mac 上重新开始配对。"
           }
         }
       }

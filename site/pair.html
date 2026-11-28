@@ -33,27 +33,33 @@
       line-height: 1.6;
       -webkit-font-smoothing: antialiased;
     }
-    main { max-width: 34em; margin: 0 auto; padding: 48px 24px 56px; }
+    /* One block, centered in the viewport (#304). */
+    main {
+      min-height: 100vh;
+      min-height: 100svh;
+      display: flex; flex-direction: column; justify-content: center; align-items: center;
+      max-width: 34em; margin: 0 auto; padding: 48px 28px; text-align: center;
+    }
     [hidden] { display: none !important; }
-    .mark { width: 56px; height: 56px; border-radius: 13px; margin-bottom: 24px; }
-    h1 { margin: 0 0 20px; font-size: 26px; line-height: 1.3; font-weight: 600; }
+    .mark { width: 88px; height: 88px; border-radius: 20px; margin-bottom: 28px; }
+    h1 { margin: 0; font-size: 26px; line-height: 1.35; font-weight: 600; }
     :lang(zh) h1 { font-family: var(--song); font-weight: 500; letter-spacing: 0.04em; }
-    p { margin: 20px 0 0; color: var(--gray); }
+    p { margin: 12px 0 0; color: var(--gray); }
     .button {
-      display: inline-block; padding: 12px 22px; border-radius: 12px;
+      display: inline-block; margin-top: 32px; padding: 13px 28px; border-radius: 14px;
       background: var(--zhu); color: #fff; font-weight: 600; text-decoration: none;
     }
   </style>
 </head>
 <body>
   <main>
-    <img class="mark" src="/assets/icon-256.png" width="56" height="56" alt="">
+    <img class="mark" src="/assets/icon-256.png" width="88" height="88" alt="">
 
     <div lang="en" data-lang="en">
       <section data-variant="iphone">
         <h1>Install Ask Key first</h1>
-        <a class="button" href="/iphone">Install Ask Key</a>
         <p>Then scan the QR code on your Mac again with the Camera.</p>
+        <a class="button" href="/iphone">Install Ask Key</a>
       </section>
       <section data-variant="wechat" hidden>
         <h1>WeChat can't open Ask Key; scan with the iPhone Camera.</h1>
@@ -66,8 +72,8 @@
     <div lang="zh-Hans" data-lang="zh" hidden>
       <section data-variant="iphone">
         <h1>先安装请旨</h1>
-        <a class="button" href="/iphone">安装请旨</a>
         <p>装好后，用相机再扫一次 Mac 上的二维码。</p>
+        <a class="button" href="/iphone">安装请旨</a>
       </section>
       <section data-variant="wechat" hidden>
         <h1>微信无法打开请旨，请用 iPhone 相机扫码。</h1>
