@@ -178,8 +178,15 @@ final class CloudKitTransportTests: XCTestCase {
         let cases: [(Error, DeviceTransportError)] = [
             (CKError(.networkUnavailable), .networkUnavailable),
             (CKError(.networkFailure), .networkUnavailable),
-            (CKError(.serverResponseLost), .networkUnavailable),
+            (CKError(.networkFailure, userInfo: [NSUnderlyingErrorKey: URLError(.timedOut)]), .networkUnavailable),
+            (CKError(.networkFailure, userInfo: [NSUnderlyingErrorKey: URLError(.networkConnectionLost)]), .connectionLost),
+            (CKError(.networkFailure, userInfo: [NSUnderlyingErrorKey: NSError(
+                domain: "CKInternalErrorDomain", code: 1000,
+                userInfo: [NSUnderlyingErrorKey: NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost)])]),
+             .connectionLost),
+            (CKError(.serverResponseLost), .connectionLost),
             (URLError(.notConnectedToInternet), .networkUnavailable),
+            (URLError(.networkConnectionLost), .connectionLost),
             (CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 12.5]), .rateLimited(retryAfter: 12.5)),
             (CKError(.zoneBusy, userInfo: [CKErrorRetryAfterKey: 3.0]), .rateLimited(retryAfter: 3)),
             (CKError(.requestRateLimited), .rateLimited(retryAfter: nil)),
@@ -193,6 +200,7 @@ final class CloudKitTransportTests: XCTestCase {
             (CKError(.serviceUnavailable, userInfo: [CKErrorRetryAfterKey: 30.0]), .rateLimited(retryAfter: 30)),
             (CKError(.internalError), .serviceUnavailable),
             (CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: ["a": CKError(.quotaExceeded)]]), .quotaExceeded),
+            (CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: ["a": CKError(.serverResponseLost)]]), .connectionLost),
             (DeviceTransportError.notAuthenticated, .notAuthenticated),
             (CocoaError(.fileNoSuchFile), .serviceUnavailable),
         ]

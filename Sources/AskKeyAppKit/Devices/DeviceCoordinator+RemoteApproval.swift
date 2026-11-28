@@ -253,8 +253,9 @@ extension DeviceCoordinator {
     }
 
     /// Sends a sealed request's exact bytes; a failure is retried every two
-    /// seconds, or after CloudKit's retry-after, until the deadline.
-    func transmitRemoteRequest(_ requestID: String, responseID: MessageID) async {
+    /// seconds, or after CloudKit's retry-after, until the deadline. A first
+    /// upload whose connection dropped is sent once more at once (#369).
+    func transmitRemoteRequest(_ requestID: String, responseID: MessageID, firstUpload: Bool = true) async {
         guard let services, var track = remoteRequests[requestID],
               let index = track.entries.firstIndex(where: { $0.responseID == responseID }) else { return }
         let envelope = track.entries[index].envelope
@@ -264,6 +265,11 @@ extension DeviceCoordinator {
         var delivery = OutstandingRemoteRequest.Delivery.sent
         do {
             try await services.inbox.send(envelope)
+        } catch DeviceTransportError.connectionLost
+                    where firstUpload && mayResendAtOnce(requestID, responseID: responseID, lifecycle: lifecycle) {
+            // The entry stays `.sending`, so no turn of the schedule sends it too.
+            await transmitRemoteRequest(requestID, responseID: responseID, firstUpload: false)
+            return
         } catch DeviceTransportError.rateLimited(let retryAfter) {
             delivery = .retry(at: now.addingTimeInterval(max(retryAfter ?? 0, Self.remoteRetryInterval)))
         } catch {
@@ -275,6 +281,16 @@ extension DeviceCoordinator {
         if delivery == .sent, current.entries[position].sentAt == nil { current.entries[position].sentAt = now }
         remoteRequests[requestID] = current
         publishRemoteStatus()
+    }
+
+    /// What a turn of the schedule checks before a resend: the same
+    /// services, the entry still outstanding before the deadline, and the
+    /// request still pending in the Broker, which may have decided or
+    /// cancelled it while the upload was out, before its notification.
+    private func mayResendAtOnce(_ requestID: String, responseID: MessageID, lifecycle: Int) -> Bool {
+        guard lifecycle == self.lifecycle, let track = remoteRequests[requestID], track.ended == nil,
+              track.deadline.map({ now < $0 }) == true, brokerState(of: track) == .pending else { return false }
+        return track.entries.contains { $0.responseID == responseID && !$0.decided }
     }
 
     // MARK: Schedule
@@ -321,7 +337,9 @@ extension DeviceCoordinator {
             for (index, entry) in track.entries.enumerated() where !entry.decided {
                 guard case .retry(let at) = entry.delivery, at <= now, track.deadline.map({ now < $0 }) == true else { continue }
                 remoteRequests[requestID]?.entries[index].delivery = .sending
-                Task { [weak self] in await self?.transmitRemoteRequest(requestID, responseID: entry.responseID) }
+                Task { [weak self] in
+                    await self?.transmitRemoteRequest(requestID, responseID: entry.responseID, firstUpload: false)
+                }
             }
         }
         for (messageID, message) in closedMessages {
