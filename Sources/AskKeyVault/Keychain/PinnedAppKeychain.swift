@@ -114,8 +114,15 @@ struct PinnedAppKeychain {
             return data
         }
 
+        /// Deletes an item `uniqueItem` found in the pinned file. Not
+        /// `SecItemDelete`: before deleting, it compares the bundle name in
+        /// the item's trusted application with this App's and refuses with
+        /// `errSecInvalidOwnerEdit` when they differ, as for an item an
+        /// `AskKeyApp.app` build wrote (#368). `SecKeychainItemDelete` is
+        /// what `SecItemDelete` calls once that check passes, so it grants
+        /// nothing more.
         func delete(_ item: SecKeychainItem) throws {
-            let status = SecItemDelete(referenceQuery(item) as CFDictionary)
+            let status = SecKeychainItemDelete(item)
             guard status == errSecSuccess else { throw AppKeyStoreError.securityFailure(status) }
         }
     }

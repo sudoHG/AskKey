@@ -88,6 +88,35 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         XCTAssertEqual(coordinator.devices.map(\.displayName), ["Renamed Phone"])
     }
 
+    func testFailedRenameAndRemovalLogTheKeychainStatus() async throws {
+        try await harness.pairPhone()
+        let coordinator = harness.coordinator
+        let row = try XCTUnwrap(coordinator.devices.first)
+        // errSecInvalidOwnerEdit, which an item written under another
+        // bundle name gave (#368).
+        harness.library.keys.deviceSaveFailure = AppKeyStoreError.securityFailure(-25244)
+        let renamed = await coordinator.renameDevice(row, to: "Renamed Phone")
+        XCTAssertFalse(renamed)
+        XCTAssertEqual(coordinator.lastIssue, .actionFailed)
+        let removed = await coordinator.removeDevice(row.id)
+        XCTAssertFalse(removed)
+        XCTAssertEqual(coordinator.lastIssue, .actionFailed)
+        let failures = harness.script.loggedEvents.filter {
+            switch $0 {
+            case .renameFailed, .removalFailed: return true
+            default: return false
+            }
+        }
+        XCTAssertEqual(failures, [.renameFailed("AppKeyStoreError.securityFailure(-25244)"),
+                                  .removalFailed("AppKeyStoreError.securityFailure(-25244)")])
+        XCTAssertEqual(coordinator.devices.map(\.displayName), ["Synthetic Phone"])
+
+        harness.library.keys.deviceSaveFailure = nil
+        let retried = await coordinator.removeDevice(row.id)
+        XCTAssertTrue(retried)
+        XCTAssertTrue(coordinator.devices.isEmpty)
+    }
+
     func testListChangePreparedBeforeARemovalOrANewPairingDoesNotApply() async throws {
         try await harness.pairPhone()
         let coordinator = harness.coordinator

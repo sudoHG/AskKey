@@ -130,14 +130,20 @@ final class AppBoundKeyStore: AppKeyStore {
 
     func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws {
         guard data.count <= DeviceKeychainAccount.maximumItemSize else { throw AppKeyStoreError.conflictingKey }
-        try withKeychain { context in
-            // Never update an existing item's value or access: only an item
-            // this save creates, with App-only access, receives the value.
-            if let existing = try findItem(service: appService, account: account.rawValue, context: context) {
-                try context.delete(existing)
+        do {
+            try withKeychain { context in
+                // Never update an existing item's value or access: only an item
+                // this save creates, with App-only access, receives the value.
+                if let existing = try findItem(service: appService, account: account.rawValue, context: context) {
+                    try context.delete(existing)
+                }
+                try add(data, service: appService, account: account.rawValue, context: context)
+                try verify(data, service: appService, account: account.rawValue, context: context)
             }
-            try add(data, service: appService, account: account.rawValue, context: context)
-            try verify(data, service: appService, account: account.rawValue, context: context)
+        } catch {
+            let summary = AppKeyStoreLog.summary(of: error)
+            AppKeyStoreLog.logger.error("Saving the \(account.rawValue, privacy: .public) item failed: \(summary, privacy: .public)")
+            throw error
         }
     }
 
