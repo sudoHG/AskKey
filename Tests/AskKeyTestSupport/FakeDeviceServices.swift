@@ -20,6 +20,7 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
     private var checks = 0
     private var answerGate: (@Sendable () async -> Void)?
     private var fetchHook: (@Sendable () async -> Void)?
+    private var sendHook: (@Sendable () async -> Void)?
     private var preparationError: DeviceTransportError?
     private var namedFetchFailures: [DeviceTransportError] = []
     private var namedFetchWaits: [TimeInterval] = []
@@ -70,6 +71,13 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
     package var beforeFetch: (@Sendable () async -> Void)? {
         get { lock.withLock { fetchHook } }
         set { lock.withLock { fetchHook = newValue } }
+    }
+
+    /// Runs at the start of every send through an inbox, for example to hold
+    /// an upload while the test changes something.
+    package var beforeSend: (@Sendable () async -> Void)? {
+        get { lock.withLock { sendHook } }
+        set { lock.withLock { sendHook = newValue } }
     }
 
     /// Runs after an account check read its answer and before it returns it,
@@ -179,6 +187,7 @@ final class FakeDeviceInbox: DeviceInbox, @unchecked Sendable {
     }
 
     func send(_ envelope: DeviceEnvelope) async throws {
+        await backend.beforeSend?()
         try await backend.transport.send(envelope)
     }
 

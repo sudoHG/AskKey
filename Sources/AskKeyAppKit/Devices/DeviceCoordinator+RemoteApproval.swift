@@ -284,10 +284,12 @@ extension DeviceCoordinator {
     }
 
     /// What a turn of the schedule checks before a resend: the same
-    /// services, and the entry still outstanding before the deadline.
+    /// services, the entry still outstanding before the deadline, and the
+    /// request still pending in the Broker, which may have decided or
+    /// cancelled it while the upload was out, before its notification.
     private func mayResendAtOnce(_ requestID: String, responseID: MessageID, lifecycle: Int) -> Bool {
-        guard lifecycle == self.lifecycle, let track = remoteRequests[requestID],
-              track.deadline.map({ now < $0 }) == true else { return false }
+        guard lifecycle == self.lifecycle, let track = remoteRequests[requestID], track.ended == nil,
+              track.deadline.map({ now < $0 }) == true, brokerState(of: track) == .pending else { return false }
         return track.entries.contains { $0.responseID == responseID && !$0.decided }
     }
 

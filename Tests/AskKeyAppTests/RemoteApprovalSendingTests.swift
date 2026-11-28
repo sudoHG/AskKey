@@ -237,6 +237,31 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         XCTAssertEqual(requests.count, 1)
     }
 
+    func testRequestThatEndedDuringTheUploadIsNotSentAgainAtOnce() async throws {
+        try await harness.pairApprover()
+        let held = SyntheticLatch()
+        let release = SyntheticLatch()
+        harness.backend.beforeSend = {
+            await held.open()
+            await release.wait()
+        }
+        harness.transport.failNextSends(with: [.connectionLost])
+        let pending = try harness.submitRead()
+        await held.wait()
+        // Decided while the upload is out; the coordinator has not been told.
+        _ = try harness.vault.decideAgentApproval(requestID: pending.requestID, capability: pending.capability, decision: .deny)
+        harness.backend.beforeSend = nil
+        await release.open()
+        try await harness.waitUntil {
+            if case .retry = harness.entries(pending).first?.delivery { return true }
+            return false
+        }
+        XCTAssertEqual(harness.macSent(.approvalRequest).count, 1)
+        await harness.coordinator.remoteApprovalTick()
+        XCTAssertNil(harness.coordinator.remoteRequests[pending.requestID])
+        XCTAssertEqual(harness.macSent(.approvalRequest).count, 1)
+    }
+
     func testFailuresAfterTheImmediateResendKeepTheIntervalAndRetryAfter() async throws {
         try await harness.pairApprover()
         harness.transport.failNextSends(with: [.connectionLost, .rateLimited(retryAfter: 10)])
