@@ -72,8 +72,13 @@ package enum PairingSheetState: Equatable, Sendable {
     /// Creating the identity, the inbox and the session.
     case preparing
     /// Show this QR code until `expiresAt`, with the instruction to scan it
-    /// only from this window.
+    /// only from this window. Once it has expired, the sheet offers
+    /// **New QR Code** (#304).
     case showingQRCode(text: String, expiresAt: Date)
+    /// The QR code expired before a request was frozen, and its session has
+    /// now reached its own expiry with nothing stored. The sheet still says
+    /// the QR code expired and offers **New QR Code** (#304).
+    case qrCodeExpired
     /// The QR code is hidden: a request was frozen and challenged, and the
     /// iPhone's verified reveal has not arrived. Tell the person that if the
     /// iPhone has shown a code for more than about 10 seconds while the Mac
@@ -96,7 +101,7 @@ package enum PairingSheetState: Equatable, Sendable {
         switch self {
         case .preparing, .showingQRCode, .waitingForIPhone, .enteringCode, .codeAccepted, .waitingForIPhoneConfirmation:
             return true
-        case .paired, .ended, .failed:
+        case .qrCodeExpired, .paired, .ended, .failed:
             return false
         }
     }

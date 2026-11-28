@@ -17070,12 +17070,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Scan with Your iPhone!!]" } }
       }
     },
-    "In Ask Key on your iPhone, tap Pair a Mac, then scan this QR code.": {
+    "Scan this QR code with the iPhone Camera. If Ask Key isn't on the iPhone yet, the Camera leads you to install it; after that, scan again.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "In Ask Key on your iPhone, tap Pair a Mac, then scan this QR code." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在 iPhone 上的请旨中轻点“配对 Mac”，然后扫描这个二维码。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!In Ask Key on your iPhone, tap Pair a Mac, then scan this QR code.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Scan this QR code with the iPhone Camera. If Ask Key isn't on the iPhone yet, the Camera leads you to install it; after that, scan again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用 iPhone 的相机扫描这个二维码。如果 iPhone 上还没有请旨，相机会先引导你安装；装好后再扫一次。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Scan this QR code with the iPhone Camera. If Ask Key isn't on the iPhone yet, the Camera leads you to install it; after that, scan again.!!]" } }
       }
     },
     "Scan only the QR code in this window. Never scan a QR code that someone sends you.": {
@@ -17438,12 +17438,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Test Delivery!!]" } }
       }
     },
-    "This QR code has expired. Pair again to get a new one.": {
+    "This QR code has expired. Click New QR Code to get a new one.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "This QR code has expired. Pair again to get a new one." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这个二维码已过期。请重新配对以获取新的二维码。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This QR code has expired. Pair again to get a new one.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "This QR code has expired. Click New QR Code to get a new one." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这个二维码已过期。请点击“生成新二维码”。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This QR code has expired. Click New QR Code to get a new one.!!]" } }
       }
     },
     "QR code for pairing": {
@@ -17670,12 +17670,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Sent to this iPhone, encrypted: the agent's name, the credential's name, the command and folder, and the names the credential is delivered as. Never a credential value.!!]" } }
       }
     },
-    "Before you scan, install Ask Key on the iPhone:": {
+    "New QR Code": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Before you scan, install Ask Key on the iPhone:" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "扫描前，请先在 iPhone 上安装请旨：" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Before you scan, install Ask Key on the iPhone:!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "New QR Code" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "生成新二维码" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!New QR Code!!]" } }
       }
     },
     "The iPhone you pair can approve agents' requests to use credentials on this Mac. Pair only your own iPhone.": {

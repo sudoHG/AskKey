@@ -55,6 +55,69 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         XCTAssertFalse(model.isSheetPresented)
     }
 
+    /// #304: the QR code is a pairing link for the iPhone Camera, and the
+    /// sheet's instruction says so instead of showing the install link. The
+    /// approval statement and the warning stay.
+    func testTheQRCodeIsAPairingLinkWithTheCameraInstruction() async throws {
+        await model.pairDevice()
+        let sheet = try XCTUnwrap(model.sheet)
+        guard case .qrCode(let text, _) = sheet.stage else { return XCTFail("the QR code") }
+        XCTAssertTrue(text.hasPrefix("https://askkey.sudohg.com/pair#"))
+        XCTAssertEqual(text.count, 195)
+        XCTAssertEqual(sheet.message, "Scan this QR code with the iPhone Camera. If Ask Key isn't on the iPhone yet, "
+            + "the Camera leads you to install it; after that, scan again.")
+        XCTAssertEqual(sheet.notice, "Scan only the QR code in this window. Never scan a QR code that someone sends you.")
+        XCTAssertTrue(sheet.showsApprovalStatement)
+        XCTAssertFalse(sheet.message?.contains("askkey.sudohg.com") ?? true)
+        await model.closeSheet()
+    }
+
+    /// #304: a QR code that expired before a request was frozen offers
+    /// **New QR Code**, which starts a new session in place with a new
+    /// session ID and secret, also once the old session reached its own
+    /// expiry; it keeps the management-session rule.
+    func testAnExpiredQRCodeOffersANewQRCodeWithANewSession() async throws {
+        await model.pairDevice()
+        guard case .qrCode(let first, let expiresAt) = try XCTUnwrap(model.sheet).stage else { return XCTFail("a QR code") }
+        let firstPayload = try PairingQRPayload(text: first)
+
+        // The QR code expired; the session is still open.
+        harness.clock.advance(by: expiresAt.timeIntervalSince(harness.clock.now()) + 1)
+        await harness.coordinator.refresh()
+        guard case .qrCode(first, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("the expired QR code") }
+        await model.pairAgain()
+        guard case .qrCode(let second, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("a new QR code") }
+        let secondPayload = try PairingQRPayload(text: second)
+        XCTAssertNotEqual(secondPayload.sessionID, firstPayload.sessionID)
+        XCTAssertNotEqual(secondPayload.bytes[17..<49], firstPayload.bytes[17..<49], "a new pairing secret")
+        XCTAssertTrue(model.isSheetPresented)
+
+        // The session reached its own expiry with nothing frozen.
+        harness.clock.advance(by: 11 * 60)
+        await harness.coordinator.refresh()
+        let expired = try XCTUnwrap(model.sheet)
+        XCTAssertEqual(expired.stage, .qrCodeExpired)
+        XCTAssertEqual(expired.title, "Scan with Your iPhone")
+        XCTAssertEqual(expired.notice, "Scan only the QR code in this window. Never scan a QR code that someone sends you.")
+        XCTAssertTrue(expired.showsApprovalStatement)
+        XCTAssertEqual(PairingSheetPresentation.expiredQRCode, "This QR code has expired. Click New QR Code to get a new one.")
+        await model.pairAgain()
+        guard case .qrCode(let third, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("a new QR code") }
+        XCTAssertNotEqual(try PairingQRPayload(text: third).sessionID, secondPayload.sessionID)
+
+        // New QR Code needs the management session, like Pair a Device….
+        harness.clock.advance(by: 11 * 60)
+        await harness.coordinator.refresh()
+        XCTAssertEqual(model.sheet?.stage, .qrCodeExpired)
+        harness.script.managementActive = false
+        await model.pairAgain()
+        XCTAssertEqual(model.sheet?.stage, .failed)
+        XCTAssertEqual(model.sheet?.message, "Unlock credential management to pair a device.")
+        XCTAssertTrue(harness.coordinator.devices.isEmpty)
+        await model.closeSheet()
+        XCTAssertFalse(model.isSheetPresented)
+    }
+
     func testTheCodeFieldAppearsOnlyAfterTheVerifiedReveal() async throws {
         await model.pairDevice()
         guard case .qrCode(let text, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("the QR code") }
@@ -153,7 +216,9 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         XCTAssertTrue(model.isSheetPresented)
         harness.clock.advance(by: 11 * 60)
         await harness.coordinator.refresh()
-        XCTAssertEqual(model.sheet?.message, "The pairing session expired. Nothing was stored. Pair again to get a new QR code.")
+        // Nothing was frozen: still the expired QR code with New QR Code (#304).
+        XCTAssertEqual(model.sheet?.stage, .qrCodeExpired)
+        XCTAssertEqual(model.sheet?.message, PairingSheetPresentation.cameraInstruction)
 
         await model.pairAgain()
         guard case .qrCode(let second, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("a new QR code") }

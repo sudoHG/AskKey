@@ -7,10 +7,16 @@ import Foundation
 /// Mac, nothing says whether the iPhone has confirmed. Pairing an iPhone
 /// makes it an approver (ADR 0014, #336), so the sheet says so before the
 /// QR code and again before the system authentication that confirms it.
+/// The QR code is a pairing link that the iPhone Camera opens, and an
+/// expired one offers **New QR Code** (#304).
 struct PairingSheetPresentation: Equatable {
     enum Stage: Equatable {
         case preparing
+        /// The QR code until `expiresAt`; after it, the expired QR code.
         case qrCode(text: String, expiresAt: Date)
+        /// The QR code expired before a request was frozen, and its session
+        /// has ended too: still the expired QR code with **New QR Code**.
+        case qrCodeExpired
         case waitingForIPhone
         /// The six-digit field. `accepted` once the code matched: the field
         /// takes no further entry and **Confirm** asks for system authentication.
@@ -53,8 +59,13 @@ struct PairingSheetPresentation: Equatable {
         case .showingQRCode(let text, let expiresAt):
             stage = .qrCode(text: text, expiresAt: expiresAt)
             title = appLocalized("Scan with Your iPhone")
-            message = appLocalized("In Ask Key on your iPhone, tap Pair a Mac, then scan this QR code.")
-            notice = appLocalized("Scan only the QR code in this window. Never scan a QR code that someone sends you.")
+            message = Self.cameraInstruction
+            notice = Self.scanWarning
+        case .qrCodeExpired:
+            stage = .qrCodeExpired
+            title = appLocalized("Scan with Your iPhone")
+            message = Self.cameraInstruction
+            notice = Self.scanWarning
         case .waitingForIPhone(let waitingPeer, _):
             stage = .waitingForIPhone
             peer = waitingPeer
@@ -113,24 +124,33 @@ struct PairingSheetPresentation: Equatable {
         self.feedbackIsWarning = feedbackIsWarning
     }
 
-    /// Before the QR code: install the iPhone app first (ADR 0014 → Mac App).
-    var showsInstallReminder: Bool {
+    /// Before the QR code, and while it is expired: the iPhone will approve
+    /// this Mac's agent requests (ADR 0014 → Mac App, #336).
+    var showsApprovalStatement: Bool {
         switch stage {
-        case .preparing, .qrCode: return true
+        case .preparing, .qrCode, .qrCodeExpired: return true
         default: return false
         }
     }
 
-    /// A redirect the maintainer points at the public TestFlight link, later
-    /// at the App Store (`site/_redirects`).
-    static let installURL = URL(string: "https://askkey.sudohg.com/iphone")!
-    static let installLinkText = "askkey.sudohg.com/iphone"
-
-    static var installReminder: String {
-        appLocalized("Before you scan, install Ask Key on the iPhone:")
+    /// The QR code is a pairing link (ADR 0013 → Pairing, step 1, #304):
+    /// the iPhone Camera opens it in Ask Key or, without the app, on a page
+    /// that leads to installing it, so the sheet shows no install link.
+    static var cameraInstruction: String {
+        appLocalized("Scan this QR code with the iPhone Camera. If Ask Key isn't on the iPhone yet, the Camera leads you to install it; after that, scan again.")
     }
 
-    /// Next to the install reminder, before the QR code.
+    /// The red warning under the QR code.
+    static var scanWarning: String {
+        appLocalized("Scan only the QR code in this window. Never scan a QR code that someone sends you.")
+    }
+
+    /// In place of an expired QR code, above **New QR Code**.
+    static var expiredQRCode: String {
+        appLocalized("This QR code has expired. Click New QR Code to get a new one.")
+    }
+
+    /// Before the QR code, and while it is expired.
     static var approvalStatement: String {
         appLocalized("The iPhone you pair can approve agents' requests to use credentials on this Mac. Pair only your own iPhone.")
     }

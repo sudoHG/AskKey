@@ -252,11 +252,14 @@ final class DeviceCoordinatorPairingTests: AskKeyAppTestCase {
         XCTAssertEqual(harness.macSent(.pairingCancellation).count, 1)
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
 
-        // Expiry.
+        // Expiry before any request was frozen: the sheet keeps offering a
+        // new QR code (#304), with the session ended and nothing stored.
         await coordinator.startPairing()
         harness.clock.advance(by: 11 * 60)
         await coordinator.refresh()
-        XCTAssertEqual(coordinator.pairing, .ended(.expired))
+        XCTAssertEqual(coordinator.pairing, .qrCodeExpired)
+        XCTAssertEqual(coordinator.pairing?.isActive, false)
+        XCTAssertNil(coordinator.pairingPollTask)
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
 
         // A second request for the same QR code.

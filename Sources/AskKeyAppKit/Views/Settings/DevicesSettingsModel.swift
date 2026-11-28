@@ -21,7 +21,8 @@ final class DevicesSettingsModel {
     /// A code check or a confirmation is running; **Confirm** waits for it,
     /// so a double click can't count one entry twice.
     private(set) var isSubmitting = false
-    /// **Pair Again** is replacing the session; the sheet stays open meanwhile.
+    /// **Pair Again** or **New QR Code** is replacing the session; the sheet
+    /// stays open meanwhile.
     private(set) var isRestarting = false
 
     @ObservationIgnored private var qrCache: (text: String, image: NSImage)?
@@ -125,8 +126,11 @@ final class DevicesSettingsModel {
         await coordinator.cancelPairing()
     }
 
-    /// **Pair Again** after a session ended or its QR code expired: a new
-    /// session and a new QR code in the same sheet.
+    /// **Pair Again** after a session ended, or **New QR Code** after its QR
+    /// code expired before a request was frozen (#304): ends that session
+    /// and starts a new one, with a new session ID, secret and QR code, in
+    /// the same sheet. Starting it needs the management session, as
+    /// **Pair a Device…** does.
     func pairAgain() async {
         guard !isRestarting else { return }
         isRestarting = true
