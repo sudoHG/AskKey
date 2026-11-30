@@ -39,7 +39,14 @@ extension DeviceCoordinator {
     /// again after the backoff's next wait; any other answer ends the backoff.
     func accountCheckApplied() {
         guard account == .temporarilyUnavailable else { return endAccountRetry() }
-        guard services != nil, availability == .ready, accountRecheck.retryTask == nil else { return }
+        scheduleAccountRetryIfNeeded()
+    }
+
+    /// Schedules the backoff's next wait, at the interval it reached, while
+    /// the account is temporarily unavailable and no wait is pending.
+    private func scheduleAccountRetryIfNeeded() {
+        guard account == .temporarilyUnavailable, services != nil, availability == .ready,
+              accountRecheck.retryTask == nil else { return }
         let delay = accountRecheck.nextRetryDelay
         accountRecheck.nextRetryDelay = min(delay * 2, AccountRecheck.maximumDelay)
         let wait = environment.accountRetryWait
@@ -72,9 +79,15 @@ extension DeviceCoordinator {
         if let running = accountRecheck.checkTask { return running }
         accountRecheck.checks += 1
         let check = accountRecheck.checks
+        let lifecycle = self.lifecycle
         let task = Task { [weak self] in
             await self?.accountMayHaveChanged()
-            if self?.accountRecheck.checks == check { self?.accountRecheck.checkTask = nil }
+            guard let self else { return }
+            if self.accountRecheck.checks == check { self.accountRecheck.checkTask = nil }
+            // A wait that ended while this check was out joined it after the
+            // check had found that wait still pending, so nothing is scheduled.
+            guard lifecycle == self.lifecycle else { return }
+            self.scheduleAccountRetryIfNeeded()
         }
         accountRecheck.checkTask = task
         return task

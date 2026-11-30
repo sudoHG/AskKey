@@ -144,6 +144,47 @@ final class DeviceCoordinatorAccountRecheckTests: AskKeyAppTestCase {
         XCTAssertEqual(backend.accountChecks, checks + 1)
     }
 
+    func testAWaitThatEndsDuringATriggersCheckLeavesTheNextWaitScheduled() async throws {
+        try await harness.pairApprover()
+        let coordinator = harness.coordinator
+        let backend = harness.backend
+        // A poll is out when the account becomes unavailable for now.
+        let fetching = SyntheticLatch()
+        let gate = SyntheticLatch()
+        backend.beforeFetch = {
+            await fetching.open()
+            await gate.wait()
+        }
+        let poll = Task { await coordinator.refresh() }
+        await fetching.wait()
+        backend.accountState = .temporarilyUnavailable
+        await coordinator.refreshAccount()
+        let backoff = try XCTUnwrap(recheck.retryTask)
+
+        // A wake checks again, finds the wait pending and joins the poll.
+        let checks = backend.accountChecks
+        coordinator.screenDidUnlockOrWake()
+        let check = try XCTUnwrap(recheck.checkTask)
+        try await harness.waitUntil { coordinator.pollRequested }
+        XCTAssertEqual(backend.accountChecks, checks + 1)
+        XCTAssertEqual(recheck.retryTask, backoff)
+
+        // The wait ends while that check is out and joins it.
+        retry.pass()
+        try await harness.waitUntil { coordinator.accountRecheck.retryTask == nil }
+        backend.beforeFetch = nil
+        await gate.open()
+        await check.value
+        await backoff.value
+        await poll.value
+
+        let next = try XCTUnwrap(recheck.retryTask, "the backoff goes on")
+        retry.pass()
+        await next.value
+        XCTAssertEqual(retry.elapsed, [10, 20], "at the interval it reached")
+        XCTAssertEqual(coordinator.account, .temporarilyUnavailable)
+    }
+
     func testWithoutAnIdentityNothingChecksTheAccount() async throws {
         harness.backend.accountState = .temporarilyUnavailable
         await harness.coordinator.devicesOpened()
