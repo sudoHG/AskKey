@@ -147,7 +147,7 @@ Ask Key 0.6.0 and earlier have no backup, so keep the originals of your credenti
 
 ## Approve from your iPhone
 
-Ask Key for iPhone lets you decide an agent's read request while you are away from the Mac. Both devices must be signed in to the same Apple Account with iCloud. In Settings → **Devices**, **Pair a Device…** links to the iPhone app; install it, scan the QR code with it, type the code the iPhone shows on the Mac, and confirm with system authentication on the Mac and Face ID or Touch ID on the iPhone. Pairing is what lets that iPhone approve: both devices say so before you confirm, and there is no separate switch. To stop an iPhone from approving, remove it in Settings → **Devices** on the Mac. Removing the Mac in Ask Key on the iPhone stops the iPhone and tells the Mac, which stops trusting it once that message arrives.
+Ask Key for iPhone lets you decide an agent's read request while you are away from the Mac. Both devices must be signed in to the same Apple Account with iCloud. In Settings → **Devices**, choose **Pair a Device…** and scan the QR code with the iPhone Camera. Without Ask Key on the iPhone, the code leads to [installing it](https://askkey.sudohg.com/iphone); then scan again. Type the code the iPhone shows on the Mac, and confirm with system authentication on the Mac and Face ID or Touch ID on the iPhone. Pairing is what lets that iPhone approve: both devices say so before you confirm, and there is no separate switch. To stop an iPhone from approving, remove it in Settings → **Devices** on the Mac. Removing the Mac in Ask Key on the iPhone stops the iPhone and tells the Mac, which stops trusting it once that message arrives.
 
 Once the iPhone is paired, a read request that waits for you also goes to it: at once while the Mac is locked or Ask Key can't tell whether it is, otherwise once it has waited 20 seconds on the unlocked Mac or the Mac locks. The first decision, on the Mac or the iPhone, counts. Allowing on the iPhone needs Face ID or Touch ID; denying does not. With **End Timed Allow on Lock** on, the iPhone never offers a timed allowance; with it off, the iPhone can grant one even while the Mac is locked. Writes, group changes and group allowances stay on the Mac.
 
@@ -159,13 +159,13 @@ The iPhone's notification shows the request as one sentence, for example “Code
 
 ## Upgrade
 
-Before updating to 0.6.0, quit Ask Key. Download and verify the new DMG as described in [Install](#install), replace `/Applications/Ask Key.app` with the app from the new DMG, then open Ask Key from Applications.
+Ask Key 0.6.0 updates to 0.7.0 through [in-app updates](#in-app-updates). To update by hand instead, quit Ask Key, download and verify the new DMG as described in [Install](#install), replace `/Applications/Ask Key.app` with the app from the new DMG, then open Ask Key from Applications.
 
-Upgrading from 0.5.0 does not migrate the library or require a library backup for this upgrade. Credentials, permissions, Agent access settings and **End Timed Allow on Lock** are kept without a Resume step. Version 0.5.0 has no updater, so install 0.6.0 by hand as described above; later releases arrive through [in-app updates](#in-app-updates).
+Upgrading from 0.6.0 does not migrate the library. Credentials, permissions and settings are kept without a Resume step, and until you choose **Pair a Device…**, update checks stay Ask Key's only network requests.
 
-Downgrading to 0.5.0 keeps the library and settings; 0.5.0 ignores the updater's preferences and has no updater.
+Downgrading to 0.6.0 keeps the library and settings. 0.6.0 ignores paired devices, so requests are decided only on the Mac.
 
-For upgrades from 0.4.0 or earlier, also read the migration and compatibility notes for the intervening versions in [CHANGELOG.md](CHANGELOG.md#050---2026-11-03).
+For upgrades from 0.5.0 or earlier, also read the migration and compatibility notes for the intervening versions in [CHANGELOG.md](CHANGELOG.md#060---2026-11-07).
 
 ### In-app updates
 

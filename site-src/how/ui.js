@@ -221,7 +221,6 @@ export function createUI({ root, I, S, W, camera, reduced, wake, renderNow }) {
     details.setAttribute("aria-expanded", String(open));
     rows.hidden = !open;
   });
-  $(".akhw-later").addEventListener("click", later);
   pending.addEventListener("click", () => {
     S.later = false;
     showAlert();

@@ -2,17 +2,40 @@
 
 Notable changes to AskKey are documented here, grouped by release and change type.
 
-## [Unreleased]
+## [0.7.0] - YYYY-MM-DD
 
 ### Added
 
 - Settings has a **Backup** section. **Export Backup…** writes every credential, including Hidden and recycled ones, with usage instructions, private notes, groups and expiry dates, to one encrypted `.askkeybackup` file after system authentication. Ask Key shows a newly generated recovery key once, asks for its last group to confirm it was saved, and never stores it. **Import Backup…** opens a backup with its recovery key, previews what it adds, renames and skips, and adds the credentials after system authentication.
 - The first-run and empty-library screen offers **Restore from Backup…**, so a new Mac restores a whole library without creating a credential first.
+- Settings → **Devices** pairs the Mac with Ask Key for iPhone; both must use iCloud with the same Apple Account. **Pair a Device…** shows a QR code to scan with the iPhone Camera, which leads to installing the app when it is missing. You then type the code the iPhone shows on the Mac and confirm with system authentication on the Mac and Face ID or Touch ID on the iPhone. Pairing makes the iPhone an approver; both devices say so before you confirm. The list holds up to 8 devices, each with **Rename**, **Test Delivery** and **Remove**.
+- A read request that waits for a decision also goes to paired iPhones: at once while the Mac is locked or its lock state is unknown, otherwise after 20 seconds on the unlocked Mac or when it locks. The first decision, on the Mac or the iPhone, counts. Allow on the iPhone needs Face ID or Touch ID; Deny does not. With **End Timed Allow on Lock** off, the iPhone can also grant a timed allowance, even while the Mac is locked; with it on, the iPhone never offers one. Writes, group changes and group allowances stay on the Mac. If the first upload loses its connection, the Mac sends it again at once.
+- The Mac's approval card counts down to the send ("This request will be sent to iPhone in 18 s"), lists in Details when the request was sent to and delivered to the iPhone, and shows "Approved on “iPhone”" or "Denied on “iPhone”" when the iPhone decides. Pending requests marks requests sent to the iPhone, and access records name the iPhone that allowed or denied a read, including reads under a timed allowance it granted.
+- Ask Key for iPhone shows the requests it can decide, keeps 30 days of history and lists its paired Macs. Removing the Mac there stops the iPhone approving and tells the Mac.
+
+### Changed
+
+- The approval card's footer reads "This request expires in 4:59" and no longer shows "Esc to decide later". Esc still decides later, and VoiceOver offers **Decide Later** on the footer.
+
+### Fixed
+
+- With **Launch at Login** on, Ask Key starts at login with only its menu bar icon instead of opening the management window. `askkey open` starts it the same way.
+- Ask Key can replace and delete keychain items that a copy of the app under another name, such as `Ask Key 2.app`, wrote. Before, saving Agent access settings failed once such a copy had saved them.
 
 ### Security
 
+- Until someone chooses **Pair a Device…**, update checks stay Ask Key's only outbound network requests. Release builds now carry the iCloud and push entitlements, but before then Ask Key creates no device identity, makes no CloudKit request and registers no push. From then on, until **Erase Local Data**, Ask Key uses the iCloud account's private CloudKit database and Apple's push service. Messages are signed and end-to-end encrypted between the two devices; Apple can see which devices exchange messages, when, and each message's type and size. No Ask Key server is involved. See [ADR 0013](docs/adr/0013-device-identity-and-pairing.md).
+- A request sent to the iPhone carries the agent's declared name and purpose, the credential's name, the command line and working directory, the program's name and the names the credential is delivered as. It never carries a credential's value, file contents, the rest of the environment, a write's content, the vault key, anything about Hidden credentials or the Mac's name. The iPhone's notification shows the request only after the app has verified it, and never a value, arguments, the folder or variable names. Decide on the card in the app: anyone who can write to your iCloud can show a notification with any text under Ask Key's name.
+- A remote Allow needs a fresh Face ID or Touch ID signature and counts as authenticated; a remote Deny can only deny. Each decision is bound to one request and applies only while that request is still waiting. Removing the iPhone on the Mac ends its approval at once. Agents cannot see devices or choose where a request is decided. See [ADR 0014](docs/adr/0014-remote-approval.md).
 - A backup file is sealed with AES-256-GCM under a key derived from its recovery key, and its name and unencrypted bytes reveal no credential names. Anyone with both the file and its recovery key can read every credential in it; without the key nobody can open it, Ask Key included. See [ADR 0012](docs/adr/0012-encrypted-backup-export-and-import.md).
 - An import never deletes or overwrites a credential: one with the same name and contents is skipped, and one whose name is taken by different contents arrives as "*name* (from backup)". Credentials that were Allow arrive as Ask every time, and Hidden ones stay Hidden. The import is written in one transaction or not at all, and a library change after the preview shows a new preview instead of importing. Agents cannot export, inspect or import backups.
+
+### Upgrade notes
+
+- Ask Key 0.6.0 updates to 0.7.0 with **Check for Updates…** or its daily check. The library is not migrated; credentials, permissions and settings are kept without a Resume step.
+- Until you choose **Pair a Device…**, update checks stay Ask Key's only network requests; pairing adds iCloud and Apple's push service, as described under Security.
+- Install Ask Key for iPhone from `https://askkey.sudohg.com/iphone`, which opens its public TestFlight beta. Scanning the Mac's QR code without the app leads there too.
+- Downgrading to 0.6.0 keeps the library and settings. 0.6.0 ignores the device keys, the list of paired devices and the iPhone names in access records, so requests are decided only on the Mac.
 
 ## [0.6.0] - 2026-11-07
 
