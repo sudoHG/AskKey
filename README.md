@@ -163,7 +163,7 @@ Ask Key 0.6.0 updates to 0.7.0 through [in-app updates](#in-app-updates). To upd
 
 Upgrading from 0.6.0 does not migrate the library. Credentials, permissions and settings are kept without a Resume step, and until you choose **Pair a Device…**, update checks stay Ask Key's only network requests.
 
-Downgrading to 0.6.0 keeps the library and settings. 0.6.0 ignores paired devices, so requests are decided only on the Mac.
+Downgrading to 0.6.0 keeps the library and settings. 0.6.0 ignores paired devices, so a paired iPhone gets no requests; remove it in Settings → **Devices** first.
 
 For upgrades from 0.5.0 or earlier, also read the migration and compatibility notes for the intervening versions in [CHANGELOG.md](CHANGELOG.md#060---2026-11-07).
 

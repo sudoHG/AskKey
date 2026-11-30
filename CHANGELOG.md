@@ -24,7 +24,7 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 
 ### Security
 
-- Until someone chooses **Pair a Device…**, update checks stay Ask Key's only outbound network requests. Release builds now carry the iCloud and push entitlements, but before then Ask Key creates no device identity, makes no CloudKit request and registers no push. From then on, until **Erase Local Data**, Ask Key uses the iCloud account's private CloudKit database and Apple's push service. Messages are signed and end-to-end encrypted between the two devices; Apple can see which devices exchange messages, when, and each message's type and size. No Ask Key server is involved. See [ADR 0013](docs/adr/0013-device-identity-and-pairing.md).
+- Update checks stay Ask Key's only outbound network requests until someone chooses **Pair a Device…**. From then on, until **Erase Local Data**, Ask Key also uses the iCloud account's private CloudKit database and Apple's push service, with messages end-to-end encrypted between the devices; see [ADR 0013](docs/adr/0013-device-identity-and-pairing.md).
 - A request sent to the iPhone carries the agent's declared name and purpose, the credential's name, the command line and working directory, the program's name and the names the credential is delivered as. It never carries a credential's value, file contents, the rest of the environment, a write's content, the vault key, anything about Hidden credentials or the Mac's name. The iPhone's notification shows the request only after the app has verified it, and never a value, arguments, the folder or variable names. Decide on the card in the app: anyone who can write to your iCloud can show a notification with any text under Ask Key's name.
 - A remote Allow needs a fresh Face ID or Touch ID signature and counts as authenticated; a remote Deny can only deny. Each decision is bound to one request and applies only while that request is still waiting. Removing the iPhone on the Mac ends its approval at once. Agents cannot see devices or choose where a request is decided. See [ADR 0014](docs/adr/0014-remote-approval.md).
 - A backup file is sealed with AES-256-GCM under a key derived from its recovery key, and its name and unencrypted bytes reveal no credential names. Anyone with both the file and its recovery key can read every credential in it; without the key nobody can open it, Ask Key included. See [ADR 0012](docs/adr/0012-encrypted-backup-export-and-import.md).
@@ -32,10 +32,10 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 
 ### Upgrade notes
 
-- Ask Key 0.6.0 updates to 0.7.0 with **Check for Updates…** or its daily check. The library is not migrated; credentials, permissions and settings are kept without a Resume step.
-- Until you choose **Pair a Device…**, update checks stay Ask Key's only network requests; pairing adds iCloud and Apple's push service, as described under Security.
+- Ask Key 0.6.0 updates to 0.7.0 with **Check for Updates…** or its daily check. There is no library migration; credentials, permissions and settings are kept without a Resume step.
+- The device keychain items and `device-inbox.json` in the library folder appear only after you choose **Pair a Device…**.
 - Install Ask Key for iPhone from `https://askkey.sudohg.com/iphone`, which opens its public TestFlight beta. Scanning the Mac's QR code without the app leads there too.
-- Downgrading to 0.6.0 keeps the library and settings. 0.6.0 ignores the device keys, the list of paired devices and the iPhone names in access records, so requests are decided only on the Mac.
+- Downgrading to 0.6.0 keeps the library and settings. 0.6.0 ignores the device keychain items, `device-inbox.json` and the iPhone names in access records. A paired iPhone keeps the Mac in its list but gets no requests under 0.6.0, so remove it in Settings → **Devices** first.
 
 ## [0.6.0] - 2026-11-07
 
