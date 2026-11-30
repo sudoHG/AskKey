@@ -162,8 +162,10 @@ extension DeviceCoordinator {
         startRemoteLoopIfNeeded()
     }
 
-    /// A screen unlock or a wake fetches the known records at once.
+    /// A screen unlock or a wake checks an account that is not available
+    /// again (#376) and fetches the known records at once.
     package func screenDidUnlockOrWake() {
+        recheckAccountIfUnavailable()
         guard !remoteRequests.isEmpty else { return }
         nextKnownRecordFetch = nil
         Task { [weak self] in await self?.remoteApprovalTick() }

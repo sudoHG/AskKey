@@ -62,7 +62,9 @@ final class DeviceCoordinatorHarness {
                     return NSObject()
                 },
                 end: { _ in script.activityEnds += 1 }
-            )
+            ),
+            accountRetryWait: { try await script.accountRetry.wait($0) },
+            networkPathBecameSatisfied: { script.network.changes() }
         ))
     }
 
@@ -167,6 +169,10 @@ final class DeviceTestScript {
     var activityBegins = 0
     var activityEnds = 0
     var activityHeld: Bool { activityBegins > activityEnds }
+    /// The waits of the account re-check's backoff, which pass only when the test says so.
+    let accountRetry = ManualAccountRetryWait()
+    /// The network path, which becomes satisfied only when the test says so.
+    let network = FakeNetworkPath()
     /// Each prompt's answer, in order; afterwards every prompt succeeds.
     var authenticationResults: [ManagementAuthenticationResult] = []
     var duringAuthentication: (@MainActor () async -> Void)?
@@ -190,4 +196,85 @@ final class DeviceEventLog: @unchecked Sendable {
 
     func append(_ event: DeviceServicesEvent) { lock.withLock { events.append(event) } }
     var all: [DeviceServicesEvent] { lock.withLock { events } }
+}
+
+/// The account re-check's waits (#376). Each one passes only when a test
+/// calls `pass()`; a cancelled one throws.
+@MainActor
+final class ManualAccountRetryWait {
+    /// Each wait a test let pass, in seconds, in order.
+    private(set) var elapsed: [TimeInterval] = []
+    private var waiters: [UUID: (seconds: TimeInterval, continuation: CheckedContinuation<Void, Error>)] = [:]
+    private var passes = 0
+
+    var isWaiting: Bool { !waiters.isEmpty }
+
+    func wait(_ seconds: TimeInterval) async throws {
+        if passes > 0 {
+            passes -= 1
+            elapsed.append(seconds)
+            return
+        }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await suspend(id, seconds: seconds)
+        } onCancel: {
+            Task { @MainActor in self.cancel(id) }
+        }
+    }
+
+    private func suspend(_ id: UUID, seconds: TimeInterval) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            if Task.isCancelled {
+                continuation.resume(throwing: CancellationError())
+            } else {
+                waiters[id] = (seconds, continuation)
+            }
+        }
+    }
+
+    /// Lets the wait that is out pass, or else the next one.
+    func pass() {
+        guard let (id, waiter) = waiters.first else {
+            passes += 1
+            return
+        }
+        waiters[id] = nil
+        elapsed.append(waiter.seconds)
+        waiter.continuation.resume()
+    }
+
+    private func cancel(_ id: UUID) {
+        waiters.removeValue(forKey: id)?.continuation.resume(throwing: CancellationError())
+    }
+}
+
+/// The network path as a test plays it: each monitor the coordinator starts
+/// is a stream that yields when the test says the path became satisfied.
+final class FakeNetworkPath: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuations: [UUID: AsyncStream<Void>.Continuation] = [:]
+    private var starts = 0
+
+    /// How many monitors were started.
+    var started: Int { lock.withLock { starts } }
+    /// How many monitors are running.
+    var running: Int { lock.withLock { continuations.count } }
+
+    func changes() -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in
+            self?.lock.withLock { _ = self?.continuations.removeValue(forKey: id) }
+        }
+        lock.withLock {
+            starts += 1
+            continuations[id] = continuation
+        }
+        return stream
+    }
+
+    func becomeSatisfied() {
+        for continuation in lock.withLock({ Array(continuations.values) }) { continuation.yield() }
+    }
 }
