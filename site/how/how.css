@@ -273,11 +273,9 @@
 .akhw-btn:hover { filter: brightness(0.97); }
 .akhw-btn:active, .akhw-btn.pressed { filter: brightness(0.82); transform: scale(0.985); }
 .akhw-btn.is-primary { background: #0a7aff; color: #fff; box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.2); }
-.akhw-btn:focus-visible, .akhw-alert-details:focus-visible, .akhw-later:focus-visible { outline: 3px solid rgba(10, 122, 255, 0.5); outline-offset: 1px; }
+.akhw-btn:focus-visible, .akhw-alert-details:focus-visible { outline: 3px solid rgba(10, 122, 255, 0.5); outline-offset: 1px; }
 .akhw-alert-foot { margin-top: 12px; font-size: 11px; color: #8a8a8e; }
 .akhw-count { font-variant-numeric: tabular-nums; }
-.akhw-later { padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
-.akhw-later:hover { color: #1d1d1f; }
 .akhw.is-hinting .akhw-btn.is-primary { animation: akhw-nudge 2.4s ease-in-out infinite; }
 @keyframes akhw-nudge { 0%, 70%, 100% { box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.2), 0 0 0 0 rgba(10, 122, 255, 0.45); } 85% { box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.2), 0 0 0 7px rgba(10, 122, 255, 0); } }
 
