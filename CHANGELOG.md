@@ -2,7 +2,7 @@
 
 Notable changes to AskKey are documented here, grouped by release and change type.
 
-## [0.7.0] - YYYY-MM-DD
+## [0.7.0] - 2026-12-01
 
 ### Added
 
