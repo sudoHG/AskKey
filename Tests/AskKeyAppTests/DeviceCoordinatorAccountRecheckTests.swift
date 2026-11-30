@@ -1,0 +1,171 @@
+import AskKeyBroker
+import AskKeyDevicesTestSupport
+import AskKeyTestSupport
+import Foundation
+import XCTest
+@testable import AskKeyAppKit
+@testable import AskKeyDevices
+@testable import AskKeyVault
+
+/// An iCloud account check that failed for now is made again (#376): after
+/// a backoff, on a wake or a screen unlock, and when the network path
+/// becomes satisfied. Only while the device services exist.
+@MainActor
+final class DeviceCoordinatorAccountRecheckTests: AskKeyAppTestCase {
+    private var harness: DeviceCoordinatorHarness!
+
+    override func setUp() async throws {
+        harness = try DeviceCoordinatorHarness()
+        await harness.coordinator.launch()
+    }
+
+    override func tearDown() async throws {
+        try harness.close()
+        harness = nil
+    }
+
+    private var retry: ManualAccountRetryWait { harness.script.accountRetry }
+    private var network: FakeNetworkPath { harness.script.network }
+    private var recheck: AccountRecheck { harness.coordinator.accountRecheck }
+
+    private var activeGeneration: UInt64? {
+        guard let row = harness.coordinator.devices.first else { return nil }
+        return harness.vault.approvalRequests.activeApproverGeneration(pairingID: row.pairingID.rawValue)
+    }
+
+    /// A paired Mac whose account check at launch fails for now, as at a
+    /// login launch before the network is up.
+    private func relaunchWithTemporaryFailure() async throws {
+        try await harness.pairApprover()
+        harness.backend.accountState = .temporarilyUnavailable
+        await harness.relaunch()
+        XCTAssertEqual(harness.coordinator.account, .temporarilyUnavailable)
+        XCTAssertNil(activeGeneration, "the approvers are suspended")
+    }
+
+    /// Lets the backoff's wait pass and waits for the check it makes.
+    private func passRetry(file: StaticString = #filePath, line: UInt = #line) async throws {
+        let task = try XCTUnwrap(recheck.retryTask, "a check is scheduled", file: file, line: line)
+        retry.pass()
+        await task.value
+    }
+
+    func testATemporaryFailureIsCheckedAgainAfterTheBackoffAndTheApproversComeBack() async throws {
+        try await relaunchWithTemporaryFailure()
+        let checks = harness.backend.accountChecks
+        let earlier = try harness.submitRead()
+        XCTAssertEqual(harness.backend.accountChecks, checks, "nothing is checked before the wait passes")
+
+        try await passRetry()
+        XCTAssertEqual(harness.backend.accountChecks, checks + 1)
+        XCTAssertEqual(harness.coordinator.account, .temporarilyUnavailable)
+
+        harness.backend.accountState = .available(userRecordName: "_synthetic-account-1")
+        try await passRetry()
+        XCTAssertEqual(harness.backend.accountChecks, checks + 2)
+        XCTAssertEqual(retry.elapsed, [10, 20])
+        XCTAssertEqual(harness.coordinator.account, .available)
+        XCTAssertNil(recheck.retryTask, "the backoff ends")
+        XCTAssertNotNil(activeGeneration, "the approvers are active again")
+        guard case .reached = try XCTUnwrap(harness.coordinator.devices.first).reachability else {
+            return XCTFail("the iPhone is reachable again")
+        }
+
+        let later = try harness.submitRead(command: ["/usr/bin/true", "--later"])
+        try await harness.waitForRequests(1)
+        let requests = try await harness.phoneRequests()
+        XCTAssertEqual(requests.count, 1, "only the later request goes to the iPhone")
+        XCTAssertEqual(harness.coordinator.remoteRequests[earlier.requestID]?.phase, .stayingOnMac)
+        XCTAssertEqual(harness.coordinator.remoteRequests[later.requestID]?.phase, .sent)
+    }
+
+    func testTheBackoffDoublesUpToFiveMinutesAndEndsWithTheServices() async throws {
+        try await relaunchWithTemporaryFailure()
+        for _ in 0..<7 { try await passRetry() }
+        XCTAssertEqual(retry.elapsed, [10, 20, 40, 80, 160, 300, 300])
+        XCTAssertEqual(harness.coordinator.account, .temporarilyUnavailable)
+        XCTAssertEqual(network.running, 1)
+
+        let retryTask = try XCTUnwrap(recheck.retryTask)
+        let networkTask = try XCTUnwrap(recheck.networkTask)
+        harness.coordinator.stopForLocalErase()
+        await retryTask.value
+        await networkTask.value
+        XCTAssertFalse(retry.isWaiting, "the wait is cancelled")
+        XCTAssertEqual(network.running, 0, "the network-path monitor stops with the services")
+
+        let checks = harness.backend.accountChecks
+        harness.coordinator.screenDidUnlockOrWake()
+        network.becomeSatisfied()
+        retry.pass()
+        XCTAssertNil(recheck.retryTask)
+        XCTAssertNil(recheck.checkTask)
+        XCTAssertEqual(harness.backend.accountChecks, checks, "nothing checks the account once the services stopped")
+    }
+
+    func testWakeUnlockAndASatisfiedNetworkPathEachCheckAgain() async throws {
+        try await relaunchWithTemporaryFailure()
+        let backoff = try XCTUnwrap(recheck.retryTask)
+        let backend = harness.backend
+        var checks = backend.accountChecks
+
+        // The App calls this on a wake and on a screen unlock.
+        harness.coordinator.screenDidUnlockOrWake()
+        await recheck.checkTask?.value
+        XCTAssertEqual(backend.accountChecks, checks + 1, "a wake checks again")
+        harness.coordinator.screenDidUnlockOrWake()
+        await recheck.checkTask?.value
+        XCTAssertEqual(backend.accountChecks, checks + 2, "an unlock checks again")
+        XCTAssertEqual(recheck.retryTask, backoff, "the backoff keeps its schedule")
+
+        // A wake and an unlock together make one check.
+        checks = backend.accountChecks
+        let latch = SyntheticLatch()
+        backend.accountAnswerGate = { await latch.wait() }
+        harness.coordinator.screenDidUnlockOrWake()
+        harness.coordinator.screenDidUnlockOrWake()
+        let joined = try XCTUnwrap(recheck.checkTask)
+        await latch.open()
+        await joined.value
+        backend.accountAnswerGate = nil
+        XCTAssertEqual(backend.accountChecks, checks + 1)
+
+        checks = backend.accountChecks
+        backend.accountState = .available(userRecordName: "_synthetic-account-1")
+        network.becomeSatisfied()
+        try await harness.waitUntil { backend.accountChecks == checks + 1 }
+        await recheck.checkTask?.value
+        XCTAssertEqual(harness.coordinator.account, .available, "a satisfied network path checks again")
+        XCTAssertNotNil(activeGeneration)
+        XCTAssertNil(recheck.retryTask)
+
+        harness.coordinator.screenDidUnlockOrWake()
+        XCTAssertNil(recheck.checkTask, "an available account is not checked again")
+        XCTAssertEqual(backend.accountChecks, checks + 1)
+    }
+
+    func testWithoutAnIdentityNothingChecksTheAccount() async throws {
+        harness.backend.accountState = .temporarilyUnavailable
+        await harness.coordinator.devicesOpened()
+        harness.coordinator.screenDidUnlockOrWake()
+        network.becomeSatisfied()
+        retry.pass()
+        XCTAssertEqual(harness.backend.accountChecks, 0)
+
+        // A first pairing checks the account once, as the person asked, and
+        // stores nothing when it is unavailable for now.
+        await harness.coordinator.startPairing()
+        XCTAssertEqual(harness.coordinator.pairing, .failed(.accountUnavailable(.temporarilyUnavailable)))
+        XCTAssertFalse(harness.coordinator.hasIdentity)
+        let checks = harness.backend.accountChecks
+        harness.coordinator.screenDidUnlockOrWake()
+        network.becomeSatisfied()
+        XCTAssertEqual(harness.backend.accountChecks, checks)
+        XCTAssertNil(recheck.retryTask)
+        XCTAssertNil(recheck.checkTask)
+        XCTAssertNil(recheck.networkTask)
+        XCTAssertEqual(network.started, 0, "no network-path monitor without an identity")
+        XCTAssertTrue(retry.elapsed.isEmpty)
+        XCTAssertEqual(harness.script.pushRegistrations, 0)
+    }
+}

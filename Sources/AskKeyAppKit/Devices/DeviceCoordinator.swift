@@ -30,6 +30,11 @@ package struct DeviceCoordinatorEnvironment {
     /// Registers for remote notifications once this Mac has an identity.
     package var registerForRemoteNotifications: @MainActor () -> Void
     package var processActivity: DeviceProcessActivity
+    /// Waits before each re-check of a temporarily unavailable account (#376).
+    package var accountRetryWait: @Sendable (TimeInterval) async throws -> Void
+    /// Yields whenever the network path becomes satisfied. Started only with
+    /// the device services and ended with them; it reads local state only.
+    package var networkPathBecameSatisfied: @MainActor () -> AsyncStream<Void>
 
     package init(
         vault: Vault,
@@ -44,7 +49,12 @@ package struct DeviceCoordinatorEnvironment {
         isScreenUnlocked: @escaping @MainActor () -> Bool = DeviceCoordinatorEnvironment.screenIsUnlocked,
         launchTime: Date? = nil,
         registerForRemoteNotifications: @escaping @MainActor () -> Void = {},
-        processActivity: DeviceProcessActivity = .system
+        processActivity: DeviceProcessActivity = .system,
+        accountRetryWait: @escaping @Sendable (TimeInterval) async throws -> Void = {
+            try await Task.sleep(for: .seconds($0))
+        },
+        networkPathBecameSatisfied: @escaping @MainActor () -> AsyncStream<Void> =
+            DeviceCoordinatorEnvironment.networkPathBecameSatisfied
     ) {
         self.vault = vault
         self.backend = backend
@@ -59,6 +69,8 @@ package struct DeviceCoordinatorEnvironment {
         self.launchTime = launchTime
         self.registerForRemoteNotifications = registerForRemoteNotifications
         self.processActivity = processActivity
+        self.accountRetryWait = accountRetryWait
+        self.networkPathBecameSatisfied = networkPathBecameSatisfied
     }
 
     package static func computerName() -> String {
@@ -144,6 +156,7 @@ package final class DeviceCoordinator {
     @ObservationIgnored var pairingAuthentication: Task<ManagementAuthenticationResult, Never>?
     /// Changes with every account check, so only the latest one applies.
     @ObservationIgnored var accountCheck = 0
+    @ObservationIgnored var accountRecheck = AccountRecheck()
 
     // MARK: Remote approval (ADR 0014)
 
@@ -245,6 +258,7 @@ package final class DeviceCoordinator {
         releaseExpiryHold()
         vault.endDevicePairingAuthorization()
         stopRemoteApproval()
+        stopAccountRecheck()
         services = nil
         hasIdentity = false
         pairing = nil
@@ -333,6 +347,7 @@ package final class DeviceCoordinator {
         availability = .ready
         storageFailureMessage = nil
         registerForRemoteNotificationsOnce()
+        startNetworkPathTrigger()
         return true
     }
 
@@ -422,6 +437,7 @@ package final class DeviceCoordinator {
             suspendRemoteApproval()
         }
         publishRows()
+        accountCheckApplied()
     }
 
     /// Points the messenger at `name`'s inbox with that account's stored
