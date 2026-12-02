@@ -2,6 +2,12 @@
 
 Notable changes to AskKey are documented here, grouped by release and change type.
 
+## [Unreleased]
+
+### Changed
+
+- Ask Key for iPhone is on the App Store. `https://askkey.sudohg.com/iphone`, where scanning the Mac's QR code without the app leads, opens it there instead of the TestFlight beta.
+
 ## [0.7.0] - 2026-12-01
 
 ### Added
