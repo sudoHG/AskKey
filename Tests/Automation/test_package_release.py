@@ -47,8 +47,8 @@ def synthetic_key_pair():
 
 
 @functools.lru_cache(maxsize=None)
-def cloudkit_fixtures():
-    spec = importlib.util.spec_from_file_location("cloudkit_fixtures", ROOT / "Tests/Automation/test_cloudkit_signing.py")
+def fixtures(name):
+    spec = importlib.util.spec_from_file_location(f"{name}_fixtures", ROOT / f"Tests/Automation/{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -287,7 +287,8 @@ class PackageReleaseTests(unittest.TestCase):
             "ASKKEY_NOTARY_PROFILE": "synthetic-notary-profile",
             "ASKKEY_RELEASE_HELPER": str(tools / "askkey"),
         })
-        return cloudkit_fixtures().cloudkit_release_app(self.app, self.directory / "cloudkit", environment), trace
+        fixtures("test_package_release_updater_keys").add_release_updater_keys(self.app)
+        return fixtures("test_cloudkit_signing").cloudkit_release_app(self.app, self.directory / "cloudkit", environment), trace
 
     def assert_settings_not_printed(self, result, environment):
         text = result.stdout + result.stderr

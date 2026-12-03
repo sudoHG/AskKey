@@ -40,11 +40,14 @@ for forbidden in \
   synthetic-staging-value \
   STAGING_API_TOKEN \
   'Deploy the staging site' \
-  configureE2EAuthentication
+  configureE2EAuthentication \
+  AskKeyDevicesTestSupport \
+  SoftwareDeviceIdentity \
+  InMemoryDeviceTransport
 do
   for inspection_file in "$inspection_dir/nm.txt" "$inspection_dir/strings.txt"; do
     if grep -Fq -- "$forbidden" "$inspection_file"; then
-      echo "FAIL: release app binary contains forbidden E2E symbol or string: $forbidden" >&2
+      echo "FAIL: release app binary contains forbidden test-only symbol or string: $forbidden" >&2
       exit 1
     else
       filter_status=$?
@@ -56,4 +59,4 @@ do
   done
 done
 
-echo "PASS: release app binary contains no forbidden E2E symbols or strings"
+echo "PASS: release app binary contains no forbidden test-only symbols or strings"
