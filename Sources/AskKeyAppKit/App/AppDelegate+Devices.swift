@@ -33,6 +33,9 @@ extension AppDelegate {
             // Mac that never pairs registers no push.
             registerForRemoteNotifications: {
                 if registersForPushes { NSApp.registerForRemoteNotifications() }
+            },
+            unregisterForRemoteNotifications: {
+                if registersForPushes { NSApp.unregisterForRemoteNotifications() }
             }
         ))
         DeviceServicesHost.install(coordinator)

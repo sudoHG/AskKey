@@ -228,16 +228,20 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         harness.script.managementActive = false
         let outcome9 = await coordinator.resetIdentity()
         XCTAssertFalse(outcome9)
+        XCTAssertEqual(harness.script.pushUnregistrations, 0)
         harness.script.managementActive = true
         let outcome10 = await coordinator.resetIdentity()
         XCTAssertTrue(outcome10)
         XCTAssertEqual(coordinator.availability, .ready)
         XCTAssertFalse(coordinator.hasIdentity)
         XCTAssertTrue(harness.library.keys.deviceItems.isEmpty)
+        XCTAssertEqual(harness.script.pushUnregistrations, 1, "the reset unregisters from pushes")
 
         harness.backend.restoreFails = false
+        let registrations = harness.script.pushRegistrations
         await coordinator.startPairing()
         guard case .showingQRCode = coordinator.pairing else { return XCTFail("a new identity can pair") }
+        XCTAssertEqual(harness.script.pushRegistrations, registrations + 1, "the new identity registers again")
         await coordinator.cancelPairing()
     }
 
@@ -289,6 +293,30 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
                                     "each launch prepares the inbox in the current account")
     }
 
+    /// #330: a refresh that comes after the running poll's last check for
+    /// another request, but before that poll is cleared, polls again.
+    func testRefreshAsThePreviousPollFinishesPollsAgain() async throws {
+        try await harness.pairPhone()
+        let coordinator = harness.coordinator
+        let gate = AccountGate()
+        let fetches = FetchCount()
+        harness.backend.beforeFetch = {
+            fetches.increment()
+            await gate.wait()
+        }
+        let first = Task { await coordinator.refresh() }
+        try await harness.waitUntil { fetches.value == 1 }
+        let running = try XCTUnwrap(coordinator.pollTask)
+        gate.release()
+        // Joined after `first`, so this resumes as soon as the poll's loop
+        // has exited, before `first` does.
+        await running.value
+        XCTAssertNil(coordinator.pollTask, "the poll is cleared with its last check")
+        await coordinator.refresh()
+        XCTAssertEqual(fetches.value, 2, "the refresh polled again")
+        await first.value
+    }
+
     func testLocalEraseStopsTheServicesAndDropsWhatTheyHeld() async throws {
         try await harness.pairPhone()
         let coordinator = harness.coordinator
@@ -307,9 +335,23 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         XCTAssertTrue(coordinator.devices.isEmpty)
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
         XCTAssertTrue(harness.library.keys.deviceItems.isEmpty)
+        XCTAssertEqual(harness.script.pushUnregistrations, 1, "the erase unregisters from pushes")
         let backend = harness.backend
         try await harness.waitUntil { !backend.removedInboxes.isEmpty }
         XCTAssertEqual(harness.backend.removedInboxes, [mac], "the inbox is deleted on a best-effort basis")
+    }
+
+    /// After a local erase stopped the services, the next identity this
+    /// process opens registers for pushes again.
+    func testServicesOpenedAfterALocalEraseRegisterForPushesAgain() async throws {
+        try await harness.pairPhone()
+        XCTAssertEqual(harness.script.pushRegistrations, 1)
+        harness.coordinator.stopForLocalErase()
+        XCTAssertEqual(harness.script.pushUnregistrations, 1)
+        // The keys were not erased here, so the identity opens again.
+        await harness.coordinator.devicesOpened()
+        XCTAssertTrue(harness.coordinator.hasIdentity)
+        XCTAssertEqual(harness.script.pushRegistrations, 2)
     }
 }
 
@@ -339,4 +381,13 @@ private final class AccountGate: @unchecked Sendable {
         }
         continuations.forEach { $0.resume() }
     }
+}
+
+/// Counts inbox fetches made on any executor.
+private final class FetchCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
 }

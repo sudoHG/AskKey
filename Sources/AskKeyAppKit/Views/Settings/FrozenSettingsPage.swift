@@ -296,7 +296,7 @@ struct FrozenSettingsPage: View {
             VStack(alignment: .leading, spacing: 0) {
                 settingRow(
                     appLocalized("Erase Local Data"),
-                    appLocalized("Permanently deletes all credentials, groups and records. This cannot be undone.")
+                    appLocalized("Permanently deletes all credentials, groups, records and this Mac's device identity; paired iPhones must pair again. This cannot be undone.")
                 ) {
                     Button(appLocalized("Erase…"), role: .destructive) { showingErase = true }
                         .buttonStyle(.irreversibleAction)

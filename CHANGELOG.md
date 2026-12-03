@@ -7,6 +7,13 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 ### Changed
 
 - Ask Key for iPhone is on the App Store. `https://askkey.sudohg.com/iphone`, where scanning the Mac's QR code without the app leads, opens it there instead of the TestFlight beta.
+- The **Erase Local Data** explanation in Settings says that it also deletes this Mac's device identity, so paired iPhones must pair again.
+
+### Fixed
+
+- When Ask Key starts at login or through `askkey open` with only its menu bar icon, and Agent access could not start, is paused until you confirm its settings, or Ask Key found conflicting keychain items, it posts one notification. Clicking it opens Ask Key, which shows the problem.
+- After **Erase Local Data** or **Reset Device Identity…**, the running Ask Key unregisters from push notifications. The next pairing registers again.
+- A device refresh that arrived just as the previous one finished, for example after a push, no longer waits for the next poll.
 
 ## [0.7.0] - 2026-12-01
 

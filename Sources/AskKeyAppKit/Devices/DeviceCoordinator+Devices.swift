@@ -108,8 +108,8 @@ extension DeviceCoordinator {
 
     /// The one action an unusable identity or a refused list offers: deletes
     /// this Mac's inbox when CloudKit is reachable, then the keys, the list
-    /// and the inbox state, so the person can pair again. Needs the
-    /// management session.
+    /// and the inbox state, and unregisters from pushes, so the person can
+    /// pair again. Needs the management session.
     @discardableResult
     package func resetIdentity() async -> Bool {
         guard availability == .identityUnusable || availability == .listRefused else { return false }
@@ -130,6 +130,7 @@ extension DeviceCoordinator {
             storageUnavailable(error)
             return false
         }
+        unregisterForRemoteNotifications()
         lastIssue = nil
         storageFailureMessage = nil
         availability = .ready

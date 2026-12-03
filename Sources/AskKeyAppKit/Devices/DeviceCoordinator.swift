@@ -29,6 +29,8 @@ package struct DeviceCoordinatorEnvironment {
     package var launchTime: Date?
     /// Registers for remote notifications once this Mac has an identity.
     package var registerForRemoteNotifications: @MainActor () -> Void
+    /// Unregisters when a local erase or an identity reset deletes the identity.
+    package var unregisterForRemoteNotifications: @MainActor () -> Void
     package var processActivity: DeviceProcessActivity
     /// Waits before each re-check of a temporarily unavailable account (#376).
     package var accountRetryWait: @Sendable (TimeInterval) async throws -> Void
@@ -49,6 +51,7 @@ package struct DeviceCoordinatorEnvironment {
         isScreenUnlocked: @escaping @MainActor () -> Bool = DeviceCoordinatorEnvironment.screenIsUnlocked,
         launchTime: Date? = nil,
         registerForRemoteNotifications: @escaping @MainActor () -> Void = {},
+        unregisterForRemoteNotifications: @escaping @MainActor () -> Void = {},
         processActivity: DeviceProcessActivity = .system,
         accountRetryWait: @escaping @Sendable (TimeInterval) async throws -> Void = {
             try await Task.sleep(for: .seconds($0))
@@ -68,6 +71,7 @@ package struct DeviceCoordinatorEnvironment {
         self.isScreenUnlocked = isScreenUnlocked
         self.launchTime = launchTime
         self.registerForRemoteNotifications = registerForRemoteNotifications
+        self.unregisterForRemoteNotifications = unregisterForRemoteNotifications
         self.processActivity = processActivity
         self.accountRetryWait = accountRetryWait
         self.networkPathBecameSatisfied = networkPathBecameSatisfied
@@ -141,6 +145,7 @@ package final class DeviceCoordinator {
     @ObservationIgnored var expiryHold: SessionExpiryHold?
     @ObservationIgnored var pollTask: Task<Void, Never>?
     @ObservationIgnored var pollRequested = false
+    @ObservationIgnored var pollGeneration = 0
     @ObservationIgnored var pairingPollTask: Task<Void, Never>?
     @ObservationIgnored var deliveryPollTask: Task<Void, Never>?
     @ObservationIgnored var deliveryPollDeadline: Date?
@@ -227,13 +232,14 @@ package final class DeviceCoordinator {
     }
 
     /// A local erase is starting (ADR 0013 → Local erase): stops sessions,
-    /// polling, delivery checks and pending callbacks, and drops the keys and
-    /// the list held in memory. The Vault already refuses every later write
-    /// of these services. The inbox is deleted on a best-effort basis,
-    /// without waiting for the network.
+    /// polling, delivery checks and pending callbacks, drops the keys and
+    /// the list held in memory, and unregisters from pushes. The Vault
+    /// already refuses every later write of these services. The inbox is
+    /// deleted on a best-effort basis, without waiting for the network.
     package func stopForLocalErase() {
         let inbox = services?.inbox
         stopServices()
+        unregisterForRemoteNotifications()
         if let inbox {
             Task.detached { try? await inbox.removeInbox() }
         }
@@ -476,16 +482,19 @@ package final class DeviceCoordinator {
             await running.value
             return
         }
+        pollGeneration += 1
+        let generation = pollGeneration
         let task = Task { [weak self] in
             guard let self else { return }
             repeat {
                 self.pollRequested = false
                 await self.pollOnce()
             } while self.pollRequested && !Task.isCancelled
+            // Cleared with the last check, so a later refresh polls (#330).
+            if self.pollGeneration == generation { self.pollTask = nil }
         }
         pollTask = task
         await task.value
-        if pollTask == task { pollTask = nil }
     }
 
     func pollOnce() async {

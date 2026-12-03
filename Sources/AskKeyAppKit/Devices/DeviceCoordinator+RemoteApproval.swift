@@ -46,6 +46,13 @@ extension DeviceCoordinator {
         environment.registerForRemoteNotifications()
     }
 
+    /// A local erase or an identity reset deletes the identity, so pushes
+    /// stop until the next identity registers again.
+    func unregisterForRemoteNotifications() {
+        registeredForRemoteNotifications = false
+        environment.unregisterForRemoteNotifications()
+    }
+
     // MARK: Approvers
 
     /// An account change, sign-out or restriction: empties the set first,
