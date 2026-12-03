@@ -20,6 +20,63 @@ fail() {
   exit 1
 }
 
+# A release keeps the updater on: its Info.plist has exactly the SU… keys and
+# values that build-app.sh writes for Release, the single source of those keys,
+# and no key starting with AskKey, which the updater reads as a testing flag.
+check_updater_keys() {
+  python3 -I - "$1" "$ROOT_DIR" <<'PY'
+import plistlib
+import re
+import sys
+from pathlib import Path
+
+plist, root = Path(sys.argv[1]), Path(sys.argv[2])
+
+
+def fail(message):
+    print(f"Error: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+try:
+    source = (root / "scripts/build-app.sh").read_text(encoding="utf-8")
+    public_key = "".join((root / "scripts/sparkle-public-key.txt").read_text(encoding="ascii").split())
+except (OSError, UnicodeDecodeError):
+    fail("Cannot read the Release updater keys from scripts/build-app.sh")
+block = re.search(r'^if \[ "\$MODE" = Release \]; then\n  for entry in \\\n(.*?)^  do\n', source, re.M | re.S)
+lines = block.group(1).splitlines() if block else []
+entries = [re.fullmatch(r'    "(SU\w+) (string|bool|real|integer) (\S+)"(?: \\)?', line) for line in lines]
+feed = re.search(r'^SPARKLE_FEED_URL="(https://[^"$`\\]+)"$', source, re.M)
+if not entries or not all(entries) or not feed:
+    fail("Cannot read the Release updater keys from scripts/build-app.sh")
+variables = {"$SPARKLE_FEED_URL": feed.group(1), "$SPARKLE_PUBLIC_KEY": public_key}
+parse = {"string": str, "bool": {"true": True, "false": False}.__getitem__, "real": float, "integer": int}
+expected = {}
+for key, kind, raw in (entry.groups() for entry in entries):
+    try:
+        expected[key] = parse[kind](variables[raw] if raw.startswith("$") else raw)
+    except (KeyError, ValueError):
+        fail(f"Cannot read the Release updater key {key} from scripts/build-app.sh")
+
+try:
+    info = plistlib.loads(plist.read_bytes())
+except (OSError, ValueError, plistlib.InvalidFileException):
+    info = None
+if not isinstance(info, dict):
+    fail("App Info.plist cannot be read")
+for key in sorted(info):
+    if key.startswith("AskKey"):
+        fail(f"App Info.plist has {key}; a key starting with AskKey turns the updater off")
+    if key.startswith("SU") and key not in expected:
+        fail(f"App Info.plist has the unexpected updater key {key}")
+for key, value in expected.items():
+    if key not in info:
+        fail(f"App Info.plist is missing the updater key {key}")
+    if type(info[key]) is not type(value) or info[key] != value:
+        fail(f"App Info.plist updater key {key} does not have the value build-app.sh writes for Release")
+PY
+}
+
 usage() {
   echo "Usage: $0 [--app PATH] [--output DIR] [--notary-credential NAME]"
   echo "       [--sparkle-key-credential NAME --release-notes PATH [--critical]] [--no-notarize]"
@@ -89,6 +146,7 @@ fi
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST" 2>/dev/null)" \
   || fail "App bundle identifier is missing or invalid"
 [[ "$BUNDLE_ID" == com.sudohg.askkey.app ]] || fail "App bundle identifier must be com.sudohg.askkey.app"
+if [[ "$NOTARIZE" == true ]]; then check_updater_keys "$PLIST" || exit 1; fi
 codesign --verify --strict --deep "$APP" >/dev/null 2>&1 || fail "App code signature verification failed"
 if [[ "$NOTARIZE" == true ]]; then
   SIGNATURE="$(codesign -dv --verbose=4 "$APP" 2>&1)" || fail "Cannot inspect the app signing team"

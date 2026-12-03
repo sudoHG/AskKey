@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 COMMAND_TIMEOUT = 60
-REQUIRED_JOBS = ("build-and-test", "basic-ui-flows")
+REQUIRED_JOBS = ("build-and-test", "basic-ui-flows", "ios-app")
 
 
 class GateError(Exception):

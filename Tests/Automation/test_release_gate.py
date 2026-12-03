@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -122,6 +123,12 @@ class ReleaseGateTests(unittest.TestCase):
                 self.jobs = [job for job in original if job["name"] != name]
                 with self.assertRaisesRegex(gate.GateError, f"CI job {name} is missing"):
                     self.check()
+
+    def test_required_jobs_include_the_iphone_app_and_exist_in_ci(self):
+        self.assertEqual(gate.REQUIRED_JOBS, ("build-and-test", "basic-ui-flows", "ios-app"))
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        for name in gate.REQUIRED_JOBS:
+            self.assertRegex(workflow, rf"(?m)^  {re.escape(name)}:$")
 
     def test_latest_failed_run_on_another_page_cannot_use_older_success(self):
         older = dict(self.runs[0], id=41, created_at="2026-10-03T00:00:00Z")

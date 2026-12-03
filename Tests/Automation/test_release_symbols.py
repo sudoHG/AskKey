@@ -80,7 +80,10 @@ exec /usr/bin/grep "$@"
         for output_kind in ("nm_output", "strings_output"):
             for forbidden in ("AskKeyTestSupport", "configureE2EAuthentication",
                               "OnboardingBoundaryObserver", "probeHelperProcessForEvidence",
-                              "ASKKEY_VISUAL_PROOF", "ASKKEY_DEBUG_AUTHENTICATION"):
+                              "ASKKEY_VISUAL_PROOF", "ASKKEY_DEBUG_AUTHENTICATION",
+                              # Device test support: no software keys or in-memory transport (ADR 0013).
+                              "AskKeyDevicesTestSupport", "SoftwareDeviceIdentity",
+                              "InMemoryDeviceTransport"):
                 with self.subTest(output_kind=output_kind, forbidden=forbidden):
                     result = self.run_check(**{output_kind: f"prefix_{forbidden}_suffix\n"})
                     self.assertNotEqual(result.returncode, 0)

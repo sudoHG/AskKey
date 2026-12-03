@@ -143,6 +143,15 @@ def package_release_tests():
     return module
 
 
+def release_updater_keys():
+    """The updater keys of a Release build, which notarized packaging checks first."""
+    spec = importlib.util.spec_from_file_location("package_release_updater_keys",
+                                                  ROOT / "Tests/Automation/test_package_release_updater_keys.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.release_updater_keys()
+
+
 class ProfileCheckTests(unittest.TestCase):
     def problems(self, profile, certificate=CERTIFICATE_SHA1):
         return signing.profile_problems(profile, TEAM, certificate)
@@ -320,7 +329,7 @@ class PackageReleaseProfileTests(unittest.TestCase):
         (contents / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleExecutable": "Fixture", "CFBundleIdentifier": BUNDLE_ID,
             "CFBundlePackageType": "APPL", "CFBundleShortVersionString": self.version,
-            "CFBundleVersion": self.version,
+            "CFBundleVersion": self.version, **release_updater_keys(),
         }))
         if cloudkit:
             make_cloudkit_app(self.app, profile, entitlements)
