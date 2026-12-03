@@ -144,8 +144,7 @@ jobs:
           retention-days: 7
 
   ios-app:
-    # The pairing-only iPhone app (#289). release-gate.py does not require
-    # this job, but a PR that changes the app needs it green.
+    # The pairing-only iPhone app (#289). release-gate.py requires this job (#377).
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -184,7 +183,8 @@ jobs:
           retention-days: 14
 
   release-sdk-window-check:
-    # The preview image is informational; the two macos-latest jobs remain required.
+    # The preview image is informational; release-gate.py requires build-and-test,
+    # basic-ui-flows and ios-app.
     runs-on: xcode-27
     continue-on-error: true
     timeout-minutes: 20
