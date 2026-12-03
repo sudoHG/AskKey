@@ -353,10 +353,9 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
 
     // MARK: Coordinator
 
-    /// The Devices section's window starts a poll when it appears. A refresh
-    /// that comes while a finished poll has not been cleared yet returns
-    /// without polling, so the flows wait for that work and repeat a refresh
-    /// until the iPhone's message was processed.
+    /// The Devices section's window starts a poll when it appears; the flows
+    /// wait for that work and refresh once more, so the iPhone's message was
+    /// processed.
     private func drain(_ harness: DeviceCoordinatorHarness) async throws {
         try await Task.sleep(for: .milliseconds(50))
         await harness.coordinator.devicesOpened()

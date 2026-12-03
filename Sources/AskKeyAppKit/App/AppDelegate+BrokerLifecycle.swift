@@ -63,6 +63,7 @@ extension AppDelegate {
         setupStatusItemMenu()
         setupSoftwareUpdates()
         setupDeviceServices()
+        postLaunchProblemReminderIfNeeded()
         NotificationCenter.default.addObserver(
             forName: .hotkeyShortcutChanged, object: nil, queue: .main
         ) { [weak self] note in
@@ -71,6 +72,19 @@ extension AppDelegate {
                 self?.hotkeyManager.register(GlobalHotkeyManager.Shortcut.fromID(id))
             }
         }
+    }
+
+    /// A launch kept in the menu bar (#307) would show these problems only in
+    /// the menu bar popover, so it posts one notification instead.
+    private func postLaunchProblemReminderIfNeeded() {
+        guard let problem = LaunchProblemReminder.problem(
+            launch: launchSource,
+            brokerRunning: brokerServer != nil,
+            keychainConflict: vault.agentAccessKeychainConflict != nil
+                || vault.agentAccessPolicySaveFailure?.keychainConflict != nil,
+            needsResume: vault.agentAccessPolicyNeedsRecovery
+        ) else { return }
+        problem.post()
     }
 
     // The public socket is the versioned, allow-listed Broker. Its providers expose

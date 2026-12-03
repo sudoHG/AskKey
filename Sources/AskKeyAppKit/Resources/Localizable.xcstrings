@@ -2883,12 +2883,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Kept for 90 days. Records now: %lld.!!]" } }
       }
     },
-    "Permanently deletes all credentials, groups and records. This cannot be undone.": {
+    "Permanently deletes all credentials, groups, records and this Mac's device identity; paired iPhones must pair again. This cannot be undone.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Permanently deletes all credentials, groups and records. This cannot be undone." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "永久删除全部凭证、分组和记录，无法恢复。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Permanently deletes all credentials, groups and records. This cannot be undone.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Permanently deletes all credentials, groups, records and this Mac's device identity; paired iPhones must pair again. This cannot be undone." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "永久删除全部凭证、分组、记录和这台 Mac 的设备身份，无法恢复；已配对的 iPhone 需要重新配对。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Permanently deletes all credentials, groups, records and this Mac's device identity; paired iPhones must pair again. This cannot be undone.!!]" } }
       }
     },
     "Authenticate to view or change credentials. Agent requests are not affected and still ask you.": {
@@ -4527,6 +4527,22 @@
             "value": "[!!Ask Key could not start Agent access because the secure staging folder is a file. Remove that file, then retry.!!]"
           }
         }
+      }
+    },
+    "Ask Key could not start Agent access.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key could not start Agent access." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨无法启动 Agent 访问。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key could not start Agent access.!!]" } }
+      }
+    },
+    "Ask Key found conflicting keychain items.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key found conflicting keychain items." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨发现钥匙串项目冲突。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key found conflicting keychain items.!!]" } }
       }
     },
     "Ask Key could not start Agent access. Check the local Ask Key folder, then retry.": {

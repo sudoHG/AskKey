@@ -56,6 +56,7 @@ final class DeviceCoordinatorHarness {
             sleep: { _ in },
             isScreenUnlocked: { script.screenUnlocked },
             registerForRemoteNotifications: { script.pushRegistrations += 1 },
+            unregisterForRemoteNotifications: { script.pushUnregistrations += 1 },
             processActivity: DeviceProcessActivity(
                 begin: {
                     script.activityBegins += 1
@@ -166,6 +167,7 @@ final class DeviceTestScript {
     /// Whether the Mac's screen is unlocked; locked by default.
     var screenUnlocked = false
     var pushRegistrations = 0
+    var pushUnregistrations = 0
     var activityBegins = 0
     var activityEnds = 0
     var activityHeld: Bool { activityBegins > activityEnds }
