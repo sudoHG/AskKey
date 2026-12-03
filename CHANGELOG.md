@@ -2,7 +2,7 @@
 
 Notable changes to AskKey are documented here, grouped by release and change type.
 
-## [Unreleased]
+## [0.7.1] - 2026-12-03
 
 ### Changed
 
@@ -14,6 +14,11 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 - When Ask Key starts at login or through `askkey open` with only its menu bar icon, and Agent access could not start, is paused until you confirm its settings, or Ask Key found conflicting keychain items, it posts one notification. Clicking it opens Ask Key, which shows the problem.
 - After **Erase Local Data** or **Reset Device Identity…**, the running Ask Key unregisters from push notifications. The next pairing registers again.
 - A device refresh that arrived just as the previous one finished, for example after a push, no longer waits for the next poll.
+
+### Upgrade notes
+
+- Ask Key 0.6.0 and later update to 0.7.1 with **Check for Updates…** or the daily check. There is no library migration; credentials, permissions, settings and paired devices are kept.
+- Downgrading to 0.7.0 keeps the library, settings and paired devices.
 
 ## [0.7.0] - 2026-12-01
 
