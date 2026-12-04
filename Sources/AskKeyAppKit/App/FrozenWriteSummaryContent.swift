@@ -3,6 +3,11 @@ import AskKeyBroker
 
 /// Presentation only: the frozen summary remains the approval's source of truth.
 struct FrozenWriteSummaryContent: Equatable {
+    struct Change<Value: Equatable>: Equatable {
+        let before: Value
+        let after: Value
+    }
+
     struct Component: Equatable {
         let name: String
         /// Set on modify only: how this item changes.
@@ -10,6 +15,23 @@ struct FrozenWriteSummaryContent: Equatable {
         let delivery: BrokerComponentDelivery
         /// Its value is new, so it can be viewed before approving.
         let carriesValue: Bool
+        /// Modify: where the value goes, when that changes.
+        var deliveryChange: Change<BrokerComponentDelivery>? = nil
+        /// Modify: whether the value is masked, when both states are known
+        /// and differ.
+        var maskChange: Change<Bool>? = nil
+        /// Modify: the masking an upsert sets when the stored one is unknown
+        /// or absent. Only an unmasked result is listed, and it is not
+        /// counted as a change.
+        var resultingMasking: Bool? = nil
+
+        var changesSettings: Bool { deliveryChange != nil || maskChange != nil }
+    }
+
+    /// A standalone file write: the uploaded file the approval is bound to.
+    struct FileUpload: Equatable {
+        let filename: String
+        let byteCount: Int
     }
 
     struct GroupChange: Equatable {
@@ -32,6 +54,8 @@ struct FrozenWriteSummaryContent: Equatable {
     let valueOnlyChange: Bool
     /// A modify that overwrites or removes values that can't be recovered.
     let isDestructive: Bool
+    /// Standalone file writes only; their summary has no items.
+    let file: FileUpload?
 
     var valueComponents: [Component] { components.filter(\.carriesValue) }
     /// Modify: the items that change, in order; unchanged ones are left out.
@@ -39,27 +63,29 @@ struct FrozenWriteSummaryContent: Equatable {
 
     init(summary: BrokerCredentialWriteSummary, requester: String) {
         operation = summary.operation
+        file = nil
         let modify = summary.operation == .modify
         let components = modify
             ? Self.modifiedComponents(summary)
             : (summary.operation == .delete ? summary.before : summary.after).map {
-                Component(name: $0.name, tag: nil, delivery: $0.delivery, carriesValue: summary.operation == .create)
+                Component(name: ApprovalCopy.escapedName($0.name), tag: nil, delivery: $0.delivery, carriesValue: summary.operation == .create)
             }
         self.components = components
         let beforeInstructions = summary.beforeUsageInstructions ?? ""
         let afterInstructions = summary.afterUsageInstructions ?? ""
         let instructionsChanged = beforeInstructions != afterInstructions
         let groupChanged = summary.beforeGroup != summary.afterGroup
-        instructions = summary.operation == .create ? afterInstructions : ""
+        instructions = summary.operation == .create ? ApprovalCopy.instructions(afterInstructions) : ""
         instructionsDiff = modify && instructionsChanged
-            ? ApprovalTextDiff(before: beforeInstructions, after: afterInstructions) : nil
+            ? ApprovalTextDiff(before: ApprovalCopy.instructions(beforeInstructions),
+                               after: ApprovalCopy.instructions(afterInstructions)) : nil
         groupChange = modify && groupChanged
             ? GroupChange(before: ApprovalCopy.group(summary.beforeGroup), after: ApprovalCopy.group(summary.afterGroup),
                           createsGroup: summary.createsGroup)
             : nil
         let componentsChanged = modify && components.contains { $0.tag != .unchanged }
         valueOnlyChange = componentsChanged && !instructionsChanged && !groupChanged
-            && components.allSatisfy { $0.tag == .unchanged || $0.tag == .replaced }
+            && components.allSatisfy { $0.tag == .unchanged || ($0.tag == .replaced && !$0.changesSettings) }
         isDestructive = modify && components.contains { $0.tag == .replaced || $0.tag == .removed }
         switch summary.operation {
         case .create:
@@ -80,14 +106,35 @@ struct FrozenWriteSummaryContent: Equatable {
         }
     }
 
+    /// A file credential created from, or replaced by, one uploaded file.
+    init(file summary: BrokerFileWriteSummary) {
+        operation = summary.operation
+        let replaces = summary.operation == .modify
+        file = FileUpload(filename: ApprovalCopy.declared(summary.originalFilename, cap: Self.filenameByteCap) ?? "",
+                          byteCount: summary.byteCount)
+        subtitle = replaces ? appLocalized("Approval old value loss") : nil
+        components = []
+        instructions = ""
+        instructionsDiff = nil
+        groupChange = nil
+        valueOnlyChange = replaces
+        isDestructive = replaces
+    }
+
+    private static let filenameByteCap = 255
+
     /// Frozen upserts replace values even when the old value is unknown.
+    /// Value, delivery and masking are compared separately. Stored masking
+    /// is not read before approval (it lives with the values), so when it is
+    /// unknown only an unmasked result is listed, never a before → after.
     private static func modifiedComponents(_ summary: BrokerCredentialWriteSummary) -> [Component] {
         let digestsEqual = summary.beforeDigest != nil && summary.beforeDigest == summary.afterDigest
         let before = Dictionary(summary.before.map { (ApprovalCopy.matchKey($0.name), $0) }, uniquingKeysWith: { first, _ in first })
         let afterNames = Set(summary.after.map { ApprovalCopy.matchKey($0.name) })
         var rows = summary.after.map { after -> Component in
             guard let old = before[ApprovalCopy.matchKey(after.name)] else {
-                return Component(name: after.name, tag: .new, delivery: after.delivery, carriesValue: true)
+                return Component(name: ApprovalCopy.escapedName(after.name), tag: .new, delivery: after.delivery, carriesValue: true,
+                                 resultingMasking: after.masked == false ? false : nil)
             }
             let valueChanged: Bool
             if let changed = after.valueChanged {
@@ -98,15 +145,25 @@ struct FrozenWriteSummaryContent: Equatable {
                 // Without per-item digests, claim a replacement unless nothing changed.
                 valueChanged = old.byteCount != after.byteCount || old.payloadKind != after.payloadKind || !digestsEqual
             }
-            if valueChanged {
-                return Component(name: after.name, tag: .replaced, delivery: after.delivery, carriesValue: true)
+            let deliveryChange = old.delivery != after.delivery ? Change(before: old.delivery, after: after.delivery) : nil
+            var maskChange: Change<Bool>?
+            var resultingMasking: Bool?
+            if let maskedBefore = old.masked, let maskedAfter = after.masked {
+                maskChange = maskedBefore != maskedAfter ? Change(before: maskedBefore, after: maskedAfter) : nil
+            } else if old.masked == nil, after.masked == false {
+                resultingMasking = false
             }
-            let settingsChanged = old.delivery != after.delivery || old.masked != after.masked || old.name != after.name
-            return Component(name: after.name, tag: settingsChanged ? .changed : .unchanged, delivery: after.delivery,
-                             carriesValue: false)
+            let tag: ApprovalTag
+            if valueChanged {
+                tag = .replaced
+            } else {
+                tag = deliveryChange != nil || maskChange != nil || old.name != after.name ? .changed : .unchanged
+            }
+            return Component(name: ApprovalCopy.escapedName(after.name), tag: tag, delivery: after.delivery, carriesValue: valueChanged,
+                             deliveryChange: deliveryChange, maskChange: maskChange, resultingMasking: resultingMasking)
         }
         rows += summary.before.filter { !afterNames.contains(ApprovalCopy.matchKey($0.name)) }.map {
-            Component(name: $0.name, tag: .removed, delivery: $0.delivery, carriesValue: false)
+            Component(name: ApprovalCopy.escapedName($0.name), tag: .removed, delivery: $0.delivery, carriesValue: false)
         }
         return rows
     }
@@ -115,10 +172,22 @@ struct FrozenWriteSummaryContent: Equatable {
     private static func changeSubtitle(_ components: [Component], instructions: Bool,
                                        group: Bool) -> String {
         func count(_ tag: ApprovalTag) -> Int { components.filter { $0.tag == tag }.count }
-        let replaced = count(.replaced), changed = count(.changed), added = count(.new), removed = count(.removed)
+        let replaced = count(.replaced), added = count(.new), removed = count(.removed)
+        let delivery = components.filter { $0.deliveryChange != nil }.count
+        let masking = components.filter { $0.maskChange != nil }.count
+        // Any other setting, such as an item's spelling.
+        let changed = components.filter { $0.tag == .changed && !$0.changesSettings }.count
         var clauses: [String] = []
         if replaced > 0 {
             clauses.append(replaced == 1 ? appLocalized("replaces 1 value") : appLocalizedFormat("replaces %lld values", replaced))
+        }
+        if delivery > 0 {
+            clauses.append(delivery == 1
+                ? appLocalized("changes the delivery of 1 item") : appLocalizedFormat("changes the delivery of %lld items", delivery))
+        }
+        if masking > 0 {
+            clauses.append(masking == 1
+                ? appLocalized("changes the masking of 1 item") : appLocalizedFormat("changes the masking of %lld items", masking))
         }
         if changed > 0 {
             clauses.append(changed == 1

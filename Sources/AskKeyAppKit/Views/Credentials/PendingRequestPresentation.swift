@@ -10,7 +10,7 @@ struct PendingRequestPresentation: Equatable {
     init(approval: BrokerPendingApproval) {
         let request = approval.request
         let requester = ApprovalCopy.requester(request)
-        let credential = approval.displayCredentialName
+        let credential = ApprovalCopy.escapedName(approval.displayCredentialName)
         if request.operation == .read, let command = request.display?.commandSummary, !command.isEmpty {
             sentence = EmphasizedSentence(
                 format: appLocalized("“%1$@” wants to use “%2$@” to run %3$@"),

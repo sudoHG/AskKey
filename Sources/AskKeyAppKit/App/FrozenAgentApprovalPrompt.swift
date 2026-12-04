@@ -21,6 +21,8 @@ struct FrozenAgentApprovalPrompt: View {
     /// Where the request went and a paired iPhone's decision (ADR 0014).
     var remote: RemoteApprovalPanelState? = nil
     var writeSummary: BrokerCredentialWriteSummary? = nil
+    /// A standalone file write's frozen upload.
+    var fileWriteSummary: BrokerFileWriteSummary? = nil
     var organizationSummary: BrokerOrganizationSummary? = nil
     var revealMaterial: (@MainActor () async throws -> FrozenApprovalMaterial)? = nil
     /// The approval whose system authentication was cancelled. The card keeps
@@ -35,6 +37,16 @@ struct FrozenAgentApprovalPrompt: View {
     private var isRead: Bool { request.operation == .read }
     private var isOrganize: Bool { request.operation == .organize }
 
+    /// A write or organize card can be approved only with the frozen summary
+    /// it shows; without one, only Deny remains.
+    var lacksSummary: Bool {
+        switch request.operation {
+        case .read: false
+        case .organize: organizationSummary == nil
+        case .create, .modify, .delete: writeSummary == nil && fileWriteSummary == nil
+        }
+    }
+
     /// What the card says and which buttons it offers, from the request and
     /// its frozen summary.
     struct Presentation {
@@ -47,7 +59,9 @@ struct FrozenAgentApprovalPrompt: View {
 
     var presentation: Presentation {
         let requester = ApprovalCopy.requester(request)
-        let write = isRead || isOrganize ? nil : writeSummary.map { FrozenWriteSummaryContent(summary: $0, requester: requester) }
+        let write = isRead || isOrganize ? nil
+            : writeSummary.map { FrozenWriteSummaryContent(summary: $0, requester: requester) }
+                ?? fileWriteSummary.map { FrozenWriteSummaryContent(file: $0) }
         let organization = isOrganize ? organizationSummary.map { FrozenOrganizationSummaryContent(summary: $0, requester: requester) } : nil
         let credentialName = trustedCredentialName ?? request.credentialName ?? request.targetID
         let content = ApprovalPromptContent(request: request, credentialName: credentialName,
@@ -169,14 +183,15 @@ struct FrozenAgentApprovalPrompt: View {
     }
 
     /// Title and subtitle wrap freely; they scroll only when a name is too
-    /// long for the card.
+    /// long for the card. The subtitle gives up height first, so the title's
+    /// action and credential name stay in view.
     private func header(_ content: ApprovalPromptContent) -> some View {
         ApprovalCardLayout(maximumHeight: .greatestFiniteMagnitude, minimumFlexibleHeight: 24) {
             title(content)
-                .layoutValue(key: ApprovalCardFlexibleKey.self, value: 1)
+                .layoutValue(key: ApprovalCardFlexibleKey.self, value: 2)
             if content.commandSummary != nil || content.subtitle != nil {
                 subtitle(content)
-                    .layoutValue(key: ApprovalCardFlexibleKey.self, value: 2)
+                    .layoutValue(key: ApprovalCardFlexibleKey.self, value: 1)
             }
         }
     }
@@ -270,8 +285,7 @@ struct FrozenAgentApprovalPrompt: View {
         VStack(spacing: Theme.Spacing.sm) {
             ForEach(buttons, id: \.identifier) { button in
                 ApprovalPromptButton(title: button.title, role: button.role) { finish(button.decision) }
-                    .disabled(button.decision == .once && isOrganize && organizationSummary == nil
-                        || remote?.outcome != nil)
+                    .disabled(button.decision == .once && lacksSummary || remote?.outcome != nil)
                     .help(button.help ?? "")
                     .accessibilityIdentifier(button.identifier)
             }

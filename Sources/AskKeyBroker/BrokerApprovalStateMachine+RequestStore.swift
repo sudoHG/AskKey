@@ -43,9 +43,9 @@ extension BrokerApprovalStateMachine {
         ]
         return required.allSatisfy {
             !$0.isEmpty && $0.utf8.count <= BrokerLimits.maximumFieldBytes
-        } && [request.credentialName, request.callerName, request.callerPurpose]
-            .compactMap { $0 }
-            .allSatisfy { $0.utf8.count <= BrokerLimits.maximumFieldBytes }
+        } && (request.credentialName?.utf8.count ?? 0) <= BrokerLimits.maximumFieldBytes
+            && BrokerDeclaration.isValid(request.callerName)
+            && BrokerDeclaration.isValid(request.callerPurpose)
             && validSubject(request)
             && [request.retransmissionDigest, request.readProjectionDigest].compactMap { $0 }.allSatisfy {
                 $0.utf8.count == 64 && $0.unicodeScalars.allSatisfy {

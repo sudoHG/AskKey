@@ -93,18 +93,19 @@ extension ApprovalRequest {
     }
 }
 
-/// The escaping and shortening of ADR 0014 → Encodings.
-enum ApprovalText {
-    static let ellipsis = "\u{2026}"
+/// The escaping and shortening of ADR 0014 → Encodings. The Mac App uses
+/// the same functions for request-declared text on its own surfaces.
+public enum ApprovalText {
+    public static let ellipsis = "\u{2026}"
 
     /// Escapes, then shortens to `cap` bytes.
-    static func fitted(_ text: String, cap: Int) -> (text: String, shortened: Bool) {
+    public static func fitted(_ text: String, cap: Int) -> (text: String, shortened: Bool) {
         shortened(escaped(text), cap: cap)
     }
 
     /// Replaces every scalar of `CharacterSet.controlCharacters` or
     /// `CharacterSet.newlines` with `\x` escapes of its UTF-8 bytes.
-    static func escaped(_ text: String) -> String {
+    public static func escaped(_ text: String) -> String {
         guard text.unicodeScalars.contains(where: ApprovalLayout.isDisplayControl) else { return text }
         var result = String.UnicodeScalarView()
         for scalar in text.unicodeScalars {
@@ -122,7 +123,7 @@ enum ApprovalText {
     /// A text over its cap becomes *P* ‖ `…` ‖ *S*: *P* is the longest
     /// prefix of whole scalars of at most ⌈(cap − 3) / 2⌉ bytes, *S* the
     /// longest suffix of whole scalars that fits the rest of the cap.
-    static func shortened(_ text: String, cap: Int) -> (text: String, shortened: Bool) {
+    public static func shortened(_ text: String, cap: Int) -> (text: String, shortened: Bool) {
         guard text.utf8.count > cap else { return (text, false) }
         let budget = cap - ellipsis.utf8.count
         var prefix = String.UnicodeScalarView()

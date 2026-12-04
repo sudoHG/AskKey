@@ -184,14 +184,39 @@ public extension AgentTextWriteRequest {
         return components.compactMap { if case .file(let reference) = $0.value { return reference }; return nil }
     }
 
+    /// The caller's name and purpose pass the same check as a read request's.
+    var declarationsAreValid: Bool {
+        [callerName, callerPurpose].allSatisfy(BrokerDeclaration.isValid)
+    }
+
+    /// Usage instructions keep line feeds and tabs, but no format or separator
+    /// character (Unicode Cf, Zl, Zp) and no other default-ignorable code
+    /// point, which could hide text from the card while agents still read it
+    /// from the catalog. Emoji variation selectors (U+FE0E, U+FE0F) stay.
+    static func instructionsAreDisplayable(_ text: String) -> Bool {
+        !text.unicodeScalars.contains {
+            switch $0.properties.generalCategory {
+            case .format, .lineSeparator, .paragraphSeparator: return true
+            default: return $0.properties.isDefaultIgnorableCodePoint && $0 != "\u{FE0E}" && $0 != "\u{FE0F}"
+            }
+        }
+    }
+
+    /// Every field fits its limit, and the declarations and usage
+    /// instructions are valid.
     var isBounded: Bool {
+        guard declarationsAreValid else { return false }
+        switch action {
+        case .createBundle(_, _, let instructions?, _), .modifyBundle(_, _, let instructions?, _):
+            guard Self.instructionsAreDisplayable(instructions) else { return false }
+        default: break
+        }
         if case .organize(let operations) = action {
             return !operationID.isEmpty && !operations.isEmpty && operations.count <= 64
                 && operations.allSatisfy(\.isBounded)
-                && [operationID, callerName, callerPurpose].compactMap { $0 }
-                    .allSatisfy { $0.utf8.count <= BrokerLimits.maximumFieldBytes }
+                && operationID.utf8.count <= BrokerLimits.maximumFieldBytes
         }
-        var fields = [operationID, action.credentialName, callerName, callerPurpose].compactMap { $0 }
+        var fields = [operationID, action.credentialName]
         guard !operationID.isEmpty, !action.credentialName.isEmpty else { return false }
         func add(_ component: BrokerCredentialComponentInput) -> Bool {
             guard !component.name.isEmpty else { return false }

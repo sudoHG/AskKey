@@ -64,6 +64,9 @@ struct ApprovalDetailsView: View {
                             ApprovalVariableLine(line: line.text, codeWrapping: .identifier, textStyle: .details, tag: line.tag)
                                 .alignmentGuide(.firstTextBaseline) { _ in ceil(NSFont.systemFont(ofSize: 12).ascender) }
                         }
+                        ForEach(Array(line.changes.enumerated()), id: \.offset) { _, change in
+                            ApprovalVariableLine(line: change, codeWrapping: .identifier, textStyle: .details)
+                        }
                         if let note = line.note {
                             ApprovalVariableLine(line: ApprovalLine(note), textStyle: .detailsSecondary)
                         }
