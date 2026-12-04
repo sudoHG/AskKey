@@ -57,9 +57,9 @@ struct ApprovalDetailsContent: Equatable {
                 rows.append(Row(label: appLocalizedFormat("%lld minutes", timedAllowanceMinutes),
                                 value: .text(FrozenApprovalActions.timedScope(minutes: timedAllowanceMinutes))))
                 if let snapshot = groupSnapshot {
-                    rows.append(Row(label: appLocalized("Group"), value: .text(snapshot.groupName)))
+                    rows.append(Row(label: appLocalized("Group"), value: .text(ApprovalCopy.escapedName(snapshot.groupName))))
                     rows.append(Row(label: appLocalized("Entire group"), value: .lines(snapshot.members.map {
-                        Line(text: ApprovalLine($0.name))
+                        Line(text: ApprovalLine(ApprovalCopy.escapedName($0.name)))
                     }), note: ApprovalLine(FrozenApprovalActions.groupTimedScope(minutes: timedAllowanceMinutes))))
                     if let expiry = snapshot.earliestExpiry,
                        expiry < now.addingTimeInterval(TimeInterval(timedAllowanceMinutes) * 60) {
@@ -135,7 +135,7 @@ struct ApprovalDetailsContent: Equatable {
 
     private static func deliveredLine(_ name: String, variable: String, file: Bool) -> Line {
         let format = file ? appLocalized("%1$@ → temporary file %2$@") : appLocalized("%1$@ → environment variable %2$@")
-        return Line(text: ApprovalLine(format: format, plain: [name], code: [variable]), wrapsVariables: true)
+        return Line(text: ApprovalLine(format: format, plain: [ApprovalCopy.escapedName(name)], code: [variable]), wrapsVariables: true)
     }
 
     private static func writeRows(_ write: FrozenWriteSummaryContent, requester: String) -> [Row] {

@@ -75,6 +75,28 @@ final class ApprovalDisplayBindingTests: AskKeyAppTestCase {
         XCTAssertEqual(ApprovalCopy.requester(Self.request(.read, caller: "Claude Code's agent")), "Claude Code's agent")
     }
 
+    func testDefaultIgnorableCharactersAreEscapedButEmojiStillRender() {
+        let previous = AppLanguage.current
+        defer { AppLanguage.current = previous }
+        AppLanguage.current = "en"
+        let title = FrozenAgentApprovalPrompt(request: Self.request(.read, caller: "Co\u{3164}dex \u{26A0}\u{FE0F}", purpose: nil),
+            trustedCredentialName: "prod\u{FE00}db \u{26A0}\u{FE0F}", timedAllowanceEnabled: false, finish: { _ in })
+            .presentation.content.title
+        XCTAssertEqual(title, "“Co\\xe3\\x85\\xa4dex \u{26A0}\u{FE0F}” wants to use “prod\\xef\\xb8\\x80db \u{26A0}\u{FE0F}”")
+        let pending = PendingRequestPresentation(approval: BrokerPendingApproval(requestID: "synthetic", capability: "synthetic",
+            request: Self.request(.modify, caller: "Codex", purpose: nil), trustedCredentialName: "prod\u{FE00}db"))
+        XCTAssertTrue(pending.sentence.plainText.contains("prod\\xef\\xb8\\x80db"))
+        XCTAssertEqual(ApprovalCopy.purpose(Self.request(.read, purpose: "Deploy\u{034F}\u{180B}\u{17B4} now")),
+                       "Deploy\\xcd\\x8f\\xe1\\xa0\\x8b\\xe1\\x9e\\xb4 now")
+        XCTAssertEqual(ApprovalCopy.instructions("Use\u{E0100} for staging.\n\u{26A0}\u{FE0F} Keep it out of logs."),
+                       "Use\\xf3\\xa0\\x84\\x80 for staging.\n\u{26A0}\u{FE0F} Keep it out of logs.")
+        let create = FrozenWriteSummaryContent(summary: BrokerCredentialWriteSummary(credentialName: "prod-db",
+            operation: .create, before: [], after: [Fixtures.component("TOKEN\u{FE00}", bytes: 1, .none)],
+            beforeDigest: nil, afterDigest: "after", afterGroup: "Ops\u{FFA0}", createsGroup: true), requester: "Codex")
+        XCTAssertEqual(create.components.map(\.name), ["TOKEN\\xef\\xb8\\x80"])
+        XCTAssertEqual(create.subtitle, "In the new group “Ops\\xef\\xbe\\xa0”")
+    }
+
     func testHostileUsageInstructionsAreVisibleOnTheCard() {
         let hidden = "Use for staging.\u{E0020}\u{E0049}\u{E0067}\u{E006E}\u{E006F}\u{E0072}\u{E0065}\u{202E}x\u{2028}y"
         let create = FrozenWriteSummaryContent(summary: BrokerCredentialWriteSummary(credentialName: "prod-db",

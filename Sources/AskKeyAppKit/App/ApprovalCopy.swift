@@ -17,28 +17,41 @@ enum ApprovalCopy {
     /// absent. Its double quotes are escaped too, so it can't close the
     /// quotes the App puts around it and read as the App's own sentence.
     static func requester(declared name: String?) -> String? {
-        declared(name.map(escapingQuotes), cap: requesterByteCap)
+        declared(name.map { escaping($0, where: quotes.contains) }, cap: requesterByteCap)
     }
 
-    /// Double quotation marks and their look-alikes, in the `\x` form of
-    /// `ApprovalText`.
-    private static func escapingQuotes(_ text: String) -> String {
-        let quotes: Set<Unicode.Scalar> = ["\"", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}", "\u{2033}", "\u{2036}",
-                                           "\u{275D}", "\u{275E}", "\u{301D}", "\u{301E}", "\u{301F}", "\u{FF02}"]
-        guard text.unicodeScalars.contains(where: quotes.contains) else { return text }
+    private static let quotes: Set<Unicode.Scalar> = ["\"", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}", "\u{2033}",
+                                                      "\u{2036}", "\u{275D}", "\u{275E}", "\u{301D}", "\u{301E}", "\u{301F}",
+                                                      "\u{FF02}"]
+
+    /// Default-ignorable code points draw nothing, so the card escapes them
+    /// as it does format characters; emoji variation selectors still draw
+    /// their emoji, so they stay.
+    private static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.isDefaultIgnorableCodePoint && scalar != "\u{FE0E}" && scalar != "\u{FE0F}"
+    }
+
+    /// The matching scalars in the `\x` form of `ApprovalText`.
+    private static func escaping(_ text: String, where matches: (Unicode.Scalar) -> Bool) -> String {
+        guard text.unicodeScalars.contains(where: matches) else { return text }
         var result = String.UnicodeScalarView()
         for scalar in text.unicodeScalars {
-            guard quotes.contains(scalar) else { result.append(scalar); continue }
+            guard matches(scalar) else { result.append(scalar); continue }
             for byte in String(scalar).utf8 { result.append(contentsOf: String(format: "\\x%02x", byte).unicodeScalars) }
         }
         return String(result)
+    }
+
+    /// `ApprovalText.escaped`, plus the invisible characters it leaves.
+    private static func cardEscaped(_ text: String) -> String {
+        ApprovalText.escaped(escaping(text, where: isInvisible))
     }
 
     /// Usage instructions as a card shows them: escaped like declared text
     /// but keeping line feeds and tabs, so nothing in them is invisible.
     static func instructions(_ text: String) -> String {
         text.components(separatedBy: "\n").map { line in
-            line.components(separatedBy: "\t").map(ApprovalText.escaped).joined(separator: "\t")
+            line.components(separatedBy: "\t").map(cardEscaped).joined(separator: "\t")
         }.joined(separator: "\n")
     }
 
@@ -47,17 +60,17 @@ enum ApprovalCopy {
         declared(request.callerPurpose, cap: ApprovalRequest.Cap.purpose)
     }
 
-    /// Request-declared text is trimmed, escaped and shortened exactly as a
-    /// paired iPhone's card does it (ADR 0014), so control, format and
-    /// line-break characters can't reorder or hide the text around them.
+    /// Request-declared text is trimmed, escaped and shortened as a paired
+    /// iPhone's card does it (ADR 0014), so control, format, line-break and
+    /// other invisible characters can't reorder or hide the text around them.
     static func declared(_ text: String?, cap: Int) -> String? {
-        BrokerDeclaration.sanitized(text).map { ApprovalText.fitted($0, cap: cap).text }
+        BrokerDeclaration.sanitized(text).map { ApprovalText.fitted(escaping($0, where: isInvisible), cap: cap).text }
     }
 
     /// A credential, item or group name in card text: escaped like declared
     /// text but never shortened, since it names what is approved.
     static func escapedName(_ name: String) -> String {
-        ApprovalText.escaped(name)
+        cardEscaped(name)
     }
 
     static func quoted(_ name: String) -> String {

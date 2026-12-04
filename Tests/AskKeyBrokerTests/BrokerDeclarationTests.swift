@@ -62,12 +62,19 @@ final class BrokerDeclarationTests: XCTestCase {
             ("zero-width space format", "Use\u{200B}\u{2060}for staging"),
             ("line separator", "Use for staging\u{2028}and production"),
             ("paragraph separator", "Use for staging\u{2029}and production"),
+            ("variation selector", "Use for staging\u{FE00}\u{FE01}\u{FE0D}"),
+            ("supplementary variation selectors", "Use for staging\u{E0100}\u{E01EF}"),
+            ("combining grapheme joiner", "Use for\u{034F} staging"),
+            ("Hangul fillers", "Use for \u{115F}\u{1160}\u{3164}\u{FFA0} staging"),
+            ("Mongolian free variation selector", "Use for \u{180B}staging"),
+            ("Khmer inherent vowels", "Use for \u{17B4}\u{17B5}staging"),
         ]
         for (label, text) in rejected {
             for request in requests(text) { XCTAssertFalse(request.isBounded, "\(request.action.operation): \(label)") }
         }
-        for request in requests("Use for staging only.\n\n\tKeep values out of logs.\nCafé, naïve, “quoted”.") {
-            XCTAssertTrue(request.isBounded, "\(request.action.operation)")
+        for text in ["Use for staging only.\n\n\tKeep values out of logs.\nCafé, naïve, “quoted”.",
+                     "\u{26A0}\u{FE0F} Keep values out of logs.", "Text style \u{2139}\u{FE0E} only."] {
+            for request in requests(text) { XCTAssertTrue(request.isBounded, "\(request.action.operation): \(text)") }
         }
     }
 

@@ -190,13 +190,14 @@ public extension AgentTextWriteRequest {
     }
 
     /// Usage instructions keep line feeds and tabs, but no format or separator
-    /// character (Unicode Cf, Zl, Zp) that could hide text from the card
-    /// while agents still read it from the catalog.
+    /// character (Unicode Cf, Zl, Zp) and no other default-ignorable code
+    /// point, which could hide text from the card while agents still read it
+    /// from the catalog. Emoji variation selectors (U+FE0E, U+FE0F) stay.
     static func instructionsAreDisplayable(_ text: String) -> Bool {
         !text.unicodeScalars.contains {
             switch $0.properties.generalCategory {
             case .format, .lineSeparator, .paragraphSeparator: return true
-            default: return false
+            default: return $0.properties.isDefaultIgnorableCodePoint && $0 != "\u{FE0E}" && $0 != "\u{FE0F}"
             }
         }
     }

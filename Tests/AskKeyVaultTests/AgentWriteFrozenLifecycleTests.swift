@@ -48,6 +48,7 @@ final class AgentWriteFrozenLifecycleTests: AgentTextWriteTestSupport {
         ]), using: .allow)
         let hidden = "Use for staging.\u{E0020}\u{E0049}\u{E0067}\u{E006E}\u{E006F}\u{E0072}\u{E0065}"
         for action in [AgentTextWriteAction.modifyBundle(name: created.name, usageInstructions: hidden),
+                       .modifyBundle(name: created.name, usageInstructions: "Use for staging\u{FE00}\u{E0100}\u{3164}"),
                        .createBundle(name: "Other", components: [.init(name: "TOKEN", value: .text("synthetic"), delivery: .none)],
                                      usageInstructions: "Line\u{2028}break")] {
             XCTAssertThrowsError(try harness.vault.requestAgentTextWrite(.init(operationID: UUID().uuidString, action: action))) {
