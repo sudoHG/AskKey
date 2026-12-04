@@ -70,9 +70,9 @@ package final class VaultViewModel {
     var brokerRecoveryAvailable = false
     var brokerFailureMessage: String?
     var retryBrokerStart: (() -> Void)?
-    /// An erase journal the App could not verify waits for the owner's choice.
-    var localEraseNeedsReview = false
-    @ObservationIgnored var localEraseReview = LocalEraseReviewOperations.live
+    /// An erase journal waits for the owner: unverified, or an erase that began and did not finish.
+    var localEraseReviewMode: LocalEraseReviewMode?
+    @ObservationIgnored var localEraseOperations = LocalEraseReviewOperations.live
     /// Present only in the official Release install (ADR 0011).
     package var softwareUpdates: SoftwareUpdateControls?
     var pendingApprovalRequests: [BrokerApprovalOperationRequest] {
@@ -187,7 +187,7 @@ package final class VaultViewModel {
     package var showsLockedWorkbench = false
 
     var settingsEntryState: SettingsEntryState {
-        if localEraseNeedsReview { return .eraseReview }
+        if localEraseReviewMode != nil { return .eraseReview }
         if showsLockedWorkbench { return .locked }
         if !hasCompletedOnboarding { return .onboarding }
         if onboardingCredentialCount == 0 && !hasManagementSession { return .empty }

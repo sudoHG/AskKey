@@ -17,6 +17,9 @@ public enum LocalVaultEraseError: Error, Equatable, LocalizedError {
     /// The journal is unauthenticated, malformed or does not match the App
     /// key. Nothing was deleted; the owner has to erase again or discard it.
     case unverifiedJournal
+    /// The journal is sealed: an erase the owner confirmed has begun, so it
+    /// cannot be discarded and only completing it resolves it.
+    case eraseUnfinished
 
     public var errorDescription: String? {
         switch self {
@@ -26,6 +29,8 @@ public enum LocalVaultEraseError: Error, Equatable, LocalizedError {
             return "The erase confirmation text did not match."
         case .unverifiedJournal:
             return "Ask Key can't verify an unfinished erase and stopped safely."
+        case .eraseUnfinished:
+            return "An erase Ask Key started has not finished."
         }
     }
 }
@@ -115,16 +120,26 @@ public final class LocalVaultEraseCoordinator: @unchecked Sendable {
         try startErase()
     }
 
-    /// Discards a journal the App cannot verify and deletes nothing else. A
-    /// sealed journal stays, so its erase still completes.
+    /// Discards a journal the App cannot verify and deletes nothing else.
+    /// Throws `eraseUnfinished` for a sealed journal, which stays, and the
+    /// key-read error when it cannot tell; neither clears anything.
     public func discardUnverifiedJournal() throws {
         lock.lock()
         defer { lock.unlock() }
         if let record = try? journal.load(), let key = try appKey(),
            Authentication.verifies(record, using: key) {
-            return
+            throw LocalVaultEraseError.eraseUnfinished
         }
         try journal.clear()
+    }
+
+    /// Whether an erase the owner confirmed has begun and not finished.
+    /// False when it cannot tell; discarding still refuses in that case.
+    public func hasSealedJournal() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let record = (try? journal.load()) ?? nil, let key = (try? appKey()) ?? nil else { return false }
+        return Authentication.verifies(record, using: key)
     }
 
     /// Completes an interrupted erase the App sealed, without prompting again.

@@ -9,7 +9,8 @@ import XCTest
 /// system draws the real one), and the whole Settings page at the
 /// management window's content width, ending with the **Erase Local Data**
 /// explanation, then the real management window showing an erase request
-/// Ask Key could not verify. Nothing is ordered in or scrolled. Set
+/// Ask Key could not verify and an erase that did not finish. Nothing is
+/// ordered in or scrolled. Set
 /// `REMOTE_APPROVAL_RENDER_DIRECTORY` to keep the PNGs; they go to its
 /// `launch-and-erase` folder.
 @MainActor
@@ -45,7 +46,8 @@ final class LaunchNotificationAndEraseRenderTests: AskKeyAppTestCase {
         let erase = "Permanently deletes all credentials, groups, records and this Mac's device identity; paired iPhones must pair again. This cannot be undone."
         let eraseChinese = "永久删除全部凭证、分组、记录和这台 Mac 的设备身份，无法恢复；已配对的 iPhone 需要重新配对。" // i18n-literal: Expected Simplified Chinese catalog value.
         XCTAssertEqual(AppLanguage.localized(erase, language: "zh-Hans"), eraseChinese)
-        for key in ["Ask Key Can't Verify an Erase Request", "Agent access stays off until you choose.", "Keep Library"] {
+        for key in ["Ask Key Can't Verify an Erase Request", "Agent access stays off until you choose.", "Keep Library",
+                    "The Erase Didn't Finish", "Agent access stays off until the erase finishes."] {
             XCTAssertNotEqual(AppLanguage.localized(key, language: "zh-Hans"), key, "untranslated: \(key)")
         }
         var names: [String] = []
@@ -67,12 +69,15 @@ final class LaunchNotificationAndEraseRenderTests: AskKeyAppTestCase {
             try renderSettings(language: language, as: name)
             names.append(name)
             let review = "05-\(tag)-window-unverified-erase"
-            try renderEraseReviewWindow(language: language, as: review)
+            try renderEraseReviewWindow(.unverified, language: language, as: review)
             names.append(review)
+            let unfinished = "06-\(tag)-window-unfinished-erase"
+            try renderEraseReviewWindow(.unfinished, language: language, as: unfinished)
+            names.append(unfinished)
         }
         let files = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".png") }
         XCTAssertEqual(Set(files), Set(names.map { $0 + ".png" }))
-        XCTAssertEqual(names.count, 10)
+        XCTAssertEqual(names.count, 12)
     }
 
     // MARK: Rendering
@@ -115,12 +120,13 @@ final class LaunchNotificationAndEraseRenderTests: AskKeyAppTestCase {
     }
 
     /// The real management window, built as `ensureManagementWindow` builds
-    /// it, while an erase journal the App could not verify waits for the
-    /// owner: the review replaces the locked page and the sidebar stays.
-    private func renderEraseReviewWindow(language: String, as name: String) throws {
+    /// it, while an erase journal waits for the owner: the review replaces
+    /// the locked page and the sidebar stays. An unfinished erase offers
+    /// only erasing again.
+    private func renderEraseReviewWindow(_ mode: LocalEraseReviewMode, language: String, as name: String) throws {
         let fixture = try NoticeLayoutFixtures.Model(language: language, state: .locked, recovery: false, broker: false)
         defer { fixture.close() }
-        fixture.vault.localEraseNeedsReview = true
+        fixture.vault.localEraseReviewMode = mode
         XCTAssertEqual(fixture.vault.settingsEntryState, .eraseReview)
         let window = ManagementWindowConfiguration.makeWindow(rootView: SettingsView()
             .environment(fixture.vault)

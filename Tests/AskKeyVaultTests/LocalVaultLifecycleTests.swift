@@ -230,11 +230,19 @@ final class LocalVaultLifecycleTests: XCTestCase {
         XCTAssertNil(try forged.journal.load())
         XCTAssertTrue(forged.actions.isEmpty)
 
+        XCTAssertFalse(forged.coordinator.hasSealedJournal())
+
+        // An erase that began is neither discarded nor continued.
         let sealed = LifecycleHarness()
         try sealed.journal.save(sealed.sealed(.deliveriesCleared))
-        try sealed.coordinator.discardUnverifiedJournal()
+        XCTAssertTrue(sealed.coordinator.hasSealedJournal())
+        XCTAssertThrowsError(try sealed.coordinator.discardUnverifiedJournal()) {
+            XCTAssertEqual($0 as? LocalVaultEraseError, .eraseUnfinished)
+        }
         XCTAssertNotNil(try sealed.journal.load())
         XCTAssertTrue(sealed.actions.isEmpty)
+        sealed.appKeyFailure = LifecycleTestError.injected
+        XCTAssertFalse(sealed.coordinator.hasSealedJournal(), "unknown is not reported as sealed")
     }
 
     func testConfirmingAnUnverifiedEraseNeedsAuthenticationThenRunsEveryStep() throws {

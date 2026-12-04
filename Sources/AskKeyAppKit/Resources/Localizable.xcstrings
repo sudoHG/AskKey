@@ -17,6 +17,22 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Agent access stays off until you choose.!!]" } }
       }
     },
+    "The Erase Didn't Finish": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The Erase Didn't Finish" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "抹除没有完成" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The Erase Didn't Finish!!]" } }
+      }
+    },
+    "Agent access stays off until the erase finishes.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Agent access stays off until the erase finishes." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "抹除完成前，Agent 访问保持关闭。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Agent access stays off until the erase finishes.!!]" } }
+      }
+    },
     "Keep Library": {
       "extractionState": "manual",
       "localizations": {

@@ -1,6 +1,6 @@
 import CryptoKit
 import XCTest
-import AskKeyBroker
+@testable import AskKeyBroker
 @testable import AskKeyVault
 
 /// Only the App can authorize a local erase: a journal another process wrote
@@ -136,7 +136,87 @@ final class LocalEraseJournalTrustTests: XCTestCase {
         XCTAssertTrue(try library.vault.store.fetchAllCredentials().isEmpty)
     }
 
+    /// The socket and the staging folder live in the library folder, which
+    /// erase recovery deletes. Launch therefore recovers first, as
+    /// `startBroker()` does, and only then creates staging, binds and loads.
+    func testLaunchRecoversBeforeBindingSoTheSocketKeepsServing() throws {
+        let interrupted = try makeShortLibraryWithInterruptedErase()
+        let launch = try relaunch(interrupted)
+
+        try launch.recoverInterruptedLocalErase()
+        try BrokerRuntimeDirectory.prepareStagingDirectory(interrupted.staging)
+        let server = BrokerSocketServer(socketPath: interrupted.socket.path,
+                                        handler: .init(catalog: { _ in [] }, requestStatus: { _, _ in nil }))
+        try server.start()
+        defer { server.stop() }
+        try launch.prepareAgentRuntime()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: launch.localEraseJournalURL.path))
+        XCTAssertEqual(try launch.brokerCredentialCatalog(cancellation: .init()).count, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: interrupted.socket.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: interrupted.staging.path))
+        XCTAssertEqual(
+            try BrokerSocketClient(socketPath: interrupted.socket.path).send(.init(version: 1, method: "health")),
+            .success(.health(.init(version: BrokerProtocolVersion.current, status: "ok")))
+        )
+    }
+
+    /// Why the order matters: binding first loses the socket to the recovery
+    /// that loading runs, and Agents could no longer connect.
+    func testRecoveryAfterBindingWouldRemoveTheSocket() throws {
+        let interrupted = try makeShortLibraryWithInterruptedErase()
+        let launch = try relaunch(interrupted)
+        let server = BrokerSocketServer(socketPath: interrupted.socket.path,
+                                        handler: .init(catalog: { _ in [] }, requestStatus: { _, _ in nil }))
+        try server.start()
+        defer { server.stop() }
+
+        try launch.prepareAgentRuntime()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: interrupted.socket.path))
+    }
+
     // MARK: Support
+
+    private struct ShortLibrary {
+        let paths: VaultBootstrapPaths
+        let keys: MemoryAppKeyStore
+        let root: URL
+        var socket: URL { paths.directory.appendingPathComponent("d.sock") }
+        var staging: URL { paths.directory.appendingPathComponent("file-write-staging") }
+    }
+
+    /// A library under a short path, so its socket fits `sun_path`, with a
+    /// credential and an erase the owner confirmed that stopped after
+    /// delivery cleanup, before any data was deleted.
+    private func makeShortLibraryWithInterruptedErase() throws -> ShortLibrary {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ae\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let library = ShortLibrary(paths: .init(directory: root.appendingPathComponent("l")), keys: MemoryAppKeyStore(), root: root)
+        let first = Vault(paths: library.paths, keyStore: library.keys,
+                          fileDeliveryManager: try FileDeliveryManager(rootURL: root.appendingPathComponent("d0")))
+        relaunched.append(first)
+        try first.unlock()
+        _ = try first.createTextCredential(.init(
+            name: "SYNTHETIC_TOKEN", value: "synthetic-erase-value",
+            environmentVariable: "SYNTHETIC_TOKEN", permission: .allowed
+        ), using: .deny)
+        let journal = InterruptedJournal(url: first.localEraseJournalURL, failingSave: .deliveriesCleared)
+        XCTAssertThrowsError(try first.makeLocalEraseCoordinator(journal: journal)
+            .erase(confirmation: "ERASE", language: .english, using: .allow))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: library.paths.currentDatabase.path))
+        return library
+    }
+
+    private func relaunch(_ library: ShortLibrary) throws -> Vault {
+        let vault = Vault(paths: library.paths, keyStore: library.keys,
+                          fileDeliveryManager: try FileDeliveryManager(
+                            rootURL: library.root.appendingPathComponent("d\(relaunched.count)")))
+        relaunched.append(vault)
+        return vault
+    }
 
     private func makeLibrary() throws -> AgentAccessPolicyLibrary {
         let library = try AgentAccessPolicyLibrary()

@@ -38,9 +38,15 @@ extension Vault {
     }
 
     /// Removes an unverified journal and leaves the library and its keys as
-    /// they are.
+    /// they are. Throws `LocalVaultEraseError.eraseUnfinished` instead when
+    /// an erase the owner confirmed has begun.
     public func discardUnverifiedLocalErase() throws {
         try makeLocalEraseCoordinator().discardUnverifiedJournal()
+    }
+
+    /// Whether an erase the owner confirmed has begun and not finished.
+    public func hasUnfinishedLocalErase() -> Bool {
+        makeLocalEraseCoordinator().hasSealedJournal()
     }
 
     func makeLocalEraseCoordinator(
