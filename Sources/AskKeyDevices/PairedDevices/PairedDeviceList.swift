@@ -27,6 +27,8 @@ public struct PairedDevice: Hashable, Sendable {
     /// Nil until the first delivery check between the two devices succeeds.
     public internal(set) var lastReachedAt: Date?
     public internal(set) var lastDeliveryCheck: DeliveryCheckResult?
+    /// Older stored pending checks have only their send time.
+    var pendingCheckID: MessageID?
     /// The approval flag (ADR 0014 → Approvers). On a Mac: this iPhone may
     /// decide its requests. On an iPhone: it accepts requests from this Mac.
     /// The initializer leaves it off. A pairing session sets it in the entry
@@ -100,9 +102,9 @@ public enum PairedDeviceChange: Hashable, Sendable {
     case remove(DeviceID, pairingID: PairingID)
     /// The peer was reached: this device received its delivery check.
     case recordReached(DeviceID, pairingID: PairingID, at: Date)
-    /// The state of the delivery check this device sent. A reply also marks
-    /// the peer as reached; "no reply" applies only to the check still pending.
-    case recordDeliveryCheck(DeviceID, pairingID: PairingID, result: DeliveryCheckResult)
+    /// Only the matching pending check can finish. A verified reply to an older
+    /// check still records reachability. Only a legacy timeout has no message ID.
+    case recordDeliveryCheck(DeviceID, pairingID: PairingID, messageID: MessageID?, result: DeliveryCheckResult)
 }
 
 public enum PairedDeviceChangeOutcome: Hashable, Sendable {
@@ -170,15 +172,26 @@ public struct PairedDeviceList: Hashable, Sendable {
             return .applied
         case .recordReached(let id, let pairingID, let date):
             return update(id, pairingID) { $0.markReached(date) }
-        case .recordDeliveryCheck(let id, let pairingID, let unrounded):
+        case .recordDeliveryCheck(let id, let pairingID, let messageID, let unrounded):
             let result = unrounded.wholeSeconds
             guard let current = device(id), current.pairingID == pairingID else { return .dropped }
-            if case .noReply(let sentAt) = result, current.lastDeliveryCheck != .pending(sentAt: sentAt) {
+            if case .noReply(let sentAt) = result {
+                guard current.pendingCheckID == messageID, current.lastDeliveryCheck == .pending(sentAt: sentAt) else { return .dropped }
+            } else if messageID == nil {
                 return .dropped
             }
             return update(id, pairingID) { device in
+                switch result {
+                case .pending:
+                    device.pendingCheckID = messageID
+                case .replied(let date):
+                    device.markReached(date)
+                    guard case .pending = current.lastDeliveryCheck, current.pendingCheckID == messageID else { return }
+                    device.pendingCheckID = nil
+                case .noReply:
+                    device.pendingCheckID = nil
+                }
                 device.lastDeliveryCheck = result
-                if case .replied(let date) = result { device.markReached(date) }
             }
         }
     }
@@ -267,11 +280,13 @@ public actor PairedDeviceRegistry {
     /// Keep confirmation, the store's own validation and revocation, and the
     /// replacement write in one gate acquisition. An async cleanup hook must
     /// never split revocation from this write.
-    private func add(_ entry: PairedDevice, permit: DeviceSendPermit) throws -> PairedDevice? {
+    func add(_ entry: PairedDevice, permit: DeviceSendPermit,
+             validateSession: @Sendable () throws -> Void = {}) throws -> PairedDevice? {
         try permit.checked {
             var list = try store.loadPairedDeviceList()
             let previous = list.device(entry.deviceID)
             try list.apply(.add(entry))
+            try validateSession()
             try store.savePairedDeviceList(list)
             guard let previous, previous.pairingID != entry.pairingID else { return nil }
             permit.access.revoke(previous.pairingID)

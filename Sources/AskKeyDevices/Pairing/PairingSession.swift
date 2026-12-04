@@ -97,6 +97,12 @@ struct PairingSession {
     private(set) var localConfirmed = false
     private(set) var peerConfirmed = false
     private(set) var added = false
+    /// The messenger retains this through the write and cleanup. An explicit
+    /// cancellation can request rollback even if the session is then replaced.
+    final class PendingAdd {
+        var cancelled = false
+    }
+    var pendingAdd: PendingAdd?
     private(set) var endReason: PairingEndReason?
     var outbox: [DeviceEnvelope] = []
 
@@ -167,7 +173,7 @@ struct PairingSession {
     }
 
     /// Both confirmations are held but the peer is not on the list yet.
-    var needsAdd: Bool { endReason == nil && localConfirmed && peerConfirmed && !added }
+    var needsAdd: Bool { endReason == nil && localConfirmed && peerConfirmed && !added && pendingAdd == nil }
 
     var phase: PairingPhase {
         if let endReason { return .ended(endReason) }
@@ -442,11 +448,10 @@ struct PairingSession {
         return effects + addEffects()
     }
 
-    /// Cancel, or a reason from the owner. Before this
-    /// side added the peer it ends the session with nothing stored and tells
-    /// the peer it knows; afterwards it changes nothing.
+    /// A cancellation while the add or its cleanup is pending rolls back this
+    /// session's pin and tells the peer. After the add finishes it has no effect.
     mutating func cancel(_ reason: PairingEndReason, now: Date) -> [PairingEffect] {
-        guard endReason == nil, !added else { return [] }
+        guard endReason == nil, !added || pendingAdd != nil else { return [] }
         return end(reason, now: now)
     }
 
@@ -515,6 +520,7 @@ struct PairingSession {
     /// cancellation to the peer it knows.
     private mutating func end(_ reason: PairingEndReason, now: Date, tellPeer: Bool = true) -> [PairingEffect] {
         guard endReason == nil else { return [] }
+        pendingAdd?.cancelled = true
         endReason = reason
         outbox.removeAll()
         guard tellPeer else { return [] }

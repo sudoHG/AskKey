@@ -40,6 +40,7 @@ extension PairedDeviceList {
     private struct Check: Codable {
         let state: String
         let time: Int64
+        var messageID: Data?
     }
 
     public func serialized(owner: DeviceCard? = nil) throws -> Data {
@@ -52,7 +53,7 @@ extension PairedDeviceList {
         let entries = devices.map { device in
             Entry(card: device.card.bytes, pairingID: device.pairingID.rawValue, displayName: device.displayName,
                   pairedAt: UnixTime.seconds(device.pairedAt), lastReachedAt: device.lastReachedAt.map(UnixTime.seconds),
-                  lastDeliveryCheck: device.lastDeliveryCheck.map(Self.encode), approver: device.isApprover,
+                  lastDeliveryCheck: device.lastDeliveryCheck.map { Self.encode($0, messageID: device.pendingCheckID) }, approver: device.isApprover,
                   phase: owner == nil ? nil : device.phase, transaction: device.transaction, receipt: device.receipt,
                   acknowledgement: device.acknowledgement, acknowledgementPending: device.acknowledgement.map { _ in device.acknowledgementPending },
                   legacyPublication: device.legacyPublication)
@@ -86,6 +87,10 @@ extension PairedDeviceList {
             var device = PairedDevice(card: card, pairingID: pairingID, displayName: entry.displayName,
                                       pairedAt: UnixTime.date(entry.pairedAt),
                                       lastReachedAt: entry.lastReachedAt.map(UnixTime.date), lastDeliveryCheck: check)
+            if let bytes = entry.lastDeliveryCheck?.messageID {
+                guard case .pending = check, let id = MessageID(rawValue: bytes) else { throw PairedDeviceListError.malformed }
+                device.pendingCheckID = id
+            }
             device.isApprover = hasFlags && entry.approver == true
             if let owner {
                 guard let phase = entry.phase else { throw PairedDeviceListError.malformed }
@@ -123,9 +128,9 @@ extension PairedDeviceList {
         (0...UnixTime.maximumSeconds).contains(seconds)
     }
 
-    private static func encode(_ result: DeliveryCheckResult) -> Check {
+    private static func encode(_ result: DeliveryCheckResult, messageID: MessageID?) -> Check {
         switch result {
-        case .pending(let date): return Check(state: "pending", time: UnixTime.seconds(date))
+        case .pending(let date): return Check(state: "pending", time: UnixTime.seconds(date), messageID: messageID?.rawValue)
         case .replied(let date): return Check(state: "replied", time: UnixTime.seconds(date))
         case .noReply(let date): return Check(state: "noReply", time: UnixTime.seconds(date))
         }

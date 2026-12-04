@@ -22,7 +22,7 @@ final class ApprovalFlagTests: XCTestCase {
         let changes: [PairedDeviceChange] = [
             .rename(id, pairingID: device.pairingID, displayName: "Renamed"),
             .recordReached(id, pairingID: device.pairingID, at: now.addingTimeInterval(5)),
-            .recordDeliveryCheck(id, pairingID: device.pairingID, result: .replied(at: now.addingTimeInterval(7))),
+            .recordDeliveryCheck(id, pairingID: device.pairingID, messageID: .random(), result: .replied(at: now.addingTimeInterval(7))),
             .add(device),
         ]
         for change in changes {
@@ -38,12 +38,13 @@ final class ApprovalFlagTests: XCTestCase {
         var flagged = device
         flagged.isApprover = true
         var list = try PairedDeviceList(devices: [flagged, try entry(pairing: 2, name: "Other")])
+        let check = MessageID.random()
         let changes: [PairedDeviceChange] = [
             .rename(id, pairingID: device.pairingID, displayName: "Renamed"),
             .recordReached(id, pairingID: device.pairingID, at: now.addingTimeInterval(5)),
-            .recordDeliveryCheck(id, pairingID: device.pairingID, result: .pending(sentAt: now.addingTimeInterval(6))),
-            .recordDeliveryCheck(id, pairingID: device.pairingID, result: .noReply(sentAt: now.addingTimeInterval(6))),
-            .recordDeliveryCheck(id, pairingID: device.pairingID, result: .replied(at: now.addingTimeInterval(7))),
+            .recordDeliveryCheck(id, pairingID: device.pairingID, messageID: check, result: .pending(sentAt: now.addingTimeInterval(6))),
+            .recordDeliveryCheck(id, pairingID: device.pairingID, messageID: check, result: .noReply(sentAt: now.addingTimeInterval(6))),
+            .recordDeliveryCheck(id, pairingID: device.pairingID, messageID: check, result: .replied(at: now.addingTimeInterval(7))),
             .add(flagged),
             .remove(list.devices[1].deviceID, pairingID: list.devices[1].pairingID),
         ]
@@ -132,6 +133,30 @@ final class ApprovalFlagTests: XCTestCase {
         await XCTAssertThrowsErrorAsync(try await mac.messenger.commit(.add(replacement), permit: confirmation))
         XCTAssertEqual(try mac.store.loadPairedDeviceList(), list)
         XCTAssertTrue(try access.permit(for: old.pairingID).isValid)
+    }
+
+    func testAccountInterruptionDuringReplacementCleanupPreservesCommittedPairing() async throws {
+        let harness = DeviceHarness(), cleanup = Gate()
+        let mac = try harness.makeDevice(.macOS, removalHook: { _ in await cleanup.wait() })
+        let phone = try harness.makeDevice(.iOS)
+        try await harness.pair(mac, phone)
+        let old = try await XCTUnwrapAsync(try await mac.entry(for: phone))
+        harness.clock.advance(by: 11 * 60)
+        let replacement = Task { try await harness.pair(mac, phone) }
+        try await cleanup.waitForArrivals(1)
+        let new = try await XCTUnwrapAsync(try await mac.entry(for: phone))
+        let access = mac.messenger.upgradeAccess
+        XCTAssertNotEqual(old.pairingID, new.pairingID)
+        await XCTAssertEqualAsync(await mac.pairingID(), new.pairingID, "the add is committed before cleanup returns")
+        XCTAssertTrue(access.isRevoked(old.pairingID))
+        access.invalidateAccount()
+        await mac.messenger.abandonPairingForAccountChange()
+        cleanup.open()
+        _ = try await replacement.value
+        access.finishRecheck(access.beginRecheck(), account: "synthetic-account") { true }
+        try await mac.messenger.advanceTimers()
+        await XCTAssertEqualAsync(try await mac.entry(for: phone)?.pairingID, new.pairingID)
+        XCTAssertTrue(try access.permit(for: new.pairingID).isValid)
     }
 
     func testTheHookRunsBeforeARemovalOnThisDeviceCommits() async throws {

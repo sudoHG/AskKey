@@ -380,10 +380,11 @@ extension DeviceMessenger {
                 return .refused(.malformed, authenticated: true)
             }
             guard payload.pairingID == entry.pairingID, let check = pendingChecks[payload.checkMessageID],
-                  check.peer == entry.deviceID, check.pairingID == entry.pairingID, check.expiresAt > now else {
+                  check.messageID == payload.checkMessageID, check.peer == entry.deviceID,
+                  check.pairingID == entry.pairingID, check.expiresAt > now else {
                 return .refused(.bindingMismatch, authenticated: true)
             }
-            try await registry.apply(.recordDeliveryCheck(entry.deviceID, pairingID: entry.pairingID,
+            try await registry.apply(.recordDeliveryCheck(entry.deviceID, pairingID: entry.pairingID, messageID: payload.checkMessageID,
                                                           result: .replied(at: now)), permit: permit)
             pendingChecks[payload.checkMessageID] = nil
             return .processed

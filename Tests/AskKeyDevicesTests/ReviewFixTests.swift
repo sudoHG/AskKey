@@ -199,6 +199,27 @@ final class ReviewFixTests: XCTestCase {
         }
     }
 
+    func testReplyToFirstOfTwoChecksInOneSecondLeavesSecondPendingUntilItsTimeout() async throws {
+        let harness = DeviceHarness()
+        let mac = try harness.makeDevice(.macOS), phone = try harness.makeDevice(.iOS)
+        try await harness.pair(mac, phone)
+        let first = try await mac.messenger.sendDeliveryCheck(to: phone.id)
+        try await phone.poll()
+        let second = try await mac.messenger.sendDeliveryCheck(to: phone.id)
+        XCTAssertNotEqual(first, second)
+        guard case .pending(let sentAt) = try await mac.entry(for: phone)?.lastDeliveryCheck else {
+            return XCTFail("expected the second check to be pending")
+        }
+        harness.clock.advance(by: 1)
+        await XCTAssertEqualAsync(try await mac.poll().processed, 1)
+        let entry = try await XCTUnwrapAsync(try await mac.entry(for: phone))
+        XCTAssertEqual(entry.lastReachedAt, harness.clock.now())
+        XCTAssertEqual(entry.lastDeliveryCheck, .pending(sentAt: sentAt))
+        harness.clock.advance(by: MessageKind.deliveryCheckLifetime)
+        try await mac.messenger.advanceTimers()
+        await XCTAssertEqualAsync(try await mac.entry(for: phone)?.lastDeliveryCheck, .noReply(sentAt: sentAt))
+    }
+
     func testCheckExpiringDuringSuspensionBecomesUnansweredAfterSameAccountRecovery() async throws {
         let harness = DeviceHarness()
         let mac = try harness.makeDevice(.macOS), phone = try harness.makeDevice(.iOS)

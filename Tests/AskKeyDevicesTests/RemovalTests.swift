@@ -71,7 +71,7 @@ final class RemovalTests: XCTestCase {
         let prepared: [PairedDeviceChange] = [
             .recordReached(mac.id, pairingID: entry.pairingID, at: harness.clock.now()),
             .rename(mac.id, pairingID: entry.pairingID, displayName: "Renamed"),
-            .recordDeliveryCheck(mac.id, pairingID: entry.pairingID, result: .replied(at: harness.clock.now())),
+            .recordDeliveryCheck(mac.id, pairingID: entry.pairingID, messageID: .random(), result: .replied(at: harness.clock.now())),
             .remove(mac.id, pairingID: entry.pairingID),
         ]
         try await registry.apply(.remove(mac.id, pairingID: entry.pairingID))

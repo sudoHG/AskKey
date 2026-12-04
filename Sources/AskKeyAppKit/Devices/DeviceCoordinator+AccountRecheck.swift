@@ -74,7 +74,12 @@ extension DeviceCoordinator {
                 guard access.isCurrentCheck(check) else { return }
                 switch answer {
                 case .available(let name), .accountChanged(let name):
-                    if services.listAccount != name { suspendRemoteApproval() }
+                    let wasSuspended = (try? access.token()) == nil
+                    if wasSuspended || services.listAccount != name { suspendRemoteApproval() }
+                    if wasSuspended, pairing?.isActive == true, pairing != .preparing {
+                        pairingGeneration += 1
+                        failPairing(.iCloudUnavailable)
+                    }
                     if try access.finishRecheck(check, account: name, verify: { try vault.adoptDeviceListAccount(name) }) {
                         services.listAccount = name
                         account = .available
@@ -92,12 +97,22 @@ extension DeviceCoordinator {
             _ = deviceStorageIsCurrent(error)
             return
         }
-        if let (name, permit) = prepare { await use(account: name, state: stored, check: check, permit: permit) }
+        if let (name, permit) = prepare {
+            await use(account: name, state: stored, check: check, permit: permit)
+            guard self.services === services, access.isCurrentCheck(check), permit.isValid else { return }
+            activateApproversIfNeeded()
+            await services.messenger.reconcileDeliveryChecks(permit: permit)
+            do {
+                let devices = try await services.messenger.pairedDevices()
+                guard self.services === services, access.isCurrentCheck(check), permit.isValid else { return }
+                listedDevices = devices
+            } catch {
+                guard deviceStorageIsCurrent(error) else { return }
+            }
+        }
         guard self.services === services, check == accountCheck else { return }
         if prepare != nil, !access.isCurrentCheck(check) { return }
-        if account == .available {
-            activateApproversIfNeeded()
-        } else {
+        if account != .available {
             suspendRemoteApproval()
             if pairing?.isActive == true { failPairing(.accountUnavailable(account)) }
         }

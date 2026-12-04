@@ -16,21 +16,60 @@ extension DeviceMessenger {
         let now = clock.now()
         let sealed = try seal(.deliveryCheck, PairingIDPayload(pairingID: entry.pairingID).encoded, to: entry.card,
                               lifetime: MessageKind.deliveryCheckLifetime, now: now)
-        let check = PendingCheck(permit: permit, peer: id, pairingID: entry.pairingID, sentAt: UnixTime.date(UnixTime.seconds(now)),
-                                 expiresAt: sealed.envelope.expiresAt)
         let messageID = sealed.inner.messageID
+        let check = PendingCheck(permit: permit, messageID: messageID, peer: id, pairingID: entry.pairingID,
+                                 sentAt: UnixTime.date(UnixTime.seconds(now)), expiresAt: sealed.envelope.expiresAt)
         pendingChecks[messageID] = check
-        try await registry.apply(.recordDeliveryCheck(id, pairingID: entry.pairingID, result: .pending(sentAt: check.sentAt)), permit: permit)
+        try await registry.apply(.recordDeliveryCheck(id, pairingID: entry.pairingID, messageID: messageID,
+                                                      result: .pending(sentAt: check.sentAt)), permit: permit)
         do {
             try await transport.send(sealed.envelope, permit: permit)
         } catch {
-            if (try? await registry.apply(.recordDeliveryCheck(id, pairingID: entry.pairingID,
+            if (try? await registry.apply(.recordDeliveryCheck(id, pairingID: entry.pairingID, messageID: messageID,
                                                                result: .noReply(sentAt: check.sentAt)), permit: permit)) != nil {
                 pendingChecks[messageID] = nil
             }
             throw error
         }
         return messageID
+    }
+
+    /// Run on a timer and when the Mac reopens the account, even if it has stopped polling.
+    package func reconcileDeliveryChecks(permit: DeviceSendPermit) async {
+        guard permit.belongs(to: upgradeAccess), permit.isValid else { return }
+        if adoptedChecksEpoch != permit.epoch {
+            guard let list = try? await registry.list(), permit.isValid else { return }
+            if adoptedChecksEpoch != permit.epoch { adoptChecks(from: list, epoch: permit.epoch) }
+        }
+        let now = clock.now()
+        for (id, check) in pendingChecks where check.expiresAt <= now {
+            let written = try? await registry.apply(.recordDeliveryCheck(check.peer, pairingID: check.pairingID,
+                                                                         messageID: check.messageID, result: .noReply(sentAt: check.sentAt)),
+                                                    permit: check.permit)
+            if written != nil || !check.permit.isValid, pendingChecks[id]?.permit === check.permit {
+                pendingChecks[id] = nil
+            }
+        }
+    }
+
+    private func adoptChecks(from list: PairedDeviceList, epoch: UInt64) {
+        adoptedChecksEpoch = epoch
+        let earlier = pendingChecks
+        pendingChecks = earlier.filter { $0.value.permit.isValid }
+        for device in list.devices {
+            guard case .pending(let sentAt) = device.lastDeliveryCheck, !upgradeAccess.isRevoked(device.pairingID) else { continue }
+            // Only an outstanding check sent by this messenger can accept a reply.
+            // Use a local timer key for a check that survived a process restart.
+            let id = earlier.first { _, check in
+                check.messageID == device.pendingCheckID && check.peer == device.deviceID
+                    && check.pairingID == device.pairingID && check.sentAt == sentAt
+            }?.key ?? .random()
+            guard pendingChecks[id] == nil else { continue }
+            let fresh = DeviceSendPermit(access: upgradeAccess, epoch: epoch, pairing: device.pairingID)
+            pendingChecks[id] = PendingCheck(permit: fresh, messageID: device.pendingCheckID, peer: device.deviceID,
+                                             pairingID: device.pairingID, sentAt: sentAt,
+                                             expiresAt: sentAt.addingTimeInterval(MessageKind.deliveryCheckLifetime))
+        }
     }
 
     /// Removes a paired device at once, ends any pairing session or delivery

@@ -82,6 +82,71 @@ final class DeviceCoordinatorAccountRecheckTests: AskKeyAppTestCase {
         XCTAssertFalse(permit.invalidateFailingAccount())
     }
 
+    func testSameAccountRecheckOvertakesAFailedProbe() async throws {
+        try await checkOverlappingRecovery(probeFailure: true)
+    }
+
+    func testSameAccountRecheckOvertakesAuthenticationFailureNotification() async throws {
+        try await checkOverlappingRecovery(probeFailure: false)
+    }
+
+    private func checkOverlappingRecovery(probeFailure: Bool) async throws {
+        try await harness.pairApprover()
+        let coordinator = harness.coordinator, backend = harness.backend, access = harness.vault.deviceAccess
+        let firstGeneration = try XCTUnwrap(activeGeneration)
+        let old = try harness.submitRead()
+        try await harness.waitForRequests(1)
+        await coordinator.startPairing()
+        guard case .showingQRCode = coordinator.pairing else { return XCTFail("expected an open session") }
+        let gate = SyntheticLatch(), before = backend.accountChecks
+        if probeFailure { backend.accountState = .temporarilyUnavailable }
+        backend.accountAnswerGate = { await gate.wait() }
+        let first = Task { await coordinator.refreshAccount() }
+        try await harness.waitUntil { backend.accountChecks > before }
+        if probeFailure {
+            access.accountProbeFailure(for: coordinator.accountCheck)()
+        } else {
+            // Hold back the main-actor notification while the newer check wins.
+            access.onAuthenticationFailure { _ in }
+            access.reportAuthenticationFailure(in: access.generation)
+        }
+        XCTAssertNil(activeGeneration)
+        backend.accountState = .available(userRecordName: "_synthetic-account-1")
+        backend.accountAnswerGate = nil
+        await coordinator.refreshAccount()
+        await gate.open()
+        await first.value
+        XCTAssertEqual(coordinator.account, .available)
+        XCTAssertNotEqual(try XCTUnwrap(activeGeneration), firstGeneration)
+        XCTAssertEqual(coordinator.remoteRequests[old.requestID]?.phase, .stayingOnMac)
+        XCTAssertEqual(coordinator.remoteRequests[old.requestID]?.entries.count, 0)
+        XCTAssertEqual(coordinator.pairing, .failed(.iCloudUnavailable))
+        let next = try harness.submitRead(command: ["/usr/bin/true", "--new"])
+        try await harness.waitForRequests(2)
+        XCTAssertEqual(coordinator.remoteRequests[next.requestID]?.phase, .sent)
+    }
+
+    func testIdleAuthenticationRecoveryPublishesExpiredDeliveryCheckWithoutPolling() async throws {
+        try await harness.pairPhone()
+        let coordinator = harness.coordinator, access = harness.vault.deviceAccess
+        let id = try XCTUnwrap(coordinator.devices.first?.id)
+        await coordinator.sendDeliveryCheck(to: id)
+        guard case .pending(let sentAt) = coordinator.devices.first?.lastDeliveryCheck else {
+            return XCTFail("expected a pending delivery check")
+        }
+        XCTAssertNil(coordinator.deliveryPollTask)
+        XCTAssertNil(coordinator.upgradePollTask)
+        harness.backend.beforeFetch = { XCTFail("recovery should only reconcile local checks") }
+        let gate = SyntheticLatch(), before = harness.backend.accountChecks
+        harness.backend.accountAnswerGate = { await gate.wait() }
+        access.reportAuthenticationFailure(in: access.generation)
+        try await harness.waitUntil { self.harness.backend.accountChecks > before }
+        harness.clock.advance(by: MessageKind.deliveryCheckLifetime)
+        await gate.open()
+        try await harness.waitUntil { coordinator.devices.first?.lastDeliveryCheck == .noReply(sentAt: sentAt) }
+        XCTAssertEqual(coordinator.account, .available)
+    }
+
     /// A paired Mac whose account check at launch fails for now, as at a
     /// login launch before the network is up.
     private func relaunchWithTemporaryFailure() async throws {

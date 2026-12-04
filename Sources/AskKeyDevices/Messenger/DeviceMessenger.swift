@@ -77,6 +77,7 @@ public struct InboxReport: Hashable, Sendable {
 public actor DeviceMessenger {
     struct PendingCheck {
         let permit: DeviceSendPermit
+        let messageID: MessageID?
         let peer: DeviceID
         let pairingID: PairingID
         let sentAt: Date
@@ -129,7 +130,7 @@ public actor DeviceMessenger {
     var firstFetched: [String: Date] = [:]
     var failureCounts: [String: Int] = [:]
     var isPolling = false
-    private var adoptedChecksEpoch: UInt64?
+    var adoptedChecksEpoch: UInt64?
     /// The inbox change token after the last fully processed fetch.
     public internal(set) var inboxToken: InboxChangeToken?
 
@@ -339,7 +340,7 @@ public actor DeviceMessenger {
     }
 
     /// Cancel, closing the pairing sheet, or locking management. It changes
-    /// nothing once this side has added the peer.
+    /// nothing once the add and its replacement cleanup have finished.
     public func cancelPairing() async {
         pairingAttempt = nil
         await perform(session?.cancel(.cancelled, now: clock.now()) ?? [])
@@ -442,38 +443,11 @@ public actor DeviceMessenger {
         let now = clock.now()
         processed.prune(now: now)
         await cleanPublications()
-        await adoptStoredChecks()
+        if let permit = try? upgradeAccess.permit() { await reconcileDeliveryChecks(permit: permit) }
         for rollback in pendingRollbacks { await roll(back: rollback) }
         retiredSessions.removeAll { !$0.isOpen(at: now) }
         await perform(session?.tick(now: now) ?? [])
         if session?.needsAdd == true { await perform([.addPeer]) }
-        for (id, check) in pendingChecks where check.expiresAt <= now {
-            let written = try? await registry.apply(.recordDeliveryCheck(check.peer, pairingID: check.pairingID,
-                                                                          result: .noReply(sentAt: check.sentAt)), permit: check.permit)
-            if written != nil || !check.permit.isValid, pendingChecks[id]?.permit === check.permit {
-                pendingChecks[id] = nil
-            }
-        }
-    }
-
-    /// A check recorded as pending by an earlier run cannot be answered in
-    /// this one; it becomes unanswered when its lifetime ends.
-    private func adoptStoredChecks() async {
-        guard let epoch = try? upgradeAccess.token(), adoptedChecksEpoch != epoch, let list = try? await registry.list(),
-              (try? upgradeAccess.token()) == epoch else { return }
-        adoptedChecksEpoch = epoch
-        let earlier = pendingChecks
-        pendingChecks = earlier.filter { $0.value.permit.isValid }
-        for device in list.devices {
-            guard case .pending(let sentAt) = device.lastDeliveryCheck, !upgradeAccess.isRevoked(device.pairingID) else { continue }
-            let id = earlier.first { _, check in
-                check.peer == device.deviceID && check.pairingID == device.pairingID && check.sentAt == sentAt
-            }?.key ?? .random()
-            guard pendingChecks[id] == nil else { continue }
-            let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch, pairing: device.pairingID)
-            pendingChecks[id] = PendingCheck(permit: permit, peer: device.deviceID, pairingID: device.pairingID, sentAt: sentAt,
-                                             expiresAt: sentAt.addingTimeInterval(MessageKind.deliveryCheckLifetime))
-        }
     }
 
     // MARK: Effects
@@ -509,14 +483,17 @@ public actor DeviceMessenger {
                 throw PairedDeviceListError.keyConflict
             }
             guard let sessionSendPermit else { return }
-            try await commit(.add(entry), permit: sessionSendPermit)
-            // The session may have ended while the list was written, for
-            // example by Cancel, a cancellation or a removal; then it stores nothing.
-            guard sessionSendPermit.isValid, generation == sessionGeneration, let current = session, current.isOpen(at: clock.now()) else {
-                await roll(back: PendingRollback(deviceID: entry.deviceID, pairingID: entry.pairingID))
-                return
+            let addition = PairingSession.PendingAdd()
+            session?.pendingAdd = addition
+            defer { if session?.pendingAdd === addition { session?.pendingAdd = nil } }
+            let previous = try await registry.add(entry, permit: sessionSendPermit) { [clock, expiry = current.expiry] in
+                guard clock.now() < expiry else { throw DeviceMessengerError.sessionEnded }
             }
-            session?.peerAdded()
+            if generation == sessionGeneration { session?.peerAdded() }
+            if let previous { await removalHook?(previous) }
+            if addition.cancelled {
+                await roll(back: PendingRollback(deviceID: entry.deviceID, pairingID: entry.pairingID))
+            }
         } catch let error as PairedDeviceListError {
             guard generation == sessionGeneration else { return }
             let reason: PairingEndReason = error == .limitReached ? .deviceLimitReached : .keyConflict

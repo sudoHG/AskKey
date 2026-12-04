@@ -56,11 +56,12 @@ final class PairedDeviceListTests: XCTestCase {
         XCTAssertEqual(list.devices.count, 1)
 
         let sent = now.addingTimeInterval(10)
-        XCTAssertEqual(try list.apply(.recordDeliveryCheck(id, pairingID: current, result: .pending(sentAt: sent))), .applied)
-        XCTAssertEqual(try list.apply(.recordDeliveryCheck(id, pairingID: current, result: .noReply(sentAt: now))), .dropped,
+        let check = MessageID.random()
+        XCTAssertEqual(try list.apply(.recordDeliveryCheck(id, pairingID: current, messageID: check, result: .pending(sentAt: sent))), .applied)
+        XCTAssertEqual(try list.apply(.recordDeliveryCheck(id, pairingID: current, messageID: check, result: .noReply(sentAt: now))), .dropped,
                        "no reply applies only to the check still pending")
-        XCTAssertEqual(try list.apply(.recordDeliveryCheck(id, pairingID: current, result: .replied(at: sent.addingTimeInterval(1)))), .applied)
-        XCTAssertEqual(try list.apply(.recordDeliveryCheck(id, pairingID: current, result: .noReply(sentAt: sent))), .dropped)
+        XCTAssertEqual(try list.apply(.recordDeliveryCheck(id, pairingID: current, messageID: check, result: .replied(at: sent.addingTimeInterval(1)))), .applied)
+        XCTAssertEqual(try list.apply(.recordDeliveryCheck(id, pairingID: current, messageID: check, result: .noReply(sentAt: sent))), .dropped)
         XCTAssertEqual(list.devices[0].lastReachedAt, sent.addingTimeInterval(1))
         XCTAssertEqual(try list.apply(.rename(id, pairingID: current, displayName: "\u{2066}Desk\u{2069} Phone\u{0007}")), .applied)
         XCTAssertEqual(list.devices[0].displayName, "Desk Phone")
@@ -84,9 +85,29 @@ final class PairedDeviceListTests: XCTestCase {
         }
     }
 
+    func testTimeoutAfterReloadMatchesTheCurrentCheckEvenWithIdenticalSendTimes() throws {
+        let device = try entry(), owner = try DeviceCard.make(identity: SoftwareDeviceIdentity(), platform: .macOS, createdAt: now)
+        let legacy = PairedDevice(card: device.card, pairingID: device.pairingID, displayName: device.displayName,
+                                  pairedAt: now, lastDeliveryCheck: .pending(sentAt: now))
+        var list = try PairedDeviceList(devices: [legacy])
+        func write(_ id: MessageID?, _ result: DeliveryCheckResult) throws -> PairedDeviceChangeOutcome {
+            try list.apply(.recordDeliveryCheck(device.deviceID, pairingID: device.pairingID, messageID: id, result: result))
+        }
+        list = try PairedDeviceList(serialized: list.serialized(owner: owner), owner: owner)
+        XCTAssertEqual(try write(nil, .noReply(sentAt: now)), .applied)
+        let first = MessageID.random(), second = MessageID.random()
+        XCTAssertEqual(try write(first, .pending(sentAt: now)), .applied)
+        XCTAssertEqual(try write(second, .pending(sentAt: now)), .applied)
+        list = try PairedDeviceList(serialized: list.serialized(owner: owner), owner: owner)
+        XCTAssertEqual(try write(nil, .noReply(sentAt: now)), .dropped)
+        XCTAssertEqual(try write(first, .noReply(sentAt: now)), .dropped)
+        XCTAssertEqual(list.devices.first?.lastDeliveryCheck, .pending(sentAt: now))
+        XCTAssertEqual(try write(second, .noReply(sentAt: now)), .applied)
+    }
+
     func testSerializationRoundTripsAndRefusesDamagedLists() throws {
         var list = try PairedDeviceList(devices: [try entry(name: "One"), try entry(name: "Two", pairing: 2)])
-        try list.apply(.recordDeliveryCheck(list.devices[1].deviceID, pairingID: list.devices[1].pairingID,
+        try list.apply(.recordDeliveryCheck(list.devices[1].deviceID, pairingID: list.devices[1].pairingID, messageID: .random(),
                                             result: .replied(at: now.addingTimeInterval(5))))
         let owner = try DeviceCard.make(identity: SoftwareDeviceIdentity(), platform: .macOS, createdAt: now)
         let data = try list.serialized(owner: owner)
