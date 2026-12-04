@@ -45,6 +45,8 @@ struct SettingsView: View {
             }
         case .locked:
             prototypeShell { lockedView }
+        case .eraseReview:
+            prototypeShell { LocalEraseReviewPage() }
         case .management:
             CredentialManagementView(
                 selectedSection: $navigation.section,

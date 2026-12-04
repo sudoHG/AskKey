@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public enum LocalVaultEraseState: String, Codable, Equatable, Sendable {
@@ -13,7 +14,9 @@ public enum LocalVaultEraseState: String, Codable, Equatable, Sendable {
 public enum LocalVaultEraseError: Error, Equatable, LocalizedError {
     case authenticationRequired
     case confirmationMismatch
-    case invalidJournal
+    /// The journal is unauthenticated, malformed or does not match the App
+    /// key. Nothing was deleted; the owner has to erase again or discard it.
+    case unverifiedJournal
 
     public var errorDescription: String? {
         switch self {
@@ -21,57 +24,9 @@ public enum LocalVaultEraseError: Error, Equatable, LocalizedError {
             return "Erasing Ask Key requires system authentication."
         case .confirmationMismatch:
             return "The erase confirmation text did not match."
-        case .invalidJournal:
-            return "Ask Key found an invalid local erase journal and stopped safely."
+        case .unverifiedJournal:
+            return "Ask Key can't verify an unfinished erase and stopped safely."
         }
-    }
-}
-
-public protocol LocalVaultEraseJournalStore: AnyObject {
-    func load() throws -> LocalVaultEraseState?
-    func save(_ state: LocalVaultEraseState) throws
-    func clear() throws
-}
-
-public final class FileLocalVaultEraseJournalStore: LocalVaultEraseJournalStore {
-    private let url: URL
-    private let fileManager: FileManager
-
-    public init(url: URL, fileManager: FileManager = .default) {
-        self.url = url
-        self.fileManager = fileManager
-    }
-
-    public func load() throws -> LocalVaultEraseState? {
-        guard fileManager.fileExists(atPath: url.path) else { return nil }
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true else {
-            throw LocalVaultEraseError.invalidJournal
-        }
-        do {
-            return try JSONDecoder().decode(LocalVaultEraseState.self, from: Data(contentsOf: url))
-        } catch {
-            throw LocalVaultEraseError.invalidJournal
-        }
-    }
-
-    public func save(_ state: LocalVaultEraseState) throws {
-        let directory = url.deletingLastPathComponent()
-        try fileManager.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: NSNumber(value: 0o700)]
-        )
-        try JSONEncoder().encode(state).write(to: url, options: .atomic)
-        try fileManager.setAttributes(
-            [.posixPermissions: NSNumber(value: 0o600)],
-            ofItemAtPath: url.path
-        )
-    }
-
-    public func clear() throws {
-        guard fileManager.fileExists(atPath: url.path) else { return }
-        try fileManager.removeItem(at: url)
     }
 }
 
@@ -106,14 +61,27 @@ public enum LocalVaultEraseLanguage: Sendable {
     }
 }
 
+/// Runs and recovers a local erase. The journal records each checkpoint;
+/// recovery acts on a checkpoint that leads to deleting data or the App key
+/// only when the App sealed it under the current App key, so another process
+/// cannot start an erase by writing the journal.
 public final class LocalVaultEraseCoordinator: @unchecked Sendable {
+    static let authenticationReason = "Erase the local Ask Key vault"
+    private typealias Authentication = LocalVaultEraseJournalAuthentication
     private let journal: LocalVaultEraseJournalStore
     private let actions: LocalVaultEraseActions
+    private let appKey: () throws -> SymmetricKey?
     private let lock = NSLock()
 
-    public init(journal: LocalVaultEraseJournalStore, actions: LocalVaultEraseActions) {
+    /// `appKey` returns nil only when the App key is confirmed missing.
+    public init(
+        journal: LocalVaultEraseJournalStore,
+        actions: LocalVaultEraseActions,
+        appKey: @escaping () throws -> SymmetricKey?
+    ) {
         self.journal = journal
         self.actions = actions
+        self.appKey = appKey
     }
 
     public func erase(
@@ -121,7 +89,7 @@ public final class LocalVaultEraseCoordinator: @unchecked Sendable {
         language: LocalVaultEraseLanguage,
         using authenticator: ManagementAuthenticator
     ) throws {
-        guard authenticator.confirm(reason: "Erase the local Ask Key vault") else {
+        guard authenticator.confirm(reason: Self.authenticationReason) else {
             throw LocalVaultEraseError.authenticationRequired
         }
         guard confirmation == language.confirmationText else {
@@ -129,40 +97,99 @@ public final class LocalVaultEraseCoordinator: @unchecked Sendable {
         }
         lock.lock()
         defer { lock.unlock() }
-        if try journal.load() == nil {
-            try journal.save(.confirmed)
-        }
-        try recoverForward()
+        try startErase()
     }
 
-    /// A persisted erase authorization recovers forward without prompting again.
-    /// Every action is required to be idempotent because a process can terminate
-    /// after the action succeeds but before the next state is persisted.
+    /// The owner confirms, with system authentication, the erase an
+    /// unverified journal asked for. Without a journal there is nothing to
+    /// confirm and nothing is deleted.
+    public func confirmUnverifiedErase(using authenticator: ManagementAuthenticator) throws {
+        guard authenticator.confirm(reason: Self.authenticationReason) else {
+            throw LocalVaultEraseError.authenticationRequired
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        do {
+            guard try journal.load() != nil else { return }
+        } catch LocalVaultEraseError.unverifiedJournal {}
+        try startErase()
+    }
+
+    /// Discards a journal the App cannot verify and deletes nothing else. A
+    /// sealed journal stays, so its erase still completes.
+    public func discardUnverifiedJournal() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if let record = try? journal.load(), let key = try appKey(),
+           Authentication.verifies(record, using: key) {
+            return
+        }
+        try journal.clear()
+    }
+
+    /// Completes an interrupted erase the App sealed, without prompting again.
+    /// Every action is idempotent because a process can terminate after an
+    /// action succeeds but before the next checkpoint is saved. Throws
+    /// `unverifiedJournal`, and deletes nothing, for any other journal.
     public func recoverIfNeeded() throws {
         lock.lock()
         defer { lock.unlock() }
-        guard try journal.load() != nil else { return }
-        try recoverForward()
+        guard let record = try journal.load() else { return }
+        // Only the journal itself remains after the App key was deleted.
+        if record.state == .keyDeleted {
+            try journal.clear()
+            return
+        }
+        guard let key = try appKey() else {
+            // The App key is deleted last, after every other key item, so an
+            // erase interrupted right after deleting it has only the journal
+            // left. Clearing it deletes nothing, whoever wrote it.
+            guard record.state == .dataDeleted else { throw LocalVaultEraseError.unverifiedJournal }
+            try journal.clear()
+            return
+        }
+        guard Authentication.verifies(record, using: key), let nonce = record.nonce else {
+            throw LocalVaultEraseError.unverifiedJournal
+        }
+        try recoverForward(from: record.state, nonce: nonce, key: key)
     }
 
-    private func recoverForward() throws {
-        while let state = try journal.load() {
+    /// Writes a new sealed checkpoint and runs every step. Without an App key
+    /// there is nothing to seal with; those checkpoints are unverified, so an
+    /// interruption asks the owner again instead of recovering by itself.
+    private func startErase() throws {
+        let key = try appKey()
+        let nonce = Authentication.newNonce()
+        try save(.confirmed, nonce: nonce, key: key)
+        try recoverForward(from: .confirmed, nonce: nonce, key: key)
+    }
+
+    private func recoverForward(from start: LocalVaultEraseState, nonce: Data, key: SymmetricKey?) throws {
+        var state = start
+        while true {
             switch state {
             case .confirmed:
                 try actions.quiesceOperations()
-                try journal.save(.operationsQuiesced)
+                state = .operationsQuiesced
             case .operationsQuiesced:
                 try actions.cleanupDeliveries()
-                try journal.save(.deliveriesCleared)
+                state = .deliveriesCleared
             case .deliveriesCleared, .backupsStopped:
                 try actions.deleteEncryptedData()
-                try journal.save(.dataDeleted)
+                state = .dataDeleted
             case .dataDeleted:
                 try actions.deleteLocalKey()
-                try journal.save(.keyDeleted)
+                state = .keyDeleted
             case .keyDeleted:
                 try journal.clear()
+                return
             }
+            try save(state, nonce: nonce, key: key)
         }
+    }
+
+    private func save(_ state: LocalVaultEraseState, nonce: Data, key: SymmetricKey?) throws {
+        try journal.save(key.map { Authentication.seal(state, nonce: nonce, using: $0) }
+            ?? LocalVaultEraseJournalRecord(unauthenticated: state))
     }
 }

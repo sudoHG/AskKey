@@ -1,6 +1,30 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Ask Key Can't Verify an Erase Request": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key Can't Verify an Erase Request" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨无法核实一次抹除请求" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key Can't Verify an Erase Request!!]" } }
+      }
+    },
+    "Agent access stays off until you choose.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Agent access stays off until you choose." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "做出选择前，Agent 访问保持关闭。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Agent access stays off until you choose.!!]" } }
+      }
+    },
+    "Keep Library": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep Library" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "保留凭证库" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Keep Library!!]" } }
+      }
+    },
     "Approval delivery mapping warning": {
       "extractionState": "manual",
       "localizations": {

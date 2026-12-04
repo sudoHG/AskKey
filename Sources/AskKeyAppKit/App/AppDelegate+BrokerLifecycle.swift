@@ -299,11 +299,15 @@ extension AppDelegate {
                 }
             })
             do {
+                // Recovers an interrupted erase first; an unverified erase
+                // journal keeps Agent access stopped until the owner chooses.
                 try Vault.shared.prepareAgentRuntime()
             } catch {
                 server.stop()
                 try? Vault.shared.setAgentAccessPolicyOwnership(false)
-                if error is VaultBootstrapError {
+                if error as? LocalVaultEraseError == .unverifiedJournal {
+                    vault.presentUnverifiedLocalErase()
+                } else if error is VaultBootstrapError {
                     vault.errorMessage = UserFacingCopy.message(for: error)
                 } else {
                     vault.errorMessage = "Ask Key could not prepare Agent access. Open the app to review the vault state."
