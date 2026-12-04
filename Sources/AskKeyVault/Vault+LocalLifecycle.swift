@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 extension Vault {
@@ -14,8 +15,51 @@ extension Vault {
         )
     }
 
+    /// Completes an erase the App sealed. Any other journal stops Agent
+    /// access in this process and throws `LocalVaultEraseError.unverifiedJournal`
+    /// without deleting anything; the owner then erases again or discards it.
     public func recoverInterruptedLocalErase() throws {
-        try makeLocalEraseCoordinator().recoverIfNeeded()
+        do {
+            try makeLocalEraseCoordinator().recoverIfNeeded()
+        } catch LocalVaultEraseError.unverifiedJournal {
+            if (try? agentAccessGate.beginExclusiveChange()) != nil {
+                quiesceAgentAccess()
+                agentAccessGate.endExclusiveChange(paused: true)
+            }
+            throw LocalVaultEraseError.unverifiedJournal
+        }
+    }
+
+    /// Erases after the owner confirmed an unverified journal's erase with
+    /// system authentication and the typed confirmation, as Settings' erase
+    /// needs. Management stays locked while a journal exists, so this does
+    /// not need a management session.
+    public func confirmUnverifiedLocalErase(
+        confirmation: String,
+        language: LocalVaultEraseLanguage,
+        using authenticator: ManagementAuthenticator
+    ) throws {
+        try makeLocalEraseCoordinator().confirmUnverifiedErase(
+            confirmation: confirmation, language: language, using: authenticator
+        )
+    }
+
+    /// Continues, after system authentication, an erase the owner already
+    /// confirmed that stopped partway; only a sealed journal is continued.
+    public func retryUnfinishedLocalErase(using authenticator: ManagementAuthenticator) throws {
+        try makeLocalEraseCoordinator().retryUnfinishedErase(using: authenticator)
+    }
+
+    /// Removes an unverified journal and leaves the library and its keys as
+    /// they are. Throws `LocalVaultEraseError.eraseUnfinished` instead when
+    /// an erase the owner confirmed has begun.
+    public func discardUnverifiedLocalErase() throws {
+        try makeLocalEraseCoordinator().discardUnverifiedJournal()
+    }
+
+    /// Whether an erase the owner confirmed has begun and not finished.
+    public func hasUnfinishedLocalErase() -> Bool {
+        makeLocalEraseCoordinator().hasSealedJournal()
     }
 
     func makeLocalEraseCoordinator(
@@ -49,8 +93,22 @@ extension Vault {
                     guard let self else { throw VaultError.databaseError("Vault lifecycle unavailable.") }
                     try self.deleteAllLocalKeyMaterial()
                 }
-            )
+            ),
+            appKey: { [weak self] in
+                guard let self else { throw VaultError.databaseError("Vault lifecycle unavailable.") }
+                return try self.localEraseJournalKey()
+            }
         )
+    }
+
+    /// The App key as stored, which seals and verifies the erase journal.
+    /// Nil only when the key is confirmed missing; a failed read throws.
+    private func localEraseJournalKey() throws -> SymmetricKey? {
+        do {
+            return SymmetricKey(data: try appKeyStore().loadAppKey())
+        } catch AppKeyStoreError.missingAppKey {
+            return nil
+        }
     }
 
     private func quiesceForLocalErase() throws {

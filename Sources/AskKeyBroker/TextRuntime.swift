@@ -28,6 +28,9 @@ public struct BrokerTextRunRequest: Codable, Equatable, Sendable {
     public let callerName: String?
     /// Self-declared purpose. Never an authorization or identity input.
     public let callerPurpose: String?
+    /// App-only: what `command[0]` resolved to inside the App. Never encoded
+    /// or decoded, so a helper cannot supply it.
+    public private(set) var resolvedExecutable: BrokerRunExecutable?
 
     public init(
         operationID: String = UUID().uuidString,
@@ -74,6 +77,13 @@ public struct BrokerTextRunRequest: Codable, Equatable, Sendable {
         try container.encodeIfPresent(callerPurpose, forKey: .callerPurpose)
     }
 
+    /// This request bound to the executable the App resolved for it.
+    public func resolving(_ executable: BrokerRunExecutable) -> Self {
+        var request = self
+        request.resolvedExecutable = executable
+        return request
+    }
+
     public var sanitizedCallerName: String? { Self.sanitizedDeclaration(callerName) }
     public var sanitizedCallerPurpose: String? { Self.sanitizedDeclaration(callerPurpose) }
 
@@ -82,15 +92,11 @@ public struct BrokerTextRunRequest: Codable, Equatable, Sendable {
     }
 
     static func sanitizedDeclaration(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        BrokerDeclaration.sanitized(raw)
     }
 
     static func validDeclaration(_ raw: String?) -> Bool {
-        guard let value = sanitizedDeclaration(raw) else { return true }
-        return value.utf8.count <= BrokerLimits.maximumFieldBytes
-            && value.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
+        BrokerDeclaration.isValid(raw)
     }
 
     public static func filteredInheritedEnvironment(
@@ -192,6 +198,12 @@ public enum BrokerTextRunResult: Codable, Equatable, Sendable {
     case exited(Int32)
     case approvalRequired(operationID: String, tickets: [BrokerApprovalTicket])
     case outcomeUnknown
+    /// No executable file matches `command[0]`; nothing was approved or run.
+    /// The helper reports it, so the App never writes to the caller's streams.
+    case executableNotFound
+    /// The file found cannot be started without a shell, for the reason
+    /// given; nothing ran.
+    case executableNotRunnable(BrokerUnrunnableProgram)
 }
 
 public enum BrokerTextCredentialResolution: Sendable {
@@ -226,6 +238,14 @@ public enum BrokerTextRuntimeError: Error, Equatable {
     case invalidWorkingDirectory
     case invalidCredentialMapping
     case spawnFailed
+    /// `command[0]` is empty, starts with `-` or contains `=`.
+    case invalidProgram
+    /// No executable regular file matches `command[0]`.
+    case programNotFound
+    /// The file found cannot be started without a shell.
+    case programNotRunnable(BrokerUnrunnableProgram)
+    /// The resolved path no longer names the file that was approved.
+    case programChanged
 }
 
 /// Starts the target directly from the Broker. Target streams remain connected to
@@ -264,7 +284,10 @@ public final class BrokerTextRuntime: @unchecked Sendable {
     }
 
     static func validateRequestBeforeReceipt(_ request: BrokerTextRunRequest) throws {
-        guard !request.command.isEmpty else { throw BrokerTextRuntimeError.missingCommand }
+        guard let program = request.command.first else { throw BrokerTextRuntimeError.missingCommand }
+        guard BrokerRunExecutableResolver.isValidProgramName(program) else {
+            throw BrokerTextRuntimeError.invalidProgram
+        }
         guard !request.credentialNames.isEmpty else { throw BrokerTextRuntimeError.missingCredentials }
         guard Self.validField(request.operationID),
               request.command.allSatisfy(Self.validField),
@@ -318,6 +341,15 @@ public final class BrokerTextRuntime: @unchecked Sendable {
                 throw BrokerTextRuntimeError.invalidWorkingDirectory
             }
         }
+        let executable: BrokerRunExecutable
+        do {
+            executable = try BrokerRunExecutableResolver.resolve(request)
+        } catch BrokerTextRuntimeError.programNotFound {
+            return .executableNotFound
+        } catch BrokerTextRuntimeError.programNotRunnable(let reason) {
+            return .executableNotRunnable(reason)
+        }
+        let request = request.resolving(executable)
         let credentials: [BrokerTextCredential]
         let resolvedRequestCount: Int
         let deliveryLease: BrokerTextDeliveryLease?
@@ -347,6 +379,7 @@ public final class BrokerTextRuntime: @unchecked Sendable {
             try cancellation.check()
             return try self.spawn(
                 request: request,
+                executable: executable,
                 environment: environment,
                 standardInputFD: standardInputFD,
                 standardOutputFD: standardOutputFD,
@@ -355,14 +388,18 @@ public final class BrokerTextRuntime: @unchecked Sendable {
             )
         }
         let process: BrokerSpawnedProcess
-        if let deliveryLease {
-            process = try deliveryLease.performAuthorizedSpawn(
-                afterAuthorization: afterAuthorization,
-                spawn: spawnProcess
-            )
-        } else {
-            try afterAuthorization()
-            process = try spawnProcess()
+        do {
+            if let deliveryLease {
+                process = try deliveryLease.performAuthorizedSpawn(
+                    afterAuthorization: afterAuthorization,
+                    spawn: spawnProcess
+                )
+            } else {
+                try afterAuthorization()
+                process = try spawnProcess()
+            }
+        } catch BrokerTextRuntimeError.programNotRunnable(let reason) {
+            return .executableNotRunnable(reason)
         }
         deliveryLease?.finish()
         let controlSource = controlFD.map { descriptor in
@@ -426,13 +463,16 @@ public final class BrokerTextRuntime: @unchecked Sendable {
 
     private func spawn(
         request: BrokerTextRunRequest,
+        executable: BrokerRunExecutable,
         environment: [String: String],
         standardInputFD: Int32,
         standardOutputFD: Int32,
         standardErrorFD: Int32,
         deadline: Date?
     ) throws -> BrokerSpawnedProcess {
-        let arguments = ["env"] + request.command
+        // The resolved path is spawned directly, never through env or another
+        // PATH search; the target still sees `command[0]` as its argv[0].
+        let arguments = request.command
         let environmentEntries = environment.map { "\($0.key)=\($0.value)" }
         return try withCStringArray(arguments) { argumentPointers in
             try withCStringArray(environmentEntries) { environmentPointers in
@@ -446,18 +486,27 @@ public final class BrokerTextRuntime: @unchecked Sendable {
                         0,
                         Int64((deadlineInterval - Double(deadlineSeconds)) * 1_000_000_000)
                     ))
+                // Refuse unless the path still names the file resolved before
+                // approval (device, inode, size, modification time). A swap
+                // between this check and posix_spawn opening the path is not
+                // detected, since macOS has no descriptor-based spawn; neither
+                // is content rewritten in place with those fields restored.
+                guard BrokerRunExecutableResolver.identity(of: executable.path) == executable.identity else {
+                    throw BrokerTextRuntimeError.programChanged
+                }
                 let result = request.workingDirectory?.withCString { directory in
                     askkey_spawn_process_group(
-                        "/usr/bin/env", argumentPointers, environmentPointers,
+                        executable.path, argumentPointers, environmentPointers,
                         standardInputFD, standardOutputFD, standardErrorFD, directory,
                         deadlineSeconds, deadlineNanoseconds, &pid
                     )
                 } ?? askkey_spawn_process_group(
-                    "/usr/bin/env", argumentPointers, environmentPointers,
+                    executable.path, argumentPointers, environmentPointers,
                     standardInputFD, standardOutputFD, standardErrorFD, nil,
                     deadlineSeconds, deadlineNanoseconds, &pid
                 )
                 if result == ETIMEDOUT { throw BrokerProviderError.requestRejected }
+                if result == ENOEXEC { throw BrokerTextRuntimeError.programNotRunnable(.execFormatError) }
                 guard result == 0 else { throw BrokerTextRuntimeError.spawnFailed }
                 return BrokerSpawnedProcess(pid: pid)
             }

@@ -91,8 +91,14 @@ final class ApprovalCardLayoutTests: AskKeyAppTestCase {
                               cancelledAuthenticationDecision: cancelled, detailsExpanded: expanded, finish: { _ in }),
                     ]
                     for prompt in prompts {
-                        XCTAssertEqual(height(prompt), FrozenAgentApprovalPrompt.maximumHeight, accuracy: 1,
-                                       "\(language): long content scrolls inside the capped card")
+                        // The requester's name is shortened, so only Details reach the cap.
+                        let height = height(prompt)
+                        XCTAssertLessThanOrEqual(height, FrozenAgentApprovalPrompt.maximumHeight + 1,
+                                                 "\(language): the card stays within the cap")
+                        if expanded {
+                            XCTAssertEqual(height, FrozenAgentApprovalPrompt.maximumHeight, accuracy: 1,
+                                           "\(language): long content scrolls inside the capped card")
+                        }
                     }
                 }
             }

@@ -8,7 +8,7 @@ enum E2EScreenshotDemo {
     static let syntheticValue = "synthetic-staging-value"
     static let environmentVariable = "STAGING_API_TOKEN"
 
-    /// Run arguments the approval prompt renders as "to run ./deploy.sh" in
+    /// Run arguments the approval prompt renders as "to run ~/web/deploy.sh" in
     /// `~/web`. Creates that directory, so the caller must pass the returned
     /// workspace to `removeWorkspace(_:)` when the scenario ends.
     static func makeRun(operationID: String) throws -> (arguments: [String: Any], workspace: URL) {

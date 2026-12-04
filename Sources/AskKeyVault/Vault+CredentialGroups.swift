@@ -3,8 +3,6 @@ import Foundation
 import AskKeyBroker
 
 extension Vault {
-    static var credentialGroupsConfigKey: String { "credential_groups" }
-
     public func updateCredentialGroup(
         id: String,
         groupName: String?,
@@ -30,7 +28,7 @@ extension Vault {
     }
 
     func credentialGroupNames(key: SymmetricKey) throws -> [String] {
-        var groups = Set(try storedCredentialGroups(key: key))
+        var groups = Set(try store.storedCredentialGroups(key: key))
         for record in try (store.fetchAllCredentials() + store.fetchRecycledCredentials()) {
             if let encrypted = record.encryptedGroupName {
                 groups.insert(try VaultCrypto.decrypt(encrypted, using: key))
@@ -75,16 +73,5 @@ extension Vault {
             deliveryManager.revoke(credentialID: id)
         }
         changed = true
-    }
-
-    func storedCredentialGroups(key: SymmetricKey) throws -> [String] {
-        guard let value = try store.configValue(key: Self.credentialGroupsConfigKey) else { return [] }
-        guard let encrypted = Data(base64Encoded: value) else {
-            throw VaultError.databaseError("Credential groups are invalid.")
-        }
-        return try JSONDecoder().decode(
-            [String].self,
-            from: VaultCrypto.decryptData(encrypted, using: key)
-        )
     }
 }

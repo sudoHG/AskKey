@@ -110,12 +110,11 @@ extension Vault {
             }
             return committed
         } catch {
-            do {
-                let state = try approvalRequests.status(requestID: requestID, capability: capability)
-                if state != .pending, state != .approved {
-                    agentTextWrites.remove(operationID: request.operationID)
-                }
-            } catch {
+            // Only the request this write is bound to ends it. A caller's
+            // unknown or mismatched ticket never discards the content its
+            // card shows while that request can still be approved.
+            let state = approvalRequests.state(of: frozen.approvalRequest)
+            if state != .pending, state != .approved {
                 agentTextWrites.remove(operationID: request.operationID)
             }
             throw error

@@ -72,7 +72,7 @@ enum AgentUsageGuide {
 
     static let metadataWrites = """
         When creating or modifying a credential, write usage_instructions only to explain its intended use, constraints and delivery mappings. \
-        Instructions are limited to 4 KiB of UTF-8 text and default to empty on creation. \
+        Instructions are limited to 4 KiB of UTF-8 text without invisible format or separator characters and default to empty on creation. \
         create_credential and modify_credential may also assign a group; new group names are created only on commit. \
         The user sees the full instructions and group before and after, including new groups, before approving with separate system authentication. \
         Allow permission and timed allowances never authorize these writes. Metadata-only modification is supported; omitted metadata is preserved.
@@ -95,6 +95,10 @@ enum AgentUsageGuide {
                 + "Do not rerun just to recover output without checking the operation's effects. For future operations needing output, " + cli
         case .outcomeUnknown:
             return "Execution outcome is unknown. Do not automatically retry or create a new operation ID; first verify whether the target started or changed anything."
+        case .executableNotFound:
+            return RunProgramProblem.notFoundNextStep
+        case .executableNotRunnable(let reason):
+            return RunProgramProblem.nextStep(reason)
         }
     }
 

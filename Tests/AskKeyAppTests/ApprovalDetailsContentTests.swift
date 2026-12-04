@@ -115,8 +115,10 @@ final class ApprovalDetailsContentTests: AskKeyAppTestCase {
             XCTAssertEqual(labels(.modifyRemoved), requester + [changes])
             XCTAssertEqual(labels(.modifyMixed), requester + [changes, group, value])
             XCTAssertEqual([values(.modifySomeValues)[2], values(.modifyAdded)[2], values(.modifyRemoved)[2]], language == "en"
-                ? ["Replaced TOKEN (old value can’t be recovered)", "New CERT", "Removed USER (can’t be recovered)"]
-                : ["替换 TOKEN（旧值无法找回）", "新增 CERT", "移除 USER（无法找回）"]) // i18n-literal: Chinese change rows.
+                ? ["Replaced TOKEN (old value can’t be recovered)",
+                   "New CERT · given to programs as a temporary file (path in RELEASE_CERT_FILE)", "Removed USER (can’t be recovered)"]
+                : ["替换 TOKEN（旧值无法找回）", "新增 CERT · 使用时作为临时文件交给程序（路径在 RELEASE_CERT_FILE）", // i18n-literal: Chinese change rows.
+                   "移除 USER（无法找回）"]) // i18n-literal: Chinese change rows.
             let newGroup = BrokerCredentialWriteSummary(credentialName: "Release Check", operation: .modify,
                 before: [Fixtures.token], after: [Fixtures.token], beforeDigest: "same", afterDigest: "same",
                 beforeGroup: "Release Tools", afterGroup: "Operations", createsGroup: true)

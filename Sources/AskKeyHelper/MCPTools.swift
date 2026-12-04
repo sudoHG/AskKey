@@ -207,6 +207,10 @@ func callMCPTool(
                 nextStep: "Pass cwd as the existing absolute working directory you want the command to run in. Keep it unchanged when resuming approval."
             )
         }
+        // The App refuses these too; checking here gives a clear next step.
+        guard BrokerRunExecutableResolver.isValidProgramName(command[0]) else {
+            return try mcpStatusError(id: id, status: "invalid_command", nextStep: HelperError.invalidProgramMessage)
+        }
         let nullInput = try FileHandle(forReadingFrom: URL(fileURLWithPath: "/dev/null"))
         let nullOutput = try FileHandle(forWritingTo: URL(fileURLWithPath: "/dev/null"))
         let result = try client.run(
@@ -225,6 +229,14 @@ func callMCPTool(
             standardOutputFD: nullOutput.fileDescriptor,
             standardErrorFD: nullOutput.fileDescriptor
         )
+        switch result {
+        case .executableNotFound:
+            return try mcpStatusError(id: id, status: "executable_not_found", nextStep: RunProgramProblem.notFoundNextStep)
+        case .executableNotRunnable(let reason):
+            return try mcpStatusError(id: id, status: "executable_not_runnable", nextStep: RunProgramProblem.nextStep(reason))
+        default:
+            break
+        }
         let encoded = try JSONEncoder().encode(result)
         return mcpToolText(id: id, text: String(decoding: encoded, as: UTF8.self), guidance: AgentUsageGuide.nextStep(for: result))
     default:

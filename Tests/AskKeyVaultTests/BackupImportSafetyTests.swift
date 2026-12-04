@@ -107,7 +107,7 @@ final class BackupImportSafetyTests: BackupImportTestCase {
         let plan = try plan(export, into: target.vault)
         let triggers = [
             ("reject_second_import", "BEFORE INSERT ON credentials WHEN (SELECT COUNT(*) FROM credentials) > 1"),
-            ("reject_import_groups", "BEFORE INSERT ON config WHEN NEW.key = 'credential_groups'"),
+            ("reject_import_groups", "BEFORE INSERT ON config WHEN NEW.key = 'credential_groups_v2'"),
         ]
         for (name, condition) in triggers {
             try target.store.db.write { db in

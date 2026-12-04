@@ -148,6 +148,18 @@ extension BrokerApprovalStateMachine {
         }
     }
 
+    /// The state of the request bound to `operationRequest`, found without a
+    /// caller's ticket; nil when no matching request is retained. Lets the
+    /// App keep frozen content exactly as long as its own request lives.
+    public func state(of operationRequest: BrokerApprovalOperationRequest) -> BrokerRequestState? {
+        mutate {
+            expireUnconsumedLocked(now: clock())
+            guard let entry = entriesByOperationID[operationRequest.operationID],
+                  entry.request.matchesForConsumption(operationRequest) else { return nil }
+            return entry.state
+        }
+    }
+
     /// Test seam. Production callers cannot supply time.
     func status(
         requestID: String,

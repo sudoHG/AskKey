@@ -159,8 +159,11 @@ public struct BrokerRequestHandler: Sendable {
         } catch let error as BrokerTextRuntimeError {
             switch error {
             case .missingCommand, .missingCredentials, .invalidRequest,
-                 .invalidWorkingDirectory, .invalidCredentialMapping:
+                 .invalidWorkingDirectory, .invalidCredentialMapping,
+                 .invalidProgram, .programNotFound, .programNotRunnable:
                 return .failure(.invalidRequest)
+            case .programChanged:
+                return .failure(.requestRejected)
             case .spawnFailed:
                 return .failure(.internalError)
             }

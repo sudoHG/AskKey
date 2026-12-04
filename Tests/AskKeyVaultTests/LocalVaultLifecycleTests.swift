@@ -107,14 +107,231 @@ final class LocalVaultLifecycleTests: XCTestCase {
         }
     }
 
-    func testExistingJournalRecoversWithoutRepeatingAuthenticationOrConfirmation() throws {
+    func testEraseInterruptedBeforeEachCheckpointRecoversForward() throws {
+        for checkpoint in [LocalVaultEraseState.operationsQuiesced, .deliveriesCleared, .dataDeleted, .keyDeleted] {
+            let harness = LifecycleHarness()
+            harness.journal.failingSave = checkpoint
+            XCTAssertThrowsError(try harness.coordinator.erase(confirmation: "ERASE", language: .english, using: .allow))
+            XCTAssertNotNil(try harness.journal.load(), "missing journal before \(checkpoint)")
+
+            try harness.coordinator.recoverIfNeeded()
+
+            XCTAssertNil(try harness.journal.load(), "journal survived recovery before \(checkpoint)")
+            XCTAssertNil(harness.appKey, "the key survived recovery before \(checkpoint)")
+            XCTAssertEqual(harness.actions.last, .deleteKey)
+            XCTAssertEqual(harness.actions.filter { $0 == .deleteKey }.count, 1, "before \(checkpoint)")
+        }
+    }
+
+    func testSealedJournalRecoversWithoutRepeatingAuthenticationOrConfirmation() throws {
         for checkpoint in [LocalVaultEraseState.deliveriesCleared, .backupsStopped] {
             let resumed = LifecycleHarness()
-            try resumed.journal.save(checkpoint)
+            try resumed.journal.save(resumed.sealed(checkpoint))
             try resumed.coordinator.recoverIfNeeded()
             XCTAssertEqual(resumed.actions, [.deleteData, .deleteKey])
             XCTAssertNil(try resumed.journal.load())
         }
+    }
+
+    func testEveryCheckpointTheEraseWritesIsSealedWithOneNonce() throws {
+        let harness = LifecycleHarness()
+        try harness.coordinator.erase(confirmation: "ERASE", language: .english, using: .allow)
+        XCTAssertEqual(harness.journal.saved.map(\.state),
+                       [.confirmed, .operationsQuiesced, .deliveriesCleared, .dataDeleted, .keyDeleted])
+        for record in harness.journal.saved {
+            XCTAssertTrue(LocalVaultEraseJournalAuthentication.verifies(record, using: harness.key))
+            XCTAssertFalse(LocalVaultEraseJournalAuthentication.verifies(record, using: SymmetricKey(size: .bits256)))
+        }
+        XCTAssertEqual(Set(harness.journal.saved.compactMap(\.nonce)).count, 1)
+        let next = LifecycleHarness(key: harness.key)
+        try next.coordinator.erase(confirmation: "ERASE", language: .english, using: .allow)
+        XCTAssertNotEqual(next.journal.saved.first?.nonce, harness.journal.saved.first?.nonce)
+    }
+
+    func testForgedJournalInEveryDestructiveStateDeletesNothing() throws {
+        let otherKey = SymmetricKey(size: .bits256)
+        let destructive: [LocalVaultEraseState] = [.confirmed, .operationsQuiesced, .deliveriesCleared, .backupsStopped, .dataDeleted]
+        for state in destructive {
+            let nonce = LocalVaultEraseJournalAuthentication.newNonce()
+            let sealed = LocalVaultEraseJournalAuthentication.seal(state, nonce: nonce, using: otherKey)
+            let forgeries: [(String, LocalVaultEraseJournalRecord)] = [
+                ("0.7.x bare state", LocalVaultEraseJournalRecord(unauthenticated: state)),
+                ("another key", sealed),
+                ("missing tag", LocalVaultEraseJournalRecord(state: state, nonce: nonce, tag: nil)),
+                ("short nonce", LocalVaultEraseJournalRecord(state: state, nonce: Data(nonce.prefix(16)), tag: sealed.tag)),
+            ]
+            for (label, forged) in forgeries {
+                let harness = LifecycleHarness()
+                try harness.journal.save(forged)
+                XCTAssertThrowsError(try harness.coordinator.recoverIfNeeded(), "\(state) \(label)") {
+                    XCTAssertEqual($0 as? LocalVaultEraseError, .unverifiedJournal)
+                }
+                XCTAssertTrue(harness.actions.isEmpty, "\(state) \(label) ran \(harness.actions)")
+                XCTAssertEqual(try harness.journal.load(), forged, "\(state) \(label) changed the journal")
+            }
+        }
+    }
+
+    func testCheckpointMovedFromAnotherStateIsRefused() throws {
+        let harness = LifecycleHarness()
+        let quiesced = harness.sealed(.operationsQuiesced)
+        try harness.journal.save(LocalVaultEraseJournalRecord(state: .dataDeleted, nonce: quiesced.nonce, tag: quiesced.tag))
+        XCTAssertThrowsError(try harness.coordinator.recoverIfNeeded())
+        XCTAssertTrue(harness.actions.isEmpty)
+    }
+
+    func testJournalThatCanOnlyClearItselfIsClearedWithoutAnyAction() throws {
+        for record in [LocalVaultEraseJournalRecord(unauthenticated: .keyDeleted),
+                       LifecycleHarness().sealed(.keyDeleted)] {
+            let harness = LifecycleHarness()
+            try harness.journal.save(record)
+            try harness.coordinator.recoverIfNeeded()
+            XCTAssertTrue(harness.actions.isEmpty)
+            XCTAssertNil(try harness.journal.load())
+        }
+        // Without an App key, a data-deleted checkpoint has only the journal left.
+        let keyGone = LifecycleHarness()
+        try keyGone.journal.save(keyGone.sealed(.dataDeleted))
+        keyGone.appKey = nil
+        try keyGone.coordinator.recoverIfNeeded()
+        XCTAssertTrue(keyGone.actions.isEmpty)
+        XCTAssertNil(try keyGone.journal.load())
+    }
+
+    func testWithoutAnAppKeyEarlierCheckpointsAreUnverified() throws {
+        for state in [LocalVaultEraseState.confirmed, .operationsQuiesced, .deliveriesCleared, .backupsStopped] {
+            let harness = LifecycleHarness()
+            try harness.journal.save(harness.sealed(state))
+            harness.appKey = nil
+            XCTAssertThrowsError(try harness.coordinator.recoverIfNeeded()) {
+                XCTAssertEqual($0 as? LocalVaultEraseError, .unverifiedJournal)
+            }
+            XCTAssertTrue(harness.actions.isEmpty)
+            XCTAssertNotNil(try harness.journal.load())
+        }
+    }
+
+    func testUnreadableAppKeyStopsRecoveryWithoutDeletingOrClearing() throws {
+        let harness = LifecycleHarness()
+        try harness.journal.save(harness.sealed(.deliveriesCleared))
+        harness.appKeyFailure = LifecycleTestError.injected
+        XCTAssertThrowsError(try harness.coordinator.recoverIfNeeded()) {
+            XCTAssertEqual($0 as? LifecycleTestError, .injected)
+        }
+        XCTAssertThrowsError(try harness.coordinator.discardUnverifiedJournal())
+        XCTAssertTrue(harness.actions.isEmpty)
+        XCTAssertNotNil(try harness.journal.load())
+    }
+
+    func testDiscardRemovesOnlyAnUnverifiedJournal() throws {
+        let forged = LifecycleHarness()
+        try forged.journal.save(LocalVaultEraseJournalRecord(unauthenticated: .confirmed))
+        try forged.coordinator.discardUnverifiedJournal()
+        XCTAssertNil(try forged.journal.load())
+        XCTAssertTrue(forged.actions.isEmpty)
+
+        XCTAssertFalse(forged.coordinator.hasSealedJournal())
+
+        // An erase that began is neither discarded nor continued.
+        let sealed = LifecycleHarness()
+        try sealed.journal.save(sealed.sealed(.deliveriesCleared))
+        XCTAssertTrue(sealed.coordinator.hasSealedJournal())
+        XCTAssertThrowsError(try sealed.coordinator.discardUnverifiedJournal()) {
+            XCTAssertEqual($0 as? LocalVaultEraseError, .eraseUnfinished)
+        }
+        XCTAssertNotNil(try sealed.journal.load())
+        XCTAssertTrue(sealed.actions.isEmpty)
+        sealed.appKeyFailure = LifecycleTestError.injected
+        XCTAssertFalse(sealed.coordinator.hasSealedJournal(), "unknown is not reported as sealed")
+    }
+
+    func testConfirmingAnUnverifiedEraseNeedsAuthenticationAndTheTypedWordLikeSettings() throws {
+        let harness = LifecycleHarness()
+        try harness.journal.save(LocalVaultEraseJournalRecord(unauthenticated: .dataDeleted))
+        XCTAssertThrowsError(try harness.coordinator.confirmUnverifiedErase(
+            confirmation: "ERASE", language: .english, using: .deny)) {
+            XCTAssertEqual($0 as? LocalVaultEraseError, .authenticationRequired)
+        }
+        for (word, language) in [("", LocalVaultEraseLanguage.english), ("erase", .english),
+                                 ("ERASE", .simplifiedChinese)] {
+            XCTAssertThrowsError(try harness.coordinator.confirmUnverifiedErase(
+                confirmation: word, language: language, using: .allow)) {
+                XCTAssertEqual($0 as? LocalVaultEraseError, .confirmationMismatch)
+            }
+        }
+        XCTAssertTrue(harness.actions.isEmpty)
+        XCTAssertEqual(try harness.journal.load(), LocalVaultEraseJournalRecord(unauthenticated: .dataDeleted))
+        try harness.coordinator.confirmUnverifiedErase(confirmation: "ERASE", language: .english, using: .allow)
+        XCTAssertEqual(harness.actions, [.quiesceOperations, .cleanupDeliveries, .deleteData, .deleteKey])
+        XCTAssertNil(try harness.journal.load())
+
+        let none = LifecycleHarness()
+        try none.coordinator.confirmUnverifiedErase(confirmation: "ERASE", language: .english, using: .allow)
+        XCTAssertTrue(none.actions.isEmpty, "no journal, nothing to confirm")
+    }
+
+    func testRetryingAnUnfinishedEraseNeedsAuthenticationAndContinuesOnlyASealedJournal() throws {
+        let sealed = LifecycleHarness()
+        try sealed.journal.save(sealed.sealed(.deliveriesCleared))
+        XCTAssertThrowsError(try sealed.coordinator.retryUnfinishedErase(using: .deny)) {
+            XCTAssertEqual($0 as? LocalVaultEraseError, .authenticationRequired)
+        }
+        XCTAssertTrue(sealed.actions.isEmpty)
+        try sealed.coordinator.retryUnfinishedErase(using: .allow)
+        XCTAssertEqual(sealed.actions, [.deleteData, .deleteKey])
+        XCTAssertNil(try sealed.journal.load())
+
+        // A journal swapped for one the App did not seal needs the typed word again.
+        let forged = LifecycleHarness()
+        try forged.journal.save(LocalVaultEraseJournalRecord(unauthenticated: .confirmed))
+        XCTAssertThrowsError(try forged.coordinator.retryUnfinishedErase(using: .allow)) {
+            XCTAssertEqual($0 as? LocalVaultEraseError, .unverifiedJournal)
+        }
+        XCTAssertTrue(forged.actions.isEmpty)
+    }
+
+    func testFileJournalReadsTheSealedAndThe07Formats() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AskKeyEraseJournal-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("erase.journal")
+        let store = FileLocalVaultEraseJournalStore(url: url)
+        XCTAssertNil(try store.load())
+        let sealed = LifecycleHarness().sealed(.operationsQuiesced)
+        try store.save(sealed)
+        XCTAssertEqual(try store.load(), sealed)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber, 0o600)
+        try Data("\"deliveriesCleared\"".utf8).write(to: url)
+        XCTAssertEqual(try store.load(), LocalVaultEraseJournalRecord(unauthenticated: .deliveriesCleared))
+        try store.clear()
+        XCTAssertNil(try store.load())
+        try store.clear()
+    }
+
+    func testFileJournalRefusesMalformedLinkedAndOversizedEntries() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AskKeyEraseJournal-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("erase.journal")
+        let store = FileLocalVaultEraseJournalStore(url: url)
+        for bytes in [Data("not json".utf8), Data("\"eraseEverything\"".utf8),
+                      Data(#"{"version":2,"state":"confirmed","nonce":"","tag":""}"#.utf8),
+                      Data(repeating: 0x20, count: 5000)] {
+            try bytes.write(to: url)
+            XCTAssertThrowsError(try store.load()) { XCTAssertEqual($0 as? LocalVaultEraseError, .unverifiedJournal) }
+        }
+        try FileManager.default.removeItem(at: url)
+        let target = directory.appendingPathComponent("target")
+        try Data("\"confirmed\"".utf8).write(to: target)
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: target)
+        XCTAssertThrowsError(try store.load()) { XCTAssertEqual($0 as? LocalVaultEraseError, .unverifiedJournal) }
+        try store.clear()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: target.path), "clear removes the link, not its target")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try store.load())
+        XCTAssertThrowsError(try store.clear())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
     }
 
     func testVaultQuiescingCancelsRequestsAndCleansDeliveriesBeforeBackupAndKeySteps() throws {
@@ -200,8 +417,13 @@ private enum LifecycleAction: String, CaseIterable {
     case deleteKey
 }
 
+/// Deleting the key really removes it, so a crash after that step leaves a
+/// sealed checkpoint that can no longer be verified, as on a real Mac.
 private final class LifecycleHarness {
     let journal = MemoryLocalVaultEraseJournalStore()
+    let key: SymmetricKey
+    var appKey: SymmetricKey?
+    var appKeyFailure: Error?
     private(set) var actions: [LifecycleAction] = []
     private var crashAfter: LifecycleAction?
     lazy var coordinator = LocalVaultEraseCoordinator(
@@ -210,12 +432,26 @@ private final class LifecycleHarness {
             quiesceOperations: { try self.perform(.quiesceOperations) },
             cleanupDeliveries: { try self.perform(.cleanupDeliveries) },
             deleteEncryptedData: { try self.perform(.deleteData) },
-            deleteLocalKey: { try self.perform(.deleteKey) }
-        )
+            deleteLocalKey: {
+                self.appKey = nil
+                try self.perform(.deleteKey)
+            }
+        ),
+        appKey: {
+            if let failure = self.appKeyFailure { throw failure }
+            return self.appKey
+        }
     )
 
-    init(crashAfter: LifecycleAction? = nil) {
+    init(crashAfter: LifecycleAction? = nil, key: SymmetricKey = SymmetricKey(size: .bits256)) {
         self.crashAfter = crashAfter
+        self.key = key
+        appKey = key
+    }
+
+    /// A checkpoint as this App writes it under its key.
+    func sealed(_ state: LocalVaultEraseState) -> LocalVaultEraseJournalRecord {
+        LocalVaultEraseJournalAuthentication.seal(state, nonce: LocalVaultEraseJournalAuthentication.newNonce(), using: key)
     }
 
     private func perform(_ action: LifecycleAction) throws {
@@ -228,14 +464,24 @@ private final class LifecycleHarness {
 }
 
 private final class MemoryLocalVaultEraseJournalStore: LocalVaultEraseJournalStore {
-    private var state: LocalVaultEraseState?
+    private var record: LocalVaultEraseJournalRecord?
+    private(set) var saved: [LocalVaultEraseJournalRecord] = []
+    /// Fails saving this checkpoint once, as a crash right before it would.
+    var failingSave: LocalVaultEraseState?
 
-    func load() throws -> LocalVaultEraseState? { state }
-    func save(_ state: LocalVaultEraseState) throws { self.state = state }
-    func clear() throws { state = nil }
+    func load() throws -> LocalVaultEraseJournalRecord? { record }
+    func save(_ record: LocalVaultEraseJournalRecord) throws {
+        if failingSave == record.state {
+            failingSave = nil
+            throw LifecycleTestError.injected
+        }
+        self.record = record
+        saved.append(record)
+    }
+    func clear() throws { record = nil }
 }
 
-private enum LifecycleTestError: Error {
+private enum LifecycleTestError: Error, Equatable {
     case injected
 }
 

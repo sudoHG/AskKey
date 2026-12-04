@@ -73,7 +73,7 @@ final class ManagementNavigation {
     }
 
     private func canLeaveCurrentPage(entryState: SettingsEntryState) -> Bool {
-        guard entryState != .onboarding, entryState != .empty,
+        guard entryState != .onboarding, entryState != .empty, entryState != .eraseReview,
               !interaction.hasWorkInProgress else { return false }
         // Locked pages have no active draft; preserve the remembered route for unlock.
         if entryState == .locked { return true }

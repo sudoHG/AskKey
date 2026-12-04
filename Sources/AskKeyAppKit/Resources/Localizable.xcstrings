@@ -73,6 +73,46 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Waiting for the iPhone app to finish upgrading.!!]" } }
       }
     },
+    "Ask Key Can't Verify an Erase Request": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key Can't Verify an Erase Request" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨无法核实一次抹除请求" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key Can't Verify an Erase Request!!]" } }
+      }
+    },
+    "Agent access stays off until you choose.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Agent access stays off until you choose." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "做出选择前，Agent 访问保持关闭。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Agent access stays off until you choose.!!]" } }
+      }
+    },
+    "The Erase Didn't Finish": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The Erase Didn't Finish" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "抹除没有完成" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The Erase Didn't Finish!!]" } }
+      }
+    },
+    "Agent access stays off until the erase finishes.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Agent access stays off until the erase finishes." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "抹除完成前，Agent 访问保持关闭。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Agent access stays off until the erase finishes.!!]" } }
+      }
+    },
+    "Keep Library": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep Library" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "保留凭证库" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Keep Library!!]" } }
+      }
+    },
     "Approval delivery mapping warning": {
       "extractionState": "manual",
       "localizations": {
@@ -1057,6 +1097,102 @@
         "en": { "stringUnit": { "state": "translated", "value": "changes the settings of 1 item" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "更改 1 项的设置" } },
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!changes the settings of 1 item!!]" } }
+      }
+    },
+    "changes the delivery of %lld items": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "changes the delivery of %lld items" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更改 %lld 项的交付方式" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!changes the delivery of %lld items!!]" } }
+      }
+    },
+    "changes the delivery of 1 item": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "changes the delivery of 1 item" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更改 1 项的交付方式" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!changes the delivery of 1 item!!]" } }
+      }
+    },
+    "changes the masking of %lld items": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "changes the masking of %lld items" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更改 %lld 项的遮罩设置" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!changes the masking of %lld items!!]" } }
+      }
+    },
+    "changes the masking of 1 item": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "changes the masking of 1 item" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更改 1 项的遮罩设置" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!changes the masking of 1 item!!]" } }
+      }
+    },
+    "Delivery: %1$@ → %2$@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Delivery: %1$@ → %2$@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "交付方式：%1$@ → %2$@" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Delivery: %1$@ → %2$@!!]" } }
+      }
+    },
+    "Masking: %1$@ → %2$@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Masking: %1$@ → %2$@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "遮罩：%1$@ → %2$@" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Masking: %1$@ → %2$@!!]" } }
+      }
+    },
+    "Masking: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Masking: %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "遮罩：%@" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Masking: %@!!]" } }
+      }
+    },
+    "environment variable %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "environment variable %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "环境变量 %@" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!environment variable %@!!]" } }
+      }
+    },
+    "temporary file %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "temporary file %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "临时文件 %@" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!temporary file %@!!]" } }
+      }
+    },
+    "not delivered": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "not delivered" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "不交付" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!not delivered!!]" } }
+      }
+    },
+    "on": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "on" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "开" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!on!!]" } }
+      }
+    },
+    "off": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "off" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!off!!]" } }
       }
     },
     "given to programs as a temporary file (path in %@)": {

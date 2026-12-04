@@ -229,6 +229,9 @@ extension AppDelegate {
                         requestID: $0.requestID, capability: $0.capability
                     )
                 },
+                fileWriteSummary: pending.flatMap { frozenPending in
+                    try? fileWriteCoordinator?.summary(requestID: frozenPending.requestID)
+                },
                 organizationSummary: pending.flatMap {
                     try? Vault.shared.frozenAgentOrganizationSummary(operationID: $0.request.operationID,
                         requestID: $0.requestID, capability: $0.capability)

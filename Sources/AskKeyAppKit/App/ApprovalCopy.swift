@@ -1,15 +1,80 @@
 import Foundation
 import AskKeyBroker
+import AskKeyDevices
 
 /// Shared wording for approval cards and the pending list. Names are quoted
 /// with “ ” in both languages, as on the v0.2 card.
 enum ApprovalCopy {
+    /// A requester's name is shortened to this many bytes, so the title's
+    /// App-provided action and credential name stay in view.
+    static let requesterByteCap = 64
+
     static func requester(_ request: BrokerApprovalOperationRequest) -> String {
-        request.callerName.flatMap { $0.isEmpty ? nil : $0 } ?? appLocalized("Local Agent")
+        requester(declared: request.callerName) ?? appLocalized("Local Agent")
+    }
+
+    /// A self-declared caller name as every Mac surface shows it; nil when
+    /// absent. Its double quotes are escaped too, so it can't close the
+    /// quotes the App puts around it and read as the App's own sentence.
+    static func requester(declared name: String?) -> String? {
+        declared(name.map { escaping($0, where: quotes.contains) }, cap: requesterByteCap)
+    }
+
+    private static let quotes: Set<Unicode.Scalar> = ["\"", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}", "\u{2033}",
+                                                      "\u{2036}", "\u{275D}", "\u{275E}", "\u{301D}", "\u{301E}", "\u{301F}",
+                                                      "\u{FF02}"]
+
+    /// Default-ignorable code points draw nothing, so the card escapes them
+    /// as it does format characters; emoji variation selectors still draw
+    /// their emoji, so they stay.
+    private static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.isDefaultIgnorableCodePoint && scalar != "\u{FE0E}" && scalar != "\u{FE0F}"
+    }
+
+    /// The matching scalars in the `\x` form of `ApprovalText`.
+    private static func escaping(_ text: String, where matches: (Unicode.Scalar) -> Bool) -> String {
+        guard text.unicodeScalars.contains(where: matches) else { return text }
+        var result = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            guard matches(scalar) else { result.append(scalar); continue }
+            for byte in String(scalar).utf8 { result.append(contentsOf: String(format: "\\x%02x", byte).unicodeScalars) }
+        }
+        return String(result)
+    }
+
+    /// `ApprovalText.escaped`, plus the invisible characters it leaves.
+    private static func cardEscaped(_ text: String) -> String {
+        ApprovalText.escaped(escaping(text, where: isInvisible))
+    }
+
+    /// Usage instructions as a card shows them: escaped like declared text
+    /// but keeping line feeds and tabs, so nothing in them is invisible.
+    static func instructions(_ text: String) -> String {
+        text.components(separatedBy: "\n").map { line in
+            line.components(separatedBy: "\t").map(cardEscaped).joined(separator: "\t")
+        }.joined(separator: "\n")
+    }
+
+    /// A self-declared purpose as Details shows it; nil when absent.
+    static func purpose(_ request: BrokerApprovalOperationRequest) -> String? {
+        declared(request.callerPurpose, cap: ApprovalRequest.Cap.purpose)
+    }
+
+    /// Request-declared text is trimmed, escaped and shortened as a paired
+    /// iPhone's card does it (ADR 0014), so control, format, line-break and
+    /// other invisible characters can't reorder or hide the text around them.
+    static func declared(_ text: String?, cap: Int) -> String? {
+        BrokerDeclaration.sanitized(text).map { ApprovalText.fitted(escaping($0, where: isInvisible), cap: cap).text }
+    }
+
+    /// A credential, item or group name in card text: escaped like declared
+    /// text but never shortened, since it names what is approved.
+    static func escapedName(_ name: String) -> String {
+        cardEscaped(name)
     }
 
     static func quoted(_ name: String) -> String {
-        "“" + name + "”"
+        "“" + escapedName(name) + "”"
     }
 
     static func group(_ name: String?) -> String {
@@ -26,6 +91,22 @@ enum ApprovalCopy {
         case .none:
             return ApprovalLine(appLocalized("stored only, not delivered to programs"))
         }
+    }
+
+    /// The short form for a delivery's before → after line.
+    static func deliveryTarget(_ delivery: BrokerComponentDelivery) -> ApprovalLine {
+        switch delivery {
+        case .environmentVariable(let variable):
+            return ApprovalLine(format: appLocalized("environment variable %@"), code: [variable])
+        case .temporaryFile(let variable):
+            return ApprovalLine(format: appLocalized("temporary file %@"), code: [variable])
+        case .none:
+            return ApprovalLine(appLocalized("not delivered"))
+        }
+    }
+
+    static func masking(_ masked: Bool) -> String {
+        masked ? appLocalized("on") : appLocalized("off")
     }
 
     /// Keep names and short phrases together without changing semantic copy.

@@ -240,9 +240,7 @@ extension VaultViewModel {
         }
         guard generation == managementAuthorizationGeneration, !Task.isCancelled else { return false }
         do {
-            let language: LocalVaultEraseLanguage = AppLanguage.resolve(mode: languageMode)
-                == "zh-Hans" ? .simplifiedChinese : .english
-            try eraseLocalLibraryImpl(confirmation, language, authenticator)
+            try eraseLocalLibraryImpl(confirmation, localEraseLanguage, authenticator)
             lock()
             refreshAgentAccessStateAfterErase()
             return true
