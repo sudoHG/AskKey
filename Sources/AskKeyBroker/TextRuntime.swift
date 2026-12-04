@@ -205,9 +205,9 @@ public enum BrokerTextRunResult: Codable, Equatable, Sendable {
     /// No executable file matches `command[0]`; nothing was approved or run.
     /// The helper reports it, so the App never writes to the caller's streams.
     case executableNotFound
-    /// The file found has no `#!` line and is not a Mach-O executable, so it
-    /// cannot be started without a shell; nothing ran.
-    case executableNotRunnable
+    /// The file found cannot be started without a shell, for the reason
+    /// given; nothing ran.
+    case executableNotRunnable(BrokerUnrunnableProgram)
 }
 
 public enum BrokerTextCredentialResolution: Sendable {
@@ -246,8 +246,8 @@ public enum BrokerTextRuntimeError: Error, Equatable {
     case invalidProgram
     /// No executable regular file matches `command[0]`.
     case programNotFound
-    /// The file found starts with neither `#!` nor a Mach-O header.
-    case programNotRunnable
+    /// The file found cannot be started without a shell.
+    case programNotRunnable(BrokerUnrunnableProgram)
     /// The resolved path no longer names the file that was approved.
     case programChanged
 }
@@ -350,8 +350,8 @@ public final class BrokerTextRuntime: @unchecked Sendable {
             executable = try BrokerRunExecutableResolver.resolve(request)
         } catch BrokerTextRuntimeError.programNotFound {
             return .executableNotFound
-        } catch BrokerTextRuntimeError.programNotRunnable {
-            return .executableNotRunnable
+        } catch BrokerTextRuntimeError.programNotRunnable(let reason) {
+            return .executableNotRunnable(reason)
         }
         let request = request.resolving(executable)
         let credentials: [BrokerTextCredential]
@@ -402,8 +402,8 @@ public final class BrokerTextRuntime: @unchecked Sendable {
                 try afterAuthorization()
                 process = try spawnProcess()
             }
-        } catch BrokerTextRuntimeError.programNotRunnable {
-            return .executableNotRunnable
+        } catch BrokerTextRuntimeError.programNotRunnable(let reason) {
+            return .executableNotRunnable(reason)
         }
         deliveryLease?.finish()
         let controlSource = controlFD.map { descriptor in
@@ -510,7 +510,7 @@ public final class BrokerTextRuntime: @unchecked Sendable {
                     deadlineSeconds, deadlineNanoseconds, &pid
                 )
                 if result == ETIMEDOUT { throw BrokerProviderError.requestRejected }
-                if result == ENOEXEC { throw BrokerTextRuntimeError.programNotRunnable }
+                if result == ENOEXEC { throw BrokerTextRuntimeError.programNotRunnable(.execFormatError) }
                 guard result == 0 else { throw BrokerTextRuntimeError.spawnFailed }
                 return BrokerSpawnedProcess(pid: pid)
             }

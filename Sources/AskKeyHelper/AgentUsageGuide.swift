@@ -96,31 +96,11 @@ enum AgentUsageGuide {
         case .outcomeUnknown:
             return "Execution outcome is unknown. Do not automatically retry or create a new operation ID; first verify whether the target started or changed anything."
         case .executableNotFound:
-            return programNotFoundNextStep
-        case .executableNotRunnable:
-            return programNotRunnableNextStep
+            return RunProgramProblem.notFoundNextStep
+        case .executableNotRunnable(let reason):
+            return RunProgramProblem.nextStep(reason)
         }
     }
-
-    /// The one line the CLI prints, as a shell would, with control
-    /// characters in the requester's own word replaced.
-    static func programProblem(_ name: String, notFound: Bool) -> String {
-        let printable = String(String.UnicodeScalarView(name.unicodeScalars.map {
-            CharacterSet.controlCharacters.contains($0) ? "?" : $0
-        }))
-        return notFound
-            ? "askkey: \(printable): executable file not found"
-            : "askkey: \(printable): cannot run without a shell; add a #! line or run it through its interpreter"
-    }
-
-    static let programNotFoundNextStep = """
-        No executable file matches the command's first item in PATH or cwd. Nothing ran and no approval was requested. \
-        Check the name, or pass an absolute path, then retry with a new operation_id.
-        """
-    static let programNotRunnableNextStep = """
-        The file found has no #! line and is not a Mach-O executable, so Ask Key cannot start it without a shell. Nothing ran. \
-        Add a #! line (for example #!/bin/sh) or run it through its interpreter, such as ["/bin/sh", "script.sh"], with a new operation_id.
-        """
 
     static let rejected = """
         The request was rejected. This does not reveal whether a credential exists or is hidden. \

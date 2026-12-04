@@ -67,8 +67,8 @@ public enum BrokerRunExecutableResolver {
     /// directory. Any other name is looked up in each `PATH` entry in order;
     /// an empty or relative entry is relative to the working directory. The
     /// first executable regular file wins, as in a shell; directories and
-    /// files the user cannot execute are skipped. That file must start with
-    /// `#!` or be a Mach-O executable, since it is spawned without a shell.
+    /// files the user cannot execute are skipped. That file must be one the
+    /// kernel starts without a shell (see `unrunnableReason(_:)`).
     public static func resolve(
         _ name: String,
         searchPath: String?,
@@ -96,7 +96,9 @@ public enum BrokerRunExecutableResolver {
         }
         for candidate in candidates {
             guard let executable = executable(at: candidate) else { continue }
-            guard startsLikeAProgram(executable.path) else { throw BrokerTextRuntimeError.programNotRunnable }
+            if let reason = unrunnableReason(executable.path) {
+                throw BrokerTextRuntimeError.programNotRunnable(reason)
+            }
             return executable
         }
         throw BrokerTextRuntimeError.programNotFound
@@ -113,27 +115,6 @@ public enum BrokerRunExecutableResolver {
                      modificationNanoseconds: Int64(info.st_mtimespec.tv_nsec),
                      statusChangeSeconds: Int64(info.st_ctimespec.tv_sec),
                      statusChangeNanoseconds: Int64(info.st_ctimespec.tv_nsec))
-    }
-
-    /// Mach-O and universal-binary magic numbers, read big-endian, in both
-    /// byte orders.
-    private static let machOMagics: Set<UInt32> = [
-        0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe,
-        0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca,
-    ]
-
-    /// Whether the kernel can start the file without a shell: a `#!` line or
-    /// a Mach-O header. A file the user may execute but not read can only
-    /// be a binary, so it is left to the spawn.
-    static func startsLikeAProgram(_ path: String) -> Bool {
-        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard descriptor >= 0 else { return true }
-        defer { close(descriptor) }
-        var header = [UInt8](repeating: 0, count: 4)
-        let count = read(descriptor, &header, header.count)
-        if count >= 2, header[0] == 0x23, header[1] == 0x21 { return true }
-        guard count == 4 else { return false }
-        return machOMagics.contains(header.reduce(0) { $0 << 8 | UInt32($1) })
     }
 
     private static func executable(at candidate: String) -> BrokerRunExecutable? {

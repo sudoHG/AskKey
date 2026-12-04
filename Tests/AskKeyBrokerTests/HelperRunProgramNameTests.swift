@@ -55,8 +55,14 @@ final class HelperRunProgramNameTests: HelperMCPTestCase {
     func testCLIReportsAProgramTheAppCouldNotStartLikeAShell() throws {
         for (result, status, message) in [
             (BrokerTextRunResult.executableNotFound, Int32(127), "askkey: synthetic-tool: executable file not found\n"),
-            (.executableNotRunnable, 126,
-             "askkey: synthetic-tool: cannot run without a shell; add a #! line or run it through its interpreter\n"),
+            (.executableNotRunnable(.noInterpreterLine), 126,
+             "askkey: synthetic-tool: it has no #! line and is not a binary; add a #! line or run it through its interpreter\n"),
+            (.executableNotRunnable(.carriageReturnInInterpreterLine), 126,
+             "askkey: synthetic-tool: its #! line ends with a carriage return (CRLF line endings); save it with LF line endings\n"),
+            (.executableNotRunnable(.interpreterUnavailable(interpreter: "/usr/bin/python")), 126,
+             "askkey: synthetic-tool: its #! interpreter /usr/bin/python is missing or not an executable file given by absolute path\n"),
+            (.executableNotRunnable(.interpreterNotBinary(interpreter: "/synthetic/run\u{1b}[2K")), 126,
+             "askkey: synthetic-tool: its #! interpreter /synthetic/run?[2K is not a binary; macOS runs only binaries as #! interpreters\n"),
         ] {
             let (socketPath, captured) = try startRecordingBroker(returning: result)
             let process = Process()
@@ -81,7 +87,9 @@ final class HelperRunProgramNameTests: HelperMCPTestCase {
     func testMCPReportsAProgramTheAppCouldNotStartWithAClearStatus() throws {
         for (result, status, hint) in [
             (BrokerTextRunResult.executableNotFound, "executable_not_found", "No executable file matches"),
-            (.executableNotRunnable, "executable_not_runnable", "Add a #! line"),
+            (.executableNotRunnable(.noInterpreterLine), "executable_not_runnable", "add a #! line"),
+            (.executableNotRunnable(.interpreterUnavailable(interpreter: "")), "executable_not_runnable",
+             "its #! line names no interpreter"),
         ] {
             let (socketPath, _) = try startRecordingBroker(returning: result)
             let (process, input, output) = try startMCPHelper(socketPath: socketPath)

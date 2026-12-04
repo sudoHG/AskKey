@@ -103,6 +103,7 @@ final class RunExecutableResolutionTests: XCTestCase {
         let later = try makeDirectory(root, "later")
         try makeScript(bin.appendingPathComponent("plain"), body: "printf 'no interpreter line'\n")
         try makeScript(bin.appendingPathComponent("empty"), body: "")
+        try makeScript(bin.appendingPathComponent("python-script"), body: "#!/usr/bin/askkey-synthetic-missing-python\nprint(1)\n")
         try makeScript(later.appendingPathComponent("plain"))
         let runtime = BrokerTextRuntime(resolveCredentials: { _, _ in
             XCTFail("a program that cannot start must not reach approval")
@@ -110,7 +111,9 @@ final class RunExecutableResolutionTests: XCTestCase {
         })
         let cases: [(String, BrokerTextRunResult)] = [
             ("askkey-synthetic-missing", .executableNotFound),
-            ("plain", .executableNotRunnable), ("./bin/plain", .executableNotRunnable), ("empty", .executableNotRunnable),
+            ("plain", .executableNotRunnable(.noInterpreterLine)), ("./bin/plain", .executableNotRunnable(.noInterpreterLine)),
+            ("empty", .executableNotRunnable(.noInterpreterLine)),
+            ("python-script", .executableNotRunnable(.interpreterUnavailable(interpreter: "/usr/bin/askkey-synthetic-missing-python"))),
         ]
         for (name, expected) in cases {
             let output = Pipe()
@@ -125,19 +128,59 @@ final class RunExecutableResolutionTests: XCTestCase {
             XCTAssertTrue(output.fileHandleForReading.readDataToEndOfFile().isEmpty, name)
             XCTAssertTrue(error.fileHandleForReading.readDataToEndOfFile().isEmpty, "\(name): the App writes nothing")
         }
-        XCTAssertTrue(BrokerRunExecutableResolver.startsLikeAProgram("/usr/bin/true"), "Mach-O")
-        XCTAssertTrue(BrokerRunExecutableResolver.startsLikeAProgram(later.path + "/plain"), "#! script")
-        XCTAssertFalse(BrokerRunExecutableResolver.startsLikeAProgram(bin.path + "/plain"))
+    }
+
+    func testInterpreterLineIsCheckedAsTheKernelReadsIt() throws {
+        let root = try makeRoot()
+        let scriptInterpreter = root.appendingPathComponent("interpreter-script")
+        try makeScript(scriptInterpreter)
+        let readOnlyInterpreter = root.appendingPathComponent("interpreter-not-executable")
+        try makeScript(readOnlyInterpreter, body: "#!/bin/sh\n", mode: 0o644)
+        let missing = "/usr/bin/askkey-synthetic-missing-python"
+        let cases: [(String, String, BrokerUnrunnableProgram?)] = [
+            ("binary", "", nil),
+            ("env-node", "#!/usr/bin/env node\nconsole.log(1)\n", nil),
+            ("spaced-with-argument", "#! /bin/sh -e\nexit 0\n", nil),
+            ("missing-interpreter", "#!\(missing)\nprint(1)\n", .interpreterUnavailable(interpreter: missing)),
+            ("crlf", "#!/bin/sh\r\nexit 0\r\n", .carriageReturnInInterpreterLine),
+            ("crlf-with-argument", "#!/usr/bin/env node\r\n", .carriageReturnInInterpreterLine),
+            ("not-executable-interpreter", "#!\(readOnlyInterpreter.path)\n",
+             .interpreterUnavailable(interpreter: readOnlyInterpreter.path)),
+            ("script-interpreter", "#!\(scriptInterpreter.path)\n", .interpreterNotBinary(interpreter: scriptInterpreter.path)),
+            ("relative-interpreter", "#!bin/sh\n", .interpreterUnavailable(interpreter: "bin/sh")),
+            ("no-interpreter", "#!\nexit 0\n", .interpreterUnavailable(interpreter: "")),
+            ("no-line-break", "#!/bin/sh", .unterminatedInterpreterLine),
+            ("too-long", "#!/" + String(repeating: "/", count: 600) + "bin/sh\n", .unterminatedInterpreterLine),
+            ("plain-text", "exit 0\n", .noInterpreterLine),
+        ]
+        for (label, body, expected) in cases {
+            let path = label == "binary" ? "/usr/bin/true" : root.appendingPathComponent(label).path
+            if label != "binary" { try makeScript(URL(fileURLWithPath: path), body: body) }
+            XCTAssertEqual(BrokerRunExecutableResolver.unrunnableReason(path), expected, label)
+        }
+        let runtime = BrokerTextRuntime(resolveCredentials: { _, _ in
+            XCTFail("a script whose interpreter cannot start must not reach approval")
+            return .resolved([])
+        })
+        XCTAssertEqual(try runtime.run(.init(command: ["./crlf"], credentialNames: ["TOKEN"], workingDirectory: root.path)),
+                       .executableNotRunnable(.carriageReturnInInterpreterLine))
     }
 
     func testExecFormatErrorAtSpawnIsReportedAsNotRunnable() throws {
         let root = try makeRoot()
-        try makeScript(root.appendingPathComponent("tool"), body: "#!\n")
-        let runtime = BrokerTextRuntime(resolveCredentials: { _, _ in
-            .resolved([.init(environmentVariable: "TOKEN", value: "synthetic")])
+        let tool = root.appendingPathComponent("tool")
+        // A Mach-O magic number with nothing behind it passes the header check.
+        try Data([0xcf, 0xfa, 0xed, 0xfe] + [UInt8](repeating: 0, count: 28)).write(to: tool)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        XCTAssertNil(BrokerRunExecutableResolver.unrunnableReason(tool.path))
+        let seen = SeenRequests()
+        let runtime = BrokerTextRuntime(resolveCredentials: { request, _ in
+            seen.append(request)
+            return .resolved([.init(environmentVariable: "TOKEN", value: "synthetic")])
         })
         XCTAssertEqual(try runtime.run(.init(command: ["./tool"], credentialNames: ["TOKEN"], workingDirectory: root.path)),
-                       .executableNotRunnable)
+                       .executableNotRunnable(.execFormatError))
+        XCTAssertEqual(seen.values.count, 1)
     }
 
     func testRuntimeSpawnsTheResolvedFileAndPassesEveryArgumentThrough() throws {

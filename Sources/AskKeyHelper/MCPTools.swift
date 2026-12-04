@@ -231,9 +231,9 @@ func callMCPTool(
         )
         switch result {
         case .executableNotFound:
-            return try mcpStatusError(id: id, status: "executable_not_found", nextStep: AgentUsageGuide.programNotFoundNextStep)
-        case .executableNotRunnable:
-            return try mcpStatusError(id: id, status: "executable_not_runnable", nextStep: AgentUsageGuide.programNotRunnableNextStep)
+            return try mcpStatusError(id: id, status: "executable_not_found", nextStep: RunProgramProblem.notFoundNextStep)
+        case .executableNotRunnable(let reason):
+            return try mcpStatusError(id: id, status: "executable_not_runnable", nextStep: RunProgramProblem.nextStep(reason))
         default:
             break
         }
