@@ -224,6 +224,8 @@ final class FakeDeviceInbox: DeviceInbox, @unchecked Sendable {
         return state
     }
 
+    func retireInbox() {} // This in-memory transport has no zone repair or preparation tasks.
+
     func removeInbox() async throws {
         backend.recordRemoval(device)
         await backend.afterInboxRemoval?()

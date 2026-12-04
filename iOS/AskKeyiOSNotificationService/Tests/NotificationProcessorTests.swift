@@ -1,4 +1,4 @@
-import AskKeyDevices
+@testable import AskKeyDevices
 import CloudKit
 import XCTest
 
@@ -237,12 +237,20 @@ final class NotificationProcessorTests: XCTestCase {
         old.body[0] = 1
         try world.cloud.insert(old)
         try await assertGeneric(world, world.push(for: old.recordName), .refused(.malformed))
+        let now = UnixTime.seconds(world.clock.now())
+        let publication = try CardPublication.seal(card: XCTUnwrap(world.mac.identity.frozenCard), to: world.phone.id,
+                                                  id: .random(), scope: world.mac.pairingID.rawValue, purpose: 2,
+                                                  key: .init(size: .bits256), sentAt: now, expiresAt: now + 600)
+        try world.cloud.insert(publication)
+        try await assertGeneric(world, world.push(for: publication.recordName), .refused(.unexpectedKind))
         for kind in 15...19 {
             var record = try world.sealRequest().sealed.envelope
             record.recordType = .quiet
             record.kind = Int64(kind)
             try world.cloud.insert(record)
-            try await assertGeneric(world, world.push(for: record.recordName), .refused(.unexpectedKind))
+            // Relabeling a request as a publication also fails its fixed-size routing check.
+            try await assertGeneric(world, world.push(for: record.recordName),
+                                    .refused(kind == 15 ? .malformed : .unexpectedKind))
         }
     }
 

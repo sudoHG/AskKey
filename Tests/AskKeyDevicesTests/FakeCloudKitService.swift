@@ -27,6 +27,15 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     private var deleteBatches: [Int] = []
     private var fetchBatches: [[String]] = []
 
+    private let beforeMessageFetch: @Sendable () async -> Void
+    private let beforeZoneSave: @Sendable () async -> Void
+
+    init(beforeMessageFetch: @escaping @Sendable () async -> Void = {},
+         beforeZoneSave: @escaping @Sendable () async -> Void = {}) {
+        self.beforeMessageFetch = beforeMessageFetch
+        self.beforeZoneSave = beforeZoneSave
+    }
+
     // Injected behavior; set before the call it affects.
     var subscriptionFetchError: Error? { get { locked { _subscriptionFetchError } } set { locked { _subscriptionFetchError = newValue } } }
     var subscriptionAnswers: [CKSubscription.ID: Error] { get { locked { _subscriptionAnswers } } set { locked { _subscriptionAnswers = newValue } } }
@@ -45,7 +54,7 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     var statusError: Error? { get { locked { _statusError } } set { locked { _statusError = newValue } } }
     var userRecordNameValue: String { get { locked { _userRecordName } } set { locked { _userRecordName = newValue } } }
     /// Runs at the start of each subscription fetch, for example to let time pass.
-    var duringSubscriptionFetch: (@Sendable () -> Void)? { get { locked { _duringSubscriptionFetch } } set { locked { _duringSubscriptionFetch = newValue } } }
+    var duringSubscriptionFetch: (@Sendable () async -> Void)? { get { locked { _duringSubscriptionFetch } } set { locked { _duringSubscriptionFetch = newValue } } }
 
     private var _subscriptionFetchError: Error?
     private var _subscriptionAnswers: [CKSubscription.ID: Error] = [:]
@@ -61,7 +70,7 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     private var _status: CKAccountStatus = .available
     private var _statusError: Error?
     private var _userRecordName = "_4d1f0c2a"
-    private var _duringSubscriptionFetch: (@Sendable () -> Void)?
+    private var _duringSubscriptionFetch: (@Sendable () async -> Void)?
 
     private func locked<T>(_ body: () throws -> T) rethrows -> T {
         try lock.withLock(body)
@@ -141,6 +150,7 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     }
 
     func saveZone(_ zoneID: CKRecordZone.ID) async throws {
+        await beforeZoneSave()
         try locked {
             savedZones.append(zoneID.zoneName)
             if let _zoneSaveError { throw _zoneSaveError }
@@ -156,7 +166,7 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     }
 
     func fetchSubscriptions(_ ids: [CKSubscription.ID]) async throws -> [CKSubscription.ID: Result<CKSubscription, Error>] {
-        duringSubscriptionFetch?()
+        await duringSubscriptionFetch?()
         return try locked {
             subscriptionFetches += 1
             if let _subscriptionFetchError { throw _subscriptionFetchError }
@@ -226,7 +236,8 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     }
 
     func fetchRecords(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
-        try locked {
+        await beforeMessageFetch()
+        return try locked {
             let index = fetchBatches.count
             fetchBatches.append(ids.map(\.recordName))
             if let _recordFetchError { throw _recordFetchError }
@@ -249,7 +260,8 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     }
 
     func fetchChanges(in zoneID: CKRecordZone.ID, since token: Data?) async throws -> CloudKitZoneChanges {
-        try locked {
+        await beforeMessageFetch()
+        return try locked {
             let zone = zoneID.zoneName
             guard zones.contains(zone) else { throw CKError(.zoneNotFound) }
             let generation = generations[zone, default: 0]

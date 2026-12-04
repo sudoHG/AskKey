@@ -274,6 +274,8 @@ extension AppModel {
         defer { isResetting = false }
         pairing = nil
         let services = self.services
+        resetInbox = services?.transport ?? pendingSetup?.transport ?? resetInbox
+        resetInbox?.retireInbox()
         self.services = nil
         services?.listStore.invalidate()
         inboxWork?.cancel()
@@ -325,7 +327,8 @@ extension AppModel {
         pendingSetup = nil
         welcomeStep = .intro
         stage = .welcome
-        let transport: (any InboxTransport)? = services?.transport ?? oldDeviceID.flatMap(environment.cloud.makeTransport(for:))
+        let transport = resetInbox ?? oldDeviceID.flatMap(environment.cloud.makeTransport(for:))
+        resetInbox = nil
         await transport?.removeInboxBestEffort()
     }
 }

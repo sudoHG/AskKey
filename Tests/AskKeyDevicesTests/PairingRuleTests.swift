@@ -4,13 +4,16 @@ import CryptoKit
 import XCTest
 
 final class PairingRuleTests: XCTestCase {
-    func testResponderWithoutAChallengeWithdrawsAfterSixtySeconds() async throws {
+    func testResponderGetsSixtySecondsForAChallengeAfterASlowPublicationFetch() async throws {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         harness.transport.dropping(.pairingChallenge)
+        harness.transport.onNamedFetch = { [clock = harness.clock] in clock.advance(by: 65) }
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
+        let request = try XCTUnwrap(harness.transport.lastSent(.pairingRequest, from: phone.id))
+        XCTAssertEqual(request.sentAt, harness.clock.now())
         try await mac.poll()
         harness.clock.advance(by: 59)
         await phone.messenger.advanceTimers()

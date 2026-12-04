@@ -72,9 +72,8 @@ struct RequestsContent: View {
     var body: some View {
         VStack(spacing: 16) {
             if let accountNotice {
-                BannerRow(symbol: Self.symbol(accountNotice), text: Text(Self.explanation(accountNotice), bundle: .kit)) {
-                    onOpenSettings(.app)
-                }
+                BannerRow(symbol: Self.symbol(accountNotice), text: Text(Self.explanation(accountNotice), bundle: .kit),
+                          onOpenSettings: accountNotice == .previousAccount ? nil : { onOpenSettings(.app) })
             }
             if notificationsOff {
                 BannerRow(symbol: "bell.slash", text: Text("list.notifications.off", bundle: .kit)) {
@@ -125,13 +124,14 @@ struct RequestsContent: View {
         switch notice {
         case .signedOut: return "list.account.signedOut"
         case .restricted: return "list.account.restricted"
+        case .previousAccount: return "list.account.previousAccount"
         case .unavailable: return "list.account.unavailable"
         }
     }
 
     static func symbol(_ notice: AccountNotice) -> String {
         switch notice {
-        case .signedOut, .restricted: return "icloud.slash"
+        case .signedOut, .restricted, .previousAccount: return "icloud.slash"
         case .unavailable: return "exclamationmark.icloud"
         }
     }

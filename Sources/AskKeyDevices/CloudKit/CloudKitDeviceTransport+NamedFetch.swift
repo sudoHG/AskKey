@@ -30,6 +30,7 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
     /// notification extension.
     public func fetchMessages(named recordNames: [String], from device: DeviceID,
                               recreatingMissingZone: Bool) async throws -> NamedInboxFetch {
+        try requireActive()
         let zoneID = CloudKitInboxLayout.zoneID(for: device)
         var result = NamedInboxFetch()
         var seen = Set<String>()
@@ -43,6 +44,7 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
         }
         var zoneMissing = false
         for start in stride(from: 0, to: names.count, by: Self.namedFetchBatchSize) {
+            try requireActive()
             let end = min(start + Self.namedFetchBatchSize, names.count)
             let batch = names[start..<end]
             let answers: [CKRecord.ID: Result<CKRecord, Error>]
@@ -89,6 +91,7 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
                 break
             }
         }
+        try requireActive()
         if zoneMissing, device == deviceID, recreatingMissingZone {
             try await recreateOwnZone()
         }

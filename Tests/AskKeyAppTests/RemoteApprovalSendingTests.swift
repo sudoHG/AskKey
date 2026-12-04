@@ -206,6 +206,8 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         harness.transport.failNextSends(with: [.networkUnavailable])
         let pending = try harness.submitRead()
         try await harness.waitForRequests(2)
+        // Sealing finishes before the two independent uploads report their outcomes.
+        try await harness.waitUntil { harness.entries(pending).allSatisfy { $0.delivery != .sending } }
         let entries = harness.entries(pending)
         XCTAssertEqual(entries.count, 2)
         guard entries.count == 2 else { return }
@@ -214,7 +216,8 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         let failed = try XCTUnwrap(entries.first { if case .retry = $0.delivery { return true }; return false })
         harness.clock.advance(by: 2)
         await harness.coordinator.remoteApprovalTick()
-        try await harness.waitUntil { harness.macSent(.approvalRequest).count == 3 }
+        try await harness.waitUntil { harness.entries(pending).allSatisfy { $0.delivery == .sent } }
+        XCTAssertEqual(harness.macSent(.approvalRequest).count, 3)
         let resent = harness.macSent(.approvalRequest).filter { $0.recordName == failed.envelope.recordName }
         XCTAssertEqual(resent.count, 2)
         XCTAssertEqual(resent.first, resent.last, "a resend uses the same bytes")

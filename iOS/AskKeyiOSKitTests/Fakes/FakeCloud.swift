@@ -239,6 +239,8 @@ final class FakeInboxTransport: InboxTransport, NamedInboxFetching, @unchecked S
         return try cloud.prepare(device)
     }
 
+    func retireInbox() {} // The fake never repairs an inbox.
+
     func removeInbox() async throws {
         cloud.removeInbox(device)
     }

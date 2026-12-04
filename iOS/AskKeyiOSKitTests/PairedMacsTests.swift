@@ -137,7 +137,7 @@ final class PairedMacsTests: XCTestCase {
         let preparations = world.cloud.preparedDevices.filter { $0 == phoneID }.count
         world.cloud.accountState = .available(userRecordName: "_user-b")
         await world.model.refreshAccount()
-        XCTAssertEqual(world.model.accountNotice, .unavailable)
+        XCTAssertEqual(world.model.accountNotice, .previousAccount)
         XCTAssertEqual(world.localState.inboxPosition, prior)
         XCTAssertEqual(world.cloud.preparedDevices.filter { $0 == phoneID }.count, preparations)
         XCTAssertEqual(world.model.pairedMacs.count, 1)
@@ -151,5 +151,15 @@ final class PairedMacsTests: XCTestCase {
         await world.model.processInbox()
         XCTAssertEqual(world.localState.inboxPosition?.userRecordName, "_user-a")
         XCTAssertNotNil(world.localState.inboxPosition?.token)
+    }
+
+    func testRemovingTheLastMacClearsThePreviousAccountNotice() async throws {
+        world.cloud.accountState = .available(userRecordName: "_user-b")
+        await world.model.refreshAccount()
+        XCTAssertEqual(world.model.accountNotice, .previousAccount)
+        await world.model.removeMac(id: macRowID)
+        XCTAssertTrue(world.model.pairedMacs.isEmpty)
+        XCTAssertNil(world.model.accountNotice)
+        XCTAssertEqual(world.localState.inboxPosition?.userRecordName, "_user-b")
     }
 }

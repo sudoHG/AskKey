@@ -75,6 +75,10 @@ final class KindRecordingTransport: InboxTransport, NamedInboxFetching, @uncheck
         try await base.prepareInbox()
     }
 
+    func retireInbox() {
+        base.retireInbox()
+    }
+
     func removeInbox() async throws {
         try await base.removeInbox()
     }

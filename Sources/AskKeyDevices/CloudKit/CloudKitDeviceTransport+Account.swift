@@ -26,7 +26,9 @@ extension CloudKitDeviceTransport {
     /// another account signed in than an earlier call found, the next
     /// `prepareInbox()` prepares the inbox again, in the new account.
     public func accountState(storedUserRecordName: String?) async -> CloudKitAccountState {
+        guard !isRetired else { return .temporarilyUnavailable }
         let state = await currentAccountState(storedUserRecordName: storedUserRecordName)
+        guard !isRetired else { return .temporarilyUnavailable }
         switch state {
         case .available(let userRecordName), .accountChanged(let userRecordName):
             accountIsSignedIn(userRecordName)

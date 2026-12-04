@@ -60,6 +60,7 @@ public final class AppModel {
         }
     }
     @ObservationIgnored var pendingSetup: PendingSetup?
+    @ObservationIgnored var resetInbox: (any InboxTransport)?
     /// The iCloud account was checked since the identity was restored or
     /// created; observed, so This iPhone says nothing about iCloud before.
     var accountChecked = false
@@ -399,8 +400,8 @@ public final class AppModel {
     }
 
     /// Compares the signed-in account with the stored one. After a change
-    /// the old token and any pairing session are dropped and the inbox is
-    /// created in the new account; the list is kept. Without an account,
+    /// the old token and any pairing session are dropped. Adoption of the
+    /// new account waits until the paired list is empty. Without an account,
     /// every paired Mac is unreachable until the person signs back in. A
     /// change, a sign-out or a restriction drops the stored requests,
     /// decisions and markers and deletes the history, even when no request
@@ -437,8 +438,12 @@ public final class AppModel {
             pairing?.abandonForAccountChange()
             pairing = nil
             services.restartMessenger()
-            guard (try? listStore.loadPairedDeviceList().devices.isEmpty) == true else {
+            guard let list = try? listStore.loadPairedDeviceList() else {
                 accountNotice = .unavailable
+                return false
+            }
+            guard list.devices.isEmpty else {
+                accountNotice = .previousAccount
                 return false
             }
             accountNotice = nil
@@ -526,6 +531,9 @@ public final class AppModel {
             removed = false
         }
         await refreshList()
+        if self.services === services, accountNotice == .previousAccount, pairedMacs.isEmpty {
+            await refreshAccount()
+        }
         return removed
     }
 

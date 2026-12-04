@@ -256,16 +256,21 @@ extension Vault {
 
     /// Latches deletion of both identity generations and inbox state in the
     /// management session. The caller stops its device services first.
-    public func resetDeviceIdentity() throws {
+    /// Returns the authenticated public ID for remote cleanup, even if the list was refused.
+    @discardableResult
+    public func resetDeviceIdentity() throws -> DeviceID? {
         try deviceState.withLock {
             try requireManagementSession()
             revokeDeviceIdentity()
             let keys = try policyKeyStore()
-            let intent = DeviceKeyBlobAuthentication.seal(Data([2]), account: .resetIntent, using: try requireKey())
+            let key = try requireKey()
+            let oldID = try? identityItem(keys: keys, key: key)?.blobs.hybrid?.card.deviceID
+            let intent = DeviceKeyBlobAuthentication.seal(Data([2]), account: .resetIntent, using: key)
             if try keys.loadDeviceItem(.resetIntent) != intent {
                 try keys.saveDeviceItem(intent, account: .resetIntent)
             }
             try finishDeviceReset(keys: keys)
+            return oldID
         }
     }
 

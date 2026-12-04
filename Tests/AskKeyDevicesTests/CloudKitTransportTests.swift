@@ -172,6 +172,60 @@ final class CloudKitTransportTests: XCTestCase {
         try await inbox.removeInbox()
     }
 
+    func testLateMissingZoneAnswersCannotRecreateARemovedInbox() async throws {
+        let gate = Gate()
+        let service = FakeCloudKitService(beforeMessageFetch: { await gate.wait() })
+        let inbox = CloudKitDeviceTransport(service: service, deviceID: phone, platform: .iOS)
+        _ = try await inbox.prepareInbox()
+        let poll = Task { try await inbox.fetchInboxChanges(of: phone, since: nil) }
+        let named = Task { try await inbox.fetchMessages(named: [MessageID.random().text], from: phone) }
+        try await gate.waitForArrivals(2)
+        await inbox.removeInboxBestEffort(timeout: .seconds(2))
+        XCTAssertTrue(service.zoneNames.isEmpty, "deletion finishes while both reads are suspended")
+        gate.open()
+        await XCTAssertThrowsErrorAsync(try await poll.value)
+        await XCTAssertThrowsErrorAsync(try await named.value)
+        await XCTAssertThrowsErrorAsync(try await inbox.prepareInbox())
+        await XCTAssertEqualAsync(await inbox.accountState(storedUserRecordName: nil), .temporarilyUnavailable)
+        XCTAssertTrue(service.zoneNames.isEmpty)
+        XCTAssertEqual(service.savedZoneNames.count, 1)
+        XCTAssertEqual(service.savedSubscriptionIDs.count, 2)
+    }
+
+    func testLatePreparationCannotSaveSubscriptionsAfterRemoval() async throws {
+        let gate = Gate()
+        service.duringSubscriptionFetch = { await gate.wait() }
+        let inbox = transport(mac, .macOS)
+        let preparation = Task { try await inbox.prepareInbox() }
+        try await gate.waitForArrivals(1)
+        await inbox.removeInboxBestEffort(timeout: .seconds(2))
+        XCTAssertTrue(service.zoneNames.isEmpty, "deletion finishes while preparation is suspended")
+        gate.open()
+        await XCTAssertThrowsErrorAsync(try await preparation.value)
+        XCTAssertTrue(service.savedSubscriptionIDs.isEmpty)
+        XCTAssertTrue(service.zoneNames.isEmpty)
+    }
+
+    func testRemovalWaitsForAnAlreadySubmittedZoneSave() async throws {
+        let gate = Gate()
+        let service = FakeCloudKitService(beforeZoneSave: { await gate.wait() })
+        let inbox = CloudKitDeviceTransport(service: service, deviceID: mac, platform: .macOS)
+        let preparation = Task { try await inbox.prepareInbox() }
+        try await gate.waitForArrivals(1)
+        let removal = Task { try await inbox.removeInbox() }
+        // Wait until removal has entered the actor while the save is still outstanding.
+        for _ in 0..<400 where !inbox.isRetired {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(inbox.isRetired)
+        gate.open()
+        try await removal.value
+        await XCTAssertThrowsErrorAsync(try await preparation.value)
+        XCTAssertEqual(service.savedZoneNames.count, 1)
+        XCTAssertTrue(service.zoneNames.isEmpty)
+        XCTAssertTrue(service.savedSubscriptionIDs.isEmpty)
+    }
+
     // MARK: Errors
 
     func testCloudKitErrorsMapToTransportErrors() {

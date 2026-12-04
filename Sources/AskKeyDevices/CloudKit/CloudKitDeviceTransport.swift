@@ -1,5 +1,6 @@
 import CloudKit
 import Foundation
+import os
 
 /// What one inbox preparation did.
 public struct InboxPreparation: Hashable, Sendable {
@@ -28,7 +29,7 @@ public struct InboxPreparation: Hashable, Sendable {
 /// Nothing here retries a send. Expired messages are returned like any
 /// other, and the messenger refuses them (`DeviceMessageRefusal.expired`)
 /// and deletes them in the same poll.
-public actor CloudKitDeviceTransport: DeviceTransport {
+public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     /// After a preparation left something undone, a fetch of the own inbox
     /// prepares again at most this often (longer when CloudKit asks for it).
     public static let preparationRetryInterval: TimeInterval = 60
@@ -44,6 +45,9 @@ public actor CloudKitDeviceTransport: DeviceTransport {
     private var inboxReady = false
     private var nextPreparation: Date?
     private var runningPreparation: Task<InboxPreparation, Error>?
+    private nonisolated let retired = OSAllocatedUnfairLock(initialState: false)
+    /// Saves already submitted may finish even if the calling task is cancelled.
+    private var inboxSaves: [UUID: Task<Void, Error>] = [:]
     /// The account the last `accountState` call found signed in.
     private var observedUserRecordName: String?
 
@@ -84,16 +88,26 @@ public actor CloudKitDeviceTransport: DeviceTransport {
     /// another account signed in than it found before. Throws `DeviceTransportError` when the zone
     /// check or save, or the subscription fetch as a whole, fails.
     public func prepareInbox() async throws -> InboxPreparation {
+        try requireActive()
         guard !inboxReady else { return InboxPreparation() }
         return try await prepare()
     }
 
+    public nonisolated func retireInbox() {
+        retired.withLock { $0 = true }
+    }
+
+    nonisolated var isRetired: Bool { retired.withLock { $0 } }
+
     /// Deletes this device's inbox zone and both subscriptions, for resetting
     /// an unusable identity (ADR 0013 → Removal and account changes); items
-    /// that are already gone count as deleted. Discard the transport
-    /// afterwards: a later fetch would create the inbox again.
+    /// that are already gone count as deleted. Retire this instance before
+    /// the first await. Drain only submitted saves, never a suspended read.
     public func removeInbox() async throws {
+        retireInbox()
         inboxReady = false
+        runningPreparation?.cancel()
+        for save in inboxSaves.values { _ = await save.result }
         let ids = MessageRecordType.allCases.map { CloudKitInboxLayout.subscriptionID(for: deviceID, recordType: $0) }
         do {
             let results = try await service.deleteSubscriptions(ids)
@@ -111,6 +125,7 @@ public actor CloudKitDeviceTransport: DeviceTransport {
     /// Runs one preparation, or joins the one already running, so two
     /// callers never save the same subscription twice.
     private func prepare() async throws -> InboxPreparation {
+        try requireActive()
         if let runningPreparation { return try await runningPreparation.value }
         let task = Task { () -> InboxPreparation in
             defer { runningPreparation = nil }
@@ -121,14 +136,16 @@ public actor CloudKitDeviceTransport: DeviceTransport {
     }
 
     private func runPreparation() async throws -> InboxPreparation {
+        try requireActive()
         nextPreparation = clock.now().addingTimeInterval(Self.preparationRetryInterval)
         do {
             if try await !service.zoneExists(ownZoneID) {
-                try await service.saveZone(ownZoneID)
+                try await saveInboxResource { try await self.service.saveZone(self.ownZoneID) }
             }
         } catch {
             throw failure(error)
         }
+        try requireActive()
         let expected = CloudKitInboxLayout.subscriptions(for: deviceID, platform: platform)
         let fetched: [CKSubscription.ID: Result<CKSubscription, Error>]
         do {
@@ -138,6 +155,7 @@ public actor CloudKitDeviceTransport: DeviceTransport {
         }
         var report = InboxPreparation()
         for subscription in expected {
+            try requireActive()
             let id = subscription.subscriptionID
             let replaced: Bool
             switch fetched[id] {
@@ -155,7 +173,7 @@ public actor CloudKitDeviceTransport: DeviceTransport {
                 continue
             }
             do {
-                try await service.saveSubscription(subscription)
+                try await saveInboxResource { try await self.service.saveSubscription(subscription) }
             } catch {
                 _ = failure(error)
                 report.pending.append(id)
@@ -165,6 +183,7 @@ public actor CloudKitDeviceTransport: DeviceTransport {
             let now = clock.now()
             log(replaced ? .subscriptionRepaired(subscriptionID: id, at: now) : .subscriptionSaved(subscriptionID: id, at: now))
         }
+        try requireActive()
         inboxReady = report.isComplete
         return report
     }
@@ -206,6 +225,7 @@ public actor CloudKitDeviceTransport: DeviceTransport {
     /// message ID counts as sent, because the caller resends a message with
     /// the same ID after a save whose outcome it could not see.
     public func send(_ envelope: DeviceEnvelope) async throws {
+        try requireActive()
         let record: CKRecord
         do {
             record = try CloudKitMessageRecord.record(for: envelope)
@@ -229,14 +249,17 @@ public actor CloudKitDeviceTransport: DeviceTransport {
     /// envelope are reported as malformed, and records CloudKit failed to
     /// return as failed, so the messenger keeps the token behind them.
     public func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {
+        try requireActive()
         let isOwnInbox = device == deviceID
         if isOwnInbox { await prepareIfDue() }
+        try requireActive()
         let zoneID = CloudKitInboxLayout.zoneID(for: device)
         let changes: CloudKitZoneChanges
         do {
             changes = try await service.fetchChanges(in: zoneID, since: token?.data)
         } catch let error where isOwnInbox && CloudKitErrorMapping.isZoneMissing(error) {
             try await recreateOwnZone()
+            try requireActive()
             do {
                 changes = try await service.fetchChanges(in: zoneID, since: nil)
             } catch {
@@ -245,6 +268,7 @@ public actor CloudKitDeviceTransport: DeviceTransport {
         } catch {
             throw CloudKitErrorMapping.transportError(for: error)
         }
+        try requireActive()
         var envelopes: [DeviceEnvelope] = []
         var malformed: [String] = []
         for record in changes.records where record.recordID.zoneID.zoneName == zoneID.zoneName {
@@ -264,10 +288,12 @@ public actor CloudKitDeviceTransport: DeviceTransport {
     /// every batch was tried, so the messenger keeps its token and the next
     /// poll deletes the rest.
     public func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {
+        try requireActive()
         let zoneID = CloudKitInboxLayout.zoneID(for: device)
         let ids = recordNames.filter { !$0.isEmpty }.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
         var firstFailure: Error?
         for start in stride(from: 0, to: ids.count, by: Self.deletionBatchSize) {
+            try requireActive()
             let batch = Array(ids[start..<min(start + Self.deletionBatchSize, ids.count)])
             do {
                 let results = try await service.deleteRecords(batch)
@@ -296,13 +322,28 @@ public actor CloudKitDeviceTransport: DeviceTransport {
     /// Someone deleted this device's inbox zone: create it again, log it,
     /// and check the subscriptions as a preparation would.
     func recreateOwnZone() async throws {
+        try requireActive()
         inboxReady = false
         do {
-            try await service.saveZone(ownZoneID)
+            try await saveInboxResource { try await self.service.saveZone(self.ownZoneID) }
         } catch {
             throw CloudKitErrorMapping.transportError(for: error)
         }
+        try requireActive()
         log(.inboxZoneRecreated(at: clock.now()))
         _ = try? await prepare()
+    }
+
+    func requireActive() throws {
+        if isRetired { throw CancellationError() }
+    }
+
+    private func saveInboxResource(_ save: @escaping @Sendable () async throws -> Void) async throws {
+        try requireActive()
+        let id = UUID()
+        let task = Task { try await save() }
+        inboxSaves[id] = task
+        defer { inboxSaves[id] = nil }
+        try await task.value
     }
 }

@@ -214,17 +214,16 @@ public actor DeviceMessenger {
     public func joinPairing(scannedText: String, displayName: String, attempt: UUID = UUID()) async throws {
         pairingAttempt = attempt
         let qr = try PairingQRPayload(text: scannedText)
-        let list = try await registry.list()
-        let now = clock.now()
         guard let card = identity.frozenCard, card.platform == platform else { throw DeviceIdentityError.unusable }
         guard platform == .iOS else { throw DeviceMessengerError.wrongRole }
-        guard now < qr.qrExpiry else { throw PairingQRPayloadError.expired }
+        guard clock.now() < qr.qrExpiry else { throw PairingQRPayloadError.expired }
         guard let named = transport as? any NamedInboxFetching else { throw DeviceMessengerError.namedFetchUnavailable }
-        guard pairingAttempt == attempt else { throw DeviceMessengerError.sessionEnded }
         let envelope = try await fetchPublication(qr, from: named, attempt: attempt)
         let published = try CardPublication.openQR(envelope, qr: qr, now: clock.now())
+        let list = try await registry.list()
+        guard pairingAttempt == attempt else { throw DeviceMessengerError.sessionEnded }
         let new = try PairingSession.respond(to: qr, publishedCard: published, identity: identity, card: card, displayName: displayName,
-                                             now: now, list: list)
+                                             now: clock.now(), list: list)
         await endOpenSession()
         guard pairingAttempt == attempt, qr.qrExpiry > clock.now() else { throw DeviceMessengerError.sessionEnded }
         replaceSession(with: new)

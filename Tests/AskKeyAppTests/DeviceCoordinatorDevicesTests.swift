@@ -193,6 +193,7 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         let reset = await harness.coordinator.resetIdentity()
         XCTAssertTrue(reset)
         XCTAssertTrue(harness.library.keys.deviceItems.isEmpty)
+        XCTAssertTrue(harness.backend.removedInboxes.isEmpty)
     }
 
     func testAnOlderAccountAnswerDoesNotOverwriteANewerAccountChange() async throws {

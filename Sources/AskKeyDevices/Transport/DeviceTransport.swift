@@ -20,6 +20,8 @@ public protocol DeviceTransport: Sendable {
 }
 
 public protocol DeviceInboxRemoval: Sendable {
+    /// Stop admitting work for this identity without waiting for the network.
+    func retireInbox()
     func removeInbox() async throws
 }
 

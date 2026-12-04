@@ -139,6 +139,8 @@ package final class DeviceCoordinator {
 
     @ObservationIgnored let environment: DeviceCoordinatorEnvironment
     @ObservationIgnored var services: DeviceServices?
+    // Keep the retired transport across a failed local reset so deletion drains its saves.
+    @ObservationIgnored var resetInbox: (any DeviceInbox)?
     /// Changes whenever the services stop or are replaced, so work that
     /// awaited can tell.
     @ObservationIgnored var lifecycle = 0
@@ -240,7 +242,9 @@ package final class DeviceCoordinator {
     /// already refuses every later write of these services. The inbox is
     /// deleted on a best-effort basis, without waiting for the network.
     package func stopForLocalErase() {
-        let inbox = services?.inbox
+        let inbox = services?.inbox ?? resetInbox
+        resetInbox = nil
+        inbox?.retireInbox()
         stopServices()
         unregisterForRemoteNotifications()
         if let inbox {

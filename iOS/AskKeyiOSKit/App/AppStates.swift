@@ -39,6 +39,7 @@ public enum WelcomeFailure: Hashable, Sendable {
 public enum AccountNotice: Hashable, Sendable {
     case signedOut
     case restricted
+    case previousAccount
     case unavailable
 }
 

@@ -101,6 +101,8 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
             let reset = await h.coordinator.resetIdentity()
             XCTAssertTrue(reset)
             XCTAssertTrue(keys.deviceItems.isEmpty)
+            let expectedIDs = phase == "legacy" ? [] : [try XCTUnwrap(blobs.hybrid?.card.deviceID)]
+            XCTAssertEqual(h.backend.removedInboxes, expectedIDs, phase)
         }
     }
 }

@@ -117,12 +117,14 @@ extension DeviceCoordinator {
             lastIssue = .managementRequired
             return false
         }
-        let inbox = services?.inbox
+        if let inbox = services?.inbox { resetInbox = inbox }
+        resetInbox?.retireInbox()
         // No approver keeps authority once the reset begins (ADR 0014).
         vault.approvalRequests.removeAllActiveApprovers()
         stopServices()
+        let oldID: DeviceID?
         do {
-            try vault.resetDeviceIdentity()
+            oldID = try vault.resetDeviceIdentity()
         } catch {
             storageUnavailable(error)
             return false
@@ -131,7 +133,9 @@ extension DeviceCoordinator {
         lastIssue = nil
         storageFailureMessage = nil
         availability = .ready
-        await inbox?.removeInboxBestEffort()
+        let oldInbox = resetInbox ?? oldID.flatMap { environment.backend?.makeInbox(for: $0) }
+        resetInbox = nil
+        await oldInbox?.removeInboxBestEffort()
         return true
     }
 }

@@ -247,12 +247,11 @@ struct ValueRow<Title: View, Value: View>: View {
     }
 }
 
-/// A problem that needs Settings, at the top of a tab: an orange symbol, one
-/// sentence and **Open Settings**.
+/// A problem at the top of a tab, with a Settings button when applicable.
 struct BannerRow: View {
     let symbol: String
     let text: Text
-    let onOpenSettings: () -> Void
+    let onOpenSettings: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -265,10 +264,12 @@ struct BannerRow: View {
                 text
                     .font(.body)
                     .fixedSize(horizontal: false, vertical: true)
-                Button(action: onOpenSettings) { Text("common.openSettings", bundle: .kit) }
-                    .accessibilityHint(text)
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
+                if let onOpenSettings {
+                    Button(action: onOpenSettings) { Text("common.openSettings", bundle: .kit) }
+                        .accessibilityHint(text)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

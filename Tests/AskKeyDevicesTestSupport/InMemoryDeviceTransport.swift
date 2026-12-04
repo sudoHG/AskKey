@@ -36,8 +36,14 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
     private var limit: Int?
     private var unreadable: Set<String> = []
     private var namedFetches: [[String]] = []
+    private var namedFetchHook: (@Sendable () -> Void)?
 
     public init() {}
+
+    public var onNamedFetch: (@Sendable () -> Void)? {
+        get { lock.withLock { namedFetchHook } }
+        set { lock.withLock { namedFetchHook = newValue } }
+    }
 
     /// Decides the fate of every envelope sent from now on; nil delivers all.
     public var interceptor: (@Sendable (DeviceEnvelope) -> Disposition)? {
@@ -114,7 +120,8 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
     /// Records that exist are returned, unreadable ones (`failFetches`)
     /// fail, and every other name is missing. Nothing changes the token.
     public func fetchMessages(named recordNames: [String], from device: DeviceID) async throws -> NamedInboxFetch {
-        lock.withLock {
+        onNamedFetch?()
+        return lock.withLock {
             namedFetches.append(recordNames)
             var result = NamedInboxFetch()
             for name in recordNames {

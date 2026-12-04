@@ -681,6 +681,29 @@
         }
       }
     },
+    "list.account.previousAccount": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These Macs belong to your previous Apple Account, so sign back in or remove them."
+          }
+        },
+        "qps-ploc": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[!!These Macs belong to your previous Apple Account, so sign back in or remove them.!!]"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这些 Mac 属于之前的 Apple 账户，请重新登录该账户或移除这些 Mac。"
+          }
+        }
+      }
+    },
     "list.account.restricted": {
       "extractionState": "manual",
       "localizations": {
