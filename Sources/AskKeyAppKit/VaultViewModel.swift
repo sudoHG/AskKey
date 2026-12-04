@@ -35,6 +35,7 @@ enum SettingsEntryState: Equatable {
     case empty
     case locked
     case management
+    case eraseReview
 }
 
 @Observable
@@ -69,6 +70,9 @@ package final class VaultViewModel {
     var brokerRecoveryAvailable = false
     var brokerFailureMessage: String?
     var retryBrokerStart: (() -> Void)?
+    /// An erase journal waits for the owner: unverified, or an erase that began and did not finish.
+    var localEraseReviewMode: LocalEraseReviewMode?
+    @ObservationIgnored var localEraseOperations = LocalEraseReviewOperations.live
     /// Present only in the official Release install (ADR 0011).
     package var softwareUpdates: SoftwareUpdateControls?
     var pendingApprovalRequests: [BrokerApprovalOperationRequest] {
@@ -121,6 +125,7 @@ package final class VaultViewModel {
     }
 
     func presentError(_ error: Error) {
+        if error as? LocalVaultEraseError == .unverifiedJournal { return presentUnverifiedLocalErase() }
         if KeychainFailureDisposition.classify(error) == .cancelled {
             errorMessage = nil
             return
@@ -182,6 +187,7 @@ package final class VaultViewModel {
     package var showsLockedWorkbench = false
 
     var settingsEntryState: SettingsEntryState {
+        if localEraseReviewMode != nil { return .eraseReview }
         if showsLockedWorkbench { return .locked }
         if !hasCompletedOnboarding { return .onboarding }
         if onboardingCredentialCount == 0 && !hasManagementSession { return .empty }

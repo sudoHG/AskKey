@@ -8,7 +8,9 @@ import XCTest
 /// problem, drawn as a banner from the request's own title and body (the
 /// system draws the real one), and the whole Settings page at the
 /// management window's content width, ending with the **Erase Local Data**
-/// explanation. Nothing is ordered in or scrolled. Set
+/// explanation, then the real management window showing an erase request
+/// Ask Key could not verify and an erase that did not finish. Nothing is
+/// ordered in or scrolled. Set
 /// `REMOTE_APPROVAL_RENDER_DIRECTORY` to keep the PNGs; they go to its
 /// `launch-and-erase` folder.
 @MainActor
@@ -44,6 +46,10 @@ final class LaunchNotificationAndEraseRenderTests: AskKeyAppTestCase {
         let erase = "Permanently deletes all credentials, groups, records and this Mac's device identity; paired iPhones must pair again. This cannot be undone."
         let eraseChinese = "永久删除全部凭证、分组、记录和这台 Mac 的设备身份，无法恢复；已配对的 iPhone 需要重新配对。" // i18n-literal: Expected Simplified Chinese catalog value.
         XCTAssertEqual(AppLanguage.localized(erase, language: "zh-Hans"), eraseChinese)
+        for key in ["Ask Key Can't Verify an Erase Request", "Agent access stays off until you choose.", "Keep Library",
+                    "The Erase Didn't Finish", "Agent access stays off until the erase finishes."] {
+            XCTAssertNotEqual(AppLanguage.localized(key, language: "zh-Hans"), key, "untranslated: \(key)")
+        }
         var names: [String] = []
         for language in ["en", "zh-Hans"] {
             AppLanguage.current = language
@@ -62,10 +68,16 @@ final class LaunchNotificationAndEraseRenderTests: AskKeyAppTestCase {
             let name = "04-\(tag)-settings-erase-local-data"
             try renderSettings(language: language, as: name)
             names.append(name)
+            let review = "05-\(tag)-window-unverified-erase"
+            try renderEraseReviewWindow(.unverified, language: language, as: review)
+            names.append(review)
+            let unfinished = "06-\(tag)-window-unfinished-erase"
+            try renderEraseReviewWindow(.unfinished, language: language, as: unfinished)
+            names.append(unfinished)
         }
         let files = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".png") }
         XCTAssertEqual(Set(files), Set(names.map { $0 + ".png" }))
-        XCTAssertEqual(names.count, 8)
+        XCTAssertEqual(names.count, 12)
     }
 
     // MARK: Rendering
@@ -105,6 +117,28 @@ final class LaunchNotificationAndEraseRenderTests: AskKeyAppTestCase {
         XCTAssertFalse(window.isVisible)
         XCTAssertEqual(hosting.bounds.height, height, name)
         try export(hosting, as: name)
+    }
+
+    /// The real management window, built as `ensureManagementWindow` builds
+    /// it, while an erase journal waits for the owner: the review replaces
+    /// the locked page and the sidebar stays. An unverified journal asks for
+    /// the typed confirmation as Settings' erase does; an unfinished erase
+    /// offers only continuing it.
+    private func renderEraseReviewWindow(_ mode: LocalEraseReviewMode, language: String, as name: String) throws {
+        let fixture = try NoticeLayoutFixtures.Model(language: language, state: .locked, recovery: false, broker: false)
+        defer { fixture.close() }
+        fixture.vault.localEraseReviewMode = mode
+        XCTAssertEqual(fixture.vault.settingsEntryState, .eraseReview)
+        let window = ManagementWindowConfiguration.makeWindow(rootView: SettingsView()
+            .environment(fixture.vault)
+            .environment(\.locale, fixture.vault.appLocale))
+        defer { window.close() }
+        ManagementWindowConfiguration.apply(to: window)
+        window.appearance = NSAppearance(named: .aqua)
+        settle(window)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertNil(fixture.vault.errorMessage, "\(name): the review is a page, not an alert")
+        try export(try XCTUnwrap(window.contentView?.superview), as: name)
     }
 
     private func largestScrollView(in root: NSView) throws -> NSScrollView {

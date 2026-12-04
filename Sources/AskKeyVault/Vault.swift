@@ -261,11 +261,13 @@ public final class Vault {
     // MARK: - Setup
 
     /// Loads only the App-owned current format for background Agent work.
-    /// Human management remains independently locked.
+    /// Human management remains independently locked. Every launch recovers
+    /// an interrupted erase first and never serves while a journal is left.
     public func prepareAgentRuntime() throws {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
         try VaultConfiguration.validateRuntimeIsolation()
+        try recoverInterruptedLocalErase()
         try prepareAgentRuntime(paths: bootstrapPaths, keyStore: { try self.appKeyStore() })
     }
 
@@ -520,16 +522,18 @@ public final class Vault {
         )
     }
 
+    /// The current App key goes last: it seals the erase journal, so every
+    /// other item is gone once it is (see `LocalVaultEraseCoordinator`).
     func deleteAllLocalVaultKeys() throws {
         let stores: [AppKeyStore]
         if let keyStoreOverride {
             stores = [keyStoreOverride]
         } else {
-            stores = [try appKeyStore(), try makeAppKeyStore(
+            stores = [try makeAppKeyStore(
                 legacyService: VaultConfiguration.keychainService,
                 pendingService: VaultConfiguration.previousAppKeychainService + ".migration",
                 appService: VaultConfiguration.previousAppKeychainService
-            )]
+            ), try appKeyStore()]
         }
         for store in stores {
             try deleteDeviceItems(from: store)

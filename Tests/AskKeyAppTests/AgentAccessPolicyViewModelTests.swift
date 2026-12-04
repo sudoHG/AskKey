@@ -565,8 +565,8 @@ final class AgentAccessPolicyViewModelTests: AskKeyAppTestCase {
 private struct AppPolicySaveFailure: Error {}
 
 private final class PolicyEraseJournalClearFailure: LocalVaultEraseJournalStore {
-    private var state: LocalVaultEraseState?
-    func load() throws -> LocalVaultEraseState? { state }
-    func save(_ state: LocalVaultEraseState) throws { self.state = state }
+    private var record: LocalVaultEraseJournalRecord?
+    func load() throws -> LocalVaultEraseJournalRecord? { record }
+    func save(_ record: LocalVaultEraseJournalRecord) throws { self.record = record }
     func clear() throws { throw AppPolicySaveFailure() }
 }

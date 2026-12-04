@@ -349,7 +349,7 @@ final class DeviceStorageTests: XCTestCase {
         let library = try makeLibrary()
         try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
         let journal = FileLocalVaultEraseJournalStore(url: library.vault.localEraseJournalURL)
-        try journal.save(.operationsQuiesced)
+        try journal.save(LocalVaultEraseJournalRecord(unauthenticated: .operationsQuiesced))
         XCTAssertThrowsError(try library.vault.storedDeviceIdentityKeyBlobs()) {
             XCTAssertEqual($0 as? DeviceStorageError, .eraseInProgress)
         }

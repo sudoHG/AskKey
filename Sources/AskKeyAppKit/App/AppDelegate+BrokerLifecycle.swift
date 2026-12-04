@@ -105,6 +105,19 @@ extension AppDelegate {
             brokerServer = nil
             return
         }
+        // Erase recovery can delete the library folder, which holds the
+        // socket and the staging folder, so it runs before either exists.
+        do {
+            try Vault.shared.recoverInterruptedLocalErase()
+        } catch {
+            if error as? LocalVaultEraseError == .unverifiedJournal {
+                vault.presentUnverifiedLocalErase()
+            } else {
+                vault.errorMessage = "Ask Key could not prepare Agent access. Open the app to review the vault state."
+            }
+            NSLog("AskKey: broker disabled until the local erase journal is resolved")
+            return
+        }
         if AppRuntimeState.configuration.didStart == nil {
             CredentialExpiryReminderController.shared.onAuthorizationFailure = { [weak self] message in
                 Task { @MainActor [weak self] in
@@ -299,11 +312,15 @@ extension AppDelegate {
                 }
             })
             do {
+                // Recovers an interrupted erase first; an unverified erase
+                // journal keeps Agent access stopped until the owner chooses.
                 try Vault.shared.prepareAgentRuntime()
             } catch {
                 server.stop()
                 try? Vault.shared.setAgentAccessPolicyOwnership(false)
-                if error is VaultBootstrapError {
+                if error as? LocalVaultEraseError == .unverifiedJournal {
+                    vault.presentUnverifiedLocalErase()
+                } else if error is VaultBootstrapError {
                     vault.errorMessage = UserFacingCopy.message(for: error)
                 } else {
                     vault.errorMessage = "Ask Key could not prepare Agent access. Open the app to review the vault state."
