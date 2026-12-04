@@ -77,10 +77,13 @@ extension Vault {
         let deliveryPolicy = try savedAgentAccessPolicyState().policy
         try cancellation.check()
         guard request.declarationsAreValid else { throw BrokerTextRuntimeError.invalidRequest }
+        // The runtime resolves before asking and spawns what it resolved;
+        // a direct caller gets the same lookup here.
+        let executable = try request.resolvedExecutable ?? BrokerRunExecutableResolver.resolve(request)
         let key = try requireKey()
         let callerName = request.sanitizedCallerName
         let callerPurpose = request.sanitizedCallerPurpose
-        let executableBasename = Self.runtimeExecutableBasename(request.command)
+        let executableBasename = Self.runtimeExecutableBasename(executable)
         var records: [CredentialRecord] = []
         var boundMetadata: [String: CredentialComponentMetadata] = [:]
         var consumptions: [BrokerApprovalConsumption] = []
@@ -120,7 +123,8 @@ extension Vault {
             let metadata = try? CredentialComponentMetadata.read(from: record, using: key)
             boundMetadata[record.id] = metadata
             guard permission == .ask else { continue }
-            let binding = try RuntimeReadApprovalBinding(request: request, credentialID: record.id, metadata: metadata)
+            let binding = try RuntimeReadApprovalBinding(request: request, executable: executable,
+                                                         credentialID: record.id, metadata: metadata)
             let approvalRequest = BrokerApprovalOperationRequest(
                 operationID: SHA256.hash(data: Data("\(request.operationID):\(record.id)".utf8))
                     .map { String(format: "%02x", $0) }.joined(),
@@ -131,7 +135,7 @@ extension Vault {
                 credentialName: trustedName,
                 callerName: callerName,
                 callerPurpose: callerPurpose,
-                display: runtimeApprovalDisplay(for: request, record: record, metadata: metadata),
+                display: runtimeApprovalDisplay(for: request, executable: executable, record: record, metadata: metadata),
                 readProjectionDigest: binding.metadataDigest
             )
             let ticket = try approvalRequests.submit(
@@ -246,6 +250,7 @@ extension Vault {
 
     private func runtimeApprovalDisplay(
         for request: BrokerTextRunRequest,
+        executable: BrokerRunExecutable,
         record: CredentialRecord,
         metadata: CredentialComponentMetadata?
     ) -> BrokerApprovalOperationRequest.Display {
@@ -276,30 +281,45 @@ extension Vault {
                 return nil
             }
         }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let directory = request.workingDirectory.map { path -> String in
-            let abbreviated: String
-            if path == home { abbreviated = "~" }
-            else if path.hasPrefix(home + "/") { abbreviated = "~" + path.dropFirst(home.count) }
-            else { abbreviated = path }
-            return Self.escapedDisplayText(abbreviated)
+        let directory = request.workingDirectory.map { path in
+            Self.escapedDisplayText(Self.homeAbbreviated(path) ?? path)
         }
+        // The resolved absolute path replaces `command[0]` as typed, so the
+        // card names the file that will run.
         return .init(
-            commandLine: request.command.map(Self.shellQuotedDisplayArgument).joined(separator: " "),
+            commandLine: ([Self.displayedExecutablePath(executable.path)]
+                + request.command.dropFirst().map(Self.shellQuotedDisplayArgument)).joined(separator: " "),
             workingDirectory: directory,
-            executableBasename: Self.runtimeExecutableBasename(request.command),
+            executableBasename: Self.runtimeExecutableBasename(executable),
             environmentVariables: environmentVariables,
             temporaryFileVariables: temporaryFileVariables,
             components: components
         )
     }
 
-    private static func runtimeExecutableBasename(_ command: [String]) -> String? {
-        command.first.map { executable in
-            let escaped = escapedDisplayText((executable as NSString).lastPathComponent)
-            guard escaped.count > 64 else { return escaped }
-            return String(escaped.prefix(32)) + "…" + String(escaped.suffix(31))
+    private static func runtimeExecutableBasename(_ executable: BrokerRunExecutable) -> String {
+        let escaped = escapedDisplayText(executable.name)
+        guard escaped.count > 64 else { return escaped }
+        return String(escaped.prefix(32)) + "…" + String(escaped.suffix(31))
+    }
+
+    /// The path after the current user's home as `~…`, as the working
+    /// directory is shown; nil outside home. Absolute paths always start
+    /// with `/`, so a leading `~` can only come from here.
+    private static func homeAbbreviated(_ path: String) -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if path == home { return "~" }
+        guard path.hasPrefix(home + "/") else { return nil }
+        return "~" + path.dropFirst(home.count)
+    }
+
+    /// Shell-quoted like an argument, with `~/` left unquoted so it still
+    /// reads as the home directory.
+    private static func displayedExecutablePath(_ path: String) -> String {
+        guard let abbreviated = homeAbbreviated(path), abbreviated.count > 2 else {
+            return shellQuotedDisplayArgument(path)
         }
+        return "~/" + shellQuotedDisplayArgument(String(abbreviated.dropFirst(2)))
     }
 
     private static func shellQuotedDisplayArgument(_ value: String) -> String {

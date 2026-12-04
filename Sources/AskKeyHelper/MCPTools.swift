@@ -207,6 +207,10 @@ func callMCPTool(
                 nextStep: "Pass cwd as the existing absolute working directory you want the command to run in. Keep it unchanged when resuming approval."
             )
         }
+        // The App refuses these too; checking here gives a clear next step.
+        guard BrokerRunExecutableResolver.isValidProgramName(command[0]) else {
+            return try mcpStatusError(id: id, status: "invalid_command", nextStep: HelperError.invalidProgramMessage)
+        }
         let nullInput = try FileHandle(forReadingFrom: URL(fileURLWithPath: "/dev/null"))
         let nullOutput = try FileHandle(forWritingTo: URL(fileURLWithPath: "/dev/null"))
         let result = try client.run(

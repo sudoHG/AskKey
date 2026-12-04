@@ -63,6 +63,10 @@ do {
         }
         guard index < arguments.count, arguments[index] == "--" else { throw HelperError.usage }
         let target = Array(arguments.dropFirst(index + 1))
+        // The App refuses these too; checking here gives a clear message.
+        if let program = target.first, !BrokerRunExecutableResolver.isValidProgramName(program) {
+            throw HelperError.invalidProgram
+        }
         let client = BrokerSocketClient(socketPath: try BrokerConfiguration.resolvedSocketURL().path)
         let request = BrokerTextRunRequest(
             operationID: operationID,

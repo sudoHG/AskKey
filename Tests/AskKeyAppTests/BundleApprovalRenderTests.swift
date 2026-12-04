@@ -29,10 +29,14 @@ final class BundleApprovalRenderTests: AskKeyAppTestCase {
                     record.encryptedComponentMetadata = nil
                     try library.vault.store.updateCredential(record)
                 }
+                let staging = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("staging")
+                // The synthetic directory doesn't exist; attach what the runtime would resolve.
                 let run = BrokerTextRunRequest(operationID: "synthetic-\(language)-\(variant)",
                     command: ["./deploy.sh", "--environment", "staging"], credentialNames: ["Release Tools"],
-                    workingDirectory: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("staging").path,
+                    workingDirectory: staging.path,
                     callerName: "Codex", callerPurpose: "Deploy the synthetic staging service")
+                    .resolving(.init(path: staging.appendingPathComponent("deploy.sh").path, identity: .init(
+                        device: 1, inode: 2, size: 3, modificationSeconds: 4, modificationNanoseconds: 5)))
                 guard case .approvalRequired = try library.vault.brokerTextCredentials(for: run, cancellation: .init()) else {
                     return XCTFail("Expected a real synthetic-Vault approval")
                 }

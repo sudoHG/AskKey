@@ -170,7 +170,7 @@ final class ScreenshotE2ETests: E2EBaseCase {
         _ = try waitForEvidence("approval-pending.json")
         XCTAssertTrue(app.buttons["approval-details"].waitForExistence(timeout: 8))
         waitForText("“Claude Code” wants to use “Staging API”")
-        waitForText("to run ./deploy.sh", containing: true)
+        waitForText("to run ~/web/deploy.sh", containing: true)
         XCTAssertEqual(app.buttons["approval-allow-once"].label, "Allow Once")
         XCTAssertEqual(app.buttons["approval-allow-timed"].label, "Allow for 30 Minutes")
         XCTAssertEqual(app.buttons["approval-deny"].label, "Deny")
