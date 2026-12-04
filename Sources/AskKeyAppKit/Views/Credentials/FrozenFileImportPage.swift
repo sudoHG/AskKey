@@ -21,6 +21,7 @@ struct FrozenFileImportPage: View {
     init(
         group: String?,
         previewValues: [(name: String, value: String)] = [],
+        initialConflictChoice: FrozenImportConflictChoice = .skip,
         onCancel: @escaping () -> Void,
         onSaved: @escaping () -> Void,
         onReplaced: ((String) -> Void)? = nil
@@ -30,6 +31,7 @@ struct FrozenFileImportPage: View {
         self.onSaved = onSaved
         self.onReplaced = onReplaced ?? { _ in onSaved() }
         _preview = State(initialValue: previewValues)
+        _conflictChoice = State(initialValue: initialConflictChoice)
     }
 
     private var isPreviewing: Bool {
@@ -79,8 +81,12 @@ struct FrozenFileImportPage: View {
     }
 
     private var previewPage: some View {
+        let existing = existingCredential
+        let replacement = existing.map {
+            FrozenImportReplacementPresentation(existing: $0, imported: importedComponents)
+        }
         let conflict = FrozenImportConflictPresentation(
-            existingName: existingCredential?.name,
+            existingName: existing?.name,
             choice: conflictChoice
         )
         return ScrollView {
@@ -104,20 +110,17 @@ struct FrozenFileImportPage: View {
                             .foregroundStyle(Theme.textSecondary)
                     }
                 }
-                CredentialFormField(appLocalized("Agent Permission")) {
-                    if let existingCredential {
-                        // Replacing changes contents only; the permission stays.
-                        CredentialPermissionPicker(permission: .constant(existingCredential.permission))
-                            .disabled(true)
-                        Text(appLocalized("Replacing keeps this credential's current permission. You can change it on the credential page."))
-                            .font(Theme.Fonts.secondary)
-                            .foregroundStyle(Theme.textSecondary)
-                    } else {
+                if let replacement {
+                    // Replacing changes contents only; what takes effect is shown read-only.
+                    FrozenImportReplacementPolicy(presentation: replacement)
+                } else {
+                    CredentialFormField(appLocalized("Agent Permission")) {
                         CredentialPermissionPicker(permission: $permission)
                     }
                 }
+                // Existing items keep their delivery, so the by-key-name header is for new credentials.
                 CredentialFormField(
-                    importedFile == nil ? FrozenImportCopy.contentsHeader : appLocalized("Contents")
+                    importedFile == nil && replacement == nil ? FrozenImportCopy.contentsHeader : appLocalized("Contents")
                 ) {
                     importedRows
                 }
@@ -135,6 +138,9 @@ struct FrozenFileImportPage: View {
                         options: Array(zip(FrozenImportConflictChoice.allCases, conflict.choices)),
                         selection: $conflictChoice
                     )
+                    if let replacement, conflictChoice == .replace {
+                        FrozenImportReplacementChanges(presentation: replacement)
+                    }
                 }
             }
             .padding(Theme.Spacing.xxl)
@@ -238,13 +244,15 @@ struct FrozenFileImportPage: View {
         }
     }
 
-    private func save() {
-        let components: [CredentialComponentInput]
+    private var importedComponents: [CredentialComponentInput] {
         if let importedFile {
-            components = [FrozenFileImportMapping.component(from: importedFile)]
-        } else {
-            components = preview.map { .init(name: $0.name, value: .text($0.value)) }
+            return [FrozenFileImportMapping.component(from: importedFile)]
         }
+        return preview.map { .init(name: $0.name, value: .text($0.value)) }
+    }
+
+    private func save() {
+        let components = importedComponents
         let input = BundleCredentialInput(
             name: name,
             components: components,

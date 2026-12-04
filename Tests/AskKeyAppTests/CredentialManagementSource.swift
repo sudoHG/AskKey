@@ -43,6 +43,7 @@ enum CredentialManagementSource {
         "Sources/AskKeyAppKit/Views/Credentials/FrozenImportConflictChoice.swift",
         "Sources/AskKeyAppKit/Views/Credentials/FrozenImportConflictPresentation.swift",
         "Sources/AskKeyAppKit/Views/Credentials/FrozenImportCopy.swift",
+        "Sources/AskKeyAppKit/Views/Credentials/FrozenImportReplacement.swift",
         "Sources/AskKeyAppKit/Views/Credentials/FrozenImportTableLayout.swift",
         "Sources/AskKeyAppKit/Views/Credentials/PendingRequestPresentation.swift",
         "Sources/AskKeyAppKit/Views/Credentials/RecycleBinPresentation.swift",

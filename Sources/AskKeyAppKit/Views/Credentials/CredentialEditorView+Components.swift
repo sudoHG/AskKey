@@ -5,16 +5,18 @@ import AskKeyVault
 
 extension CredentialEditorView {
     var componentEditor: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.md) {
+        // A replacement keeps each existing item's delivery, so it is not edited here.
+        let showsDelivery = existingImportCredential == nil
+        return VStack(alignment: .leading, spacing: Theme.Spacing.md) {
             if template == .custom {
                 Text(FrozenEditorCopy.customHelp)
                     .font(Theme.Fonts.secondary)
                     .foregroundStyle(Theme.textSecondary)
-                customKeyTable
+                customKeyTable(showsDelivery: showsDelivery)
             } else {
                 VStack(spacing: 0) {
                     ForEach($components) { $component in
-                        templateRow($component)
+                        templateRow($component, showsDelivery: showsDelivery)
                             .overlay(alignment: .top) {
                                 if component.id != components.first?.id {
                                     Rectangle().fill(Theme.separator).frame(height: 1)
@@ -51,11 +53,13 @@ extension CredentialEditorView {
                     .accessibilityLabel(appLocalized("Add file"))
                 }
             }
-            CredentialEditorDeliveryOptions(components: $components)
+            if showsDelivery {
+                CredentialEditorDeliveryOptions(components: $components)
+            }
         }
     }
 
-    private var customKeyTable: some View {
+    private func customKeyTable(showsDelivery: Bool) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text(FrozenEditorCopy.keyHeader)
@@ -77,7 +81,7 @@ extension CredentialEditorView {
                             .font(Theme.Fonts.mono)
                             .textFieldStyle(.roundedBorder)
                             .accessibilityIdentifier(componentEditorIdentifier(component, field: "name"))
-                        if FrozenEditorCopy.deliveryLabel(for: component) != component.name {
+                        if showsDelivery, FrozenEditorCopy.deliveryLabel(for: component) != component.name {
                             deliveryTag(component)
                         }
                     }
@@ -117,7 +121,7 @@ extension CredentialEditorView {
         .credentialGroupedListStyle()
     }
 
-    private func templateRow(_ component: Binding<CredentialComponentDraft>) -> some View {
+    private func templateRow(_ component: Binding<CredentialComponentDraft>, showsDelivery: Bool) -> some View {
         let draft = component.wrappedValue
         let title = CredentialTemplate.fieldTitle(for: draft.name)
         let help = FrozenEditorCopy.fieldCard(for: draft).help
@@ -129,7 +133,7 @@ extension CredentialEditorView {
                         .font(Theme.Fonts.mono)
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier(componentEditorIdentifier(draft, field: "name"))
-                    if FrozenEditorCopy.deliveryLabel(for: draft) != draft.name {
+                    if showsDelivery, FrozenEditorCopy.deliveryLabel(for: draft) != draft.name {
                         deliveryTag(draft)
                     }
                 } else {
@@ -144,7 +148,7 @@ extension CredentialEditorView {
                         }
                     }
                     .help(help)
-                    deliveryTag(draft)
+                    if showsDelivery { deliveryTag(draft) }
                 }
             }
             .frame(width: 180, alignment: .leading)
@@ -223,11 +227,7 @@ extension CredentialEditorView {
                     vault.errorMessage = appLocalized("The .env file contains no key-value pairs.")
                     return
                 }
-                components = pairs.map { CredentialComponentDraft(name: $0.name, text: $0.value) }
-                isEnvImport = true
-                if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    name = appLocalized("Imported environment variables")
-                }
+                applyEnvImport(pairs)
                 return
             }
             let frozen = try FileImport.freeze(url: url)
@@ -235,6 +235,16 @@ extension CredentialEditorView {
             components[index].file = frozen
         } catch {
             vault.errorMessage = FrozenEnvImport.errorMessage(error)
+        }
+    }
+
+    /// An `.env` replaces every item. Editing an existing credential keeps
+    /// each item's delivery and masking by name.
+    func applyEnvImport(_ pairs: [(name: String, value: String)]) {
+        components = credential == nil ? Self.importedDrafts(pairs) : Self.importedDrafts(pairs, keeping: components)
+        isEnvImport = true
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            name = Self.importedName
         }
     }
 
