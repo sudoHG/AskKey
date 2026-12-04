@@ -421,7 +421,15 @@ public final class AppModel {
     }
 
     func identityBecameUnusable() {
-        deviceAccess.invalidateStorage()
+        if let services {
+            services.listStore.invalidate()
+            services.transport.retireInbox()
+            resetInbox = services.transport
+            self.services = nil
+        } else { deviceAccess.invalidateStorage() }
+        inboxWork?.cancel()
+        inboxWork = nil
+        accountChecked = false
         pairing = nil
         stage = .unusableIdentity
     }
@@ -436,12 +444,15 @@ public final class AppModel {
     @discardableResult
     public func removeMac(id: String) async -> Bool {
         guard let services, let deviceID = DeviceID(text: id),
-              let row = pairedMacs.first(where: { $0.id == id }) else { return false }
+              let row = pairedMacs.first(where: { $0.id == id }), let entry = knownList?.device(deviceID) else { return false }
         locallyRemoved.insert(deviceID)
         // The removal hook does the same again before the list write commits.
-        if let entry = knownList?.device(deviceID) { revoke(entry) }
         var removed = true
         do {
+            do {
+                defer { revoke(entry) }
+                try services.listStore.latchRemoval(entry.pairingID)
+            }
             let told = try await services.messenger.removeDevice(deviceID)
             listNotice = .removed(name: row.name, macWasTold: told)
         } catch DeviceMessengerError.unknownDevice {

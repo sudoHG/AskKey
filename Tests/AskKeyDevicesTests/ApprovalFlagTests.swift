@@ -135,7 +135,7 @@ final class ApprovalFlagTests: XCTestCase {
         try await fixture.phone.messenger.removeDevice(fixture.mac.id)
         XCTAssertTrue(fixture.removals.entries.isEmpty)
         let report = try await fixture.mac.poll()
-        XCTAssertEqual(report.processed, 1)
+        XCTAssertEqual(report.failed, 1, "revocation keeps the notice for another batch")
         XCTAssertEqual(fixture.removals.entries.map(\.deviceID), [entry.deviceID])
         XCTAssertEqual(fixture.removals.entries.map(\.pairingID), [entry.pairingID])
         XCTAssertTrue(fixture.removals.allBeforeCommit)

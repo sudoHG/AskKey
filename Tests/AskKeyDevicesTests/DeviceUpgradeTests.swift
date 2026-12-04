@@ -187,15 +187,14 @@ final class DeviceUpgradeTests: XCTestCase {
         let switchAccount: @Sendable () -> Void = { access.setAvailable(false); access.setAvailable(true) }
         h.transport.onZoneFetch = switchAccount
         _ = try await mac.poll()
-        let emptyPageToken = await mac.messenger.inboxToken
-        XCTAssertNil(emptyPageToken)
+        await XCTAssertNilAsync(await mac.messenger.inboxToken)
         h.transport.onZoneFetch = nil
         _ = try await phone.poll()
         let publication = try XCTUnwrap(h.transport.records(in: mac.id).first)
         access.setAvailable(false)
         for _ in 0..<4 {
             let report = try await mac.poll()
-            XCTAssertEqual(report.outcomes[publication.recordName], .failed)
+            XCTAssertTrue(report.outcomes.isEmpty, "a disabled poll fetches nothing")
             XCTAssertTrue(report.refusals.isEmpty)
         }
         access.setAvailable(true)
@@ -338,8 +337,10 @@ final class DeviceUpgradeTests: XCTestCase {
                 XCTAssertTrue(sent)
                 let notice = try XCTUnwrap(h.transport.lastSent(.unpairNotice, from: mac.id))
                 let batch = try await phone.poll()
-                XCTAssertEqual(batch.outcomes[notice.recordName], .processed)
-                XCTAssertEqual(batch.outcomes[commit.recordName], .refused(.unknownSender))
+                XCTAssertEqual(batch.outcomes[notice.recordName], .failed)
+                XCTAssertEqual(batch.outcomes[commit.recordName], .failed)
+                let retry = try await phone.poll()
+                XCTAssertEqual(retry.outcomes[commit.recordName], .refused(.unknownSender))
                 XCTAssertNil(try phone.store.loadPairedDeviceList().device(mac.id))
                 XCTAssertNil(h.transport.lastSent(.upgradeAcknowledgement, from: phone.id))
                 continue
@@ -380,7 +381,10 @@ final class DeviceUpgradeTests: XCTestCase {
                 h.transport.insert(ack, intoInboxOf: mac.id)
                 let sent = try await phone.messenger.removeDevice(mac.id)
                 XCTAssertTrue(sent)
-                await XCTAssertEqualAsync(try await mac.poll().refusals, [.unknownSender])
+                let removing = try await mac.poll()
+                XCTAssertEqual(removing.outcomes[ack.recordName], .failed)
+                let retry = try await mac.poll()
+                XCTAssertEqual(retry.outcomes[ack.recordName], .refused(.unknownSender))
                 h.transport.insert(ack, intoInboxOf: mac.id)
                 await XCTAssertEqualAsync(try await mac.poll().refusals, [.unknownSender])
             }

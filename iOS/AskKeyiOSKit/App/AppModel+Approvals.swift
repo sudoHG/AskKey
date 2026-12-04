@@ -218,6 +218,7 @@ extension AppModel {
     /// After an account change, a sign-out or an identity reset: every
     /// stored request, decision and marker goes.
     func dropAllApprovals() {
+        decisionPermits = [:]
         guard !approvals.isEmpty || !openedContent.isEmpty || !outbox.isEmpty || !approvalsReadable else { return }
         let dropped = approvals.requests.map(\.recordName)
         do {
@@ -379,7 +380,8 @@ extension AppModel {
             cards.append(RequestCard(id: entry.recordName, macID: entry.macID, macName: device.displayName,
                                      macPairedAt: device.pairedAt, display: RequestDisplay(request),
                                      countdownEnd: entry.countdownEnd, decision: entry.decision?.decisionCode,
-                                     isSent: entry.lastSentAt != nil, outcome: entry.closed.flatMap(RequestOutcome.init),
+                                     isSent: entry.lastSentAt != nil || (entry.decision != nil && entry.decision?.mayHaveSubmitted != false
+                                         && decisionPermits[entry.recordName]?.isValid != true), outcome: entry.closed.flatMap(RequestOutcome.init),
                                      isGone: entry.gone, isChecking: uncheckedRequests.contains(entry.recordName)))
         }
         let ordered = cards.sorted { lhs, rhs in

@@ -32,6 +32,7 @@ extension AppModel {
     /// is stored; the approval flags stay (ADR 0014 → Revocation).
     func refreshAccount() async {
         guard let services, let permit = await checkAccount(services) else { return }
+        rebuildRequests()
         await prepareInbox(services, permit: permit)
     }
 
@@ -39,11 +40,12 @@ extension AppModel {
     /// signed in, so the inbox is to be prepared; an inbox pass prepares it
     /// only after the tapped record's own fetch (#337).
     func checkAccount(_ services: DeviceServices) async -> DeviceSendPermit? {
+        guard stage == .ready, self.services === services else { return nil }
         accountChecked = false
         let check = deviceAccess.beginRecheck()
         let state = await services.transport.accountState(storedUserRecordName: listAccount)
         return deviceAccess.serialized {
-            guard self.services === services, deviceAccess.isCurrentCheck(check),
+            guard stage == .ready, self.services === services, deviceAccess.isCurrentCheck(check),
                   applyAccount(state, services: services, check: check) else { return nil }
             return try? deviceAccess.permit()
         }
@@ -67,6 +69,7 @@ extension AppModel {
                 }
                 if listAccount != name { restoreAccount(name) }
                 accountNotice = nil
+                restoreUnsubmittedChoices()
             } catch {
                 accountNotice = .unavailable
                 pairing?.abandonForAccountChange()
@@ -92,6 +95,14 @@ extension AppModel {
             accountNotice = .unavailable
             return false
         }
+        return true
+    }
+
+    /// Revoke in the error handler, before it suspends for a new account answer.
+    func invalidateUnauthenticatedAccount(_ permit: DeviceSendPermit, services: DeviceServices) -> Bool {
+        guard self.services === services, permit.invalidateFailingAccount() else { return false }
+        accountChecked = false
+        pairing?.abandonForAccountChange()
         return true
     }
 

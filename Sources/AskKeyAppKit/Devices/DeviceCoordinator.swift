@@ -441,7 +441,7 @@ package final class DeviceCoordinator {
         let messenger = services.messenger
         let lifecycle = self.lifecycle
         do {
-            let report = try await messenger.poll()
+            let report = try await messenger.poll(permit: permit)
             let token = await messenger.inboxToken
             guard lifecycle == self.lifecycle else { return }
             for refusal in report.refusals { environment.log(.messageRefused(refusal)) }
@@ -450,7 +450,8 @@ package final class DeviceCoordinator {
             guard lifecycle == self.lifecycle else { return }
             identityBecameUnusable()
         } catch DeviceTransportError.notAuthenticated {
-            guard lifecycle == self.lifecycle else { return }
+            guard lifecycle == self.lifecycle, permit.invalidateFailingAccount() else { return }
+            accountInvalidated()
             await refreshAccount()
         } catch {
             guard lifecycle == self.lifecycle else { return }

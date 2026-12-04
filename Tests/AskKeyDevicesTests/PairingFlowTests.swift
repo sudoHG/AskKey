@@ -350,8 +350,11 @@ final class PairingFlowTests: XCTestCase {
         guard case .paired = await mac.phase() else { return XCTFail("the Mac added the phone again") }
         harness.transport.releaseDelayed()
         await onlooker.messenger.cancelPairing()
-        let report = try await mac.poll()
-        XCTAssertEqual(report.refusals, [.bindingMismatch], "a second request after the peer was added is ignored")
+        let removing = try await mac.poll()
+        XCTAssertGreaterThan(removing.failed, 0)
+        let retry = try await mac.poll()
+        let request = try XCTUnwrap(harness.transport.lastSent(.pairingRequest, from: onlooker.id))
+        guard case .refused = retry.outcomes[request.recordName] else { return XCTFail("the second request must be refused") }
         await XCTAssertEqualAsync(await mac.phase()?.endReason, .undoneByPeer)
         let macEntry = try await mac.entry(for: phone)
         XCTAssertNil(macEntry, "the entry the first pairing wrote is not restored")

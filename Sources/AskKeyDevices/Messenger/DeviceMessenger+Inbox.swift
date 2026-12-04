@@ -47,11 +47,10 @@ extension DeviceMessenger {
     /// from no token. A poll that starts while another is running returns
     /// an empty report. Throws `DeviceIdentityError` when this device's own
     /// key no longer works, and transport errors.
-    public func poll() async throws -> InboxReport {
-        guard !isPolling else { return InboxReport() }
+    public func poll(permit caller: DeviceSendPermit? = nil) async throws -> InboxReport {
+        guard !isPolling, let permit = try? upgradeAccess.inboxPermit(for: caller) else { return InboxReport() }
         isPolling = true
         defer { isPolling = false }
-        let upgradeEpoch = upgradeAccess.generation
         // The inbox can fetch while due retries are being sealed and journaled.
         // Preparation reports local identity errors. CloudKit saves run independently.
         async let retryPreparation: Void = retryUpgrades()
@@ -64,7 +63,8 @@ extension DeviceMessenger {
         while true {
             let changes: InboxChanges
             do {
-                changes = try await transport.fetchInboxChanges(of: deviceID, since: cursor, permit: DeviceSendPermit(access: upgradeAccess, epoch: upgradeEpoch))
+                guard permit.isValid else { return report }
+                changes = try await transport.fetchInboxChanges(of: deviceID, since: cursor, permit: permit)
             } catch DeviceTransportError.changeTokenExpired where !restarted {
                 cursor = nil
                 restarted = true
@@ -79,12 +79,12 @@ extension DeviceMessenger {
             // The saves themselves can still be pending when the page is processed.
             try await retryPreparation
             let page = try await process(changes.envelopes, malformed: changes.malformedRecordNames,
-                                         failed: changes.failedRecordNames, carrying: held, upgradeEpoch: upgradeEpoch, into: &report)
+                                         failed: changes.failedRecordNames, carrying: held, permit: permit, into: &report)
             held = page.held
-            guard upgradeAccess.generation == upgradeEpoch else { return report }
+            guard permit.isValid else { return report }
             committable = committable && page.settled
             if committable, held.isEmpty {
-                do { try upgradeAccess.checked(upgradeEpoch) { inboxToken = changes.newToken } }
+                do { try permit.checked { inboxToken = changes.newToken } }
                 catch { break }
             }
             cursor = changes.newToken
@@ -101,20 +101,20 @@ extension DeviceMessenger {
     /// confirmation), then approval-closed messages, then the rest; held
     /// messages are retried after any message took effect.
     func process(_ envelopes: [DeviceEnvelope], malformed: [String], failed: [String], carrying carried: [DeviceEnvelope],
-                 upgradeEpoch: UInt64, into report: inout InboxReport) async throws -> (settled: Bool, held: [DeviceEnvelope]) {
+                 permit: DeviceSendPermit, into report: inout InboxReport) async throws -> (settled: Bool, held: [DeviceEnvelope]) {
         // Even malformed records and an empty page's token belong to the
         // account that issued the fetch. Leave the whole stale batch for retry.
-        if (try? upgradeAccess.token()) == upgradeEpoch {
+        if permit.isValid {
             var updated = report
             do {
                 let page = try await processCurrentBatch(envelopes, malformed: malformed, failed: failed, carrying: carried,
-                                                         upgradeEpoch: upgradeEpoch, into: &updated)
-                if upgradeAccess.generation == upgradeEpoch {
+                                                         permit: permit, into: &updated)
+                if permit.isValid {
                     report = updated
                     return page
                 }
             } catch {
-                if upgradeAccess.generation == upgradeEpoch { throw error }
+                if permit.isValid { throw error }
             }
         }
         for name in Set((envelopes + carried).map(\.recordName) + malformed + failed) { report.recordBusy(name) }
@@ -122,7 +122,7 @@ extension DeviceMessenger {
     }
 
     private func processCurrentBatch(_ envelopes: [DeviceEnvelope], malformed: [String], failed: [String], carrying carried: [DeviceEnvelope],
-                                     upgradeEpoch: UInt64, into report: inout InboxReport) async throws -> (settled: Bool, held: [DeviceEnvelope]) {
+                                     permit: DeviceSendPermit, into report: inout InboxReport) async throws -> (settled: Bool, held: [DeviceEnvelope]) {
         let fetchedAt = clock.now()
         for envelope in envelopes where firstFetched[envelope.recordName] == nil {
             firstFetched[envelope.recordName] = fetchedAt
@@ -142,7 +142,7 @@ extension DeviceMessenger {
             progressed = false
             var held: [DeviceEnvelope] = []
             for envelope in pending {
-                guard upgradeAccess.generation == upgradeEpoch else { return (false, []) }
+                guard permit.isValid else { return (false, []) }
                 if envelope.expiresAt > clock.now(), ownPublications[envelope.recordName]?.envelope == envelope {
                     firstFetched[envelope.recordName] = nil
                     settled = false
@@ -150,11 +150,11 @@ extension DeviceMessenger {
                 }
                 var outcome: Outcome
                 do {
-                    outcome = try await processOne(envelope, upgradeEpoch: upgradeEpoch)
+                    outcome = try await processOne(envelope, upgradeEpoch: permit.epoch)
                 } catch let error as DeviceIdentityError {
                     throw error
                 } catch {
-                    guard upgradeAccess.generation == upgradeEpoch else { return (false, []) }
+                    guard permit.isValid else { return (false, []) }
                     let failures = (failureCounts[envelope.recordName] ?? 0) + 1
                     failureCounts[envelope.recordName] = failures
                     guard failures >= Self.failureLimit else {
@@ -186,7 +186,7 @@ extension DeviceMessenger {
             pending = held
         }
         if !deletable.isEmpty {
-            let permit = upgradeAccess.inboxPermit(epoch: upgradeEpoch)
+            guard permit.isValid else { return (false, pending) }
             do {
                 try await transport.deleteMessages(deletable, from: deviceID, permit: permit)
                 try permit.checked {}
@@ -323,7 +323,9 @@ extension DeviceMessenger {
            inner.payload.prefix(16) == pending.rawValue, let candidate = open?.peerMessageKey {
             return inner.hasValidSignature(from: candidate) ? .held : .refused(.badSignature, authenticated: false)
         }
-        let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch, pairing: entry.pairingID)
+        // An unpair may finish removing a revoked pin. Its signature and payload
+        // must still match the exact stored entry before the conditional write.
+        let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch, pairing: inner.kind == .unpairNotice ? nil : entry.pairingID)
         guard permit.isValid else { return .busy }
         let signingCard = try inner.kind == .unpairNotice ? entry.unpairCard() : entry.card
         guard inner.hasValidSignature(from: signingCard) else {
@@ -355,8 +357,8 @@ extension DeviceMessenger {
             guard payload.pairingID == entry.pairingID else { return .refused(.bindingMismatch, authenticated: true) }
             let effects = endSessions(with: entry.deviceID)
             dropChecks(for: entry.deviceID)
-            try await commit(.remove(entry.deviceID, pairingID: entry.pairingID),
-                             permit: DeviceSendPermit(access: upgradeAccess, epoch: permit.epoch))
+            do { try await commit(.remove(entry.deviceID, pairingID: entry.pairingID), permit: permit) }
+            catch { return .busy } // Keep the verified notice until its trust-reducing write succeeds.
             await perform(effects)
             return .processed
         case .deliveryCheck:

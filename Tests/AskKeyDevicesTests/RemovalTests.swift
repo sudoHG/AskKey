@@ -31,6 +31,28 @@ final class RemovalTests: XCTestCase {
         }
     }
 
+    func testVerifiedUnpairResumesAfterAnInterruptedRemoval() async throws {
+        let harness = DeviceHarness(), gate = Gate()
+        defer { gate.open() }
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS, removalHook: { _ in await gate.wait() })
+        try await harness.pair(mac, phone)
+        let pair = try XCTUnwrap(phone.store.loadPairedDeviceList().device(mac.id)?.pairingID)
+        try await mac.messenger.removeDevice(phone.id)
+        let interrupted = Task { try await phone.poll() }
+        try await gate.waitForArrivals(1)
+        let access = phone.messenger.upgradeAccess
+        access.invalidateAccount()
+        gate.open()
+        _ = try await interrupted.value
+        XCTAssertEqual(try phone.store.loadPairedDeviceList().device(mac.id)?.pairingID, pair)
+        access.finishRecheck(access.beginRecheck(), account: "a") { true }
+        XCTAssertThrowsError(try access.permit(for: pair))
+        _ = try await phone.poll()
+        XCTAssertNil(try phone.store.loadPairedDeviceList().device(mac.id))
+        XCTAssertThrowsError(try access.permit(for: pair))
+    }
+
     func testListChangePreparedBeforeARemovalDoesNotBringTheDeviceBack() async throws {
         let harness = DeviceHarness()
         let mac = try harness.makeDevice(.macOS)

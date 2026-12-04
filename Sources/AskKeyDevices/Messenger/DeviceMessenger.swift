@@ -569,19 +569,21 @@ public actor DeviceMessenger {
         switch change {
         case .add(let entry):
             peer = entry.deviceID
-            upgradeAccess.revokePeer(peer, keeping: entry.pairingID)
+            try upgradeAccess.revokePeer(peer, keeping: entry.pairingID, latch: registry.latchRemoval)
         case .remove(let id, let pairingID):
             upgradeAccess.revoke(pairingID)
+            try registry.latchRemoval(pairingID)
             peer = id
         default: return try await registry.apply(change, permit: permit)
         }
         beginChangingPeer(peer)
         defer { endChangingPeer(peer) }
-        return try await registry.apply(change, permit: permit) { entry in await self.willRemove(entry) }
+        return try await registry.apply(change, permit: permit) { entry in try await self.willRemove(entry) }
     }
 
-    private func willRemove(_ entry: PairedDevice) async {
+    private func willRemove(_ entry: PairedDevice) async throws {
         upgradeAccess.revoke(entry.pairingID)
+        try registry.latchRemoval(entry.pairingID)
         await removalHook?(entry)
     }
 

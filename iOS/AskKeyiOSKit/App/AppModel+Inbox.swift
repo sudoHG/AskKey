@@ -174,7 +174,7 @@ extension AppModel {
             // fetch a closed message is handled before its request, so it
             // keeps the request hidden.
             guard accountIsCurrent() else { return }
-            let report = try await messenger.poll()
+            let report = try await messenger.poll(permit: permit)
             let token = await messenger.inboxToken
             guard accountIsCurrent() else { return }
             try permit.checked {
@@ -189,12 +189,15 @@ extension AppModel {
             guard self.services === services else { return }
             identityBecameUnusable()
             return
+        } catch DeviceTransportError.notAuthenticated {
+            if invalidateUnauthenticatedAccount(permit, services: services) { await refreshAccount() }
+            return
         } catch {
             AppLog.failure("Fetching the inbox", error)
         }
         guard accountIsCurrent() else { return }
         uncheckedRequests.subtract(checking)
-        guard await fetchPushedRecords(services, skipping: outcomes, into: &outcomes) else { return }
+        guard await fetchPushedRecords(services, permit: permit, skipping: outcomes, into: &outcomes) else { return }
         guard accountIsCurrent() else { return }
         recordDeliveries(outcomes, kinds: services.transport.takeKinds())
         await refreshList(previous: before)
@@ -208,7 +211,7 @@ extension AppModel {
     /// poll did not report and that are not requests stored already, waiting
     /// as long as CloudKit asked. Returns false when this iPhone's own key
     /// failed.
-    private func fetchPushedRecords(_ services: DeviceServices, skipping polled: [String: InboxMessageOutcome],
+    private func fetchPushedRecords(_ services: DeviceServices, permit: DeviceSendPermit, skipping polled: [String: InboxMessageOutcome],
                                     into outcomes: inout [String: InboxMessageOutcome]) async -> Bool {
         let now = environment.clock.now()
         if let notBefore = namedFetchNotBefore, now < notBefore { return true }
@@ -218,13 +221,16 @@ extension AppModel {
         guard !names.isEmpty else { return true }
         namedFetched.formUnion(names)
         do {
-            let report = try await services.messenger.fetchNamedMessages(names)
+            let report = try await services.messenger.fetchNamedMessages(names, permit: permit)
             guard self.services === services else { return false }
             outcomes.merge(report.outcomes) { polled, _ in polled }
             if let wait = report.retryAfter { postponeNamedFetches(by: wait) }
         } catch DeviceIdentityError.unusable, DeviceIdentityError.secureEnclaveUnavailable {
             guard self.services === services else { return false }
             identityBecameUnusable()
+            return false
+        } catch DeviceTransportError.notAuthenticated {
+            if invalidateUnauthenticatedAccount(permit, services: services) { await refreshAccount() }
             return false
         } catch {
             if let transportError = error as? DeviceTransportError, case .rateLimited(let retryAfter?) = transportError {

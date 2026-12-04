@@ -71,6 +71,26 @@ final class NamedFetchTests: XCTestCase {
         }
     }
 
+    func testRemovalDuringHandlingKeepsTheFetchedBatchAndToken() async throws {
+        for named in [false, true] {
+            let fixture = try await ApprovalFixture.make()
+            let (_, decision) = try await decisionReady(fixture)
+            let mac = fixture.mac!, transport = fixture.harness.transport
+            let token = await mac.messenger.inboxToken
+            let unrelated = try XCTUnwrap(PairingID(rawValue: Data(repeating: 7, count: 16)))
+            fixture.outstanding.beforeHandling = { mac.messenger.upgradeAccess.revoke(unrelated) }
+            let name = decision.envelope.recordName
+            let outcomes = try await named ? mac.messenger.fetchNamedMessages([name]).outcomes : mac.poll().outcomes
+            XCTAssertEqual(outcomes[name], .failed)
+            XCTAssertEqual(transport.records(in: mac.id).map(\.recordName), [name])
+            await XCTAssertEqualAsync(await mac.messenger.inboxToken, token)
+            fixture.outstanding.beforeHandling = nil
+            _ = try await mac.poll()
+            XCTAssertTrue(transport.records(in: mac.id).isEmpty)
+            XCTAssertEqual(fixture.outstanding.applied.count, 1)
+        }
+    }
+
     func testAFoundRecordPassesTheSameRules() async throws {
         let fixture = try await ApprovalFixture.make()
         let (request, decision) = try await decisionReady(fixture)
@@ -316,7 +336,7 @@ final class NamedFetchTests: XCTestCase {
         service.removeZone(named: zone)
         let savedZones = service.savedZoneNames.count
         let name = MessageID.random().text
-        let fetch = try await transport.fetchMessages(named: [name], from: device, repairPermit: nil)
+        let fetch = try await transport.fetchMessages(named: [name], from: device, permit: DeviceUpgradeAccess(enabled: true).permit(), repairMissingZone: false)
         XCTAssertEqual(fetch.missingRecordNames, [name])
         XCTAssertFalse(service.zoneNames.contains(zone))
         XCTAssertEqual(service.savedZoneNames.count, savedZones)

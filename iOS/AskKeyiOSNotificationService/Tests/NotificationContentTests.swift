@@ -190,7 +190,7 @@ final class NotificationServiceTests: XCTestCase {
         }
 
         XCTAssertEqual(gate.arrived, 1, "the extension never started its reply")
-        XCTAssertEqual(world.sent.map(\.kind), [Int64(MessageKind.deliveryCheckReply.rawValue)])
+        XCTAssertTrue(world.sent.isEmpty, "cancelling the extension revokes the unstructured CloudKit save")
         XCTAssertEqual(delivered.count, 1)
         try assertGeneric(delivered.first, recordName: check.text)
     }

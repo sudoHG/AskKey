@@ -5,10 +5,9 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
     /// ADR 0014 lets one named fetch ask for at most 100 records per CloudKit call.
     public static let namedFetchBatchSize = 100
 
-    /// `fetchMessages(named:from:recreatingMissingZone:)` with a missing own
-    /// inbox zone created again, as the zone-change poll does.
+    /// Fetches under the caller's permit and repairs a missing own zone.
     public func fetchMessages(named recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws -> NamedInboxFetch {
-        try await fetchMessages(named: recordNames, from: device, repairPermit: permit)
+        try await fetchMessages(named: recordNames, from: device, permit: permit, repairMissingZone: true)
     }
 
     /// Fetches the named records by record ID, at most 100 per CloudKit
@@ -24,13 +23,14 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
     /// message and is reported missing without a request.
     ///
     /// When this device's own inbox zone is missing, its names are missing;
-    /// with `recreatingMissingZone` the zone is created again with its
+    /// with `repairMissingZone` the zone is created again with its
     /// subscriptions and logged, as the zone-change poll does. Pass false
     /// from a process that must not repair the inbox, such as the
     /// notification extension.
     public func fetchMessages(named recordNames: [String], from device: DeviceID,
-                              repairPermit: DeviceSendPermit?) async throws -> NamedInboxFetch {
+                              permit: DeviceSendPermit, repairMissingZone: Bool) async throws -> NamedInboxFetch {
         try requireActive()
+        try permit.checked {}
         let zoneID = CloudKitInboxLayout.zoneID(for: device)
         var result = NamedInboxFetch()
         var seen = Set<String>()
@@ -45,6 +45,7 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
         var zoneMissing = false
         for start in stride(from: 0, to: names.count, by: Self.namedFetchBatchSize) {
             try requireActive()
+            try permit.checked {}
             let end = min(start + Self.namedFetchBatchSize, names.count)
             let batch = names[start..<end]
             let answers: [CKRecord.ID: Result<CKRecord, Error>]
@@ -56,7 +57,7 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
                 continue
             } catch {
                 let mapped = CloudKitErrorMapping.transportError(for: error)
-                guard start > 0 else { throw mapped }
+                guard (mapped as? DeviceTransportError) != .notAuthenticated, start > 0 else { throw mapped }
                 result.failedRecordNames += names[start...]
                 result.keepLongestRetryAfter(from: mapped)
                 break
@@ -80,8 +81,10 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
                     zoneMissing = true
                     result.missingRecordNames.append(name)
                 case .failure(let error)?:
+                    let mapped = CloudKitErrorMapping.transportError(for: error)
+                    if (mapped as? DeviceTransportError) == .notAuthenticated { throw mapped }
                     result.failedRecordNames.append(name)
-                    result.keepLongestRetryAfter(from: CloudKitErrorMapping.transportError(for: error))
+                    result.keepLongestRetryAfter(from: mapped)
                 case nil:
                     result.failedRecordNames.append(name)
                 }
@@ -92,8 +95,8 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
             }
         }
         try requireActive()
-        if zoneMissing, device == deviceID, let repairPermit {
-            try await recreateOwnZone(repairPermit)
+        if zoneMissing, device == deviceID, repairMissingZone {
+            try await recreateOwnZone(permit)
         }
         return result
     }

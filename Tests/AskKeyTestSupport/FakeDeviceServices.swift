@@ -24,7 +24,7 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
     private var removed: [DeviceID] = []
     private var checks = 0
     private var answerGate: (@Sendable () async -> Void)?
-    private var fetchHook: (@Sendable () async -> Void)?
+    private var fetchHook: (@Sendable () async throws -> Void)?
     private var sendHook: (@Sendable () async -> Void)?
     package var afterSend: (@Sendable () async -> Void)?
     package var afterInboxRemoval: (@Sendable () async -> Void)?
@@ -75,7 +75,7 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
 
     /// Runs at the start of every inbox fetch, for example to let time pass
     /// while a poll is out.
-    package var beforeFetch: (@Sendable () async -> Void)? {
+    package var beforeFetch: (@Sendable () async throws -> Void)? {
         get { lock.withLock { fetchHook } }
         set { lock.withLock { fetchHook = newValue } }
     }
@@ -209,7 +209,7 @@ final class FakeDeviceInbox: DeviceInbox, @unchecked Sendable {
     }
 
     func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
-        await backend.beforeFetch?()
+        try await backend.beforeFetch?()
         return try await backend.transport.fetchInboxChanges(of: device, since: token, permit: permit)
     }
 
@@ -241,7 +241,7 @@ final class FakeDeviceInbox: DeviceInbox, @unchecked Sendable {
 
 extension FakeDeviceInbox: NamedInboxFetching {
     func fetchMessages(named recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws -> NamedInboxFetch {
-        await backend.beforeFetch?()
+        try await backend.beforeFetch?()
         let wait = try backend.namedFetchAnswer()
         var fetch = try await backend.transport.fetchMessages(named: recordNames, from: device, permit: permit)
         fetch.retryAfter = wait

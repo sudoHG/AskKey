@@ -269,6 +269,8 @@ final class ApprovalFlowTests: XCTestCase {
         XCTAssertEqual(harness.transport.records(in: mac.id).filter { $0.kind != 15 }.map(\.recordName), [receipt.envelope.recordName])
 
         harness.transport.releaseDelayed()
+        let replaced = try await mac.poll()
+        XCTAssertEqual(replaced.outcomes[receipt.envelope.recordName], .failed)
         let later = try await mac.poll()
         XCTAssertEqual(later.outcomes[receipt.envelope.recordName], .processed)
         XCTAssertEqual(fixture.outstanding.messages.map(\.pairingID), [new.pairingID])

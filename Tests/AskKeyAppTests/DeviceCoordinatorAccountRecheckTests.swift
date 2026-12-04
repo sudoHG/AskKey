@@ -63,6 +63,24 @@ final class DeviceCoordinatorAccountRecheckTests: AskKeyAppTestCase {
         XCTAssertThrowsError(try access.token())
     }
 
+    func testUnauthenticatedFetchClosesBrokerAndTrafficBeforeRecheckAnswers() async throws {
+        try await harness.pairApprover()
+        let access = harness.vault.deviceAccess, backend = harness.backend
+        let permit = try access.permit()
+        let gate = SyntheticLatch(), before = backend.accountChecks
+        backend.beforeFetch = { throw DeviceTransportError.notAuthenticated }
+        backend.accountAnswerGate = { await gate.wait() }
+        let poll = Task { await harness.coordinator.pollOnce() }
+        try await harness.waitUntil { backend.accountChecks > before }
+        XCTAssertFalse(permit.isValid)
+        XCTAssertNil(activeGeneration)
+        backend.beforeFetch = nil
+        await gate.open()
+        await poll.value
+        XCTAssertNotNil(activeGeneration)
+        XCTAssertFalse(permit.invalidateFailingAccount())
+    }
+
     /// A paired Mac whose account check at launch fails for now, as at a
     /// login launch before the network is up.
     private func relaunchWithTemporaryFailure() async throws {

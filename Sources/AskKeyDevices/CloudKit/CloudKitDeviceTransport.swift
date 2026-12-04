@@ -145,6 +145,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
 
     private func runPreparation(_ permit: DeviceSendPermit) async throws -> InboxPreparation {
         try requireActive()
+        try permit.checked {}
         nextPreparation = clock.now().addingTimeInterval(Self.preparationRetryInterval)
         do {
             if try await !service.zoneExists(ownZoneID) {
@@ -154,6 +155,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
             throw failure(error)
         }
         try requireActive()
+        try permit.checked {}
         let expected = CloudKitInboxLayout.subscriptions(for: deviceID, platform: platform)
         let fetched: [CKSubscription.ID: Result<CKSubscription, Error>]
         do {
@@ -264,16 +266,19 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     /// return as failed, so the messenger keeps the token behind them.
     public func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
         try requireActive()
+        try permit.checked {}
         let isOwnInbox = device == deviceID
         if isOwnInbox { await prepareIfDue(permit) }
         try requireActive()
         let zoneID = CloudKitInboxLayout.zoneID(for: device)
+        try permit.checked {}
         let changes: CloudKitZoneChanges
         do {
             changes = try await service.fetchChanges(in: zoneID, since: token?.data)
         } catch let error where isOwnInbox && CloudKitErrorMapping.isZoneMissing(error) {
             try await recreateOwnZone(permit)
             try requireActive()
+            try permit.checked {}
             do {
                 changes = try await service.fetchChanges(in: zoneID, since: nil)
             } catch {
@@ -344,6 +349,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     /// and check the subscriptions as a preparation would.
     func recreateOwnZone(_ permit: DeviceSendPermit) async throws {
         try requireActive()
+        try permit.checked {}
         inboxReady = false
         do {
             try await saveInboxResource(permit: permit) { try await self.service.saveZone(self.ownZoneID, submission: $0) }

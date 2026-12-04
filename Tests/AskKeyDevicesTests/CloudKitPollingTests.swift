@@ -31,6 +31,31 @@ final class CloudKitPollingTests: XCTestCase {
         service.records(inZone: "inbox_" + device.id.text).map(\.recordID.recordName)
     }
 
+    func testInvalidPermitCannotStartACloudKitFetchOrRepair() async throws {
+        let device = try harness.makeDevice(.macOS)
+        let access = device.messenger.upgradeAccess
+        let permit = try access.permit()
+        access.invalidateAccount()
+        let service = FakeCloudKitService(beforeMessageFetch: { XCTFail("queried CloudKit") })
+        let transport = CloudKitDeviceTransport(service: service, deviceID: device.id, platform: .macOS)
+        await XCTAssertThrowsErrorAsync(try await transport.fetchInboxChanges(of: device.id, since: nil, permit: permit))
+        await XCTAssertThrowsErrorAsync(try await transport.fetchMessages(named: [MessageID.random().text], from: device.id, permit: permit))
+        XCTAssertTrue(service.savedZoneNames.isEmpty)
+        XCTAssertTrue(service.recordFetchBatches.isEmpty)
+    }
+
+    func testNamedFetchChecksThePermitAgainBeforeEachCloudKitBatch() async throws {
+        let mac = try harness.makeDevice(.macOS)
+        let access = mac.messenger.upgradeAccess
+        let service = FakeCloudKitService(beforeMessageFetch: { access.invalidateAccount() })
+        let transport = CloudKitDeviceTransport(service: service, deviceID: mac.id, platform: .macOS)
+        let names = (0...CloudKitDeviceTransport.namedFetchBatchSize).map { _ in MessageID.random().text }
+        let permit = try access.permit()
+        await XCTAssertThrowsErrorAsync(try await transport.fetchMessages(named: names, from: mac.id, permit: permit))
+        XCTAssertEqual(service.recordFetchBatches.count, 1)
+        XCTAssertTrue(service.savedZoneNames.isEmpty)
+    }
+
     func testPairingAndADeliveryCheckLeaveEveryInboxEmpty() async throws {
         let mac = try await makeDevice(.macOS)
         let phone = try await makeDevice(.iOS)

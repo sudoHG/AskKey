@@ -107,6 +107,7 @@ enum DeviceKeychainAccount {
         case messageKey, agreementKey, approvalKey: maximum = 32768
         case identity: maximum = 262144
         case pairedDevices: maximum = 1048576
+        case revokedPairings: maximum = 16 + PairingID.byteCount * PairedDeviceList.maximumCount
         default: return
         }
         guard data.count <= maximum else { throw StoredIdentityError.incomplete }
@@ -115,10 +116,11 @@ enum DeviceKeychainAccount {
     static let agreementKey = "device-agreement-key"
     static let approvalKey = "device-approval-key"
     static let pairedDevices = "paired-devices"
+    static let revokedPairings = "revoked-pairings"
     /// Written only by the notification extension; deleted by an identity reset.
     static let notificationServiceState = "notification-service-state"
     /// Everything an identity reset deletes.
-    static let all = [identity, messageKey, agreementKey, approvalKey, pairedDevices, notificationServiceState]
+    static let all = [identity, messageKey, agreementKey, approvalKey, pairedDevices, revokedPairings, notificationServiceState]
 }
 
 enum StoredIdentityError: Error, Equatable {
@@ -250,22 +252,73 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
         self.access = access
     }
 
+    /// The first 16 bytes change on every latch write, including pruning to empty.
+    /// A reader can therefore detect a whole remove-and-prune during its list read.
+    private func revocationSnapshot() throws -> (revision: Data?, ids: Set<PairingID>) {
+        guard let bytes = try store.data(for: DeviceKeychainAccount.revokedPairings) else { return (nil, []) }
+        try DeviceKeychainAccount.checkSize(bytes, DeviceKeychainAccount.revokedPairings)
+        guard bytes.count >= 16 else { throw StoredIdentityError.incomplete }
+        var ids = Set<PairingID>()
+        for start in stride(from: 16, to: bytes.count, by: PairingID.byteCount) {
+            guard let id = PairingID(rawValue: bytes.dropFirst(start).prefix(PairingID.byteCount)), ids.insert(id).inserted
+            else { throw StoredIdentityError.incomplete }
+        }
+        return (Data(bytes.prefix(16)), ids)
+    }
+
+    func revokedPairings() throws -> Set<PairingID> { try revocationSnapshot().ids }
+
+    func stillPaired(_ sender: PairedDevice, account: String) throws -> Bool {
+        let before = try revocationSnapshot()
+        guard !before.ids.contains(sender.pairingID) else { return false }
+        let list = try readInstalledList()
+        let after = try revocationSnapshot()
+        return before == after && list.listAccount == account && list.device(sender.deviceID) == sender
+    }
+
+    private func writeRevocations(_ ids: Set<PairingID>) throws {
+        var bytes = withUnsafeBytes(of: UUID().uuid) { Data($0) }
+        for id in ids.sorted(by: { $0.rawValue.lexicographicallyPrecedes($1.rawValue) }) { bytes.append(id.rawValue) }
+        try DeviceKeychainAccount.checkSize(bytes, DeviceKeychainAccount.revokedPairings)
+        try store.setData(bytes, for: DeviceKeychainAccount.revokedPairings)
+    }
+
+    func latchRemoval(_ id: PairingID) throws {
+        try access.serialized {
+            guard !stopped else { throw StoredIdentityError.incomplete }
+            access.revoke(id)
+            do {
+                var ids = try revokedPairings()
+                guard !ids.contains(id) else { return }
+                if ids.count == PairedDeviceList.maximumCount {
+                    // A crash can leave pruning unfinished after a durable list write.
+                    let current = try readInstalledList()
+                    ids.formIntersection(current.devices.map(\.pairingID))
+                }
+                ids.insert(id)
+                try writeRevocations(ids)
+            } catch { access.invalidateStorage(); throw error }
+        }
+    }
+
     func loadPairedDeviceList() throws -> PairedDeviceList {
         try access.serialized { try read() }
     }
 
     private func read() throws -> PairedDeviceList {
         guard !stopped else { throw StoredIdentityError.incomplete }
-        do { return try readInstalledList() }
-        catch { access.invalidateStorage(); throw error }
+        do {
+            let list = try readInstalledList()
+            for id in try revokedPairings() { access.revoke(id) }
+            access.observed(list)
+            return list
+        } catch { access.invalidateStorage(); throw error }
     }
 
     private func readInstalledList() throws -> PairedDeviceList {
         guard let item = try IdentityKeychain(store: store).installedItem(), item.installed, let owner = item.blobs.hybrid?.card,
               let data = try store.data(for: DeviceKeychainAccount.pairedDevices) else { throw StoredIdentityError.incomplete }
-        let list = try PairedDeviceList(serialized: data, owner: owner)
-        access.observed(list)
-        return list
+        return try PairedDeviceList(serialized: data, owner: owner)
     }
 
     func savePairedDeviceList(_ list: PairedDeviceList) throws {
@@ -284,6 +337,9 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
                       previous.isApprover == next.isApprover, previous.sameProtocolState(as: next)
                 else { throw PairedDeviceListError.malformed }
             }
+        }
+        for entry in current.devices where list.device(entry.deviceID)?.pairingID != entry.pairingID {
+            try latchRemoval(entry.pairingID)
         }
         try write(list)
     }
@@ -313,7 +369,10 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
         else { throw StoredIdentityError.incomplete }
         let bytes = try list.serialized(owner: owner)
         _ = try PairedDeviceList(serialized: bytes, owner: owner)
+        let revoked = try revokedPairings()
         try store.setData(bytes, for: DeviceKeychainAccount.pairedDevices)
         access.observed(list)
+        let retained = revoked.intersection(list.devices.map(\.pairingID))
+        if retained != revoked { try writeRevocations(retained) }
     }
 }

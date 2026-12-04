@@ -23,6 +23,7 @@ public final class CloudKitRecordSubmission: Sendable {
             try retirement.withLock { retired in
                 try Task.checkCancellation()
                 guard retired == (removing != nil) else { throw CancellationError() }
+                permit.noteSubmission()
                 let result = try add()
                 submitted.withLock { $0 = true }
                 return result

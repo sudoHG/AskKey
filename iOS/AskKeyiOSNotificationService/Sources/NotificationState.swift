@@ -29,6 +29,10 @@ struct ExtensionKeychain: Sendable {
         try PairedDeviceListKeychainStore(store: store).loadPairedDeviceList()
     }
 
+    func stillPaired(_ sender: PairedDevice, account: String) throws -> Bool {
+        try PairedDeviceListKeychainStore(store: store).stillPaired(sender, account: account)
+    }
+
     func stateData() throws -> Data? {
         try store.data(for: Self.stateAccount)
     }

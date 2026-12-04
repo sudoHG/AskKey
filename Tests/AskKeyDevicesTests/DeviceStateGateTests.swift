@@ -22,6 +22,33 @@ final class DeviceStateGateTests: XCTestCase {
         XCTAssertFalse(permit.isValid)
     }
 
+    func testDisabledGenerationCannotAuthorizeAFetchAfterRecovery() async throws {
+        let harness = DeviceHarness()
+        let mac = try harness.makeDevice(.macOS)
+        let access = mac.messenger.upgradeAccess
+        access.invalidateAccount()
+        let disabled = access.generation
+        harness.transport.onZoneFetch = { XCTFail("disabled zone fetch") }
+        harness.transport.onNamedFetch = { XCTFail("disabled named fetch") }
+        let name = MessageID.random().text
+        _ = try await mac.poll()
+        let report = try await mac.messenger.fetchNamedMessages([name])
+        XCTAssertEqual(report.outcomes[name], .failed)
+        XCTAssertTrue(access.finishRecheck(access.beginRecheck(), account: "a") { true })
+        XCTAssertNotEqual(try access.token(), disabled)
+    }
+
+    func testAuthenticationFailureOnlyRevokesItsOwnGeneration() throws {
+        let access = DeviceUpgradeAccess()
+        access.finishRecheck(access.beginRecheck(), account: "a") { true }
+        let original = try access.permit()
+        XCTAssertTrue(original.invalidateFailingAccount())
+        XCTAssertThrowsError(try access.permit())
+        access.finishRecheck(access.beginRecheck(), account: "a") { true }
+        XCTAssertFalse(original.invalidateFailingAccount())
+        XCTAssertTrue(try access.permit().isValid)
+    }
+
     func testRemovalInvalidatesOnlyItsPairingAndSurvivesAccountRecovery() throws {
         let access = DeviceUpgradeAccess()
         let id = try XCTUnwrap(PairingID(rawValue: Data(repeating: 1, count: 16)))

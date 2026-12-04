@@ -9,7 +9,7 @@ import os
 protocol NotificationInbox: Sendable {
     func accountState(storedUserRecordName: String?) async -> CloudKitAccountState
     /// Nil when there is no record with that name.
-    func fetchMessage(named recordName: String) async throws -> DeviceEnvelope?
+    func fetchMessage(named recordName: String, permit: DeviceSendPermit) async throws -> DeviceEnvelope?
     func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws
 }
 
@@ -24,9 +24,9 @@ struct CloudKitNotificationInbox: NotificationInbox {
         await transport.accountState(storedUserRecordName: storedUserRecordName)
     }
 
-    func fetchMessage(named recordName: String) async throws -> DeviceEnvelope? {
+    func fetchMessage(named recordName: String, permit: DeviceSendPermit) async throws -> DeviceEnvelope? {
         let fetch = try await transport.fetchMessages(named: [recordName], from: transport.deviceID,
-                                                      repairPermit: nil)
+                                                      permit: permit, repairMissingZone: false)
         if fetch.failedRecordNames.contains(recordName) { throw RecordFetchFailed() }
         return fetch.envelopes.first { $0.recordName == recordName }
     }
@@ -114,12 +114,17 @@ struct NotificationProcessor: Sendable {
     let environment: NotificationEnvironment
 
     func process(_ push: PushInfo) async -> NotificationDecision {
-        let decision = await decide(push)
+        let access = DeviceUpgradeAccess()
+        let decision = await withTaskCancellationHandler {
+            await decide(push, access: access)
+        } onCancel: {
+            access.invalidateAccount()
+        }
         NotificationLog.decision(decision, recordName: push.recordName)
         return decision
     }
 
-    private func decide(_ push: PushInfo) async -> NotificationDecision {
+    private func decide(_ push: PushInfo, access: DeviceUpgradeAccess) async -> NotificationDecision {
         guard let recordName = push.recordName else { return .generic(.notAMessagePush) }
         let identity: any DeviceIdentity
         do {
@@ -133,18 +138,20 @@ struct NotificationProcessor: Sendable {
             return .generic(.otherDevice)
         }
         guard let inbox = environment.makeInbox(deviceID) else { return .generic(.noContainer) }
-        let access = DeviceUpgradeAccess()
         let observer = NotificationCenter.default.addObserver(forName: .CKAccountChanged, object: nil, queue: nil) { _ in
             access.invalidateAccount()
         }
         defer { NotificationCenter.default.removeObserver(observer) }
         let ticket = access.beginRecheck()
+        guard !Task.isCancelled else { return .generic(.timedOut) }
         guard let binding = try? environment.keychain.pairedDeviceList().listAccount,
-              await inbox.accountState(storedUserRecordName: binding) == .available(userRecordName: binding)
+              await inbox.accountState(storedUserRecordName: binding) == .available(userRecordName: binding),
+              (try? access.finishRecheck(ticket, account: binding) { try environment.keychain.pairedDeviceList().listAccount == binding }) == true,
+              let fetchPermit = try? access.permit()
         else { return .generic(.listUnavailable) }
         let envelope: DeviceEnvelope?
         do {
-            envelope = try await inbox.fetchMessage(named: recordName)
+            envelope = try await inbox.fetchMessage(named: recordName, permit: fetchPermit)
         } catch {
             return .generic(Task.isCancelled ? .timedOut : .fetchFailed)
         }
@@ -169,8 +176,7 @@ struct NotificationProcessor: Sendable {
         }
         func permit(for sender: PairedDevice) throws -> DeviceSendPermit {
             try access.permit(for: sender.pairingID) {
-                let current = try environment.keychain.pairedDeviceList()
-                return !Task.isCancelled && current.listAccount == binding && current.device(sender.deviceID) == sender
+                try environment.keychain.stillPaired(sender, account: binding)
             }
         }
         let sealer = DeviceMessageSealer(identity: identity, clock: environment.clock)
@@ -231,6 +237,7 @@ struct NotificationProcessor: Sendable {
             try await inbox.send(envelope, permit: permit)
             return .sent
         } catch {
+            if Task.isCancelled { return .cancelled }
             NotificationLog.sendFailed(envelope.recordName, error)
             return .failed
         }

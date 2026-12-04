@@ -419,18 +419,24 @@ extension DeviceCoordinator {
         defer { if knownRecordFetchGeneration == generation { knownRecordFetchGeneration = nil } }
         let lifecycle = self.lifecycle
         let messenger = services.messenger
+        guard let permit = try? vault.deviceAccess.permit() else { return }
         var index = 0
-        while index < names.count {
+        while index < names.count, permit.isValid {
             let batch = Array(names[index..<min(index + Self.namedFetchBatch, names.count)])
             index += batch.count
             do {
-                let report = try await messenger.fetchNamedMessages(batch)
+                let report = try await messenger.fetchNamedMessages(batch, permit: permit)
                 guard lifecycle == self.lifecycle, generation == remoteStateGeneration else { return }
                 for case .refused(let refusal) in report.outcomes.values { environment.log(.messageRefused(refusal)) }
                 if let wait = report.retryAfter {
                     retryAfter = wait
                     break
                 }
+            } catch DeviceTransportError.notAuthenticated {
+                guard lifecycle == self.lifecycle, permit.invalidateFailingAccount() else { return }
+                accountInvalidated()
+                await refreshAccount()
+                return
             } catch DeviceTransportError.rateLimited(let wait) {
                 retryAfter = wait ?? Self.slowFetchInterval
                 break

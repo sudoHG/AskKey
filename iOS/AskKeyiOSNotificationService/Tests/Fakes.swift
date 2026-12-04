@@ -107,6 +107,11 @@ final class TestKeychain: SecureItemStore, @unchecked Sendable {
     private var deleted: [String] = []
     private var failingReads = false
     private var failingWrites = false
+    private var afterListRead: (() throws -> Void)?
+
+    func afterNextListRead(_ body: @escaping () throws -> Void) {
+        lock.withLock { afterListRead = body }
+    }
 
     /// Accounts written, in order, setup excluded.
     var writes: [String] { lock.withLock { written } }
@@ -130,10 +135,14 @@ final class TestKeychain: SecureItemStore, @unchecked Sendable {
     func stored(_ account: String) -> Data? { lock.withLock { items[account] } }
 
     func data(for account: String) throws -> Data? {
-        try lock.withLock {
+        let (data, hook): (Data?, (() throws -> Void)?) = try lock.withLock {
             if failingReads { throw KeychainError(status: errSecInteractionNotAllowed) }
-            return items[account]
+            guard account == DeviceKeychainAccount.pairedDevices else { return (items[account], nil) }
+            defer { afterListRead = nil }
+            return (items[account], afterListRead)
         }
+        try hook?()
+        return data
     }
 
     func setData(_ data: Data, for account: String) throws {

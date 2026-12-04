@@ -93,6 +93,26 @@ final class PairedMacsTests: XCTestCase {
         XCTAssertTrue(macList.isEmpty, "the Mac removes this iPhone when it processes the notice")
     }
 
+    func testReplacementLatchesOldPairUntilItsWriteSucceeds() throws {
+        let store = world.model.listStore
+        let original = try store.loadPairedDeviceList()
+        let old = try XCTUnwrap(original.devices.first)
+        let replacement = PairedDevice(card: old.card, pairingID: try XCTUnwrap(PairingID(rawValue: Data(repeating: 3, count: 16))),
+                                       displayName: old.displayName, pairedAt: world.clock.now())
+        var next = original
+        _ = try next.apply(.add(replacement))
+        // Interrupt immediately after the latch write, while the old list remains durable.
+        world.keychain.afterMutation = { throw CancellationError() }
+        XCTAssertThrowsError(try store.savePairedDeviceList(next))
+        world.keychain.afterMutation = nil
+        let reopened = PairedDeviceListKeychainStore(store: world.keychain)
+        XCTAssertEqual(try reopened.loadPairedDeviceList(), original)
+        XCTAssertTrue(reopened.access.isRevoked(old.pairingID))
+        try reopened.savePairedDeviceList(next)
+        XCTAssertEqual(try reopened.loadPairedDeviceList().device(old.deviceID)?.pairingID, replacement.pairingID)
+        XCTAssertTrue(try reopened.revokedPairings().isEmpty)
+    }
+
     func testRemovalWhenTheNoticeCannotBeSentSaysSo() async throws {
         world.cloud.failSends { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }
         await world.model.removeMac(id: macRowID)

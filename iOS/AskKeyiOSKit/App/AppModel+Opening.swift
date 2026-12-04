@@ -108,7 +108,7 @@ extension AppModel {
         let now = environment.clock.now()
         guard var opening, opening.step == .fetchDue, openingWork[opening.id] == nil, now >= opening.nextAttempt,
               !opening.hasExpired(at: now), stage == .ready, self.services === services, accountChecked,
-              accountNotice == nil else { return }
+              accountNotice == nil, let permit = try? deviceAccess.permit() else { return }
         if let notBefore = namedFetchNotBefore, now < notBefore { return }
         let name = opening.id
         if let index = approvals.index(of: name) {
@@ -124,14 +124,14 @@ extension AppModel {
         services.transport.watchKind(of: name)
         let work = Task { [weak self] in
             guard let self else { return }
-            await self.runOpeningFetch(name, services: services)
+            await self.runOpeningFetch(name, services: services, permit: permit)
             if self.services === services { self.openingWork[name] = nil }
         }
         openingWork[name] = work
         await work.value
     }
 
-    private func runOpeningFetch(_ name: String, services: DeviceServices) async {
+    private func runOpeningFetch(_ name: String, services: DeviceServices, permit: DeviceSendPermit) async {
         let before = try? await services.registry.list()
         var answer: InboxMessageOutcome?
         var found = true
@@ -139,7 +139,7 @@ extension AppModel {
         var failed = false
         defer { _ = services.transport.takeWatchedKind(of: name) }
         do {
-            let report = try await services.messenger.fetchNamedMessages([name])
+            let report = try await services.messenger.fetchNamedMessages([name], permit: permit)
             guard self.services === services else { return }
             if let wait = report.retryAfter { postponeNamedFetches(by: wait) }
             answer = report.outcomes[name]
@@ -155,6 +155,9 @@ extension AppModel {
         } catch DeviceIdentityError.unusable {
             guard self.services === services else { return }
             return identityBecameUnusable()
+        } catch DeviceTransportError.notAuthenticated {
+            failed = true
+            if invalidateUnauthenticatedAccount(permit, services: services) { await refreshAccount() }
         } catch {
             if let transportError = error as? DeviceTransportError, case .rateLimited(let wait) = transportError {
                 if let wait { postponeNamedFetches(by: wait) }

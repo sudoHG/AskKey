@@ -23,7 +23,7 @@ final class FakeCloud: @unchecked Sendable {
     private var sent: [DeviceEnvelope] = []
     private var sendFilter: (@Sendable (DeviceEnvelope) -> Bool)?
     private var hook: (@Sendable (DeviceEnvelope) async -> Void)?
-    private var fetchesFail = false
+    private var fetchFailure: DeviceTransportError?
     private var namedError: DeviceTransportError?
     private var namedRetryAfter: TimeInterval?
     private var recordRetryAfter: TimeInterval?
@@ -111,8 +111,13 @@ final class FakeCloud: @unchecked Sendable {
 
     /// Zone-change fetches fail as if the network were down; fetches by name work.
     var zoneFetchesFail: Bool {
-        get { lock.withLock { fetchesFail } }
-        set { lock.withLock { fetchesFail = newValue } }
+        get { zoneFetchError != nil }
+        set { zoneFetchError = newValue ? .networkUnavailable : nil }
+    }
+
+    var zoneFetchError: DeviceTransportError? {
+        get { lock.withLock { fetchFailure } }
+        set { lock.withLock { fetchFailure = newValue } }
     }
 
     /// Fetches by name throw this, as a call that fails as a whole would.
@@ -158,7 +163,7 @@ final class FakeCloud: @unchecked Sendable {
 
     fileprivate func fetch(_ device: DeviceID, since token: InboxChangeToken?) throws -> InboxChanges {
         try lock.withLock {
-            if fetchesFail { throw DeviceTransportError.networkUnavailable }
+            if let fetchFailure { throw fetchFailure }
             let after = token.map { Int(String(decoding: $0.data, as: UTF8.self)) ?? 0 } ?? 0
             let changed = (inboxes[device.text] ?? [:]).values.filter { $0.sequence > after }.sorted { $0.sequence < $1.sequence }
             return InboxChanges(envelopes: changed.map(\.envelope), newToken: InboxChangeToken(data: Data(String(sequence).utf8)))

@@ -33,9 +33,12 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
         }
     }
 
-    func revokePeer(_ device: DeviceID, keeping replacement: PairingID? = nil) {
-        serialized {
-            if let id = pairings[device], id != replacement { revoke(id) }
+    func revokePeer(_ device: DeviceID, keeping replacement: PairingID? = nil, latch: (PairingID) throws -> Void) rethrows {
+        try serialized {
+            if let id = pairings[device], id != replacement {
+                revoke(id)
+                try latch(id)
+            }
         }
     }
 
@@ -89,6 +92,7 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
                 let verified = try verify()
                 guard ticket == check else { return false }
                 if verified {
+                    if !enabled { epoch &+= 1 }
                     enabled = true
                     accountName = account
                 } else {
@@ -118,8 +122,13 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
     }
 
     /// Inbox deletions can cover several peers and malformed records without a sender.
-    func inboxPermit(epoch: UInt64) -> DeviceSendPermit {
-        serialized {
+    func inboxPermit(for caller: DeviceSendPermit?) throws -> DeviceSendPermit {
+        try serialized {
+            let epoch = try token()
+            if let caller {
+                guard caller.belongs(to: self) else { throw DeviceMessageRefusal.bindingMismatch }
+                try caller.checked {}
+            }
             let revision = pairingRevision
             return DeviceSendPermit(access: self, epoch: epoch) { self.pairingRevision == revision }
         }

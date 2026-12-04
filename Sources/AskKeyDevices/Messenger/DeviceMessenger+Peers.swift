@@ -40,7 +40,7 @@ extension DeviceMessenger {
         // End the sessions first, so that none can add the device back while
         // the list is being written.
         let noticePermit = try? upgradeAccess.permit()
-        upgradeAccess.revokePeer(id)
+        try upgradeAccess.revokePeer(id, latch: registry.latchRemoval)
         beginChangingPeer(id)
         defer { endChangingPeer(id) }
         let effects = endSessions(with: id)

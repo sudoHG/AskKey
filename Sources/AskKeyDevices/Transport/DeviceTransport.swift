@@ -28,6 +28,8 @@ public final class DeviceSendPermit: @unchecked Sendable {
     let retiredDevice: DeviceID?
     private let verifyStorage: @Sendable () throws -> Bool
     private var valid = true
+    private var enteredSubmission = false
+    public var mayHaveSubmitted: Bool { access.serialized { enteredSubmission } }
 
     init(access: DeviceUpgradeAccess, epoch: UInt64, pairing: PairingID? = nil, retiredDevice: DeviceID? = nil, afterRemoval: Bool = false,
          verifyStorage: @escaping @Sendable () throws -> Bool = { true }) {
@@ -37,6 +39,15 @@ public final class DeviceSendPermit: @unchecked Sendable {
         self.pairing = pairing
         self.retiredDevice = retiredDevice
         self.verifyStorage = verifyStorage
+    }
+
+    /// A late authentication error must not invalidate a recovered account.
+    public func invalidateFailingAccount() -> Bool {
+        access.serialized {
+            guard (try? access.token()) == epoch else { return false }
+            access.invalidateAccount()
+            return true
+        }
     }
 
     func invalidate() { access.serialized { valid = false } }
@@ -66,8 +77,14 @@ public final class DeviceSendPermit: @unchecked Sendable {
         }
     }
 
+    // Called under this permit's lock, immediately before handing off the operation.
+    func noteSubmission() { enteredSubmission = true }
+
     public static func submit<T>(with permit: DeviceSendPermit, _ body: () throws -> T) throws -> T {
-        try permit.checked(body)
+        try permit.checked {
+            permit.noteSubmission()
+            return try body()
+        }
     }
 }
 

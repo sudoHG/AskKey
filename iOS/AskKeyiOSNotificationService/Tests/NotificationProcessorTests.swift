@@ -285,6 +285,56 @@ final class NotificationProcessorTests: XCTestCase {
         }
     }
 
+    func testRevocationLatchIsReadAtSubmissionWhileOldListIsStillDurable() async throws {
+        for check in [false, true] {
+            let world = try NotificationWorld()
+            let name = check ? try await world.sendDeliveryCheck().text : try world.sendRequest().request.sealed.envelope.recordName
+            let push = PushInfo(userInfo: world.push(for: name)), gate = Gate()
+            world.cloud.sendGate = gate
+            let processor = try NotificationProcessor(environment: world.environment())
+            let running = Task { await processor.process(push) }
+            let deadline = Date().addingTimeInterval(3)
+            while gate.arrived == 0, Date() < deadline { await Task.yield() }
+            let writer = PairedDeviceListKeychainStore(store: world.keychain)
+            try writer.latchRemoval(world.mac.pairingID)
+            XCTAssertNotNil(try writer.loadPairedDeviceList().device(world.mac.identity.id))
+            gate.open()
+            let result = await running.value
+            XCTAssertEqual(gate.arrived, 1)
+            guard case .generic = result else { return XCTFail("revoked pairing received details") }
+            XCTAssertTrue(world.sent.isEmpty)
+        }
+    }
+
+    func testACompleteRemovalAndPruneCannotHideBetweenTheExtensionsReads() async throws {
+        let world = try NotificationWorld()
+        let push = PushInfo(userInfo: try world.sendRequest().push)
+        let gate = Gate()
+        world.cloud.sendGate = gate
+        let processor = try NotificationProcessor(environment: world.environment())
+        let running = Task { await processor.process(push) }
+        let deadline = Date().addingTimeInterval(3)
+        while gate.arrived == 0, Date() < deadline { await Task.yield() }
+        let writer = PairedDeviceListKeychainStore(store: world.keychain)
+        var next = try writer.loadPairedDeviceList()
+        try next.apply(.remove(world.mac.identity.id, pairingID: world.mac.pairingID))
+        world.keychain.afterNextListRead { try writer.savePairedDeviceList(next) }
+        gate.open()
+        let result = await running.value
+        XCTAssertEqual(gate.arrived, 1)
+        XCTAssertTrue(try writer.revokedPairings().isEmpty)
+        XCTAssertNil(try writer.loadPairedDeviceList().device(world.mac.identity.id))
+        XCTAssertEqual(result, .generic(.listUnavailable))
+        XCTAssertTrue(world.sent.isEmpty)
+    }
+
+    func testMalformedRevocationLatchFailsClosed() async throws {
+        let world = try NotificationWorld()
+        let push = try world.sendRequest().push
+        world.keychain.seed(Data([1]), for: DeviceKeychainAccount.revokedPairings)
+        try await assertGeneric(world, push, .listUnavailable)
+    }
+
     func testAnUnreadableListStaysGeneric() async throws {
         let world = try NotificationWorld()
         let push = try world.sendRequest().push

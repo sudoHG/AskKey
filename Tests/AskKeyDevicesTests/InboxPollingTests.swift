@@ -3,6 +3,17 @@ import AskKeyDevicesTestSupport
 import XCTest
 
 final class InboxPollingTests: XCTestCase {
+    func testRemovalDuringAnEmptyFetchPreventsTokenCommit() async throws {
+        let harness = DeviceHarness(), mac = try harness.makeDevice(.macOS)
+        let id = try XCTUnwrap(PairingID(rawValue: Data(repeating: 5, count: 16)))
+        harness.transport.onZoneFetch = { mac.messenger.upgradeAccess.revoke(id) }
+        _ = try await mac.poll()
+        await XCTAssertNilAsync(await mac.messenger.inboxToken)
+        harness.transport.onZoneFetch = nil
+        _ = try await mac.poll()
+        await XCTAssertNotNilAsync(await mac.messenger.inboxToken)
+    }
+
     func testTokenAdvancesOnlyWhenEveryMessageSettledAndAnExpiredTokenLeadsToAFullFetch() async throws {
         let harness = DeviceHarness()
         let mac = try harness.makeDevice(.macOS)

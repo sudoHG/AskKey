@@ -122,8 +122,11 @@ final class ReviewFixTests: XCTestCase {
         await XCTAssertNotNilAsync(try await mac.entry(for: tablet))
         _ = try await mac.startPairing(displayName: "Studio Mac")
         for envelope in delayed { harness.transport.insert(envelope, intoInboxOf: mac.id) }
+        let removing = try await mac.poll()
+        XCTAssertGreaterThan(removing.failed, 0)
         let report = try await mac.poll()
-        XCTAssertEqual(report.refusals, [.decryptionFailed], "the onlooker's request does not open with the new session's key")
+        let request = try XCTUnwrap(delayed.first { $0.kind == Int64(MessageKind.pairingRequest.rawValue) })
+        XCTAssertEqual(report.outcomes[request.recordName], .refused(.decryptionFailed))
         await XCTAssertNilAsync(try await mac.entry(for: tablet))
     }
 
@@ -140,6 +143,10 @@ final class ReviewFixTests: XCTestCase {
         let phoneEntry = try await phone.entry(for: mac)
         XCTAssertNotNil(macEntry)
         XCTAssertEqual(phoneEntry?.pairingID, macEntry?.pairingID, "the old notice did not end the new pairing")
+        // Replacement kept the fetched batch. Reprocess its notice against the new pin.
+        let retry = try await phone.poll()
+        let notice = try XCTUnwrap(harness.transport.lastSent(.unpairNotice, from: mac.id))
+        XCTAssertEqual(retry.outcomes[notice.recordName], .refused(.decryptionFailed))
         harness.clock.advance(by: 11 * 60)
         let report = try await phone.poll()
         XCTAssertEqual(report.refusals, [], "the held notice was refused as soon as the new entry existed")
@@ -205,6 +212,7 @@ final class ReviewFixTests: XCTestCase {
         // Pairing again while that check is still pending: the pairing ID tells the reply apart.
         let oldPairing = try await XCTUnwrapAsync(try await mac.entry(for: phone)).pairingID
         try await harness.pair(mac, phone)
+        _ = try await mac.poll() // Drain the batch kept when the pairing was replaced.
         harness.transport.releaseDelayed()
         await XCTAssertEqualAsync(try await mac.poll().refusals, [.decryptionFailed])
 

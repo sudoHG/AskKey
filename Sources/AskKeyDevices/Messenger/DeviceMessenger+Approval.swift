@@ -56,20 +56,18 @@ extension DeviceMessenger {
     /// `DeviceMessengerError.namedFetchUnavailable` when the transport
     /// cannot fetch by name, `DeviceIdentityError` when this device's own key
     /// no longer works, and transport errors.
-    public func fetchNamedMessages(_ recordNames: [String]) async throws -> NamedFetchReport {
+    public func fetchNamedMessages(_ recordNames: [String], permit caller: DeviceSendPermit? = nil) async throws -> NamedFetchReport {
         guard let fetcher = transport as? any NamedInboxFetching else {
             throw DeviceMessengerError.namedFetchUnavailable
         }
-        let upgradeEpoch = upgradeAccess.generation
-        let fetch = try await fetcher.fetchMessages(named: recordNames, from: deviceID, permit: DeviceSendPermit(access: upgradeAccess, epoch: upgradeEpoch))
+        var report = NamedFetchReport()
+        for name in recordNames { report.outcomes[name] = .failed }
+        guard let permit = try? upgradeAccess.inboxPermit(for: caller) else { return report }
+        let fetch = try await fetcher.fetchMessages(named: recordNames, from: deviceID, permit: permit)
         var inbox = InboxReport()
         _ = try await process(fetch.envelopes, malformed: fetch.malformedRecordNames, failed: fetch.failedRecordNames,
-                              carrying: [], upgradeEpoch: upgradeEpoch, into: &inbox)
-        var report = NamedFetchReport()
-        guard upgradeAccess.generation == upgradeEpoch else {
-            for name in recordNames { report.outcomes[name] = .failed }
-            return report
-        }
+                              carrying: [], permit: permit, into: &inbox)
+        guard permit.isValid else { return report }
         report.outcomes = inbox.outcomes
         report.notYet = fetch.missingRecordNames
         report.retryAfter = fetch.retryAfter

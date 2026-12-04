@@ -44,7 +44,7 @@ final class ApprovalRaceTests: XCTestCase {
         world.clock.advance(by: 2)
         await world.model.processInbox()
         XCTAssertTrue(fired.value)
-        XCTAssertEqual(try world.decisionAttempts().count, 3, "only the decision already being sent left")
+        XCTAssertEqual(try world.decisionAttempts().count, 2, "removal precedes the queued submission")
         XCTAssertTrue(world.model.requests.isEmpty)
     }
 
@@ -59,12 +59,16 @@ final class ApprovalRaceTests: XCTestCase {
         let removed = await world.model.removeMac(id: macID)
         XCTAssertFalse(removed, "the messenger could not read the list")
         XCTAssertTrue(world.model.requests.isEmpty)
+        XCTAssertEqual(try world.model.listStore.revokedPairings(), [try XCTUnwrap(world.model.knownList?.devices.first?.pairingID)])
         world.keychain.unreadableAccounts = []
         world.cloud.failSends(where: nil)
         world.clock.advance(by: 2)
         await world.model.processInbox()
         XCTAssertEqual(try world.decisionAttempts().count, 1, "the stored decision is never sent again")
         XCTAssertEqual(world.model.pairedMacs.map(\.isApprover), [false])
+        let retried = await world.model.removeMac(id: macID)
+        XCTAssertTrue(retried)
+        XCTAssertTrue(try world.model.listStore.revokedPairings().isEmpty)
     }
 
     func testRemovingTheMacDropsItsUnsentReceipts() async throws {
@@ -90,6 +94,28 @@ final class ApprovalRaceTests: XCTestCase {
         }
         await world.model.decide(.deny, requestID: id)
         XCTAssertEqual(storedAtSend.value, true)
+    }
+
+    func testAuthenticationFailureClosesTheGateWhileThePhoneRechecks() async throws {
+        let access = world.model.deviceAccess, cloud = world.cloud
+        let permit = try access.permit()
+        let entered = expectation(description: "authentication failure started account recheck")
+        let (wait, release) = AsyncStream<Void>.makeStream()
+        cloud.zoneFetchError = .notAuthenticated
+        cloud.callHook = { call in
+            if call.kind == .accountState {
+                entered.fulfill()
+                for await _ in wait {}
+            }
+        }
+        let poll = Task { await world.model.processInbox() }
+        await fulfillment(of: [entered], timeout: 2)
+        XCTAssertFalse(permit.isValid)
+        XCTAssertThrowsError(try access.permit())
+        release.finish()
+        await poll.value
+        XCTAssertTrue(try access.permit().isValid)
+        XCTAssertFalse(permit.invalidateFailingAccount())
     }
 
     func testAStaleMessengerCannotStoreARequestAfterAnAccountChange() async throws {

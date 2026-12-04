@@ -36,6 +36,32 @@ final class IdentityResetTests: XCTestCase {
         XCTAssertEqual(world.model.stage, .ready)
     }
 
+    func testUnusableServicesCannotFinishOrStartAnAccountRecheck() async throws {
+        let world = TestWorld()
+        await world.setUpPhone()
+        let services = try XCTUnwrap(world.model.services)
+        let entered = expectation(description: "account check suspended")
+        let (wait, release) = AsyncStream<Void>.makeStream()
+        world.cloud.callHook = { call in
+            if call.kind == .accountState {
+                entered.fulfill()
+                for await _ in wait {}
+            }
+        }
+        let recheck = Task { await world.model.refreshAccount() }
+        await fulfillment(of: [entered], timeout: 2)
+        world.model.identityBecameUnusable()
+        world.cloud.clearCalls()
+        release.finish()
+        await recheck.value
+        await world.model.refreshAccount()
+        let stale = await world.model.checkAccount(services)
+        XCTAssertNil(stale)
+        XCTAssertTrue(world.cloud.calls.isEmpty)
+        XCTAssertThrowsError(try world.model.deviceAccess.permit())
+        XCTAssertNotNil(world.model.resetInbox)
+    }
+
     func testKeysThatNoLongerRestoreShowTheResetAndResetDeletesEverything() async throws {
         let world = TestWorld()
         await world.setUpPhone()
@@ -85,6 +111,8 @@ final class IdentityResetTests: XCTestCase {
         let world = TestWorld()
         await world.setUpPhone()
         try await world.pair()
+        let pair = try XCTUnwrap(world.model.knownList?.devices.first?.pairingID)
+        try world.model.listStore.latchRemoval(pair)
         // Synthetic state, as the extension stores it: no request content.
         try world.keychain.setData(Data(#"{"version":1,"timeSensitive":{},"deliveryChecks":[]}"#.utf8),
                                    for: "notification-service-state")

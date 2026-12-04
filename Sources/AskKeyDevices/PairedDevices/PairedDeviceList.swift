@@ -232,10 +232,13 @@ public protocol PairedDeviceListStore: Sendable {
     /// stored list cannot be read or fails authentication.
     func loadPairedDeviceList() throws -> PairedDeviceList
     func savePairedDeviceList(_ list: PairedDeviceList) throws
+    /// Publish removal to a separate notification process before an asynchronous list change.
+    func latchRemoval(_ id: PairingID) throws
     func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws
 }
 
 public extension PairedDeviceListStore {
+    func latchRemoval(_ id: PairingID) throws {}
     func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws {
         try change.commit(to: loadPairedDeviceList(), save: savePairedDeviceList)
     }
@@ -250,6 +253,8 @@ public actor PairedDeviceRegistry {
     public init(store: any PairedDeviceListStore) {
         self.store = store
     }
+
+    nonisolated func latchRemoval(_ id: PairingID) throws { try store.latchRemoval(id) }
 
     public func list() throws -> PairedDeviceList {
         try store.loadPairedDeviceList()
@@ -281,7 +286,7 @@ public actor PairedDeviceRegistry {
     /// concurrent changes can pass the same entry twice.
     @discardableResult
     public func apply(_ change: PairedDeviceChange, permit: DeviceSendPermit? = nil,
-                      beforeRemoving hook: @Sendable (PairedDevice) async -> Void) async throws -> PairedDeviceChangeOutcome {
+                      beforeRemoving hook: @Sendable (PairedDevice) async throws -> Void) async throws -> PairedDeviceChangeOutcome {
         var announced: Set<RemovedEntry> = []
         while true {
             let stored = try store.loadPairedDeviceList()
@@ -291,7 +296,7 @@ public actor PairedDeviceRegistry {
             let unannounced = removed.filter { !announced.contains(RemovedEntry($0)) }
             guard unannounced.isEmpty else {
                 for entry in unannounced {
-                    await hook(entry)
+                    try await hook(entry)
                     announced.insert(RemovedEntry(entry))
                 }
                 continue

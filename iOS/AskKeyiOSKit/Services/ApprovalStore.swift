@@ -34,11 +34,13 @@ struct StoredEnvelope: Codable, Hashable, Sendable {
 }
 
 /// The decision this iPhone sealed for a request: its exact bytes, which
-/// are the only bytes ever sent for it (ADR 0014 → Seal once).
+/// can be retried while the originating permit remains valid (ADR 0015).
 struct StoredDecision: Codable, Hashable, Sendable {
     var code: UInt8
     var durationCeiling: UInt64
     var envelope: StoredEnvelope
+    /// Persisted before transport handoff. Older files with no marker are ambiguous.
+    var mayHaveSubmitted: Bool?
 
     var decisionCode: ApprovalDecisionCode? { ApprovalDecisionCode(rawValue: code) }
 }
