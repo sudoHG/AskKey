@@ -27,14 +27,6 @@ struct AgentOrganizationSnapshot {
     let records: [CredentialRecord]
     let storedGroups: [String]
 
-    static func storedGroups(_ value: String?, key: SymmetricKey) throws -> [String] {
-        guard let value else { return [] }
-        guard let encrypted = Data(base64Encoded: value) else {
-            throw VaultError.databaseError("Credential groups are invalid.")
-        }
-        return try JSONDecoder().decode([String].self, from: VaultCrypto.decryptData(encrypted, using: key))
-    }
-
     func assignments(key: SymmetricKey) throws -> [String: String] {
         var result: [String: String] = [:]
         for record in records {

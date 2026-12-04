@@ -53,7 +53,7 @@ final class AgentOrganizationInvisibleTargetTests: AgentOrganizationTestSupport 
             try harness.vault.deleteTextCredential(id: recycled.id, using: .allow)
             if stored { try harness.vault.createCredentialGroup("Café", using: .allow) }
             let before = try canonical(harness.store.fetchAllCredentialsIncludingRecycled().sorted { $0.id < $1.id })
-            let configBefore = try harness.store.configValue(key: Vault.credentialGroupsConfigKey)
+            let configBefore = try harness.store.configValue(key: CredentialGroupsConfig.key)
             let creation = request([.createGroup("  CAFE\u{301}  ")])
             let createTicket = try approve(creation, harness: harness)
             XCTAssertEqual(try harness.vault.frozenAgentOrganizationSummary(operationID: creation.operationID,
@@ -61,7 +61,7 @@ final class AgentOrganizationInvisibleTargetTests: AgentOrganizationTestSupport 
                 [.existingGroup(name: "Café", members: 2, nonvisible: 2)])
             _ = try commit(creation, harness: harness, ticket: createTicket)
             XCTAssertEqual(try canonical(harness.store.fetchAllCredentialsIncludingRecycled().sorted { $0.id < $1.id }), before)
-            XCTAssertEqual(try harness.store.configValue(key: Vault.credentialGroupsConfigKey), configBefore)
+            XCTAssertEqual(try harness.store.configValue(key: CredentialGroupsConfig.key), configBefore)
             let rename = request([.renameGroup(from: "Old", to: "CAFE\u{301}")])
             let renameTicket = try approve(rename, harness: harness)
             XCTAssertEqual(try harness.vault.frozenAgentOrganizationSummary(operationID: rename.operationID,

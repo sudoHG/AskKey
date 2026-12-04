@@ -483,6 +483,8 @@ public final class Vault {
         }
         do {
             try opened.store.prepareComponentMetadata(using: opened.key)
+            // Best effort: the legacy group row is never read; a failed deletion retries at the next open.
+            try? opened.store.deleteLegacyCredentialGroups()
             let loaded = try loadAgentAccessPolicy(key: opened.key, keyStore: keyStore, created: opened.created)
             let state = resolveAgentAccessPolicyLatches(loaded, key: opened.key, keyStore: keyStore)
             applyAgentAccessPolicy(state.policy, needsRecovery: state.needsRecovery,

@@ -9,13 +9,11 @@ extension VaultStore {
     }
 
     private func agentOrganizationSnapshot(key: SymmetricKey, db: Database) throws -> AgentOrganizationSnapshot {
-        let config = try ConfigRecord.fetchOne(db, key: Vault.credentialGroupsConfigKey)?.value
         let records = try CredentialRecord.fetchAll(db).map(authenticatedCredential)
         guard records.allSatisfy({ CredentialPermission(rawValue: $0.permission) != nil }) else {
             throw VaultError.databaseError("Credential has an unknown permission.")
         }
-        return .init(records: records,
-            storedGroups: try AgentOrganizationSnapshot.storedGroups(config, key: key))
+        return .init(records: records, storedGroups: try CredentialGroupsConfig.read(db, vaultKey: key))
     }
 
     func commitAgentOrganization(_ frozen: FrozenAgentOrganization, requestID: String,
@@ -53,11 +51,7 @@ extension VaultStore {
             groups = Set(groups.filter { !names.contains(CredentialName.normalized($0)) })
             groups.formUnion(frozen.finalGroupNames)
             for record in frozen.after { try credentialForPersistence(record).update(db) }
-            if groups != Set(snapshot.storedGroups) {
-                let value = try VaultCrypto.encrypt(JSONEncoder().encode(groups.sorted()), using: key).base64EncodedString()
-                try db.execute(sql: "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)",
-                    arguments: [Vault.credentialGroupsConfigKey, value])
-            }
+            if groups != Set(snapshot.storedGroups) { try CredentialGroupsConfig.write(groups, db, vaultKey: key) }
             try AgentWriteOperationRecord(operationId: frozen.request.operationID, payloadDigest: frozen.digest,
                 credentialId: "", operation: BrokerApprovalOperation.organize.rawValue,
                 committedAt: sharedDateFormatter.string(from: committedAt), requestId: requestID,

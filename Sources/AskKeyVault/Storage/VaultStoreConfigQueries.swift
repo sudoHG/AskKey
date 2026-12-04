@@ -38,15 +38,9 @@ extension VaultStore {
         updatedAt: String
     ) throws -> [String] {
         try db.write { db in
-            let configKey = Vault.credentialGroupsConfigKey
-            let current = try ConfigRecord.fetchOne(db, key: configKey)?.value
-            var groups = Set(try AgentOrganizationSnapshot.storedGroups(current, key: key))
+            var groups = Set(try CredentialGroupsConfig.read(db, vaultKey: key))
             if deleting { groups.remove(name) } else { groups.insert(name) }
-            let value = try VaultCrypto.encrypt(JSONEncoder().encode(groups.sorted()), using: key).base64EncodedString()
-            try db.execute(
-                sql: "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)",
-                arguments: [configKey, value]
-            )
+            try CredentialGroupsConfig.write(groups, db, vaultKey: key)
             var clearedIDs: [String] = []
             if deleting {
                 for fetched in try CredentialRecord.fetchAll(db) {
