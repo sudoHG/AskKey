@@ -103,6 +103,51 @@ extension CredentialEditorView {
         FrozenEditorMoreSettingsPresentation.expiryDate(from: expiryDateText)
     }
 
+    /// What replacing `existing` with the imported items keeps and changes.
+    func replacementPresentation(_ existing: ManagedTextCredential) -> FrozenImportReplacementPresentation {
+        FrozenImportReplacementPresentation(
+            existing: existing,
+            imported: CredentialEditorComponentValidation.inputs(components)
+        )
+    }
+
+    /// After an `.env` import into `credential`, every difference saving makes
+    /// to its stored items.
+    func editImportPresentation(_ credential: ManagedTextCredential) -> FrozenImportReplacementPresentation? {
+        guard isEnvImport, didLoadSecrets,
+              let inputs = CredentialEditorComponentValidation.inputs(components) else { return nil }
+        return FrozenImportReplacementPresentation(
+            permission: permission,
+            expiresAt: nil,
+            changes: CredentialImportReplacement.difference(
+                inputs, from: CredentialImportReplacement.existingComponents(of: credential))
+        )
+    }
+
+    static var importedName: String { appLocalized("Imported environment variables") }
+
+    /// Imported pairs as drafts; items already in `existing` keep their
+    /// delivery and masking by name, as a replacement does.
+    static func importedDrafts(
+        _ pairs: [(name: String, value: String)],
+        keeping existing: [CredentialComponentDraft] = []
+    ) -> [CredentialComponentDraft] {
+        let current = existing.compactMap { draft -> ManagedCredentialComponent? in
+            let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return nil }
+            let delivery = draft.delivery ?? (draft.kind == .file ? .temporaryFile(name) : .environmentVariable(name))
+            return ManagedCredentialComponent(name: name, kind: draft.kind, value: nil, delivery: delivery, masked: draft.masked)
+        }
+        let imported = pairs.map { CredentialComponentInput(name: $0.name, value: .text($0.value)) }
+        return zip(pairs, CredentialImportReplacement.components(imported, replacing: current)).map { pair, merged in
+            var draft = CredentialComponentDraft(name: pair.name, text: pair.value)
+            // A default mapping stays implicit so it follows a renamed key.
+            draft.delivery = merged.delivery == .environmentVariable(pair.name) ? nil : merged.delivery
+            draft.masked = merged.masked
+            return draft
+        }
+    }
+
     var existingImportCredential: ManagedTextCredential? {
         guard credential == nil, isEnvImport else { return nil }
         let candidate = normalizedCredentialName(name)

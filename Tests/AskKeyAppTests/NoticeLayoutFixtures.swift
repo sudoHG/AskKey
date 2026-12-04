@@ -13,7 +13,9 @@ enum NoticeLayoutFixtures {
         private let defaults: UserDefaults
 
         init(language: String, state: SettingsEntryState, recovery: Bool, broker: Bool, longContent: Bool = false,
-             metadataIssue: ComponentMetadataUpgradeError? = nil, accessRecords: [CredentialAccessEvent] = []) throws {
+             metadataIssue: ComponentMetadataUpgradeError? = nil, accessRecords: [CredentialAccessEvent] = [],
+             credentials replacingCredentials: [ManagedTextCredential]? = nil,
+             revealing revealed: ManagedTextCredential? = nil) throws {
             defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
             defaults.set(language, forKey: "languageMode")
             defaults.set("light", forKey: "appearanceMode")
@@ -32,9 +34,11 @@ enum NoticeLayoutFixtures {
                     ? (1...8).map { .init(name: "SYNTHETIC_FIELD_\($0)", value: nil) }
                     : [.init(name: "API_KEY", value: nil)]
             )
-            let credentials = state == .locked || state == .management ? [credential] : []
+            let credentials = replacingCredentials ?? (state == .locked || state == .management ? [credential] : [])
             var mutations = CredentialWorkspaceMutations.readOnly { (credentials, [], [], false) }
             mutations.componentMetadataIssue = { metadataIssue }
+            // A revealed fixture stands for the owner authenticating to edit contents.
+            if let revealed { mutations.revealText = { _, _ in revealed } }
             vault = VaultViewModel(
                 runtimeFileCleanupFailures: { false },
                 accessRecords: accessRecords.isEmpty ? .empty : .readOnly { accessRecords },
@@ -42,7 +46,10 @@ enum NoticeLayoutFixtures {
                 unlockVault: { XCTFail("Rendering must not unlock a library") },
                 beginManagementSession: { _ in XCTFail("Rendering must not authenticate") },
                 beginOnboardingManagementSession: { XCTFail("Rendering must not start onboarding") },
-                authenticateDeviceOwner: { _ in XCTFail("Rendering must not authenticate"); return .cancelled },
+                authenticateDeviceOwner: { _ in
+                    if revealed != nil { return .authenticated(.allow) }
+                    XCTFail("Rendering must not authenticate"); return .cancelled
+                },
                 preferences: AppPreferences(defaults: defaults),
                 loginItem: LoginItemController(isEnabled: { false }, setEnabled: { _ in }),
                 agentAccessPolicyOperations: policy.operations,
