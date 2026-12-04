@@ -259,8 +259,17 @@ public final class KeychainHistoryKeyStore: HistoryKeyStore {
 /// unread.
 struct EncryptedHistory {
     static let formatVersion: UInt8 = 1
+    // Same sealed bytes. Phase 0 marks the old file before removing its
+    // requests, even when the account needed to open it is not known yet.
+    private static let completedOnly: UInt8 = 2
     let files: any HistoryFileStore
     let keys: any HistoryKeyStore
+
+    func discardUnfinishedOnNextRead() throws {
+        guard var data = try files.loadHistory(), data.first == Self.formatVersion else { return }
+        data[data.startIndex] = Self.completedOnly
+        try files.saveHistory(data)
+    }
 
     static func authenticatedData(account: String) -> Data {
         Data("com.sudohg.askkey.ios.history.v1\n\(account)".utf8)
@@ -299,20 +308,28 @@ struct EncryptedHistory {
             }
             return StoredHistory()
         }
+        if data.first == Self.completedOnly {
+            do { try save(history, account: account) }
+            catch {
+                AppLog.failure("Migrating the history", error)
+                return nil
+            }
+        }
         return history
     }
 
     static func open(_ data: Data, key: Data, account: String) -> StoredHistory? {
         guard let plaintext = plaintext(data, key: key, account: account),
-              let history = try? JSONDecoder().decode(StoredHistory.self, from: plaintext), history.version == 1 else {
+              var history = try? JSONDecoder().decode(StoredHistory.self, from: plaintext), history.version == 1 else {
             return nil
         }
+        if data.first == completedOnly { history.entries.removeAll { !$0.isCompleted } }
         return history
     }
 
     /// The authenticated plaintext; nil when the box does not open.
     static func plaintext(_ data: Data, key: Data, account: String) -> Data? {
-        guard key.count == 32, data.first == formatVersion,
+        guard key.count == 32, data.first == formatVersion || data.first == completedOnly,
               let box = try? AES.GCM.SealedBox(combined: data.dropFirst()) else { return nil }
         return try? AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: authenticatedData(account: account))
     }

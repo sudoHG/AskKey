@@ -240,13 +240,14 @@ extension Vault {
         deviceState.endEpoch()?()
     }
 
-    /// Deletes the list first, then the three keys, so an interruption never
-    /// leaves a list behind for a new identity.
+    /// Discard the write journal and list before their identity. The reset
+    /// latch outlives local cleanup while the old inbox is pending.
     func deleteDeviceItems(from keys: AppKeyStore) throws {
         try keys.deleteDeviceItem(.writeIntent)
         try keys.deleteDeviceItem(.pairedDevices)
-        try keys.deleteDeviceItem(.identityV2)
-        for account in Self.deviceKeyAccounts { try keys.deleteDeviceItem(account) }
+        for account in DeviceKeychainAccount.allCases where account != .writeIntent && account != .pairedDevices && account != .resetIntent {
+            try keys.deleteDeviceItem(account)
+        }
     }
 
     // MARK: Identity
@@ -265,11 +266,10 @@ extension Vault {
             let journalID = existing.flatMap { try? resetID(in: $0, key: key) }
             let oldID = journalID ?? (try? identityItem(keys: keys, key: key)?.blobs.hybrid?.card.deviceID)
             let intent = DeviceKeyBlobAuthentication.seal(Data([2]) + (oldID?.rawValue ?? Data()), account: .resetIntent, using: key)
-            if try keys.loadDeviceItem(.resetIntent) != intent {
+            if existing != intent {
                 try keys.saveDeviceItem(intent, account: .resetIntent)
             }
-            try finishDeviceReset(keys: keys)
-            if oldID == nil { try keys.deleteDeviceItem(.resetIntent) }
+            try finishDeviceReset(keys: keys, pendingInbox: oldID)
             return oldID
         }
     }
@@ -506,9 +506,8 @@ extension Vault {
             if let intent = try keys.loadDeviceItem(.resetIntent) {
                 let id = try resetID(in: intent, key: requireKey())
                 revokeDeviceIdentity()
-                try finishDeviceReset(keys: keys)
+                try finishDeviceReset(keys: keys, pendingInbox: id)
                 if id != nil { throw DeviceStorageError.servicesStopped }
-                try keys.deleteDeviceItem(.resetIntent)
                 if epoch != nil { throw DeviceStorageError.servicesStopped }
             }
             if try keys.loadDeviceItem(.writeIntent) != nil { try recoverDeviceIntent(keys: keys, key: requireKey()) }

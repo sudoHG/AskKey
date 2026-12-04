@@ -1,5 +1,12 @@
 import Foundation
 
+private extension InboxReport {
+    mutating func recordBusy(_ name: String) {
+        failed += 1
+        outcomes[name] = .failed
+    }
+}
+
 extension DeviceMessenger {
     enum Outcome {
         case processed
@@ -35,6 +42,7 @@ extension DeviceMessenger {
         var restarted = false
         var committable = true
         var held: [DeviceEnvelope] = []
+        let upgradeEpoch = upgradeAccess.generation
         while true {
             let changes: InboxChanges
             do {
@@ -47,8 +55,9 @@ extension DeviceMessenger {
                 continue
             }
             let page = try await process(changes.envelopes, malformed: changes.malformedRecordNames,
-                                         failed: changes.failedRecordNames, carrying: held, into: &report)
+                                         failed: changes.failedRecordNames, carrying: held, upgradeEpoch: upgradeEpoch, into: &report)
             held = page.held
+            guard upgradeAccess.generation == upgradeEpoch else { break }
             committable = committable && page.settled
             if committable, held.isEmpty {
                 inboxToken = changes.newToken
@@ -67,7 +76,14 @@ extension DeviceMessenger {
     /// confirmation), then approval-closed messages, then the rest; held
     /// messages are retried after any message took effect.
     func process(_ envelopes: [DeviceEnvelope], malformed: [String], failed: [String], carrying carried: [DeviceEnvelope],
-                 into report: inout InboxReport) async throws -> (settled: Bool, held: [DeviceEnvelope]) {
+                 upgradeEpoch: UInt64, into report: inout InboxReport) async throws -> (settled: Bool, held: [DeviceEnvelope]) {
+        // Even malformed records and an empty page's token belong to the
+        // account that issued the fetch. Leave the whole stale batch for retry.
+        guard upgradeAccess.generation == upgradeEpoch else {
+            let names = Set(envelopes.map(\.recordName) + malformed + failed)
+            for name in names { report.recordBusy(name) }
+            return (false, carried)
+        }
         let fetchedAt = clock.now()
         for envelope in envelopes where firstFetched[envelope.recordName] == nil {
             firstFetched[envelope.recordName] = fetchedAt
@@ -94,7 +110,7 @@ extension DeviceMessenger {
                 }
                 var outcome: Outcome
                 do {
-                    outcome = try await processOne(envelope)
+                    outcome = try await processOne(envelope, upgradeEpoch: upgradeEpoch)
                 } catch let error as DeviceIdentityError {
                     throw error
                 } catch {
@@ -122,8 +138,7 @@ extension DeviceMessenger {
                     report.outcomes[envelope.recordName] = .keptForSession
                     held.append(envelope)
                 case .busy:
-                    report.failed += 1
-                    report.outcomes[envelope.recordName] = .failed
+                    report.recordBusy(envelope.recordName)
                     settled = false
                 }
             }
@@ -154,7 +169,7 @@ extension DeviceMessenger {
     /// decryption, the signed fields against the plaintext ones, the time
     /// rules, replay, the sender's signature, and the kind's binding. The
     /// message ID is reserved before the first suspension.
-    private func processOne(_ envelope: DeviceEnvelope) async throws -> Outcome {
+    private func processOne(_ envelope: DeviceEnvelope, upgradeEpoch: UInt64) async throws -> Outcome {
         let now = clock.now()
         let routing: MessageCodec.Routing
         do {
@@ -166,7 +181,7 @@ extension DeviceMessenger {
             return .refused(routing.kind.isPairing ? .noSession : .unexpectedKind, authenticated: false)
         }
         if routing.kind.isUpgrade || routing.kind == .cardPublication {
-            do { return try await receiveUpgrade(envelope, routing: routing, now: now) }
+            do { return try await receiveUpgrade(envelope, routing: routing, now: now, fetchedUnder: upgradeEpoch) }
             catch let error as DeviceMessageRefusal { return .refused(error, authenticated: false) }
         }
         let opened: (inner: InnerMessage, session: PairingSessionID?)
@@ -204,7 +219,7 @@ extension DeviceMessenger {
             let listed = try await registry.list().device(routing.sender)
             let current = session.flatMap { $0.peerID == routing.sender && $0.isOpen(at: now) && !$0.added ? $0 : nil }
             var scopes: [PairingID] = []
-            if let listed, listed.card.isHybrid || (routing.kind == .unpairNotice && listed.phase == .committing) {
+            if let listed, listed.card.isHybrid || (routing.kind == .unpairNotice && listed.usesCandidateForUnpair) {
                 scopes.append(listed.pairingID)
             }
             if let pending = current?.pairingID, !scopes.contains(pending) { scopes.append(pending) }

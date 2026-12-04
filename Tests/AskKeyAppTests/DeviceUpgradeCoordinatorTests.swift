@@ -1,5 +1,6 @@
 import AskKeyDevicesTestSupport
 import CryptoKit
+import Security
 import XCTest
 @testable import AskKeyAppKit
 @testable import AskKeyDevices
@@ -131,6 +132,24 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
         XCTAssertTrue(h.library.keys.deviceItems.isEmpty)
         await h.relaunch()
         XCTAssertEqual(h.backend.removedInboxes, [id])
+    }
+
+    func testOpeningDevicesRecoversAfterKeychainFailsDuringAccountRefresh() async throws {
+        let h = try DeviceCoordinatorHarness()
+        defer { try? h.close() }
+        try await h.pairPhone()
+        let old = try XCTUnwrap(h.coordinator.services)
+        h.library.keys.deviceLoadFailure = AppKeyStoreError.securityFailure(errSecInteractionNotAllowed)
+        await h.coordinator.accountMayHaveChanged()
+        XCTAssertEqual(h.coordinator.availability, .storageUnavailable)
+        XCTAssertNil(h.coordinator.services)
+        XCTAssertThrowsError(try old.messenger.upgradeAccess.token())
+        h.library.keys.deviceLoadFailure = nil
+        await h.coordinator.devicesOpened()
+        XCTAssertEqual(h.coordinator.availability, .ready)
+        XCTAssertEqual(h.coordinator.account, .available)
+        XCTAssertEqual(h.coordinator.services?.deviceID, old.deviceID)
+        XCTAssertEqual(h.coordinator.devices.map(\.id), [h.phone.deviceID])
     }
 
     func testStartupOffersResetForAnOlderListOrARefusedMigrationSource() async throws {

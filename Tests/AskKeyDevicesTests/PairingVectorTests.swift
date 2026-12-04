@@ -51,6 +51,7 @@ final class PairingVectorTests: XCTestCase {
     /// OpenSSL 3.6 generated the ML-KEM encapsulation and ML-DSA signatures. Python generated the
     /// ECDSA signatures, performed RFC 9180 DHKEM and the PSK key schedule, then sealed with AES-GCM.
     func testOpensIndependentHybridVector() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         struct Vector: Decodable { let card, body: Data; let innerHash, tag, psk, infoHash: String }
         let file = try XCTUnwrap(Bundle.module.url(forResource: "hybrid", withExtension: "json"))
         let vector = try JSONDecoder().decode(Vector.self, from: Data(contentsOf: file))

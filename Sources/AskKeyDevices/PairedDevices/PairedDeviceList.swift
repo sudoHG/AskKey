@@ -53,8 +53,10 @@ public struct PairedDevice: Hashable, Sendable {
         return card.compressedPublicKeys
     }
 
+    var usesCandidateForUnpair: Bool { phase == .ready || phase == .committing }
+
     func unpairCard() throws -> DeviceCard {
-        if phase == .committing, let transaction { return try DeviceCard(bytes: transaction.candidate) }
+        if usesCandidateForUnpair, let transaction { return try DeviceCard(bytes: transaction.candidate) }
         return card
     }
     var legacyPublication: DeviceEnvelope?

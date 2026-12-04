@@ -208,6 +208,7 @@ final class PairingRuleTests: XCTestCase {
     // MARK: Helpers
 
     static func syntheticEntry(_ harness: DeviceHarness) throws -> PairedDevice {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         let card = try DeviceCard.make(identity: SoftwareDeviceIdentity(), platform: .iOS, createdAt: harness.clock.now())
         return PairedDevice(card: card, pairingID: PairingID(rawValue: RandomBytes.make(16))!, displayName: "Synthetic",
                             pairedAt: harness.clock.now())

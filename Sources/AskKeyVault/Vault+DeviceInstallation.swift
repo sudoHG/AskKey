@@ -8,9 +8,10 @@ extension Vault {
         deviceState.endEpoch()
     }
 
-    func finishDeviceReset(keys: AppKeyStore) throws {
+    func finishDeviceReset(keys: AppKeyStore, pendingInbox: DeviceID?) throws {
         try deleteDeviceItems(from: keys)
         try removeDeviceInboxStateFile()
+        if pendingInbox == nil { try keys.deleteDeviceItem(.resetIntent) }
     }
 
     func resetID(in intent: Data, key: SymmetricKey) throws -> DeviceID? {
@@ -29,8 +30,7 @@ extension Vault {
             guard let intent = try keys.loadDeviceItem(.resetIntent) else { return nil }
             let id = try resetID(in: intent, key: requireKey())
             revokeDeviceIdentity()
-            try finishDeviceReset(keys: keys)
-            if id == nil { try keys.deleteDeviceItem(.resetIntent) }
+            try finishDeviceReset(keys: keys, pendingInbox: id)
             return id
         }
     }

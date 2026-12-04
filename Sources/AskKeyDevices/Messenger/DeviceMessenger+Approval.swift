@@ -60,10 +60,11 @@ extension DeviceMessenger {
         guard let fetcher = transport as? any NamedInboxFetching else {
             throw DeviceMessengerError.namedFetchUnavailable
         }
+        let upgradeEpoch = upgradeAccess.generation
         let fetch = try await fetcher.fetchMessages(named: recordNames, from: deviceID)
         var inbox = InboxReport()
         _ = try await process(fetch.envelopes, malformed: fetch.malformedRecordNames, failed: fetch.failedRecordNames,
-                              carrying: [], into: &inbox)
+                              carrying: [], upgradeEpoch: upgradeEpoch, into: &inbox)
         var report = NamedFetchReport()
         report.outcomes = inbox.outcomes
         report.notYet = fetch.missingRecordNames

@@ -361,6 +361,15 @@ final class DeviceStorageTests: XCTestCase {
         XCTAssertNil(try library.vault.storedPairedDeviceList().listAccount)
     }
 
+    func testResetWithoutRecoverableIDDeletesEveryDeviceAccountAndCanRepeat() throws {
+        let library = try makeLibrary()
+        for account in DeviceKeychainAccount.allCases { library.keys.deviceItems[account] = Data([0]) }
+        XCTAssertNil(try library.vault.resetDeviceIdentity())
+        XCTAssertTrue(library.keys.deviceItems.isEmpty)
+        XCTAssertNil(try library.vault.resetDeviceIdentity())
+        XCTAssertTrue(library.keys.deviceItems.isEmpty)
+    }
+
     func testOnlyAnAuthenticatedResetResumesAndRevokesTheEpoch() async throws {
         let library = try makeLibrary()
         let vault = library.vault

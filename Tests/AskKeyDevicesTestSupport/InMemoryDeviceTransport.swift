@@ -37,6 +37,7 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
     private var unreadable: Set<String> = []
     private var namedFetches: [[String]] = []
     private var namedFetchHook: (@Sendable () -> Void)?
+    private var zoneFetchHook: (@Sendable () -> Void)?
 
     private var submissionHook: (@Sendable (DeviceEnvelope) async -> Void)?
     public var beforeSubmission: (@Sendable (DeviceEnvelope) async -> Void)? {
@@ -49,6 +50,11 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
     public var onNamedFetch: (@Sendable () -> Void)? {
         get { lock.withLock { namedFetchHook } }
         set { lock.withLock { namedFetchHook = newValue } }
+    }
+
+    public var onZoneFetch: (@Sendable () -> Void)? {
+        get { lock.withLock { zoneFetchHook } }
+        set { lock.withLock { zoneFetchHook = newValue } }
     }
 
     /// Decides the fate of every envelope sent from now on; nil delivers all.
@@ -110,7 +116,8 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
     }
 
     public func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {
-        try lock.withLock {
+        onZoneFetch?()
+        return try lock.withLock {
             let generation = tokenGenerations[device.text, default: 0]
             var after = 0
             if let token {

@@ -47,6 +47,7 @@ extension DeviceMessenger {
         }
         await perform(effects)
         guard let entry = removed else { throw DeviceMessengerError.unknownDevice }
+        guard entry.card.isHybrid || entry.phase == .committing else { return false }
         do {
             let sealed = try seal(.unpairNotice, PairingIDPayload(pairingID: entry.pairingID).encoded, to: entry.unpairCard(),
                                   lifetime: MessageKind.unpairNoticeLifetime, now: clock.now())

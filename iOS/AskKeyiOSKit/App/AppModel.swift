@@ -154,6 +154,7 @@ public final class AppModel {
 
     private func installIdentity(_ blobs: DeviceIdentityKeyBlobs, legacyAccount: String? = nil) throws -> DeviceIdentityKeyBlobs {
         try keychain.install(blobs, legacyAccount: legacyAccount, verify: { _ = try environment.identities.restore($0) }, discardOldMessages: {
+            try historyStorage.discardUnfinishedOnNextRead()
             try environment.approvals.removeApprovals()
             try environment.keychain.deleteData(for: DeviceKeychainAccount.notificationServiceState)
         })
@@ -204,6 +205,11 @@ public final class AppModel {
             if listAccount == nil, !list.devices.isEmpty { accountNotice = .previousAccount }
         } catch DeviceIdentityError.authenticationUnavailable, DeviceIdentityError.authenticationFailed,
                 DeviceIdentityError.authenticationCancelled {
+            stage = .welcome
+            welcomeStep = .failed(.keychainFailed)
+            return
+        } catch let error as CocoaError {
+            AppLog.failure("Migrating local device state", error)
             stage = .welcome
             welcomeStep = .failed(.keychainFailed)
             return
@@ -384,8 +390,11 @@ public final class AppModel {
             return .iCloudFailed
         }
         pendingSetup = nil
+        let services = makeServices(identity: setup.identity, transport: setup.transport)
         accountChecked = true
-        await activate(makeServices(identity: setup.identity, transport: setup.transport))
+        accountNotice = nil
+        services.messenger.upgradeAccess.setAvailable(true)
+        await activate(services)
         return nil
     }
 

@@ -7,6 +7,8 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
     private var enabled = true
     private var epoch: UInt64 = 0
 
+    var generation: UInt64 { lock.withLock { epoch } }
+
     public func setAvailable(_ value: Bool) {
         lock.withLock {
             if value != enabled { epoch &+= 1 }
@@ -75,8 +77,8 @@ extension DeviceMessenger {
         if sendPermits[peer] === permit { sendPermits[peer] = nil }
     }
 
-    func receiveUpgrade(_ envelope: DeviceEnvelope, routing: MessageCodec.Routing, now: Date) async throws -> Outcome {
-        guard let epoch = try? upgradeAccess.token() else { return .busy }
+    func receiveUpgrade(_ envelope: DeviceEnvelope, routing: MessageCodec.Routing, now: Date, fetchedUnder epoch: UInt64) async throws -> Outcome {
+        guard (try? upgradeAccess.token()) == epoch else { return .busy }
         do {
             let outcome = try await receiveUpgrade(envelope, routing: routing, now: now, epoch: epoch)
             return try upgradeAccess.checked(epoch) { outcome }

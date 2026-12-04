@@ -183,9 +183,15 @@ final class DeviceUpgradeTests: XCTestCase {
         let mac = try h.makeDevice(.macOS), phone = try h.makeDevice(.iOS)
         try seed(mac, on: phone, pair: pair, flagged: false)
         try seed(phone, on: mac, pair: pair, flagged: true)
+        let access = mac.messenger.upgradeAccess
+        let switchAccount: @Sendable () -> Void = { access.setAvailable(false); access.setAvailable(true) }
+        h.transport.onZoneFetch = switchAccount
+        _ = try await mac.poll()
+        let emptyPageToken = await mac.messenger.inboxToken
+        XCTAssertNil(emptyPageToken)
+        h.transport.onZoneFetch = nil
         _ = try await phone.poll()
         let publication = try XCTUnwrap(h.transport.records(in: mac.id).first)
-        let access = mac.messenger.upgradeAccess
         access.setAvailable(false)
         for _ in 0..<4 {
             let report = try await mac.poll()
@@ -193,6 +199,20 @@ final class DeviceUpgradeTests: XCTestCase {
             XCTAssertTrue(report.refusals.isEmpty)
         }
         access.setAvailable(true)
+        h.transport.onZoneFetch = switchAccount
+        h.transport.onNamedFetch = switchAccount
+        for _ in 0..<2 {
+            let zone = try await mac.poll()
+            let named = try await mac.messenger.fetchNamedMessages([publication.recordName])
+            XCTAssertEqual(zone.outcomes[publication.recordName], .failed)
+            XCTAssertEqual(named.outcomes[publication.recordName], .failed)
+            XCTAssertEqual(try mac.store.loadPairedDeviceList().device(phone.id)?.phase, .legacy)
+            let token = await mac.messenger.inboxToken
+            XCTAssertNil(token)
+            XCTAssertEqual(h.transport.records(in: mac.id), [publication])
+        }
+        h.transport.onNamedFetch = nil
+        h.transport.onZoneFetch = nil
         mac.identity.beforePublicationKey = { access.setAvailable(false); access.setAvailable(true) }
         let invalidated = try await mac.poll()
         XCTAssertEqual(invalidated.outcomes[publication.recordName], .failed)
@@ -278,8 +298,8 @@ final class DeviceUpgradeTests: XCTestCase {
     }
 
     func testRemovalOrReplacementDuringCommitWins() async throws {
-        enum Change { case removeOnMac, replaceOnMac, removeOnPhone }
-        for change in [Change.removeOnMac, .replaceOnMac, .removeOnPhone] {
+        enum Change { case removeOnMac, replaceOnMac, removeOnPhone, removeBeforePhoneSeesCommit }
+        for change in [Change.removeOnMac, .replaceOnMac, .removeOnPhone, .removeBeforePhoneSeesCommit] {
             let h = DeviceHarness(), mac = try h.makeDevice(.macOS), phone = try h.makeDevice(.iOS)
             let pair = try XCTUnwrap(PairingID(rawValue: Data(repeating: 12, count: 16)))
             try seed(mac, on: phone, pair: pair, flagged: true)
@@ -294,6 +314,36 @@ final class DeviceUpgradeTests: XCTestCase {
             try await mac.messenger.consentToUpgrade(peer: phone.id, pairingID: pair, reason: "Upgrade")
             h.clock.advance(by: 31)
             _ = try await mac.poll()
+            if change == .removeBeforePhoneSeesCommit {
+                let ready = try XCTUnwrap(phone.store.loadPairedDeviceList().device(mac.id))
+                XCTAssertEqual(ready.phase, .ready)
+                XCTAssertFalse(ready.activeApprover)
+                let now = UnixTime.seconds(h.clock.now())
+                let wrongPair = try MessageCodec.seal(kind: .unpairNotice, payload: Data(repeating: 0, count: 16),
+                                                      identity: mac.identity, to: phone.card, scope: pair.rawValue,
+                                                      preSharedKey: nil, sentAt: now, expiresAt: now + 600)
+                try await h.transport.send(wrongPair.envelope)
+                let refused = try await phone.messenger.fetchNamedMessages([wrongPair.envelope.recordName])
+                XCTAssertEqual(refused.outcomes[wrongPair.envelope.recordName], .refused(.bindingMismatch))
+                XCTAssertEqual(try phone.store.loadPairedDeviceList().device(mac.id), ready)
+                for kind in [MessageKind.deliveryCheck, .approvalRequest] {
+                    let sealed = try await mac.messenger.seal(kind, pair.rawValue, to: phone.card,
+                                                             lifetime: 600, now: h.clock.now())
+                    try await h.transport.send(sealed.envelope)
+                    let named = try await phone.messenger.fetchNamedMessages([sealed.envelope.recordName])
+                    XCTAssertEqual(named.outcomes[sealed.envelope.recordName], .refused(.unknownSender))
+                }
+                let commit = try XCTUnwrap(h.transport.lastSent(.upgradeCommit, from: mac.id))
+                let sent = try await mac.messenger.removeDevice(phone.id)
+                XCTAssertTrue(sent)
+                let notice = try XCTUnwrap(h.transport.lastSent(.unpairNotice, from: mac.id))
+                let batch = try await phone.poll()
+                XCTAssertEqual(batch.outcomes[notice.recordName], .processed)
+                XCTAssertEqual(batch.outcomes[commit.recordName], .refused(.unknownSender))
+                XCTAssertNil(try phone.store.loadPairedDeviceList().device(mac.id))
+                XCTAssertNil(h.transport.lastSent(.upgradeAcknowledgement, from: phone.id))
+                continue
+            }
             _ = try await phone.poll()
             let ack = try XCTUnwrap(phone.store.loadPairedDeviceList().device(mac.id)?.acknowledgement)
             XCTAssertEqual(try mac.store.loadPairedDeviceList().device(phone.id)?.phase, .committing)

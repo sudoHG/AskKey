@@ -427,7 +427,7 @@ package final class DeviceCoordinator {
         let stored: DeviceInboxState
         do { stored = try environment.inboxState.load() }
         catch {
-            services.messenger.upgradeAccess.setAvailable(false)
+            stopServices()
             storageUnavailable(error)
             return
         }

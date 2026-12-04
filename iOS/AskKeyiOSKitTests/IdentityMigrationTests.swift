@@ -78,18 +78,68 @@ final class IdentityMigrationTests: XCTestCase {
     }
 
     @MainActor
-    func testUnusablePublicationKeyDuringRetryOffersReset() async throws {
+    func testFirstInboxPollAfterSetupPublishesForVerifiedAccount() async throws {
         let w = TestWorld()
         await w.setUpPhone()
+        try addLegacyMac(to: w)
+        let phone = try w.phone
+        await w.model.processInbox()
+        XCTAssertEqual(w.cloud.sent(.cardPublication, from: phone.deviceID).count, 1)
+        XCTAssertEqual(w.model.stage, .ready)
+    }
+
+    @MainActor
+    private func addLegacyMac(to w: TestWorld) throws {
         let phone = try w.phone
         let oldMac = try DeviceCard(bytes: SoftwareIdentity().oldCard(platform: .macOS), legacy: true)
         let pair = try XCTUnwrap(PairingID(rawValue: Data(repeating: 7, count: 16)))
         var list = try w.model.listStore.loadPairedDeviceList()
         try list.apply(.add(PairedDevice(card: oldMac, pairingID: pair, displayName: "Mac", pairedAt: w.clock.now())))
         try w.keychain.setData(list.serialized(owner: phone.frozenCard), for: DeviceKeychainAccount.pairedDevices)
+    }
+
+    @MainActor
+    func testUnusablePublicationKeyDuringRetryOffersReset() async throws {
+        let w = TestWorld()
+        await w.setUpPhone()
+        try addLegacyMac(to: w)
+        let phone = try w.phone
         phone.isUnusable = true
         await w.model.processInbox()
         XCTAssertEqual(w.model.stage, .unusableIdentity)
+        XCTAssertTrue(w.cloud.sent(.cardPublication, from: phone.deviceID).isEmpty)
+        XCTAssertNotNil(try w.keychain.data(for: DeviceKeychainAccount.identity))
+    }
+
+    @MainActor
+    func testMigrationDropsUnfinishedHistoryAndPreservesFinishedOutcomeOnRetry() async throws {
+        let w = TestWorld()
+        let blobs = try w.identities.create().blobs
+        for (name, handle) in [(DeviceKeychainAccount.messageKey, blobs.message), (DeviceKeychainAccount.agreementKey, blobs.agreement),
+                               (DeviceKeychainAccount.approvalKey, blobs.approval)] { try w.keychain.setData(handle, for: name) }
+        try w.keychain.setData(PairedDeviceList().serialized(), for: DeviceKeychainAccount.pairedDevices)
+        w.localState.inboxPosition = InboxPosition(userRecordName: "_user-a", token: nil)
+        let now = w.clock.now()
+        var open = TestWorld.historyEntry(endedAt: now)
+        open.endedAt = nil
+        let finished = TestWorld.historyEntry(endedAt: now.addingTimeInterval(-60), closed: .fixture(.decidedOnMac))
+        let expired = TestWorld.historyEntry(endedAt: now.addingTimeInterval(-StoredHistory.retention))
+        try w.storeHistory([open, finished, expired])
+        try w.approvalStore.saveApprovals(Data("legacy requests".utf8))
+        w.historyFiles.writesFail = true
+        await w.model.start()
+        XCTAssertEqual(w.model.stage, .welcome)
+        XCTAssertNotNil(w.approvalStore.storedData)
+        XCTAssertEqual(try w.model.keychain.installedItem()?.installed, false)
+        w.historyFiles.writesFail = false
+        await w.model.runWelcomeChecks()
+        XCTAssertEqual(w.model.stage, .ready)
+        XCTAssertEqual(w.model.history, [finished])
+        XCTAssertNil(w.approvalStore.storedData)
+        await w.model.processInbox()
+        XCTAssertEqual(w.storedHistory?.entries, [finished])
+        let reopened = await w.relaunch()
+        XCTAssertEqual(reopened.history, [finished])
     }
 
     func testInvalidAccountInLegacyCacheDoesNotBlockInstallation() throws {

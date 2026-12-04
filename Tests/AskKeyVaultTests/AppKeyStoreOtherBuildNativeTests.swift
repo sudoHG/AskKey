@@ -51,12 +51,16 @@ final class AppKeyStoreOtherBuildNativeTests: XCTestCase {
                           fileDeliveryManager: try FileDeliveryManager(rootURL: fixture.root.appendingPathComponent("deliveries")))
         let accounts = DeviceKeychainAccount.allCases.map(\.rawValue)
         try fixture.withInteractionNotAllowed {
-            // The deletes of the identity reset.
+            try vault.unlock()
+            defer { try? vault.store.close() }
+            try vault.beginManagementSession(using: .allow)
             for account in accounts { _ = try fixture.addItem(Data("synthetic".utf8), account: account, trusting: otherBuild) }
-            try vault.finishDeviceReset(keys: keys)
+            XCTAssertNil(try vault.resetDeviceIdentity())
             for account in accounts { XCTAssertNil(try fixture.itemData(account: account), account) }
 
             // Local erase: the device items, the policy and the vault keys.
+            try keys.deleteAgentAccessPolicy()
+            try keys.deleteAppKey()
             for account in accounts { _ = try fixture.addItem(Data("synthetic".utf8), account: account, trusting: otherBuild) }
             _ = try fixture.addPolicy(Data("synthetic-policy".utf8), trusting: otherBuild)
             let suffixes = ["", ".pending", ".legacy"]
@@ -68,4 +72,5 @@ final class AppKeyStoreOtherBuildNativeTests: XCTestCase {
             XCTAssertNil(try fixture.policyData())
             for suffix in suffixes { XCTAssertNil(try fixture.itemData(account: "vault-key", suffix: suffix), suffix) }
         }
-    }}
+    }
+}
