@@ -159,13 +159,23 @@ extension Vault {
         withUnsafeBytes(of: UInt32(raw.count).bigEndian) { intent.append(contentsOf: $0) }
         intent += raw
         let sealed = DeviceKeyBlobAuthentication.seal(intent, account: .writeIntent, using: key)
-        try keys.addDeviceItem(sealed, account: .writeIntent)
-        guard try keys.loadDeviceItem(.writeIntent) == sealed else { throw DeviceStorageError.identityRefused }
-        try recoverDeviceIntent(keys: keys, key: key)
+        do {
+            try keys.addDeviceItem(sealed, account: .writeIntent)
+        } catch {
+            // A confirmed absent intent leaves the authenticated predecessor untouched.
+            if (try? keys.loadDeviceItem(.writeIntent) == nil) != true { revokeDeviceIdentity() }
+            throw error
+        }
+        do {
+            guard try keys.loadDeviceItem(.writeIntent) == sealed else { throw DeviceStorageError.identityRefused }
+            try recoverDeviceIntent(sealed, keys: keys, key: key)
+        } catch {
+            revokeDeviceIdentity()
+            throw error
+        }
     }
 
-    func recoverDeviceIntent(keys: AppKeyStore, key: SymmetricKey) throws {
-        guard let intent = try keys.loadDeviceItem(.writeIntent) else { return }
+    func recoverDeviceIntent(_ intent: Data, keys: AppKeyStore, key: SymmetricKey) throws {
         let body = try DeviceKeyBlobAuthentication.open(intent, account: .writeIntent, using: key)
         guard body.count >= 39, body[0] == 2, (1...2).contains(body[1]), body[2] <= 1 else {
             throw DeviceStorageError.identityRefused

@@ -84,13 +84,14 @@ final class AppPolicyMemoryStore: AppKeyStore {
     func deleteAgentAccessPolicy() throws { policy = nil }
     var deviceItems: [DeviceKeychainAccount: Data] = [:]
     var deviceSaveFailure: Error?
+    var failingDeviceSaveAccount: DeviceKeychainAccount?
     var deviceLoadFailure: Error?
     func loadDeviceItem(_ account: DeviceKeychainAccount) throws -> Data? {
         if let deviceLoadFailure { throw deviceLoadFailure }
         return deviceItems[account]
     }
     func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws {
-        if let deviceSaveFailure { throw deviceSaveFailure }
+        if let deviceSaveFailure, failingDeviceSaveAccount == nil || failingDeviceSaveAccount == account { throw deviceSaveFailure }
         deviceItems[account] = data
     }
     func deleteDeviceItem(_ account: DeviceKeychainAccount) throws { deviceItems[account] = nil }

@@ -175,6 +175,22 @@ final class CloudKitTransportTests: XCTestCase {
         XCTAssertEqual(service.deleteBatchSizes, [400])
     }
 
+    func testRepeatedDisableInvalidatesOutstandingFetchesEvenWhileUnavailable() async throws {
+        let access = DeviceUpgradeAccess()
+        access.setAvailable(false)
+        let generation = access.generation
+        let permit = DeviceInboxDeletionPermit(access: access, generation: generation)
+        let inbox = transport(phone, .iOS)
+        _ = try await inbox.prepareInbox()
+        let names = [MessageID.random().text]
+        await XCTAssertThrowsErrorAsync(try await inbox.deleteMessages(names, from: phone, permit: permit))
+        access.setAvailable(false)
+        XCTAssertNotEqual(access.generation, generation)
+        access.setAvailable(true)
+        await XCTAssertThrowsErrorAsync(try await inbox.deleteMessages(names, from: phone, permit: permit))
+        XCTAssertTrue(service.deleteBatchSizes.isEmpty)
+    }
+
     func testRemovingTheInboxDeletesTheZoneAndBothSubscriptions() async throws {
         let inbox = transport(phone, .iOS)
         _ = try await inbox.prepareInbox()
@@ -237,6 +253,36 @@ final class CloudKitTransportTests: XCTestCase {
         XCTAssertEqual(service.savedZoneNames.count, 1)
         XCTAssertTrue(service.zoneNames.isEmpty)
         XCTAssertTrue(service.savedSubscriptionIDs.isEmpty)
+    }
+
+    func testRetirementRejectsAnUnsubmittedPublicationAndDrainsASubmittedOne() async throws {
+        for alreadySubmitted in [false, true] {
+            let gate = Gate()
+            defer { gate.open() }
+            let service = FakeCloudKitService(beforeRecordSubmission: { if !alreadySubmitted { await gate.wait() } },
+                                              afterRecordSubmission: { if alreadySubmitted { await gate.wait() } })
+            let inbox = CloudKitDeviceTransport(service: service, deviceID: mac, platform: .macOS)
+            _ = try await inbox.prepareInbox()
+            let publication = envelope(.cardPublication, to: mac)
+            let save = Task { try await inbox.send(publication) }
+            try await gate.waitForArrivals(1)
+            let removal = Task { try await inbox.removeInbox() }
+            for _ in 0..<400 where !inbox.isRetired { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertTrue(inbox.isRetired)
+            if alreadySubmitted {
+                XCTAssertFalse(service.zoneNames.isEmpty)
+                gate.open()
+                try await save.value
+            } else {
+                for _ in 0..<400 where !service.zoneNames.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+                XCTAssertTrue(service.zoneNames.isEmpty)
+                gate.open()
+                await XCTAssertThrowsErrorAsync(try await save.value) { XCTAssertTrue($0 is CancellationError) }
+            }
+            try await removal.value
+            XCTAssertEqual(service.createdRecords.count, alreadySubmitted ? 1 : 0)
+            XCTAssertTrue(service.zoneNames.isEmpty)
+        }
     }
 
     // MARK: Errors

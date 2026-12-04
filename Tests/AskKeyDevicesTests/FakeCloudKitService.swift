@@ -30,13 +30,19 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     private let beforeMessageFetch: @Sendable () async -> Void
     private let beforeZoneSave: @Sendable () async -> Void
     private let afterDeleteBatch: @Sendable () -> Void
+    private let beforeRecordSubmission: @Sendable () async -> Void
+    private let afterRecordSubmission: @Sendable () async -> Void
 
     init(beforeMessageFetch: @escaping @Sendable () async -> Void = {},
          beforeZoneSave: @escaping @Sendable () async -> Void = {},
-         afterDeleteBatch: @escaping @Sendable () -> Void = {}) {
+         afterDeleteBatch: @escaping @Sendable () -> Void = {},
+         beforeRecordSubmission: @escaping @Sendable () async -> Void = {},
+         afterRecordSubmission: @escaping @Sendable () async -> Void = {}) {
         self.beforeMessageFetch = beforeMessageFetch
         self.beforeZoneSave = beforeZoneSave
         self.afterDeleteBatch = afterDeleteBatch
+        self.beforeRecordSubmission = beforeRecordSubmission
+        self.afterRecordSubmission = afterRecordSubmission
     }
 
     // Injected behavior; set before the call it affects.
@@ -205,8 +211,9 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
         }
     }
 
-    func createRecord(_ record: CKRecord, permit: DeviceSendPermit?) async throws {
-        try DeviceSendPermit.submit(with: permit) {
+    func createRecord(_ record: CKRecord, submission: CloudKitRecordSubmission) async throws {
+        await beforeRecordSubmission()
+        try submission.submit {
             try locked {
                 created.append(record)
                 if !_nextCreateErrors.isEmpty { throw _nextCreateErrors.removeFirst() }
@@ -218,6 +225,7 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
                                                                                  sequence: sequence)
             }
         }
+        await afterRecordSubmission()
     }
 
     func deleteRecords(_ ids: [CKRecord.ID], permit: DeviceInboxDeletionPermit?) async throws -> [CKRecord.ID: Result<Void, Error>] {

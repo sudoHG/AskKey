@@ -36,6 +36,7 @@ extension DeviceMessenger {
         guard !isPolling else { return InboxReport() }
         isPolling = true
         defer { isPolling = false }
+        let upgradeEpoch = upgradeAccess.generation
         // The inbox can fetch while due retries are being sealed and journaled.
         // Preparation reports local identity errors. CloudKit saves run independently.
         async let retryPreparation: Void = retryUpgrades()
@@ -45,7 +46,6 @@ extension DeviceMessenger {
         var restarted = false
         var committable = true
         var held: [DeviceEnvelope] = []
-        let upgradeEpoch = upgradeAccess.generation
         while true {
             let changes: InboxChanges
             do {
@@ -69,7 +69,7 @@ extension DeviceMessenger {
             guard upgradeAccess.generation == upgradeEpoch else { break }
             committable = committable && page.settled
             if committable, held.isEmpty {
-                do { try upgradeAccess.withGeneration(upgradeEpoch) { inboxToken = changes.newToken } }
+                do { try upgradeAccess.checked(upgradeEpoch) { inboxToken = changes.newToken } }
                 catch { break }
             }
             cursor = changes.newToken
@@ -89,7 +89,7 @@ extension DeviceMessenger {
                  upgradeEpoch: UInt64, into report: inout InboxReport) async throws -> (settled: Bool, held: [DeviceEnvelope]) {
         // Even malformed records and an empty page's token belong to the
         // account that issued the fetch. Leave the whole stale batch for retry.
-        if upgradeAccess.generation == upgradeEpoch {
+        if (try? upgradeAccess.token()) == upgradeEpoch {
             var updated = report
             do {
                 let page = try await processCurrentBatch(envelopes, malformed: malformed, failed: failed, carrying: carried,

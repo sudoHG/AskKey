@@ -60,6 +60,7 @@ public struct DeviceInboxState: Codable, Equatable, Sendable {
 final class VaultDeviceState: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private var epoch = 0
+    private var remoteTraffic = DeviceSendPermit()
     private var registry: PairedDeviceRegistry?
     private var authorizedPeer: DeviceID?
     private(set) var consentGeneration: UInt64 = 0
@@ -73,6 +74,7 @@ final class VaultDeviceState: @unchecked Sendable {
     }
 
     var currentEpoch: Int { withLock { epoch } }
+    var remoteSendPermit: DeviceSendPermit { withLock { remoteTraffic } }
 
     func setStopHandler(_ handler: (@Sendable () -> Void)?) { withLock { stopHandler = handler } }
 
@@ -104,6 +106,8 @@ final class VaultDeviceState: @unchecked Sendable {
     func endEpoch() -> (@Sendable () -> Void)? {
         withLock {
             epoch += 1
+            remoteTraffic.invalidate()
+            remoteTraffic = DeviceSendPermit()
             registry = nil
             dropAuthorizations()
             return stopHandler
@@ -215,6 +219,8 @@ enum DeviceKeyBlobAuthentication {
 }
 
 extension Vault {
+    package var deviceStorageSendPermit: DeviceSendPermit { deviceState.remoteSendPermit }
+
     /// The reason shown with the system authentication that adds a device.
     /// The App's authentication prompt accepts only the reasons of its action
     /// catalog, so pairing uses the management reason until the Devices
@@ -508,15 +514,24 @@ extension Vault {
             guard !FileManager.default.fileExists(atPath: localEraseJournalURL.path) else {
                 throw DeviceStorageError.eraseInProgress
             }
-            let keys = try policyKeyStore()
-            if let intent = try keys.loadDeviceItem(.resetIntent) {
-                let id = try resetID(in: intent, key: requireKey())
+            let keys: AppKeyStore
+            do {
+                keys = try policyKeyStore()
+                if let intent = try keys.loadDeviceItem(.resetIntent) {
+                    let id = try resetID(in: intent, key: requireKey())
+                    revokeDeviceIdentity()
+                    try finishDeviceReset(keys: keys, pendingInbox: id)
+                    if id != nil || epoch != nil { throw DeviceStorageError.servicesStopped }
+                }
+                if let intent = try keys.loadDeviceItem(.writeIntent) {
+                    try recoverDeviceIntent(intent, keys: keys, key: requireKey())
+                }
+            } catch DeviceStorageError.servicesStopped {
+                throw DeviceStorageError.servicesStopped
+            } catch {
                 revokeDeviceIdentity()
-                try finishDeviceReset(keys: keys, pendingInbox: id)
-                if id != nil { throw DeviceStorageError.servicesStopped }
-                if epoch != nil { throw DeviceStorageError.servicesStopped }
+                throw error
             }
-            if try keys.loadDeviceItem(.writeIntent) != nil { try recoverDeviceIntent(keys: keys, key: requireKey()) }
             return try body(keys)
         }
     }

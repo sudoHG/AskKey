@@ -299,10 +299,10 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
         return [:]
     }
 
-    func createRecord(_ record: CKRecord, permit: DeviceSendPermit?) async throws {
+    func createRecord(_ record: CKRecord, submission: CloudKitRecordSubmission) async throws {
         note("createRecord", record.recordID.zoneID.zoneName)
         await sendGate?.wait()
-        try DeviceSendPermit.submit(with: permit) {
+        try submission.submit {
             try lock.withLock {
                 if failingSends { throw CKError(.networkFailure) }
                 if records[record.recordID] != nil { throw CKError(.serverRecordChanged) }

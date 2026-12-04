@@ -241,6 +241,48 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         XCTAssertEqual(requests.count, 1)
     }
 
+    func testUnreconciledDeviceJournalRevokesDenyAndBlocksSealedRetryUntilAccountCheck() async throws {
+        try await harness.pairApprover()
+        let services = try XCTUnwrap(harness.coordinator.services)
+        let peer = try XCTUnwrap(harness.coordinator.devices.first)
+        harness.transport.failNextSends(with: [.networkUnavailable])
+        let pending = try harness.submitRead()
+        try await harness.waitUntil {
+            if case .retry = harness.entries(pending).first?.delivery { return true }
+            return false
+        }
+        let entry = try XCTUnwrap(harness.entries(pending).first)
+        let keys = harness.library.keys
+        keys.failingDeviceSaveAccount = .pairedDevices
+        keys.deviceSaveFailure = AppKeyStoreError.securityFailure(-25308)
+        do {
+            try await services.registry.apply(.rename(peer.id, pairingID: peer.pairingID, displayName: "Recovered"))
+            XCTFail("the replacement must fail after journaling")
+        } catch {}
+        XCTAssertNotNil(keys.deviceItems[.writeIntent])
+        XCTAssertThrowsError(try harness.vault.storedPairedDeviceList())
+        XCTAssertNil(harness.vault.approvalRequests.activeApproverGeneration(pairingID: peer.pairingID.rawValue))
+        XCTAssertEqual(try harness.vault.decideRemoteAgentApproval(
+            requestID: pending.requestID, capability: pending.capability, operationRequest: pending.request,
+            approver: peer.id, pairingID: peer.pairingID, generation: entry.generation, deviceName: peer.displayName,
+            code: .deny, durationCeiling: 0), .approverInactive)
+        await harness.coordinator.transmitRemoteRequest(pending.requestID, responseID: entry.responseID)
+        XCTAssertEqual(harness.macSent(.approvalRequest).count, 1)
+        await harness.coordinator.refresh()
+        XCTAssertEqual(harness.coordinator.availability, .storageUnavailable)
+        keys.deviceSaveFailure = nil
+        XCTAssertEqual(try harness.vault.storedPairedDeviceList().devices.first?.displayName, "Recovered")
+        XCTAssertNil(keys.deviceItems[.writeIntent])
+        harness.backend.accountState = .noAccount
+        await harness.coordinator.devicesOpened()
+        XCTAssertNil(harness.vault.approvalRequests.activeApproverGeneration(pairingID: peer.pairingID.rawValue))
+        harness.backend.accountState = .available(userRecordName: "_synthetic-account-1")
+        await harness.coordinator.accountMayHaveChanged()
+        XCTAssertGreaterThan(try XCTUnwrap(harness.generation(of: harness.phone)), entry.generation)
+        XCTAssertEqual(try harness.state(pending), .pending)
+        XCTAssertTrue(harness.entries(pending).isEmpty)
+    }
+
     func testRequestThatEndedDuringTheUploadIsNotSentAgainAtOnce() async throws {
         try await harness.pairApprover()
         let held = SyntheticLatch()

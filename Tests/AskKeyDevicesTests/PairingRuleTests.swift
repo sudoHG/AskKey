@@ -4,6 +4,39 @@ import CryptoKit
 import XCTest
 
 final class PairingRuleTests: XCTestCase {
+    func testPublicationCleanupKeepsTheRecordWhenItsAccountIsInvalidatedAtSubmission() async throws {
+        let h = DeviceHarness(), mac = try h.makeDevice(.macOS)
+        let qr = try await mac.startPairing(displayName: "Mac")
+        let access = mac.messenger.upgradeAccess
+        h.transport.beforeDeletion = { access.setAvailable(false) }
+        await mac.messenger.cancelPairing()
+        XCTAssertEqual(h.transport.records(in: mac.id).map(\.recordName), [qr.sessionID.description])
+        h.transport.beforeDeletion = nil
+        access.setAvailable(true)
+        try await mac.messenger.advanceTimers()
+        XCTAssertTrue(h.transport.records(in: mac.id).isEmpty)
+    }
+
+    func testScanCannotUseAnAccountInvalidatedDuringLookupOrRequestSubmission() async throws {
+        for invalidateAtLookup in [true, false] {
+            let h = DeviceHarness(), mac = try h.makeDevice(.macOS), phone = try h.makeDevice(.iOS)
+            let qr = try await mac.startPairing(displayName: "Mac")
+            let access = phone.messenger.upgradeAccess
+            let switchAccount: @Sendable () -> Void = {
+                access.setAvailable(false)
+                access.setAvailable(true)
+            }
+            if invalidateAtLookup { h.transport.onNamedFetch = switchAccount }
+            else { h.transport.beforeSubmission = { _ in switchAccount() } }
+            await XCTAssertThrowsErrorAsync(try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Phone")) {
+                XCTAssertEqual($0 as? DeviceMessageRefusal, .bindingMismatch)
+            }
+            h.transport.beforeSubmission = nil
+            try await phone.messenger.advanceTimers()
+            XCTAssertNil(h.transport.lastSent(.pairingRequest, from: phone.id))
+        }
+    }
+
     func testResponderGetsSixtySecondsForAChallengeAfterASlowPublicationFetch() async throws {
         let harness = DeviceHarness()
         let mac = try harness.makeDevice(.macOS)

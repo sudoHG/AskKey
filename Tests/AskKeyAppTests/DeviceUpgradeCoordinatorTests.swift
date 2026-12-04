@@ -188,6 +188,25 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
         XCTAssertNil(approvals.activeApproverGeneration(pairingID: revoked))
     }
 
+    func testListReadWithConflictingIntentImmediatelyRetiresCurrentApprovers() async throws {
+        let h = try DeviceCoordinatorHarness()
+        defer { try? h.close() }
+        try await h.pairPhone()
+        let services = try XCTUnwrap(h.coordinator.services)
+        let id = try XCTUnwrap(h.coordinator.devices.first).pairingID.rawValue
+        XCTAssertNotNil(h.vault.approvalRequests.activeApproverGeneration(pairingID: id))
+        h.library.keys.deviceItems[.writeIntent] = Data([0])
+        do {
+            _ = try await services.registry.list()
+            XCTFail("unreadable intent should refuse the list")
+        } catch { XCTAssertEqual(error as? DeviceStorageError, .identityRefused) }
+        XCTAssertNil(h.vault.approvalRequests.activeApproverGeneration(pairingID: id))
+        XCTAssertFalse(services.storagePermit.isValid)
+        await h.coordinator.publish()
+        XCTAssertEqual(h.coordinator.availability, .storageUnavailable)
+        XCTAssertNil(h.coordinator.services)
+    }
+
     func testStartupOffersResetForAnOlderListOrARefusedMigrationSource() async throws {
         for phase in ["installed", "importing", "legacy"] {
             let h = try DeviceCoordinatorHarness()

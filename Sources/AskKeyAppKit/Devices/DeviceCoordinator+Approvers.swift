@@ -8,19 +8,32 @@ import Foundation
 /// to the set, and repairs any flagged entry the set is missing whenever it
 /// reads the list. Removing the pairing is the only way approval stops.
 extension DeviceCoordinator {
+    /// A failed journal reconciliation retires this storage epoch synchronously.
+    /// Reopening the services loads the recovered list and checks its account again.
+    func deviceStorageIsCurrent(_ error: Error = DeviceStorageError.servicesStopped) -> Bool {
+        guard let services else { return false }
+        guard services.storagePermit.isValid else {
+            suspendRemoteApproval()
+            stopServices(remoteApprovalSuspended: true)
+            storageUnavailable(error)
+            return false
+        }
+        return true
+    }
+
     /// Device services ready with the list's account available.
     var canActivateApprovers: Bool {
-        services != nil && availability == .ready && account == .available
+        services?.storagePermit.isValid == true && availability == .ready && account == .available
     }
 
     /// Loads the set from the list once the services are ready with the
     /// list's account: every flagged entry gets a new generation, except one
     /// whose removal began, also when its write failed or is still pending.
     func activateApproversIfNeeded() {
-        guard canActivateApprovers, !approversLoaded else { return }
+        guard let services, canActivateApprovers, !approversLoaded else { return }
         trackPendingRequestsBeforeActivation()
         do {
-            try vault.activateStoredApprovers(excluding: revokedApprovers)
+            try vault.activateStoredApprovers(excluding: revokedApprovers, permit: services.storagePermit)
             approversLoaded = true
         } catch {
             environment.log(.approverActivationFailed)
@@ -52,11 +65,11 @@ extension DeviceCoordinator {
     /// itself, so an entry removed meanwhile is not added, and a removal that
     /// races the addition makes the Broker refuse it (ADR 0014 → Revocation).
     private func activateMissingApprover(_ pairingID: PairingID) {
-        guard !revokedApprovers.contains(pairingID),
+        guard let services, !revokedApprovers.contains(pairingID),
               vault.approvalRequests.activeApproverGeneration(pairingID: pairingID.rawValue) == nil else { return }
         trackPendingRequestsBeforeActivation()
         do {
-            if !(try vault.activateStoredApprovers(only: pairingID)).isEmpty {
+            if !(try vault.activateStoredApprovers(only: pairingID, permit: services.storagePermit)).isEmpty {
                 environment.log(.approverActivated)
             }
         } catch {

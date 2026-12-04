@@ -3,7 +3,7 @@ import AskKeyDevicesTestSupport
 import XCTest
 
 final class DeviceUpgradeTests: XCTestCase {
-    private func seed(_ other: SimulatedDevice, on device: SimulatedDevice, pair: PairingID, flagged: Bool) throws {
+    func seed(_ other: SimulatedDevice, on device: SimulatedDevice, pair: PairingID, flagged: Bool) throws {
         let legacy = try DeviceCard(bytes: other.identity.legacyCardBytes(platform: other.platform, at: 1_800_000_000), legacy: true)
         var entry = PairedDevice(card: legacy, pairingID: pair, displayName: "Local name", pairedAt: device.clock.now())
         entry.isApprover = flagged

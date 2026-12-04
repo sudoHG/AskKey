@@ -74,14 +74,17 @@ extension Vault {
     /// Returns the generations of the added entries.
     @discardableResult
     package func activateStoredApprovers(only pairingID: PairingID? = nil,
-                                         excluding excluded: Set<PairingID> = []) throws -> [PairingID: UInt64] {
+                                         excluding excluded: Set<PairingID> = [],
+                                         permit: DeviceSendPermit? = nil) throws -> [PairingID: UInt64] {
         for _ in 0..<3 {
             let count = approvalRequests.activeApproverRevocationCount()
             let flagged = try storedPairedDeviceList().devices
                 .filter { $0.activeApprover && (pairingID == nil || $0.pairingID == pairingID) && !excluded.contains($0.pairingID) }
                 .map(\.pairingID)
             do {
-                let generations = try approvalRequests.addActiveApprovers(flagged.map(\.rawValue), revocationCount: count)
+                let generations = try DeviceSendPermit.submit(with: permit) {
+                    try approvalRequests.addActiveApprovers(flagged.map(\.rawValue), revocationCount: count)
+                }
                 return flagged.reduce(into: [:]) { result, id in result[id] = generations[id.rawValue] }
             } catch BrokerActiveApproverError.revocationRaced {
                 continue

@@ -93,17 +93,19 @@ final class DeviceServices {
     let identity: PairingAuthorizingIdentity
     let inbox: any DeviceInbox
     let registry: PairedDeviceRegistry
+    let storagePermit: DeviceSendPermit
     var messenger: DeviceMessenger
     var listAccount: String?
     /// The account the messenger polls after the first account check.
     var messengerAccount: String?
 
     init(identity: PairingAuthorizingIdentity, inbox: any DeviceInbox, registry: PairedDeviceRegistry,
-         messenger: DeviceMessenger, listAccount: String?) {
+         messenger: DeviceMessenger, listAccount: String?, storagePermit: DeviceSendPermit) {
         deviceID = identity.deviceID
         self.identity = identity
         self.inbox = inbox
         self.registry = registry
+        self.storagePermit = storagePermit
         self.messenger = messenger
         self.listAccount = listAccount
     }
@@ -360,6 +362,7 @@ package final class DeviceCoordinator {
         guard let backend = environment.backend else { return false }
         let registry: PairedDeviceRegistry
         let listAccount: String?
+        let storagePermit = vault.deviceStorageSendPermit
         do {
             registry = try vault.pairedDeviceRegistry()
             listAccount = try vault.storedPairedDeviceList().listAccount
@@ -377,7 +380,8 @@ package final class DeviceCoordinator {
         }
         let messenger = makeMessenger(identity: identity, registry: registry, inbox: inbox, clock: backend.clock)
         messenger.upgradeAccess.setAvailable(false)
-        services = DeviceServices(identity: identity, inbox: inbox, registry: registry, messenger: messenger, listAccount: listAccount)
+        services = DeviceServices(identity: identity, inbox: inbox, registry: registry, messenger: messenger,
+                                  listAccount: listAccount, storagePermit: storagePermit)
         lifecycle += 1
         hasIdentity = true
         availability = .ready
@@ -434,7 +438,7 @@ package final class DeviceCoordinator {
         }
         let answer = await services.inbox.accountState(storedUserRecordName: services.listAccount)
         // A check that started earlier and answered later describes an older account.
-        guard lifecycle == self.lifecycle, check == accountCheck else { return }
+        guard lifecycle == self.lifecycle, check == accountCheck, deviceStorageIsCurrent() else { return }
         await apply(answer, stored: stored, check: check)
     }
 
@@ -536,7 +540,8 @@ package final class DeviceCoordinator {
     }
 
     func pollOnce() async {
-        guard let services, availability == .ready, account.isSignedIn, let account = services.messengerAccount else {
+        guard deviceStorageIsCurrent() else { return }
+        guard let services, availability == .ready, account == .available, let account = services.messengerAccount else {
             await publish()
             return
         }

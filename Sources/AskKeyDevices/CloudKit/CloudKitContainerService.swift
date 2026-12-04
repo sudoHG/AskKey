@@ -62,7 +62,7 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
         try await database.modifySubscriptions(saving: [], deleting: ids).deleteResults
     }
 
-    func createRecord(_ record: CKRecord, permit: DeviceSendPermit?) async throws {
+    func createRecord(_ record: CKRecord, submission: CloudKitRecordSubmission) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let operation = CKModifyRecordsOperation(recordsToSave: [record])
             operation.savePolicy = .ifServerRecordUnchanged
@@ -72,7 +72,7 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
                     (error as? CKError)?.partialErrorsByItemID?[record.recordID] ?? error
                 })
             }
-            do { try DeviceSendPermit.submit(with: permit) { database.add(operation) } }
+            do { try submission.submit { database.add(operation) } }
             catch { continuation.resume(throwing: error) }
         }
     }

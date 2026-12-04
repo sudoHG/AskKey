@@ -34,29 +34,35 @@ public struct DeviceInboxDeletionPermit: Sendable {
 
     public static func submit<T>(with permit: Self?, _ submit: () throws -> T) throws -> T {
         guard let permit else { return try submit() }
-        return try permit.access.withGeneration(permit.generation, submit)
+        return try permit.access.checked(permit.generation, submit)
     }
 }
 
-/// A queued upgrade may submit only while its pairing and account still authorize it.
+/// Revocable authority checked under lock at the synchronous submission boundary.
 public final class DeviceSendPermit: @unchecked Sendable {
     private let lock = NSLock()
     private var valid = true
-    private let access: DeviceUpgradeAccess
-    private let epoch: UInt64
+    private let account: (access: DeviceUpgradeAccess, epoch: UInt64)?
 
-    init(access: DeviceUpgradeAccess, epoch: UInt64) {
-        self.access = access
-        self.epoch = epoch
+    package init() {
+        account = nil
     }
 
-    func invalidate() { lock.withLock { valid = false } }
+    init(access: DeviceUpgradeAccess, epoch: UInt64) {
+        account = (access, epoch)
+    }
+
+    package func invalidate() { lock.withLock { valid = false } }
+    package var isValid: Bool { (try? Self.submit(with: self) { true }) == true }
 
     public static func submit<T>(with permit: DeviceSendPermit?, _ submit: () throws -> T) throws -> T {
         guard let permit else { return try submit() }
         return try permit.lock.withLock {
             guard permit.valid else { throw DeviceMessageRefusal.bindingMismatch }
-            return try permit.access.checked(permit.epoch, submit)
+            if let account = permit.account {
+                return try account.access.checked(account.epoch, submit)
+            }
+            return try submit()
         }
     }
 }

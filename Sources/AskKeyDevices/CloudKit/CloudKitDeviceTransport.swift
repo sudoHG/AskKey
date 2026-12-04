@@ -47,7 +47,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     private var runningPreparation: Task<InboxPreparation, Error>?
     private nonisolated let retired = OSAllocatedUnfairLock(initialState: false)
     /// Saves already submitted may finish even if the calling task is cancelled.
-    private var inboxSaves: [UUID: Task<Void, Error>] = [:]
+    private var inboxSaves: [UUID: (task: Task<Void, Error>, record: CloudKitRecordSubmission?)] = [:]
     /// The account the last `accountState` call found signed in.
     private var observedUserRecordName: String?
 
@@ -107,7 +107,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
         retireInbox()
         inboxReady = false
         runningPreparation?.cancel()
-        for save in inboxSaves.values { _ = await save.result }
+        for save in inboxSaves.values where save.record?.wasSubmitted != false { _ = await save.task.result }
         let ids = MessageRecordType.allCases.map { CloudKitInboxLayout.subscriptionID(for: deviceID, recordType: $0) }
         do {
             let results = try await service.deleteSubscriptions(ids)
@@ -233,7 +233,10 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
             throw DeviceTransportError.recipientUnreachable
         }
         do {
-            try await service.createRecord(record, permit: permit)
+            let submission = CloudKitRecordSubmission(retirement: retired, permit: permit)
+            try await saveInboxResource(record: submission) { try await self.service.createRecord(record, submission: submission) }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch let refusal as DeviceMessageRefusal {
             throw refusal
         } catch let error where CloudKitErrorMapping.cloudKitError(error)?.code == .serverRecordChanged {
@@ -342,11 +345,11 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
         if isRetired { throw CancellationError() }
     }
 
-    private func saveInboxResource(_ save: @escaping @Sendable () async throws -> Void) async throws {
+    private func saveInboxResource(record: CloudKitRecordSubmission? = nil, _ save: @escaping @Sendable () async throws -> Void) async throws {
         try requireActive()
         let id = UUID()
         let task = Task { try await save() }
-        inboxSaves[id] = task
+        inboxSaves[id] = (task, record)
         defer { inboxSaves[id] = nil }
         try await task.value
     }

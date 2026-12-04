@@ -122,7 +122,7 @@ extension DeviceCoordinator {
     /// Device services ready, the list's account available, the set loaded
     /// and agent access not paused (ADR 0014 → eligibility).
     var remoteSendingAllowed: Bool {
-        guard services != nil, availability == .ready, account == .available, approversLoaded else { return false }
+        guard canActivateApprovers, approversLoaded else { return false }
         return (try? vault.agentAccessPolicyState().isPaused) == false
     }
 
@@ -281,7 +281,7 @@ extension DeviceCoordinator {
         let lifecycle = self.lifecycle
         var delivery = OutstandingRemoteRequest.Delivery.sent
         do {
-            try await services.inbox.send(envelope)
+            try await services.inbox.send(envelope, permit: services.storagePermit)
         } catch DeviceTransportError.connectionLost
                     where firstUpload && mayResendAtOnce(requestID, responseID: responseID, lifecycle: lifecycle) {
             // The entry stays `.sending`, so no turn of the schedule sends it too.
@@ -347,7 +347,7 @@ extension DeviceCoordinator {
     /// due. A send is marked before its task starts, so overlapping turns
     /// never send the same bytes twice at once.
     func remoteApprovalTick(waitingForFetch: Bool = true) async {
-        guard services != nil else { return }
+        guard deviceStorageIsCurrent() else { return }
         reconcileRemoteRequests()
         let now = self.now
         for (requestID, track) in remoteRequests {
@@ -403,7 +403,8 @@ extension DeviceCoordinator {
     /// ago, otherwise every 3 seconds, and never before CloudKit's
     /// retry-after (ADR 0014 → Polling the known records).
     func fetchKnownRecordsIfDue() async {
-        guard knownRecordFetchGeneration != remoteStateGeneration, let services, account == .available else { return }
+        guard deviceStorageIsCurrent(), knownRecordFetchGeneration != remoteStateGeneration,
+              let services, account == .available else { return }
         let start = now
         if let next = nextKnownRecordFetch, start < next { return }
         if let backoff = knownRecordBackoffUntil, start < backoff { return }

@@ -121,7 +121,8 @@ public final class PairingFlowModel: Identifiable {
             guard host.accountChecked, host.accountNotice == nil, host.services?.messenger === messenger else {
                 throw DeviceTransportError.notAuthenticated
             }
-            try await messenger.joinPairing(scannedText: text, displayName: deviceName, attempt: attempt)
+            let generation = try messenger.upgradeAccess.token()
+            try await messenger.joinPairing(scannedText: text, displayName: deviceName, attempt: attempt, accountGeneration: generation)
             guard self.attempt == attempt, !finished else { return }
             joined = true
             stage = .waitingForCode

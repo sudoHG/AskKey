@@ -27,10 +27,11 @@ extension DeviceCoordinator {
             availability = .listRefused
             list = nil
         } catch {
+            guard lifecycle == self.lifecycle, deviceStorageIsCurrent(error) else { return }
             list = nil
         }
         let phase = await messenger.pairingPhase
-        guard lifecycle == self.lifecycle else { return }
+        guard lifecycle == self.lifecycle, deviceStorageIsCurrent() else { return }
         if let list {
             listedDevices = list.devices
             scheduleUpgradePoll(for: list)

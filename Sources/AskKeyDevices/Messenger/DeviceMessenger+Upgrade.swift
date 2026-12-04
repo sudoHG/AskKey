@@ -9,21 +9,14 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
 
     var generation: UInt64 { lock.withLock { epoch } }
 
-    func withGeneration<T>(_ generation: UInt64, _ body: () throws -> T) throws -> T {
-        try lock.withLock {
-            guard epoch == generation else { throw DeviceMessageRefusal.bindingMismatch }
-            return try body()
-        }
-    }
-
     public func setAvailable(_ value: Bool) {
         lock.withLock {
-            if value != enabled { epoch &+= 1 }
+            if !value || value != enabled { epoch &+= 1 }
             enabled = value
         }
     }
 
-    func token() throws -> UInt64 {
+    public func token() throws -> UInt64 {
         try lock.withLock {
             guard enabled else { throw DeviceMessageRefusal.bindingMismatch }
             return epoch
@@ -68,13 +61,16 @@ extension DeviceMessenger {
     private func persist(_ next: PairedDevice, after previous: PairedDevice, epoch: UInt64) async throws {
         guard let owner = identity.frozenCard else { throw DeviceIdentityError.unusable }
         _ = try next.validate(owner: owner)
-        let permit = try registerUpgradePermit(for: next.deviceID, epoch: epoch)
+        let permit = try registerUpgradePermit(for: next, epoch: epoch)
         defer { releaseUpgradePermit(permit, for: next.deviceID) }
         try await registry.apply(VerifiedUpgradeChange(previous: previous, next: next, permit: permit))
     }
 
-    private func registerUpgradePermit(for peer: DeviceID, epoch: UInt64) throws -> DeviceSendPermit {
-        guard changingPeers[peer] == nil else { throw DeviceMessageRefusal.bindingMismatch }
+    private func registerUpgradePermit(for entry: PairedDevice, epoch: UInt64) throws -> DeviceSendPermit {
+        let peer = entry.deviceID
+        guard changingPeers[peer] == nil, !revokedUpgradePairings.contains(entry.pairingID) else {
+            throw DeviceMessageRefusal.bindingMismatch
+        }
         let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch)
         sendPermits.updateValue(permit, forKey: peer)?.invalidate()
         return permit
@@ -115,7 +111,7 @@ extension DeviceMessenger {
                 next.transaction = UpgradeTransaction(candidate: candidate.bytes, offer: proof.offer(macNonce: RandomBytes.make(32)))
                 try await persist(next, after: entry, epoch: epoch)
             } else if candidate.bytes != entry.transaction?.candidate { throw DeviceMessageRefusal.bindingMismatch }
-            try await sendUpgrade(next, owner: owner, epoch: epoch)
+            try await sendUpgrade(next, owner: owner, epoch: epoch, background: true)
             return .processed
         }
 
@@ -191,14 +187,14 @@ extension DeviceMessenger {
         default: throw DeviceMessageRefusal.unexpectedKind
         }
         if next != entry { try await persist(next, after: entry, epoch: epoch) }
-        try await sendUpgrade(next, owner: owner, epoch: epoch)
+        try await sendUpgrade(next, owner: owner, epoch: epoch, background: true)
         return .processed
     }
 
     public func consentToUpgrade(peer: DeviceID, pairingID: PairingID, reason: String) async throws {
         let epoch = try upgradeAccess.token()
         guard let owner = identity.frozenCard, let entry = try await registry.list().device(peer), entry.pairingID == pairingID,
-              var tx = entry.transaction, entry.phase == .answering || entry.phase == .authorizing,
+              !revokedUpgradePairings.contains(pairingID), var tx = entry.transaction, entry.phase == .answering || entry.phase == .authorizing,
               upgradeInFlight.insert(pairingID).inserted else { throw DeviceMessageRefusal.bindingMismatch }
         defer { upgradeInFlight.remove(pairingID) }
         let proof = try UpgradeProof(owner: owner, peer: entry, candidate: DeviceCard(bytes: tx.candidate))
@@ -232,7 +228,7 @@ extension DeviceMessenger {
                   list.devices.filter({ $0.pairingID == entry.pairingID }).count == 1,
                   upgradeInFlight.insert(entry.pairingID).inserted else { continue }
             defer { upgradeInFlight.remove(entry.pairingID) }
-            do { try await sendUpgrade(entry, owner: owner, epoch: epoch, retry: true) }
+            do { try await sendUpgrade(entry, owner: owner, epoch: epoch, background: true) }
             catch let error as DeviceIdentityError where error == .unusable || error == .secureEnclaveUnavailable { throw error }
             catch { continue }
         }
@@ -244,7 +240,7 @@ extension DeviceMessenger {
                                      scope: entry.pairingID.rawValue, preSharedKey: nil, sentAt: sent, expiresAt: sent + 600).envelope
     }
 
-    private func sendUpgrade(_ entry: PairedDevice, owner: DeviceCard, epoch: UInt64, retry: Bool = false) async throws {
+    private func sendUpgrade(_ entry: PairedDevice, owner: DeviceCard, epoch: UInt64, background: Bool = false) async throws {
         let now = clock.now()
         guard upgradeRetryTasks[entry.pairingID] == nil, upgradeRetry[entry.pairingID].map({ $0 > now }) != true else { return }
         let sent = UnixTime.seconds(now)
@@ -292,7 +288,7 @@ extension DeviceMessenger {
                 try await persist(expected, after: entry, epoch: epoch)
             }
         } else { return }
-        let permit = try registerUpgradePermit(for: entry.deviceID, epoch: epoch)
+        let permit = try registerUpgradePermit(for: entry, epoch: epoch)
         do {
             guard try await registry.list().device(entry.deviceID) == expected else { throw DeviceMessageRefusal.bindingMismatch }
         } catch {
@@ -300,12 +296,12 @@ extension DeviceMessenger {
             throw error
         }
         // Other timer calls can schedule saves while the registry read is suspended.
-        if retry, upgradeRetryTasks.count >= PairedDeviceList.maximumCount {
+        if background, upgradeRetryTasks.count >= PairedDeviceList.maximumCount {
             releaseUpgradePermit(permit, for: entry.deviceID)
             return
         }
         upgradeRetry[entry.pairingID] = now.addingTimeInterval(30)
-        if retry {
+        if background {
             upgradeRetryTasks[entry.pairingID] = Task { [expected] in
                 defer { upgradeRetryTasks[entry.pairingID] = nil }
                 try? await submitUpgrade(envelope, expected: expected, epoch: epoch, permit: permit)

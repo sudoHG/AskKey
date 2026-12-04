@@ -145,14 +145,20 @@ extension AppModel {
             guard await checkAccount(services) else { return }
             preparing = true
         }
-        guard accountNotice == nil, self.services === services else { return }
+        let messenger = services.messenger
+        guard let generation = try? messenger.upgradeAccess.token() else { return }
+        func accountIsCurrent() -> Bool {
+            self.services === services && services.messenger === messenger && accountChecked && accountNotice == nil
+                && (try? messenger.upgradeAccess.token()) == generation
+        }
+        guard accountIsCurrent() else { return }
         // The tapped record goes before the inbox preparation and the zone
         // poll: one fetch by name shows its card (#337).
         await fetchOpenedRecord(services)
-        guard accountNotice == nil, self.services === services, stage == .ready else { return }
+        guard accountIsCurrent(), stage == .ready else { return }
         if preparing {
             await prepareInbox(services)
-            guard accountNotice == nil, self.services === services else { return }
+            guard accountIsCurrent() else { return }
         }
         let before = try? await services.registry.list()
         var outcomes: [String: InboxMessageOutcome] = [:]
@@ -167,10 +173,10 @@ extension AppModel {
             // The zone poll goes before the other pushed names: within one
             // fetch a closed message is handled before its request, so it
             // keeps the request hidden.
-            let messenger = services.messenger
+            guard accountIsCurrent() else { return }
             let report = try await messenger.poll()
             let token = await messenger.inboxToken
-            guard self.services === services, services.messenger === messenger else { return }
+            guard accountIsCurrent() else { return }
             if let token, var position = environment.localState.inboxPosition {
                 position.token = token.data
                 environment.localState.inboxPosition = position
@@ -184,9 +190,10 @@ extension AppModel {
         } catch {
             AppLog.failure("Fetching the inbox", error)
         }
-        guard self.services === services else { return }
+        guard accountIsCurrent() else { return }
         uncheckedRequests.subtract(checking)
         guard await fetchPushedRecords(services, skipping: outcomes, into: &outcomes) else { return }
+        guard accountIsCurrent() else { return }
         recordDeliveries(outcomes, kinds: services.transport.takeKinds())
         await refreshList(previous: before)
         guard self.services === services else { return }

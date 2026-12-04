@@ -1,5 +1,29 @@
 import CloudKit
 import Foundation
+import os
+
+/// One record save. Retirement and the actual database submission share a lock,
+/// so cleanup knows exactly which completions it must wait for.
+public final class CloudKitRecordSubmission: Sendable {
+    private let retirement: OSAllocatedUnfairLock<Bool>
+    private let permit: DeviceSendPermit?
+    private let submitted = OSAllocatedUnfairLock(initialState: false)
+
+    init(retirement: OSAllocatedUnfairLock<Bool>, permit: DeviceSendPermit?) {
+        self.retirement = retirement
+        self.permit = permit
+    }
+
+    var wasSubmitted: Bool { submitted.withLock { $0 } }
+
+    public func submit(_ add: () throws -> Void) throws {
+        try retirement.withLock { retired in
+            guard !retired else { throw CancellationError() }
+            try DeviceSendPermit.submit(with: permit, add)
+            submitted.withLock { $0 = true }
+        }
+    }
+}
 
 /// The CloudKit calls the transport makes, on the signed-in account's
 /// private database and its container. `CloudKitContainerService` makes
@@ -25,7 +49,7 @@ public protocol CloudKitInboxService: Sendable {
 
     /// Saves a new record without overwriting: a record with the same ID
     /// fails with `CKError.serverRecordChanged`.
-    func createRecord(_ record: CKRecord, permit: DeviceSendPermit?) async throws
+    func createRecord(_ record: CKRecord, submission: CloudKitRecordSubmission) async throws
     /// Each record's deletion result; an ID without an entry got no answer.
     func deleteRecords(_ ids: [CKRecord.ID], permit: DeviceInboxDeletionPermit?) async throws -> [CKRecord.ID: Result<Void, Error>]
     /// Fetches records by ID in one request with the user-initiated quality

@@ -104,7 +104,9 @@ public actor DeviceMessenger {
     var upgradeInFlight: Set<PairingID> = []
     var sendPermits: [DeviceID: DeviceSendPermit] = [:]
     var changingPeers: [DeviceID: Int] = [:]
+    var revokedUpgradePairings = Set<PairingID>()
     var pairingAttempt: UUID?
+    private var sessionSendPermit: DeviceSendPermit?
     private let journalPublication: (@Sendable (String, Bool) async throws -> Void)?
     var ownPublications: [String: DeviceEnvelope] = [:]
     private var publishing = Set<String>()
@@ -213,23 +215,34 @@ public actor DeviceMessenger {
     /// Responder, step 2: decodes the scanned text, refuses an expired or
     /// foreign code, and sends the pairing request. Throws
     /// `PairingQRPayloadError`, `DeviceMessengerError` or `DeviceIdentityError`.
-    public func joinPairing(scannedText: String, displayName: String, attempt: UUID = UUID()) async throws {
+    public func joinPairing(scannedText: String, displayName: String, attempt: UUID = UUID(),
+                            accountGeneration: UInt64? = nil) async throws {
+        let epoch = try accountGeneration ?? upgradeAccess.token()
+        try upgradeAccess.checked(epoch) {}
         pairingAttempt = attempt
         let qr = try PairingQRPayload(text: scannedText)
         guard let card = identity.frozenCard, card.platform == platform else { throw DeviceIdentityError.unusable }
         guard platform == .iOS else { throw DeviceMessengerError.wrongRole }
         guard clock.now() < qr.qrExpiry else { throw PairingQRPayloadError.expired }
         guard let named = transport as? any NamedInboxFetching else { throw DeviceMessengerError.namedFetchUnavailable }
-        let envelope = try await fetchPublication(qr, from: named, attempt: attempt)
+        let envelope = try await fetchPublication(qr, from: named, attempt: attempt, epoch: epoch)
         let published = try CardPublication.openQR(envelope, qr: qr, now: clock.now())
         let list = try await registry.list()
+        try upgradeAccess.checked(epoch) {}
         guard pairingAttempt == attempt else { throw DeviceMessengerError.sessionEnded }
         let new = try PairingSession.respond(to: qr, publishedCard: published, identity: identity, card: card, displayName: displayName,
                                              now: clock.now(), list: list)
         await endOpenSession()
+        try upgradeAccess.checked(epoch) {}
         guard pairingAttempt == attempt, qr.qrExpiry > clock.now() else { throw DeviceMessengerError.sessionEnded }
-        replaceSession(with: new)
+        replaceSession(with: new, permit: DeviceSendPermit(access: upgradeAccess, epoch: epoch))
         await flushOutbox()
+        guard pairingAttempt == attempt else { throw DeviceMessengerError.sessionEnded }
+        do { try upgradeAccess.checked(epoch) {} }
+        catch {
+            abandonPairingForAccountChange()
+            throw error
+        }
     }
 
     /// Initiator, step 5: the person typed the code the responder shows.
@@ -334,6 +347,8 @@ public actor DeviceMessenger {
         guard platform == .iOS else { return }
         pairingAttempt = nil
         sessionGeneration += 1
+        sessionSendPermit?.invalidate()
+        sessionSendPermit = nil
         session = nil
         retiredSessions.removeAll()
     }
@@ -342,10 +357,12 @@ public actor DeviceMessenger {
         if pairingAttempt == attempt { await cancelPairing() }
     }
 
-    private func fetchPublication(_ qr: PairingQRPayload, from named: any NamedInboxFetching, attempt: UUID) async throws -> DeviceEnvelope {
+    private func fetchPublication(_ qr: PairingQRPayload, from named: any NamedInboxFetching, attempt: UUID, epoch: UInt64) async throws -> DeviceEnvelope {
         while pairingAttempt == attempt && !Task.isCancelled {
+            try upgradeAccess.checked(epoch) {}
             guard clock.now() < qr.qrExpiry else { throw PairingQRPayloadError.expired }
             let result = try await named.fetchMessages(named: [qr.sessionID.description], from: qr.initiatorID)
+            try upgradeAccess.checked(epoch) {}
             guard pairingAttempt == attempt else { throw DeviceMessengerError.sessionEnded }
             if let envelope = result.envelopes.first { return envelope }
             guard result.malformedRecordNames.isEmpty else { throw DeviceMessageRefusal.malformed }
@@ -359,10 +376,12 @@ public actor DeviceMessenger {
         let live = session.flatMap { $0.role == .initiator && !$0.added && $0.endReason == nil && $0.qr.qrExpiry > clock.now()
             ? $0.qr.sessionID.description : nil }
         let obsolete = ownPublications.keys.filter { $0 != live && !publishing.contains($0) }
-        guard !obsolete.isEmpty else { return }
+        guard !obsolete.isEmpty, let epoch = try? upgradeAccess.token() else { return }
         do {
-            try await transport.deleteMessages(obsolete, from: deviceID)
+            let permit = DeviceInboxDeletionPermit(access: upgradeAccess, generation: epoch)
+            try await transport.deleteMessages(obsolete, from: deviceID, permit: permit)
             for name in obsolete {
+                try upgradeAccess.checked(epoch) {}
                 try await journalPublication?(name, false)
                 ownPublications[name] = nil
             }
@@ -374,11 +393,13 @@ public actor DeviceMessenger {
         await perform(self.session?.cancel(.cancelled, now: clock.now()) ?? [])
     }
 
-    func replaceSession(with new: PairingSession) {
+    func replaceSession(with new: PairingSession, permit: DeviceSendPermit? = nil) {
         if let old = session, old.added, old.isOpen(at: clock.now()) {
             retiredSessions.append(old)
         }
         session = new
+        sessionSendPermit?.invalidate()
+        sessionSendPermit = permit
         sessionGeneration += 1
     }
 
@@ -510,7 +531,7 @@ public actor DeviceMessenger {
                 continue
             }
             do {
-                try await transport.send(envelope)
+                try await transport.send(envelope, permit: sessionSendPermit)
                 if generation == sessionGeneration {
                     session?.outbox.removeAll { $0.recordName == envelope.recordName }
                     session?.messageSent(envelope.recordName)
@@ -528,13 +549,19 @@ public actor DeviceMessenger {
         let peer: DeviceID
         switch change {
         case .add(let entry): peer = entry.deviceID
-        case .remove(let id, _): peer = id
+        case .remove(let id, let pairingID):
+            revokedUpgradePairings.insert(pairingID)
+            peer = id
         default: return try await registry.apply(change)
         }
         beginChangingPeer(peer)
         defer { endChangingPeer(peer) }
-        guard let removalHook else { return try await registry.apply(change) }
-        return try await registry.apply(change, beforeRemoving: removalHook)
+        return try await registry.apply(change) { entry in await self.willRemove(entry) }
+    }
+
+    private func willRemove(_ entry: PairedDevice) async {
+        revokedUpgradePairings.insert(entry.pairingID)
+        await removalHook?(entry)
     }
 
     func dropChecks(for peer: DeviceID) {

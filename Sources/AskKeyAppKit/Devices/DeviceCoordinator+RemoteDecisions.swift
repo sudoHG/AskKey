@@ -242,7 +242,7 @@ extension DeviceCoordinator {
         let lifecycle = self.lifecycle
         var retryAt: Date?
         do {
-            try await services.inbox.send(message.envelope)
+            try await services.inbox.send(message.envelope, permit: services.storagePermit)
         } catch DeviceTransportError.rateLimited(let retryAfter) {
             retryAt = now.addingTimeInterval(max(retryAfter ?? 0, Self.remoteRetryInterval))
         } catch {
