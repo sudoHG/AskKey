@@ -61,13 +61,13 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
             }
             // Matched by name: CloudKit may return the zone's owner resolved.
             var byName: [String: Result<CKRecord, Error>] = [:]
-            for (id, answer) in answers where byName[id.recordName] == nil {
+            for (id, answer) in answers where id.zoneID.zoneName == zoneID.zoneName && byName[id.recordName] == nil {
                 byName[id.recordName] = answer
             }
             for name in batch {
                 switch byName[name] {
                 case .success(let record)?:
-                    if record.recordID.recordName == name, let envelope = CloudKitMessageRecord.envelope(from: record) {
+                    if record.recordID.zoneID.zoneName == zoneID.zoneName, record.recordID.recordName == name, let envelope = CloudKitMessageRecord.envelope(from: record) {
                         result.envelopes.append(envelope)
                     } else {
                         result.malformedRecordNames.append(name)

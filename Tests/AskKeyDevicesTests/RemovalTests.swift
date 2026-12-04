@@ -85,7 +85,7 @@ final class RemovalTests: XCTestCase {
         harness.transport.insert(oldNotice, intoInboxOf: mac.id)
         harness.transport.insert(oldReply, intoInboxOf: mac.id)
         let report = try await mac.poll()
-        XCTAssertEqual(report.refusals, [.bindingMismatch, .bindingMismatch])
+        XCTAssertEqual(report.refusals, [.decryptionFailed, .decryptionFailed])
         let entry = try await XCTUnwrapAsync(try await mac.entry(for: phone))
         XCTAssertEqual(entry.pairingID, current)
         XCTAssertFalse(entry.isReached)

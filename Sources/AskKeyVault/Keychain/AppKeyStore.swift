@@ -124,12 +124,25 @@ final class AppBoundKeyStore: AppKeyStore {
             guard let item = try findItem(service: appService, account: account.rawValue, context: context) else {
                 return nil
             }
-            return try context.read(item)
+            let data = try context.read(item)
+            guard data.count <= account.maximumItemSize else { throw AppKeyStoreError.conflictingKey }
+            return data
+        }
+    }
+
+    func addDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws {
+        guard data.count <= account.maximumItemSize else { throw AppKeyStoreError.conflictingKey }
+        try withKeychain { context in
+            guard try findItem(service: appService, account: account.rawValue, context: context) == nil else {
+                throw AppKeyStoreError.conflictingKey
+            }
+            try add(data, service: appService, account: account.rawValue, context: context)
+            try verify(data, service: appService, account: account.rawValue, context: context)
         }
     }
 
     func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws {
-        guard data.count <= DeviceKeychainAccount.maximumItemSize else { throw AppKeyStoreError.conflictingKey }
+        guard data.count <= account.maximumItemSize else { throw AppKeyStoreError.conflictingKey }
         do {
             try withKeychain { context in
                 // Never update an existing item's value or access: only an item
@@ -226,7 +239,15 @@ package protocol AppKeyStore: AnyObject {
     func deleteAgentAccessPolicy() throws
     /// The device item, or nil when none is stored.
     func loadDeviceItem(_ account: DeviceKeychainAccount) throws -> Data?
+    func addDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws
     /// Replaces the device item with a new App-only item holding `data`.
     func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws
     func deleteDeviceItem(_ account: DeviceKeychainAccount) throws
+}
+
+extension AppKeyStore {
+    package func addDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws {
+        guard try loadDeviceItem(account) == nil else { throw AppKeyStoreError.conflictingKey }
+        try saveDeviceItem(data, account: account)
+    }
 }

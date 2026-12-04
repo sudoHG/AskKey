@@ -65,8 +65,8 @@ extension DeviceMessenger {
     func seal(_ kind: MessageKind, _ payload: Data, to card: DeviceCard, lifetime: TimeInterval,
               now: Date) throws -> MessageCodec.Sealed {
         let sentAt = UnixTime.seconds(now)
-        return try MessageCodec.seal(kind: kind, payload: payload, identity: identity, recipient: card.deviceID,
-                                     recipientKey: card.agreementPublicKey, preSharedKey: nil, sentAt: sentAt,
+        return try MessageCodec.seal(kind: kind, payload: payload, identity: identity, to: card,
+                                     scope: Data(payload.prefix(16)), preSharedKey: nil, sentAt: sentAt,
                                      expiresAt: sentAt + Int64(lifetime))
     }
 }

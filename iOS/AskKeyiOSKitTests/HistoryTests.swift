@@ -349,7 +349,7 @@ final class HistoryTests: XCTestCase {
             XCTAssertTrue(world.model.historyState.entries.isEmpty, "\(state)")
             XCTAssertNil(world.historyFiles.storedData, "\(state)")
             XCTAssertNil(world.historyKeys.storedKey, "\(state)")
-            world.cloud.accountState = .available(userRecordName: "_user-b")
+            world.cloud.accountState = .available(userRecordName: "_user-a")
             await world.model.refreshAccount()
         }
 

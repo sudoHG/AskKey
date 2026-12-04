@@ -14,7 +14,7 @@ final class ReviewFixTests: XCTestCase {
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
         // Pairing again: the Mac holds the phone's confirmation and is about to confirm.
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -45,7 +45,7 @@ final class ReviewFixTests: XCTestCase {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -82,7 +82,7 @@ final class ReviewFixTests: XCTestCase {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -93,7 +93,7 @@ final class ReviewFixTests: XCTestCase {
         try await mac.poll()
         await XCTAssertNotNilAsync(try await mac.entry(for: phone))
         // The Mac starts another pairing, then the phone's person cancels the first one.
-        let second = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let second = try await mac.startPairing(displayName: "Studio Mac")
         await phone.messenger.cancelPairing()
         try await mac.poll()
         await XCTAssertNilAsync(try await mac.entry(for: phone), "the retired session undid its result")
@@ -101,7 +101,12 @@ final class ReviewFixTests: XCTestCase {
 
         // A withdrawal sealed with a retired session's pre-shared key undoes its result too.
         let tablet = harness.makeDevice(.iOS)
-        let tabletQR = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let tabletQR = try await mac.startPairing(displayName: "Studio Mac")
+        let onlooker = harness.makeDevice(.iOS)
+        try await onlooker.messenger.joinPairing(scannedText: tabletQR.text, displayName: "Onlooker")
+        await onlooker.messenger.cancelPairing()
+        let delayed = harness.transport.records(in: mac.id).filter { $0.sender == onlooker.id.text }
+        try await harness.transport.deleteMessages(delayed.map(\.recordName), from: mac.id)
         try await tablet.messenger.joinPairing(scannedText: tabletQR.text, displayName: "Tablet")
         try await mac.poll()
         try await tablet.poll()
@@ -110,10 +115,8 @@ final class ReviewFixTests: XCTestCase {
         try await tablet.confirm()
         try await mac.poll()
         await XCTAssertNotNilAsync(try await mac.entry(for: tablet))
-        _ = try await mac.messenger.startPairing(displayName: "Studio Mac")
-        let onlooker = harness.makeDevice(.iOS)
-        try await onlooker.messenger.joinPairing(scannedText: tabletQR.text, displayName: "Onlooker")
-        await onlooker.messenger.cancelPairing()
+        _ = try await mac.startPairing(displayName: "Studio Mac")
+        for envelope in delayed { harness.transport.insert(envelope, intoInboxOf: mac.id) }
         let report = try await mac.poll()
         XCTAssertEqual(report.refusals, [.decryptionFailed], "the onlooker's request does not open with the new session's key")
         await XCTAssertNilAsync(try await mac.entry(for: tablet))
@@ -142,7 +145,7 @@ final class ReviewFixTests: XCTestCase {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         harness.transport.delaying(.pairingReveal)
         try await mac.poll()
@@ -198,7 +201,7 @@ final class ReviewFixTests: XCTestCase {
         let oldPairing = try await XCTUnwrapAsync(try await mac.entry(for: phone)).pairingID
         try await harness.pair(mac, phone)
         harness.transport.releaseDelayed()
-        await XCTAssertEqualAsync(try await mac.poll().refusals, [.bindingMismatch])
+        await XCTAssertEqualAsync(try await mac.poll().refusals, [.decryptionFailed])
 
         // A reply signed by the phone that answers the check pending now but names the earlier
         // pairing is refused by the payload's pairing ID alone.
@@ -208,7 +211,7 @@ final class ReviewFixTests: XCTestCase {
         let stale = DeliveryCheckReplyPayload(pairingID: oldPairing, checkMessageID: currentCheck).encoded
         harness.transport.insert(try PairingRuleTests.seal(.deliveryCheckReply, stale, from: phone, to: mac, harness: harness),
                                  intoInboxOf: mac.id)
-        await XCTAssertEqualAsync(try await mac.poll().refusals, [.bindingMismatch])
+        await XCTAssertEqualAsync(try await mac.poll().refusals, [.decryptionFailed])
         let current = try await XCTUnwrapAsync(try await mac.entry(for: phone)).pairingID
         let genuine = DeliveryCheckReplyPayload(pairingID: current, checkMessageID: currentCheck).encoded
         harness.transport.insert(try PairingRuleTests.seal(.deliveryCheckReply, genuine, from: phone, to: mac, harness: harness),
@@ -223,14 +226,14 @@ final class ReviewFixTests: XCTestCase {
         let phone = harness.makeDevice(.iOS, identity: SoftwareDeviceIdentity(
             messageKey: P256.Signing.PrivateKey(), agreementKey: phoneAgreementKey, approvalKey: P256.Signing.PrivateKey()))
         let attacker = SoftwareDeviceIdentity()
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         let phoneCard = try DeviceCard.make(identity: phone.identity, platform: .iOS, createdAt: harness.clock.now())
         // The phone's card in a request the attacker signs.
         let payload = PairingRequestPayload(sessionID: qr.sessionID, card: phoneCard, commitment: Data(repeating: 0, count: 32),
                                             displayName: "Pocket Phone").encoded
         let sentAt = UnixTime.seconds(harness.clock.now())
-        let forged = try MessageCodec.seal(kind: .pairingRequest, payload: payload, identity: attacker, recipient: mac.id,
-                                           recipientKey: qr.initiatorAgreementKey, preSharedKey: qr.preSharedKey,
+        let forged = try MessageCodec.seal(kind: .pairingRequest, payload: payload, identity: attacker, to: mac.card,
+                                           scope: qr.sessionID.rawValue, preSharedKey: qr.preSharedKey,
                                            sentAt: sentAt, expiresAt: sentAt + 300)
         harness.transport.insert(forged.envelope, intoInboxOf: mac.id)
         await XCTAssertEqualAsync(try await mac.poll().refusals, [.routingMismatch])
@@ -256,10 +259,9 @@ final class ReviewFixTests: XCTestCase {
 
     func testCraftedQRExpiryIsRefusedInsteadOfCrashing() throws {
         let mac = SoftwareDeviceIdentity()
-        var bytes = PairingQRPayload(sessionID: PairingSessionID(rawValue: Data(count: 16))!, secret: Data(count: 32),
+        var bytes = try PairingQRPayload(sessionID: PairingSessionID(rawValue: Data(count: 16))!, secret: Data(count: 32),
                                      qrExpiry: Date(timeIntervalSince1970: 1_800_000_000),
-                                     initiatorMessageKey: mac.messagePublicKey,
-                                     initiatorAgreementKey: mac.agreementPublicKey).bytes
+                                     initiatorID: mac.deviceID, cardCommitment: Data(repeating: 0x4d, count: 32)).bytes
         bytes.replaceSubrange(49..<57, with: Data([0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]))
         XCTAssertThrowsError(try PairingQRPayload(text: PairingQRPayload.prefix + Base64URL.encode(bytes))) {
             XCTAssertEqual($0 as? PairingQRPayloadError, .malformed)

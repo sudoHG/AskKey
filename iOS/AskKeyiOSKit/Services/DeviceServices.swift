@@ -114,16 +114,19 @@ final class DeviceServices {
         messenger = DeviceMessenger(identity: identity, platform: .iOS, registry: registry,
                                     transport: self.transport, clock: clock, inboxToken: inboxToken,
                                     approvalHandler: Self.bind(approvalHandler, to: 0), removalHook: removalHook)
+        messenger.upgradeAccess.setAvailable(false)
     }
 
     /// After an account change: the old account's token and in-memory
     /// sessions are dropped; the list is kept. Calls from the old
     /// messenger, which may still be fetching, carry the old generation.
     func restartMessenger() {
+        messenger.upgradeAccess.setAvailable(false)
         generation += 1
         messenger = DeviceMessenger(identity: identity, platform: .iOS, registry: registry, transport: transport,
                                     clock: clock, inboxToken: nil, approvalHandler: Self.bind(approvalHandler, to: generation),
                                     removalHook: removalHook)
+        messenger.upgradeAccess.setAvailable(false)
     }
 
     private static func bind(_ handler: Handler?, to generation: Int) -> ApprovalMessageHandler? {

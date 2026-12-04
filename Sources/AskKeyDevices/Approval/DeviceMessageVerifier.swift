@@ -45,15 +45,18 @@ public struct DeviceMessageVerifier: Sendable {
             return .refused(error as? DeviceMessageRefusal ?? .malformed)
         }
         guard !routing.kind.isPairing else { return .refused(.noSession) }
+        guard !routing.kind.isUpgrade, routing.kind != .cardPublication else { return .refused(.unexpectedKind) }
+        if let platform = identity.frozenCard?.platform, !routing.kind.canBeReceived(on: platform) { return .refused(.unexpectedKind) }
+        guard let entry = list.device(routing.sender), entry.phase == .active, entry.card.isHybrid else { return .refused(.unknownSender) }
+        guard !routing.kind.isApproval || entry.activeApprover else { return .refused(.unexpectedKind) }
         let inner: InnerMessage
         do {
-            inner = try MessageCodec.open(envelope, routing: routing, ownID: ownID, identity: identity, preSharedKey: nil,
+            inner = try MessageCodec.open(envelope, routing: routing, ownID: ownID, identity: identity, scope: entry.pairingID.rawValue, preSharedKey: nil,
                                           now: now)
         } catch let refusal as DeviceMessageRefusal {
             return .refused(refusal)
         }
-        guard let entry = list.device(inner.sender) else { return .refused(.unknownSender) }
-        guard inner.hasValidSignature(from: entry.card.messagePublicKey) else { return .refused(.badSignature) }
+        guard inner.hasValidSignature(from: entry.card) else { return .refused(.badSignature) }
         if inner.kind == .deliveryCheck {
             guard let payload = try? PairingIDPayload(decoding: inner.payload) else { return .refused(.malformed) }
             guard payload.pairingID == entry.pairingID else { return .refused(.bindingMismatch) }

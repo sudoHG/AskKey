@@ -107,7 +107,7 @@ extension NotificationEnvironment {
             .flatMap { $0.isEmpty ? nil : $0 }
         return NotificationEnvironment(
             keychain: ExtensionKeychain(store: DataProtectionKeychain(bundle: bundle)),
-            restoreIdentity: { try SecureEnclaveDeviceIdentity.restore(from: $0) },
+            restoreIdentity: { try SecureEnclaveDeviceIdentity.restore(from: $0, operationalOnly: true) },
             makeInbox: { device in
                 container.map {
                     CloudKitNotificationInbox(transport: CloudKitDeviceTransport(containerIdentifier: $0, deviceID: device,

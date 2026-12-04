@@ -167,7 +167,7 @@ struct NotificationProcessor: Sendable {
         case .approval(let message):
             guard case .request(let request) = message.message else { return .generic(.notARequest) }
             guard message.sender.platform == .macOS else { return .generic(.notFromMac) }
-            guard message.sender.isApprover else { return .generic(.notApprover) }
+            guard message.sender.activeApprover else { return .generic(.notApprover) }
             let body = NotificationText.requestBody(request, macName: message.sender.displayName,
                                                     strings: environment.strings)
             // The app sends its own receipt when it processes the request,

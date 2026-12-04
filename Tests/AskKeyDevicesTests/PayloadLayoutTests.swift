@@ -17,13 +17,13 @@ final class PayloadLayoutTests: XCTestCase {
                        "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f")
         let signer = DeviceID(rawValue: Data(0x30...0x3F))!
         let transcript = Data(repeating: 0x44, count: 32)
-        let signature = Data(repeating: 0x55, count: 64)
+        let signature = Data(repeating: 0x55, count: 3373)
         let confirmation = PairingConfirmationPayload.encode(role: .responder, signer: signer, transcriptHash: transcript,
                                                              signature: signature)
         XCTAssertEqual(confirmation.hex, "02" + "303132333435363738393a3b3c3d3e3f" + String(repeating: "44", count: 32)
-                       + String(repeating: "55", count: 64))
+                       + String(repeating: "55", count: 3373))
         XCTAssertEqual(PairingConfirmationPayload.signedBytes(role: .initiator, signer: signer, transcriptHash: transcript).hex,
-                       Data("AskKey pairing confirmation v1".utf8).hex + "00" + "01" + "303132333435363738393a3b3c3d3e3f"
+                       Data("AskKey pairing confirmation v2".utf8).hex + "00" + "01" + "303132333435363738393a3b3c3d3e3f"
                        + String(repeating: "44", count: 32))
         let decoded = try PairingConfirmationPayload(decoding: confirmation)
         XCTAssertEqual(decoded.role, .responder)

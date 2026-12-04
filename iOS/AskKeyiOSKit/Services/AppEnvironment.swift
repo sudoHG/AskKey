@@ -66,7 +66,8 @@ public protocol NotificationCenterAccess: Sendable {
 /// Creates and restores the device identity with the iPhone's key protection.
 public protocol DeviceIdentityFactory: Sendable {
     var isSecureEnclaveAvailable: Bool { get }
-    /// Creates three new keys and returns them with their blobs. Throws `DeviceIdentityError`.
+    func upgrade(_ legacy: DeviceIdentityKeyBlobs) throws -> DeviceIdentityKeyBlobs
+    /// Creates six new keys and returns them with their blobs. Throws `DeviceIdentityError`.
     func create() throws -> (identity: any DeviceIdentity, blobs: DeviceIdentityKeyBlobs)
     /// Throws `DeviceIdentityError`.
     func restore(_ blobs: DeviceIdentityKeyBlobs) throws -> any DeviceIdentity

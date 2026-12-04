@@ -17,6 +17,7 @@ class RemoteApprovalVaultTestCase: XCTestCase {
         let library = try AgentAccessPolicyLibrary(now: now)
         addTeardownBlock { try library.close() }
         try library.vault.beginManagementSession(using: .allow)
+        try library.vault.saveDeviceIdentityKeyBlobs(SoftwareDeviceIdentity().storedBlobs(platform: .macOS))
         _ = try library.vault.createTextCredential(.init(name: "ASK", value: "synthetic", groupName: groupName,
                                                          environmentVariable: "TOKEN", permission: .ask), using: .allow)
         if let groupName {

@@ -10,7 +10,7 @@ final class CommitRevealTests: XCTestCase {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -63,7 +63,7 @@ final class CommitRevealTests: XCTestCase {
         let onlooker = harness.makeDevice(.iOS)
         let cases: [(SimulatedDevice, PairingRevealPayload, DeviceMessageRefusal)] = [
             (onlooker, PairingRevealPayload(sessionID: qr.sessionID, challengeDigest: digest, secret: RandomBytes.make(32)),
-             .unknownSender),
+             .noSession),
             (phone, PairingRevealPayload(sessionID: qr.sessionID, challengeDigest: RandomBytes.make(32),
                                          secret: RandomBytes.make(32)), .bindingMismatch),
             (phone, PairingRevealPayload(sessionID: .random(), challengeDigest: digest, secret: RandomBytes.make(32)),
@@ -88,7 +88,7 @@ final class CommitRevealTests: XCTestCase {
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
         harness.transport.delaying(.pairingReveal)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -120,7 +120,7 @@ final class CommitRevealTests: XCTestCase {
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
         harness.transport.interceptor = { $0.kind == Int64(MessageKind.pairingReveal.rawValue) ? .duplicate : .deliver }
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -150,7 +150,7 @@ final class CommitRevealTests: XCTestCase {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         harness.transport.failNextSends(with: [.networkUnavailable])
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         harness.clock.advance(by: 5)
@@ -173,7 +173,7 @@ final class CommitRevealTests: XCTestCase {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         harness.transport.failNextSends(with: [.networkUnavailable, .networkUnavailable, .networkUnavailable])
@@ -203,7 +203,7 @@ final class CommitRevealTests: XCTestCase {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -211,7 +211,7 @@ final class CommitRevealTests: XCTestCase {
         // The Mac's key signs a second challenge with another nonce for the same request.
         let request = try PairingRuleTests.open(try XCTUnwrap(harness.transport.lastSent(.pairingRequest, from: phone.id)),
                                                 with: mac, preSharedKey: qr.preSharedKey)
-        let macCard = try DeviceCard.make(identity: mac.identity, platform: .macOS, createdAt: harness.clock.now())
+        let macCard = mac.card
         let second = PairingChallengePayload(sessionID: qr.sessionID, requestDigest: request.digest, card: macCard,
                                              nonce: RandomBytes.make(32), displayName: "Studio Mac")
         harness.transport.insert(try PairingRuleTests.seal(.pairingChallenge, second.encoded, from: mac, to: phone,
@@ -228,9 +228,9 @@ final class CommitRevealTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let macIdentity = SoftwareDeviceIdentity()
         let phoneIdentity = SoftwareDeviceIdentity()
-        var mac = PairingSession.initiate(identity: macIdentity, card: try DeviceCard.make(identity: macIdentity,
+        var mac = try PairingSession.initiate(identity: macIdentity, card: try DeviceCard.make(identity: macIdentity,
                                           platform: .macOS, createdAt: now), displayName: "Studio Mac", now: now)
-        var phone = try PairingSession.respond(to: mac.qr, identity: phoneIdentity,
+        var phone = try PairingSession.respond(to: mac.qr, publishedCard: mac.ownCard, identity: phoneIdentity,
                                                card: try DeviceCard.make(identity: phoneIdentity, platform: .iOS, createdAt: now),
                                                displayName: "Pocket Phone", now: now, list: PairedDeviceList())
         let request = try Self.open(try XCTUnwrap(phone.outbox.first), by: macIdentity, preSharedKey: mac.qr.preSharedKey,
@@ -238,7 +238,7 @@ final class CommitRevealTests: XCTestCase {
         guard case .accepted(let challengeEffects) = try mac.handleRequest(request, firstFetchedAt: now, now: now,
                                                                            list: PairedDeviceList()),
               case .send(let challengeEnvelope)? = challengeEffects.first else { return XCTFail("a challenge") }
-        let challenge = try Self.open(challengeEnvelope, by: phoneIdentity, preSharedKey: nil, now: now)
+        let challenge = try Self.open(challengeEnvelope, by: phoneIdentity, preSharedKey: mac.qr.preSharedKey, now: now)
         guard case .accepted(let first) = try phone.handlePeerMessage(challenge, now: now, list: PairedDeviceList()),
               case .send? = first.first else { return XCTFail("a reveal") }
         let derived = phone.code
@@ -253,7 +253,7 @@ final class CommitRevealTests: XCTestCase {
         let harness = DeviceHarness()
         let macDevice = harness.makeDevice(.macOS)
         let phoneDevice = harness.makeDevice(.iOS)
-        let qr = try await macDevice.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await macDevice.startPairing(displayName: "Studio Mac")
         try await phoneDevice.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await macDevice.poll()
         try await phoneDevice.poll()
@@ -270,7 +270,7 @@ final class CommitRevealTests: XCTestCase {
     func testRevealFromAReplacedSessionIsRefusedByTheNewOne() async throws {
         let (harness, mac, phone, _) = try await sessionWithTheRevealDropped()
         let late = try XCTUnwrap(harness.transport.lastSent(.pairingReveal, from: phone.id))
-        let second = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let second = try await mac.startPairing(displayName: "Studio Mac")
         let tablet = harness.makeDevice(.iOS)
         try await tablet.messenger.joinPairing(scannedText: second.text, displayName: "Tablet")
         try await mac.poll()
@@ -278,7 +278,7 @@ final class CommitRevealTests: XCTestCase {
             return XCTFail("the new session froze the tablet")
         }
         harness.transport.insert(late, intoInboxOf: mac.id)
-        await XCTAssertEqualAsync(try await mac.poll().refusals, [.unknownSender])
+        await XCTAssertEqualAsync(try await mac.poll().refusals, [.noSession])
         guard case .waitingForResponder = await mac.phase() else { return XCTFail("the new session is untouched") }
         try await tablet.poll()
         try await mac.poll()
@@ -289,7 +289,7 @@ final class CommitRevealTests: XCTestCase {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         harness.transport.failNextSends(with: [.networkUnavailable, .networkUnavailable, .networkUnavailable])
@@ -323,7 +323,7 @@ final class CommitRevealTests: XCTestCase {
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
         harness.transport.dropping(.pairingReveal, from: phone.id)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -347,7 +347,7 @@ final class CommitRevealTests: XCTestCase {
         let ownID = DeviceID(messagePublicKey: identity.messagePublicKey)
         let routing = try MessageCodec.routing(of: envelope, ownID: ownID, now: now)
         return try MessageCodec.open(envelope, routing: routing, ownID: ownID, identity: identity,
-                                     preSharedKey: preSharedKey, now: now)
+                                     scope: XCTUnwrap(preSharedKey?.identifier), preSharedKey: preSharedKey, now: now)
     }
 
     private static func wrong(_ code: PairingCode) -> String {

@@ -104,7 +104,7 @@ extension DeviceCoordinator {
 
     /// Approvers on the list that are in the Broker's set, with their generations.
     func activeApprovers(in list: [PairedDevice]) -> [(device: PairedDevice, generation: UInt64)] {
-        list.filter(\.isApprover).compactMap { device in
+        list.filter(\.activeApprover).compactMap { device in
             vault.approvalRequests.activeApproverGeneration(pairingID: device.pairingID.rawValue).map { (device, $0) }
         }
     }

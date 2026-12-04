@@ -115,6 +115,6 @@ final class IdentityResetTests: XCTestCase {
         await world.setUpPhone()
         await world.model.resetIdentity()
         XCTAssertEqual(world.model.stage, .ready)
-        XCTAssertEqual(world.keychain.accounts.count, 4)
+        XCTAssertEqual(world.keychain.accounts, [DeviceKeychainAccount.identity, DeviceKeychainAccount.pairedDevices])
     }
 }

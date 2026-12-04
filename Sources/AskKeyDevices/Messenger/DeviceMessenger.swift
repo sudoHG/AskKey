@@ -98,6 +98,12 @@ public actor DeviceMessenger {
     let approvalHandler: ApprovalMessageHandler?
     let removalHook: PairedDeviceRemovalHook?
 
+    public nonisolated let upgradeAccess = DeviceUpgradeAccess()
+    var upgradeRetry: [PairingID: Date] = [:]
+    var upgradeInFlight: Set<PairingID> = []
+    var pendingUpgradeAcknowledgements = Set<PairingID>()
+    var pairingAttempt: UUID?
+    var ownPublications = Set<String>()
     var session: PairingSession?
     /// Changes whenever `session` is replaced, so work that awaited can tell.
     var sessionGeneration = 0
@@ -154,25 +160,47 @@ public actor DeviceMessenger {
     /// then starts a new one and returns the QR payload to show. Throws
     /// `DeviceIdentityError`.
     public func startPairing(displayName: String) async throws -> PairingQRPayload {
-        let now = clock.now()
-        let card = try DeviceCard.make(identity: identity, platform: platform, createdAt: now)
-        let new = PairingSession.initiate(identity: identity, card: card, displayName: displayName, now: now)
+        guard let card = identity.frozenCard, card.platform == platform else { throw DeviceIdentityError.unusable }
+        guard platform == .macOS else { throw DeviceMessengerError.wrongRole }
+        let attempt = UUID()
+        pairingAttempt = attempt
         await endOpenSession()
-        replaceSession(with: new)
-        return new.qr
+        while pairingAttempt == attempt {
+            let new = try PairingSession.initiate(identity: identity, card: card, displayName: displayName, now: clock.now())
+            let qr = new.qr
+            let publication = try CardPublication.seal(card: card, to: deviceID, id: MessageID(rawValue: qr.sessionID.rawValue)!,
+                                                       scope: qr.sessionID.rawValue, purpose: 1, key: CardPublication.qrKey(qr),
+                                                       sentAt: UnixTime.seconds(clock.now()), expiresAt: UnixTime.seconds(qr.qrExpiry))
+            do { try await transport.send(publication) } catch CardPublicationError.collision { continue }
+            ownPublications.insert(qr.sessionID.description)
+            guard pairingAttempt == attempt else { break }
+            replaceSession(with: new)
+            await cleanPublications()
+            return qr
+        }
+        await cleanPublications()
+        throw DeviceMessengerError.sessionEnded
     }
 
     /// Responder, step 2: decodes the scanned text, refuses an expired or
     /// foreign code, and sends the pairing request. Throws
     /// `PairingQRPayloadError`, `DeviceMessengerError` or `DeviceIdentityError`.
-    public func joinPairing(scannedText: String, displayName: String) async throws {
+    public func joinPairing(scannedText: String, displayName: String, attempt: UUID = UUID()) async throws {
+        pairingAttempt = attempt
         let qr = try PairingQRPayload(text: scannedText)
         let list = try await registry.list()
         let now = clock.now()
-        let card = try DeviceCard.make(identity: identity, platform: platform, createdAt: now)
-        let new = try PairingSession.respond(to: qr, identity: identity, card: card, displayName: displayName,
+        guard let card = identity.frozenCard, card.platform == platform else { throw DeviceIdentityError.unusable }
+        guard platform == .iOS else { throw DeviceMessengerError.wrongRole }
+        guard now < qr.qrExpiry else { throw PairingQRPayloadError.expired }
+        guard let named = transport as? any NamedInboxFetching else { throw DeviceMessengerError.namedFetchUnavailable }
+        guard pairingAttempt == attempt else { throw DeviceMessengerError.sessionEnded }
+        let envelope = try await fetchPublication(qr, from: named, attempt: attempt)
+        let published = try CardPublication.openQR(envelope, qr: qr, now: clock.now())
+        let new = try PairingSession.respond(to: qr, publishedCard: published, identity: identity, card: card, displayName: displayName,
                                              now: now, list: list)
         await endOpenSession()
+        guard pairingAttempt == attempt, qr.qrExpiry > clock.now() else { throw DeviceMessengerError.sessionEnded }
         replaceSession(with: new)
         await flushOutbox()
     }
@@ -268,7 +296,47 @@ public actor DeviceMessenger {
     /// Cancel, closing the pairing sheet, or locking management. It changes
     /// nothing once this side has added the peer.
     public func cancelPairing() async {
+        pairingAttempt = nil
         await perform(session?.cancel(.cancelled, now: clock.now()) ?? [])
+        await cleanPublications()
+    }
+
+    /// Invalidate a responder's work locally when its CloudKit account disappears.
+    /// A withdrawal belongs to the old account and must not be sent through the new one.
+    public func abandonPairingForAccountChange() {
+        guard platform == .iOS else { return }
+        pairingAttempt = nil
+        sessionGeneration += 1
+        session = nil
+        retiredSessions.removeAll()
+    }
+
+    public func cancelPairingAttempt(_ attempt: UUID) async {
+        if pairingAttempt == attempt { await cancelPairing() }
+    }
+
+    private func fetchPublication(_ qr: PairingQRPayload, from named: any NamedInboxFetching, attempt: UUID) async throws -> DeviceEnvelope {
+        while pairingAttempt == attempt && !Task.isCancelled {
+            guard clock.now() < qr.qrExpiry else { throw PairingQRPayloadError.expired }
+            let result = try await named.fetchMessages(named: [qr.sessionID.description], from: qr.initiatorID)
+            guard pairingAttempt == attempt else { throw DeviceMessengerError.sessionEnded }
+            if let envelope = result.envelopes.first { return envelope }
+            guard result.malformedRecordNames.isEmpty else { throw DeviceMessageRefusal.malformed }
+            let wait = min(qr.qrExpiry.timeIntervalSince(clock.now()), max(1, result.retryAfter ?? 2))
+            try await clock.sleep(for: max(0, wait))
+        }
+        throw DeviceMessengerError.sessionEnded
+    }
+
+    func cleanPublications() async {
+        let live = session.flatMap { $0.role == .initiator && !$0.added && $0.endReason == nil && $0.qr.qrExpiry > clock.now()
+            ? $0.qr.sessionID.description : nil }
+        let obsolete = ownPublications.filter { $0 != live }
+        guard !obsolete.isEmpty else { return }
+        do {
+            try await transport.deleteMessages(Array(obsolete), from: deviceID)
+            ownPublications.subtract(obsolete)
+        } catch { /* Retry at the next poll. */ }
     }
 
     func endOpenSession() async {
@@ -305,6 +373,8 @@ public actor DeviceMessenger {
     public func advanceTimers() async {
         let now = clock.now()
         processed.prune(now: now)
+        await retryUpgrades()
+        await cleanPublications()
         await adoptStoredChecks()
         for rollback in pendingRollbacks { await roll(back: rollback) }
         retiredSessions.removeAll { !$0.isOpen(at: now) }

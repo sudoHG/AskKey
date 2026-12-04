@@ -1,0 +1,165 @@
+import AskKeyDevices
+import CryptoKit
+import Foundation
+
+extension Vault {
+    var deviceResetMarker: URL { libraryDirectory.appendingPathComponent("device-reset-pending") }
+
+    func finishDeviceReset(keys: AppKeyStore) throws {
+        try deleteDeviceItems(from: keys)
+        try removeDeviceInboxStateFile()
+        try FileManager.default.removeItem(at: deviceResetMarker)
+    }
+
+    func identityItem(keys: AppKeyStore, key: SymmetricKey) throws -> DeviceIdentityItem? {
+        guard let raw = try keys.loadDeviceItem(.identityV2) else { return nil }
+        let bytes = try DeviceKeyBlobAuthentication.open(raw, account: .identityV2, using: key)
+        guard let item = try? DeviceIdentityItem(bytes: bytes), item.blobs.hybrid?.card.platform == .macOS else {
+            throw DeviceStorageError.identityRefused
+        }
+        return item
+    }
+
+    public func storedDeviceIdentityKeyBlobs(
+        upgrade: ((DeviceIdentityKeyBlobs) throws -> DeviceIdentityKeyBlobs)? = nil,
+        verify: ((DeviceIdentityKeyBlobs) throws -> Void)? = nil
+    ) throws -> DeviceIdentityKeyBlobs? {
+        try withDeviceStorage { keys in
+            let key = try requireKey()
+            if let item = try identityItem(keys: keys, key: key) {
+                try verify?(item.blobs)
+                return try finishInstallation(item, keys: keys, key: key)
+            }
+            let old = try Self.deviceKeyAccounts.map { try keys.loadDeviceItem($0) }
+            if old.allSatisfy({ $0 == nil }) {
+                guard try keys.loadDeviceItem(.pairedDevices) == nil else { throw DeviceStorageError.incompleteIdentity }
+                return nil
+            }
+            let handles = try zip(old, Self.deviceKeyAccounts).map { item, account -> Data in
+                guard let item else { throw DeviceStorageError.incompleteIdentity }
+                return try DeviceKeyBlobAuthentication.open(item, account: account, using: key)
+            }
+            guard let upgrade else { throw DeviceStorageError.incompleteIdentity }
+            let legacy = DeviceIdentityKeyBlobs(message: handles[0], agreement: handles[1], approval: handles[2])
+            let source = try keys.loadDeviceItem(.pairedDevices)
+            if let source { _ = try PairedDeviceListAuthentication.open(source, using: key) }
+            let blobs = try upgrade(legacy)
+            guard blobs.message == legacy.message, blobs.agreement == legacy.agreement, blobs.approval == legacy.approval
+            else { throw DeviceStorageError.identityRefused }
+            return try install(blobs, source: source, migrating: true, keys: keys, key: key, verify: verify)
+        }
+    }
+
+    @discardableResult
+    public func saveDeviceIdentityKeyBlobs(_ blobs: DeviceIdentityKeyBlobs,
+                                         verify: ((DeviceIdentityKeyBlobs) throws -> Void)? = nil) throws -> DeviceIdentityKeyBlobs {
+        try requireManagementSession()
+        return try withDeviceStorage { keys in
+            for account in DeviceKeychainAccount.allCases where try keys.loadDeviceItem(account) != nil {
+                throw DeviceStorageError.identityExists
+            }
+            return try install(blobs, source: nil, keys: keys, key: requireKey(), verify: verify)
+        }
+    }
+
+    private func install(_ blobs: DeviceIdentityKeyBlobs, source: Data?, migrating: Bool = false, keys: AppKeyStore, key: SymmetricKey,
+                         verify: ((DeviceIdentityKeyBlobs) throws -> Void)?) throws -> DeviceIdentityKeyBlobs {
+        let item = try DeviceIdentityItem(blobs: blobs, installed: false,
+                                          importSource: source.map { Data(SHA256.hash(data: $0)) } ?? Data(count: 32))
+        do {
+            try keys.addDeviceItem(DeviceKeyBlobAuthentication.seal(item.bytes, account: .identityV2, using: key), account: .identityV2)
+        } catch {
+            guard let winner = try identityItem(keys: keys, key: key) else { throw error }
+            if migrating {
+                guard winner.blobs.message == blobs.message, winner.blobs.agreement == blobs.agreement,
+                      winner.blobs.approval == blobs.approval else { throw DeviceStorageError.identityRefused }
+            }
+            guard let verify else { throw error }
+            try verify(winner.blobs)
+            return try finishInstallation(winner, keys: keys, key: key)
+        }
+        guard let saved = try identityItem(keys: keys, key: key), saved.bytes == item.bytes else {
+            throw DeviceStorageError.identityRefused
+        }
+        try verify?(saved.blobs)
+        return try finishInstallation(saved, keys: keys, key: key)
+    }
+
+    private func finishInstallation(_ item: DeviceIdentityItem, keys: AppKeyStore, key: SymmetricKey) throws -> DeviceIdentityKeyBlobs {
+        guard let owner = item.blobs.hybrid?.card else { throw DeviceStorageError.identityRefused }
+        if !item.installed {
+            let raw = try keys.loadDeviceItem(.pairedDevices)
+            if let raw, (try? PairedDeviceListAuthentication.open(raw, owner: owner, using: key)) != nil {
+                // The list was installed before the previous run stopped.
+            } else {
+                guard (raw.map { Data(SHA256.hash(data: $0)) } ?? Data(count: 32)) == item.importSource else {
+                    throw DeviceStorageError.listRefused
+                }
+                let legacy = try raw.map { try PairedDeviceListAuthentication.open($0, using: key) } ?? PairedDeviceList()
+                try replaceDeviceList(legacy, keys: keys, key: key)
+            }
+            try discardLegacyInboxToken()
+            let active = try DeviceIdentityItem(blobs: item.blobs, installed: true, importSource: Data(count: 32))
+            try replaceDeviceItem(DeviceKeyBlobAuthentication.seal(active.bytes, account: .identityV2, using: key),
+                                  account: .identityV2, keys: keys, key: key)
+        }
+        _ = try storedPairedDevices(keys: keys, vaultKey: key)
+        for account in Self.deviceKeyAccounts where try keys.loadDeviceItem(account) != nil { try keys.deleteDeviceItem(account) }
+        return item.blobs
+    }
+
+    func replaceDeviceList(_ list: PairedDeviceList, keys: AppKeyStore, key: SymmetricKey) throws {
+        guard let owner = try identityItem(keys: keys, key: key)?.blobs.hybrid?.card else { throw DeviceStorageError.identityRefused }
+        let raw = try PairedDeviceListAuthentication.seal(list, owner: owner, using: key)
+        _ = try PairedDeviceListAuthentication.open(raw, owner: owner, using: key)
+        try replaceDeviceItem(raw, account: .pairedDevices, keys: keys, key: key)
+    }
+
+    private func replaceDeviceItem(_ raw: Data, account: DeviceKeychainAccount, keys: AppKeyStore, key: SymmetricKey) throws {
+        let old = try keys.loadDeviceItem(account)
+        guard raw.count <= account.maximumItemSize else { throw DeviceStorageError.identityRefused }
+        var intent = Data([2, account == .identityV2 ? 1 : 2, old == nil ? 0 : 1])
+        intent += old.map { Data(SHA256.hash(data: $0)) } ?? Data(count: 32)
+        withUnsafeBytes(of: UInt32(raw.count).bigEndian) { intent.append(contentsOf: $0) }
+        intent += raw
+        let sealed = DeviceKeyBlobAuthentication.seal(intent, account: .writeIntent, using: key)
+        try keys.addDeviceItem(sealed, account: .writeIntent)
+        guard try keys.loadDeviceItem(.writeIntent) == sealed else { throw DeviceStorageError.identityRefused }
+        try recoverDeviceIntent(keys: keys, key: key)
+    }
+
+    func recoverDeviceIntent(keys: AppKeyStore, key: SymmetricKey) throws {
+        guard let intent = try keys.loadDeviceItem(.writeIntent) else { return }
+        let body = try DeviceKeyBlobAuthentication.open(intent, account: .writeIntent, using: key)
+        guard body.count >= 39, body[0] == 2, (1...2).contains(body[1]), body[2] <= 1 else {
+            throw DeviceStorageError.identityRefused
+        }
+        let target: DeviceKeychainAccount = body[1] == 1 ? .identityV2 : .pairedDevices
+        let hash = Data(body[3..<35])
+        let count = body[35..<39].reduce(0) { $0 << 8 | Int($1) }
+        guard count <= target.maximumItemSize, count == body.count - 39, body[2] != 0 || hash == Data(count: 32)
+        else { throw DeviceStorageError.identityRefused }
+        let raw = Data(body.dropFirst(39))
+        let current = try keys.loadDeviceItem(target)
+        if target == .identityV2 {
+            let item = try DeviceIdentityItem(bytes: DeviceKeyBlobAuthentication.open(raw, account: target, using: key))
+            guard item.installed, let owner = item.blobs.hybrid?.card, owner.platform == .macOS,
+                  let list = try keys.loadDeviceItem(.pairedDevices) else { throw DeviceStorageError.identityRefused }
+            _ = try PairedDeviceListAuthentication.open(list, owner: owner, using: key)
+            if current != raw, let before = try identityItem(keys: keys, key: key) {
+                guard !before.installed, before.blobs == item.blobs else { throw DeviceStorageError.identityRefused }
+            }
+        } else {
+            guard let owner = try identityItem(keys: keys, key: key)?.blobs.hybrid?.card else { throw DeviceStorageError.identityRefused }
+            _ = try PairedDeviceListAuthentication.open(raw, owner: owner, using: key)
+        }
+        if current != raw {
+            if let current {
+                guard body[2] == 1, Data(SHA256.hash(data: current)) == hash else { throw DeviceStorageError.identityRefused }
+            }
+            try keys.saveDeviceItem(raw, account: target)
+        }
+        guard try keys.loadDeviceItem(target) == raw else { throw DeviceStorageError.identityRefused }
+        try keys.deleteDeviceItem(.writeIntent)
+    }
+}

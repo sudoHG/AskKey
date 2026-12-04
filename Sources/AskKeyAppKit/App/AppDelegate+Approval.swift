@@ -37,7 +37,7 @@ extension AppDelegate {
             pendingCountChanged: { [weak self] count in
                 Task { @MainActor [weak self] in
                     // Read requests may go to a paired iPhone (ADR 0014).
-                    DeviceServicesHost.coordinator?.approvalRequestsChanged()
+                    DeviceServicesHost.receive(.pendingRequestsChanged)
                     self?.pendingApprovalCount = count
                     self?.vault.pendingApprovalCount = count
                     if self?.vault.softwareUpdates != nil { self?.refreshApprovalActivity() }
@@ -59,7 +59,7 @@ extension AppDelegate {
             MainActor.assumeIsolated {
                 self?.resetLockedApprovalReminder()
                 self?.approvalPresentation.refreshAfterResume()
-                DeviceServicesHost.coordinator?.screenDidUnlockOrWake()
+                DeviceServicesHost.receive(.unlockOrWake)
             }
         }
         approvalWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -67,7 +67,7 @@ extension AppDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.approvalPresentation.refreshAfterResume()
-                DeviceServicesHost.coordinator?.screenDidUnlockOrWake()
+                DeviceServicesHost.receive(.unlockOrWake)
             }
         }
     }

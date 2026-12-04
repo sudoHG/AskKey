@@ -30,12 +30,17 @@ final class IsolatedDeviceKeyStoreTests: AskKeyCoreTestCase {
         XCTAssertEqual(try keys.loadAgentAccessPolicy(), Data("synthetic-policy".utf8))
         let files = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("key-material"),
                                                                 includingPropertiesForKeys: nil)
-        XCTAssertEqual(files.count, 5)
+        XCTAssertEqual(files.count, DeviceKeychainAccount.allCases.count + 1)
         for file in files {
             let mode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int)
             XCTAssertEqual(mode, 0o600)
         }
-        XCTAssertThrowsError(try keys.saveDeviceItem(Data(count: 65_537), account: .pairedDevices))
+        for account in DeviceKeychainAccount.allCases {
+            let atLimit = Data(repeating: 41, count: account.maximumItemSize)
+            try keys.saveDeviceItem(atLimit, account: account)
+            XCTAssertEqual(try keys.loadDeviceItem(account), atLimit)
+            XCTAssertThrowsError(try keys.saveDeviceItem(atLimit + [0], account: account))
+        }
 
         try keys.saveDeviceItem(Data("synthetic-replacement".utf8), account: .pairedDevices)
         XCTAssertEqual(try keys.loadDeviceItem(.pairedDevices), Data("synthetic-replacement".utf8))

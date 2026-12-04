@@ -145,20 +145,20 @@ extension DeviceCoordinatorHarness {
         let devices = try await phone.pairedDevices()
         let mac = try XCTUnwrap(devices.first)
         let sentAt = UnixTime.seconds(clock.now())
-        return try MessageCodec.seal(kind: kind, payload: payload, identity: phone.identity, recipient: mac.deviceID,
-                                     recipientKey: mac.card.agreementPublicKey, preSharedKey: nil, sentAt: sentAt,
+        return try MessageCodec.seal(kind: kind, payload: payload, identity: phone.identity, to: mac.card,
+                                     scope: mac.pairingID.rawValue, preSharedKey: nil, sentAt: sentAt,
                                      expiresAt: sentAt + 600, messageID: messageID).envelope
     }
 
     /// A decision payload the phone signs over `digest`, whatever was offered.
     func signedDecision(_ phone: SimulatedPairingPhone, code: ApprovalDecisionCode, ceiling: UInt64,
-                        digest: Data) async throws -> Data {
+                        responseID: MessageID, digest: Data) async throws -> Data {
         let devices = try await phone.pairedDevices()
         let mac = try XCTUnwrap(devices.first)
         let statement = ApprovalDecision.statement(approver: phone.deviceID, requester: mac.deviceID,
-                                                   pairingID: mac.pairingID, requestDigest: digest, code: code,
-                                                   durationCeiling: ceiling)
-        let slot = code == .deny ? Data(count: 64) : try await phone.identity.signWithApprovalKey(statement, reason: "")
+                                                   pairingID: mac.pairingID, responseID: responseID, requestDigest: digest,
+                                                   code: code, durationCeiling: ceiling)
+        let slot = code == .deny ? Data(count: HybridSignature.byteCount) : try await phone.identity.signWithApprovalKey(statement, reason: "")
         return ApprovalDecision.encode(pairingID: mac.pairingID, requestDigest: digest, code: code,
                                        durationCeiling: ceiling, slot: slot)
     }

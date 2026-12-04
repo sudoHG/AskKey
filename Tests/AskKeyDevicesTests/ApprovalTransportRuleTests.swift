@@ -30,7 +30,7 @@ final class ApprovalTransportRuleTests: XCTestCase {
             return (request.encoded, fixture.mac, fixture.phone, 420)
         case .approvalDecision:
             return (ApprovalDecision.encode(pairingID: pairingID, requestDigest: digest, code: .deny, durationCeiling: 0,
-                                            slot: Data(count: 64)), fixture.phone, fixture.mac, 600)
+                                            slot: Data(count: HybridSignature.byteCount)), fixture.phone, fixture.mac, 600)
         case .approvalClosed:
             return (ApprovalClosed.encode(pairingID: pairingID, requestDigest: digest, outcome: .expired, appliedCode: nil,
                                           appliedDuration: 0), fixture.mac, fixture.phone, 600)
@@ -48,8 +48,7 @@ final class ApprovalTransportRuleTests: XCTestCase {
         let sentAt = now + sentAtOffset
         let message = try await message(kind, sentAt: sentAt)
         let envelope = try MessageCodec.seal(kind: kind, payload: message.payload,
-                                             identity: identity ?? message.sender.identity, recipient: message.recipient.id,
-                                             recipientKey: message.recipient.identity.agreementPublicKey,
+                                             identity: identity ?? message.sender.identity, to: message.recipient.card, scope: Data(message.payload.prefix(16)),
                                              preSharedKey: nil, sentAt: sentAt,
                                              expiresAt: sentAt + (lifetime ?? message.lifetime)).envelope
         return (envelope, message.recipient)
@@ -91,12 +90,12 @@ final class ApprovalTransportRuleTests: XCTestCase {
         let cases: [(String, DeviceMessageRefusal, (DeviceEnvelope) -> DeviceEnvelope)] = [
             ("wrong recipient", .wrongRecipient, { var e = $0; e.recipient = stranger; return e }),
             ("record type", .recordTypeMismatch, { var e = $0; e.recordType = e.recordType == .alert ? .quiet : .alert; return e }),
-            ("sent time", .routingMismatch, { var e = $0; e.sentAt += 1; return e }),
-            ("expiry", .routingMismatch, { var e = $0; e.expiresAt -= 1; return e }),
-            ("record name", .routingMismatch, { var e = $0; e.recordName = MessageID.random().text; return e }),
-            ("sender", .routingMismatch, { var e = $0; e.sender = stranger; return e }),
+            ("sent time", .decryptionFailed, { var e = $0; e.sentAt += 1; return e }),
+            ("expiry", .decryptionFailed, { var e = $0; e.expiresAt -= 1; return e }),
+            ("record name", .decryptionFailed, { var e = $0; e.recordName = MessageID.random().text; return e }),
+            ("sender", .decryptionFailed, { var e = $0; e.sender = stranger; return e }),
             ("ciphertext", .decryptionFailed, { var e = $0; e.body[e.body.count - 1] ^= 1; return e }),
-            ("unknown kind", .unknownKind, { var e = $0; e.kind = 15; return e }),
+            ("unknown kind", .unknownKind, { var e = $0; e.kind = 20; return e }),
             ("reserved kind 14", .unknownKind, { var e = $0; e.kind = 14; e.recordType = .quiet; return e }),
             ("non-canonical name", .malformed, { var e = $0; e.recordName = e.recordName.uppercased(); return e }),
             ("fractional time", .malformed, { var e = $0; e.sentAt += 0.5; return e }),
@@ -106,7 +105,7 @@ final class ApprovalTransportRuleTests: XCTestCase {
         for kind in Self.kinds {
             for (name, refusal, change) in cases {
                 let (envelope, recipient) = try await sealed(kind)
-                let refusal = name == "sender" ? DeviceMessageRefusal.decryptionFailed : refusal
+                let refusal = name == "sender" ? DeviceMessageRefusal.unknownSender : refusal
                 try await fixture.assertRefused(change(envelope), at: recipient, refusal)
             }
             // Another approval kind with the same record type: the signed kind differs.
@@ -114,7 +113,7 @@ final class ApprovalTransportRuleTests: XCTestCase {
                 let (envelope, recipient) = try await sealed(kind)
                 var changed = envelope
                 changed.kind = kind == .approvalDecision ? 13 : 11
-                try await fixture.assertRefused(changed, at: recipient, .routingMismatch)
+                try await fixture.assertRefused(changed, at: recipient, kind == .approvalClosed ? .unexpectedKind : .decryptionFailed)
             }
         }
     }
@@ -129,7 +128,7 @@ final class ApprovalTransportRuleTests: XCTestCase {
             try await fixture.assertRefused(long, at: recipient, .lifetimeTooLong)
             for lifetime: Int64 in [0, -5] {
                 let (backwards, _) = try await sealed(kind, sentAtOffset: 10, lifetime: lifetime)
-                try await fixture.assertRefused(backwards, at: recipient, .malformed)
+                try await fixture.assertRefused(backwards, at: recipient, .lifetimeTooLong)
             }
             let (atLimit, _) = try await sealed(kind, sentAtOffset: 300)
             fixture.harness.transport.insert(atLimit, intoInboxOf: recipient.id)
@@ -141,7 +140,7 @@ final class ApprovalTransportRuleTests: XCTestCase {
     func testAPreSharedKeyKindNeedsTheOpenSessionsKey() async throws {
         // With a pairing session open on the Mac, a decision relabelled as a
         // pairing request is opened with the session's pre-shared key and fails.
-        _ = try await fixture.mac.messenger.startPairing(displayName: "Studio Mac")
+        _ = try await fixture.mac.startPairing(displayName: "Studio Mac")
         let (envelope, recipient) = try await sealed(.approvalDecision)
         var relabelled = envelope
         relabelled.kind = 1
@@ -154,7 +153,7 @@ final class ApprovalTransportRuleTests: XCTestCase {
     func testAnInnerPayloadOverSixteenKiBIsRefused() async throws {
         let (mac, phone) = (fixture.mac!, fixture.phone!)
         XCTAssertThrowsError(try MessageCodec.seal(kind: .approvalRequest, payload: Data(count: 16_385), identity: mac.identity,
-                                                   recipient: phone.id, recipientKey: phone.identity.agreementPublicKey,
+                                                   to: phone.card, scope: Data(count: 16),
                                                    preSharedKey: nil, sentAt: now, expiresAt: now + 300),
                              "sealing a larger payload fails")
         // A writer with the Mac's message key could still encrypt one by hand.
@@ -170,7 +169,7 @@ final class ApprovalTransportRuleTests: XCTestCase {
         writer.appendLengthPrefixed(Data(count: 16_385))
         let inner = writer.data + (try mac.identity.signWithMessageKey(DomainLabel.message + writer.data))
         var sender = try HPKE.Sender(recipientKey: phone.identity.agreementPublicKey, ciphersuite: MessageCodec.ciphersuite,
-                                     info: MessageCodec.info(sender: mac.id, recipient: phone.id))
+                                     info: Data("legacy base-mode test".utf8))
         let ciphertext = try sender.seal(inner)
         let envelope = DeviceEnvelope(recordType: .alert, recordName: messageID.text, sender: mac.id.text,
                                       recipient: phone.id.text, kind: 10, sentAt: UnixTime.date(now),
@@ -195,18 +194,18 @@ final class ApprovalTransportRuleTests: XCTestCase {
 /// messages carry the right sender and a wrong signature.
 private struct ForgedSigner: DeviceIdentity, @unchecked Sendable {
     let claimed: any DeviceIdentity
-    let key = P256.Signing.PrivateKey()
+    let key = SoftwareDeviceIdentity()
 
     var messagePublicKey: P256.Signing.PublicKey { claimed.messagePublicKey }
     var agreementPublicKey: P256.KeyAgreement.PublicKey { claimed.agreementPublicKey }
     var approvalPublicKey: P256.Signing.PublicKey { claimed.approvalPublicKey }
 
     func signWithMessageKey(_ data: Data) throws -> Data {
-        try key.signature(for: data).rawRepresentation
+        try key.signWithMessageKey(data)
     }
 
     func signWithApprovalKey(_ data: Data, reason: String) async throws -> Data {
-        try key.signature(for: data).rawRepresentation
+        try key.signWithMessageKey(data)
     }
 
     func openHPKE(_ ciphertext: Data, encapsulatedKey: Data, info: Data, preSharedKey: HPKEPreSharedKey?) throws -> Data {

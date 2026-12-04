@@ -91,9 +91,10 @@ final class DeviceApproverFlagTests: RemoteApprovalVaultTestCase {
         await assertRefused(.approverNotAuthorized, library, "only an iOS card may carry the flag") {
             try await self.pairApprover(mac, in: library)
         }
-        try await pair(mac, in: library)
-        let flag = try await isApprover(mac, in: library)
-        XCTAssertFalse(flag, "a Mac pairs without the flag")
+        do {
+            try await pair(mac, in: library)
+            XCTFail("a v2 peer must have the opposite role")
+        } catch DeviceStorageError.listRefused {}
     }
 
     func testAFlaggedAddStillNeedsThePairingAuthorizationAndTheManagementSession() async throws {
@@ -221,11 +222,17 @@ final class DeviceApproverFlagTests: RemoteApprovalVaultTestCase {
     func testAStoredListWithASharedPairingIDCanStillBeRenamedAndEmptied() async throws {
         let library = try makeLibrary()
         let secondKey = P256.Signing.PrivateKey()
-        let first = flagged(try entry(SoftwareDeviceIdentity(), pairingID: 0x3C))
-        let second = try entry(sameDeviceID(as: secondKey), pairingID: 0x3C)
+        func legacy(_ identity: SoftwareDeviceIdentity) throws -> PairedDevice {
+            let old = try DeviceCard(bytes: identity.legacyCardBytes(platform: .iOS, at: 1_800_000_000), legacy: true)
+            return PairedDevice(card: old, pairingID: PairingID(rawValue: Data(repeating: 0x3C, count: 16))!,
+                                displayName: "Pending", pairedAt: Date(timeIntervalSince1970: 1_800_000_000))
+        }
+        let first = flagged(try legacy(SoftwareDeviceIdentity()))
+        let second = try legacy(sameDeviceID(as: secondKey))
+        let owner = try XCTUnwrap(library.vault.storedDeviceIdentityKeyBlobs()?.hybrid?.card)
         library.keys.deviceItems[.pairedDevices] = try PairedDeviceListAuthentication.seal(
-            try PairedDeviceList(devices: [first, second]), using: library.key)
-        _ = try activate(first, in: library.vault)
+            try PairedDeviceList(devices: [first, second]), owner: owner, using: library.key)
+        XCTAssertFalse(first.activeApprover)
         let registry = try library.vault.pairedDeviceRegistry()
         let third = try entry(SoftwareDeviceIdentity(), pairingID: 0x3C)
         try library.vault.authorizeDevicePairing(with: third.deviceID, using: .allow)

@@ -215,6 +215,7 @@ public actor CloudKitDeviceTransport: DeviceTransport {
         do {
             try await service.createRecord(record)
         } catch let error where CloudKitErrorMapping.cloudKitError(error)?.code == .serverRecordChanged {
+            if envelope.kind == 15 && envelope.sender == envelope.recipient { throw CardPublicationError.collision }
             return
         } catch {
             throw CloudKitErrorMapping.transportError(for: error)
@@ -246,7 +247,7 @@ public actor CloudKitDeviceTransport: DeviceTransport {
         }
         var envelopes: [DeviceEnvelope] = []
         var malformed: [String] = []
-        for record in changes.records {
+        for record in changes.records where record.recordID.zoneID.zoneName == zoneID.zoneName {
             if let envelope = CloudKitMessageRecord.envelope(from: record) {
                 envelopes.append(envelope)
             } else {

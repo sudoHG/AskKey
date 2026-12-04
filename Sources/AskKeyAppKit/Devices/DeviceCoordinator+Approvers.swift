@@ -42,7 +42,7 @@ extension DeviceCoordinator {
     func reconcileActiveApprovers(with list: [PairedDevice]) {
         guard canActivateApprovers else { return }
         guard approversLoaded else { return activateApproversIfNeeded() }
-        for device in list where device.isApprover {
+        for device in list where device.activeApprover {
             activateMissingApprover(device.pairingID)
         }
     }

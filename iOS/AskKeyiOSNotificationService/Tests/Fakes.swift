@@ -14,6 +14,29 @@ final class TestIdentity: DeviceIdentity, @unchecked Sendable {
     private var approvalUses = 0
     private var broken = false
 
+    private let latticeMessage = try! MLDSA65.PrivateKey()
+    private let latticeApproval = try! MLDSA65.PrivateKey()
+    private let latticeRecipient = try! MLKEM768.PrivateKey()
+    var frozenCard: DeviceCard?
+    var latticeKeys: DeviceLatticeKeys? {
+        try? DeviceLatticeKeys(message: latticeMessage.publicKey.rawRepresentation, recipient: latticeRecipient.publicKey.rawRepresentation,
+                               approval: latticeApproval.publicKey.rawRepresentation)
+    }
+    func decapsulate(_ encapsulation: Data) throws -> SymmetricKey { try latticeRecipient.decapsulate(encapsulation) }
+    func publicationKey(peer: P256.KeyAgreement.PublicKey, salt: Data, info: Data) throws -> SymmetricKey {
+        try agreementKey.sharedSecretFromKeyAgreement(with: peer).hkdfDerivedSymmetricKey(using: SHA256.self, salt: salt,
+                                                                                         sharedInfo: info, outputByteCount: 32)
+    }
+
+    func makeBlobs(platform: DevicePlatform) throws -> DeviceIdentityKeyBlobs {
+        let card = try frozenCard ?? DeviceCard.make(identity: self, platform: platform, createdAt: Date())
+        frozenCard = card
+        return DeviceIdentityKeyBlobs(message: messageKey.rawRepresentation, agreement: agreementKey.rawRepresentation,
+                                      approval: approvalKey.rawRepresentation,
+                                      hybrid: HybridDeviceKeyBlobs(message: latticeMessage.seedRepresentation,
+                                                                   recipient: latticeRecipient.seedRepresentation,
+                                                                   approval: latticeApproval.seedRepresentation, card: card))
+    }
     var messagePublicKey: P256.Signing.PublicKey { messageKey.publicKey }
     var agreementPublicKey: P256.KeyAgreement.PublicKey { agreementKey.publicKey }
     var approvalPublicKey: P256.Signing.PublicKey { approvalKey.publicKey }
@@ -28,19 +51,17 @@ final class TestIdentity: DeviceIdentity, @unchecked Sendable {
 
     /// Stand-in key blobs: the extension only checks that all three exist.
     var blobs: DeviceIdentityKeyBlobs {
-        DeviceIdentityKeyBlobs(message: messagePublicKey.compressedRepresentation,
-                               agreement: agreementPublicKey.compressedRepresentation,
-                               approval: approvalPublicKey.compressedRepresentation)
+        try! makeBlobs(platform: .iOS)
     }
 
     func signWithMessageKey(_ data: Data) throws -> Data {
         guard !isUnusable else { throw DeviceIdentityError.unusable }
-        return try messageKey.signature(for: data).rawRepresentation
+        return try messageKey.signature(for: data).rawRepresentation + latticeMessage.signature(for: data)
     }
 
     func signWithApprovalKey(_ data: Data, reason: String) async throws -> Data {
         lock.withLock { approvalUses += 1 }
-        return try approvalKey.signature(for: data).rawRepresentation
+        return try approvalKey.signature(for: data).rawRepresentation + latticeApproval.signature(for: data)
     }
 
     func openHPKE(_ ciphertext: Data, encapsulatedKey: Data, info: Data,
@@ -128,17 +149,20 @@ final class TestListStore: PairedDeviceListStore, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Data?
 
-    init(_ list: PairedDeviceList) throws {
-        stored = try list.serialized()
+    let owner: DeviceCard
+
+    init(_ list: PairedDeviceList, owner: DeviceCard) throws {
+        self.owner = owner
+        stored = try list.serialized(owner: owner)
     }
 
     func loadPairedDeviceList() throws -> PairedDeviceList {
         guard let data = lock.withLock({ stored }) else { return PairedDeviceList() }
-        return try PairedDeviceList(serialized: data)
+        return try PairedDeviceList(serialized: data, owner: owner)
     }
 
     func savePairedDeviceList(_ list: PairedDeviceList) throws {
-        let data = try list.serialized()
+        let data = try list.serialized(owner: owner)
         lock.withLock { stored = data }
     }
 }

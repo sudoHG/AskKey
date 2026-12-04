@@ -15,17 +15,22 @@ public protocol DeviceIdentity: Sendable {
     var agreementPublicKey: P256.KeyAgreement.PublicKey { get }
     var approvalPublicKey: P256.Signing.PublicKey { get }
 
-    /// A raw 64-byte ECDSA P-256 SHA-256 signature by the message key.
+    var latticeKeys: DeviceLatticeKeys? { get }
+    var frozenCard: DeviceCard? { get }
+    func decapsulate(_ encapsulation: Data) throws -> SymmetricKey
+    func publicationKey(peer: P256.KeyAgreement.PublicKey, salt: Data, info: Data) throws -> SymmetricKey
+
+    /// Both message signatures in wire order.
     /// Throws `DeviceIdentityError.unusable` when the key no longer works.
     func signWithMessageKey(_ data: Data) throws -> Data
 
-    /// A raw 64-byte ECDSA P-256 SHA-256 signature by the approval key. On an
+    /// A 3,373-byte ECDSA and ML-DSA approval signature pair. On an
     /// iPhone this is what asks for Face ID or Touch ID, with `reason` as the
     /// prompt. Throws `DeviceIdentityError`.
     func signWithApprovalKey(_ data: Data, reason: String) async throws -> Data
 
     /// Opens one single-shot HPKE `P256_SHA256_AES_GCM_256` ciphertext with
-    /// the key-agreement key, in PSK mode when `preSharedKey` is given.
+    /// the P-256 agreement key and the ML-KEM-derived PSK.
     /// Throws `DeviceIdentityError.unusable` when the key no longer works and
     /// any other error when the ciphertext does not open.
     func openHPKE(_ ciphertext: Data, encapsulatedKey: Data, info: Data,
@@ -89,7 +94,7 @@ public struct DeviceKeyProtection: Hashable, Sendable {
     }
 }
 
-/// The protection of each of the three keys, with no default for any.
+/// The explicit protection for both keys of each role.
 public struct DeviceKeyProtections: Hashable, Sendable {
     public let message: DeviceKeyProtection
     public let agreement: DeviceKeyProtection
@@ -110,10 +115,22 @@ public struct DeviceIdentityKeyBlobs: Hashable, Sendable {
     public let agreement: Data
     public let approval: Data
 
-    public init(message: Data, agreement: Data, approval: Data) {
+    public let hybrid: HybridDeviceKeyBlobs?
+
+    public init(message: Data, agreement: Data, approval: Data, hybrid: HybridDeviceKeyBlobs? = nil) {
+        self.hybrid = hybrid
         self.message = message
         self.agreement = agreement
         self.approval = approval
+    }
+}
+
+public extension DeviceIdentity {
+    var latticeKeys: DeviceLatticeKeys? { nil }
+    var frozenCard: DeviceCard? { nil }
+    func decapsulate(_ encapsulation: Data) throws -> SymmetricKey { throw DeviceIdentityError.unusable }
+    func publicationKey(peer: P256.KeyAgreement.PublicKey, salt: Data, info: Data) throws -> SymmetricKey {
+        throw DeviceIdentityError.unusable
     }
 }
 
@@ -121,8 +138,8 @@ extension DeviceIdentity {
     /// The compressed public keys, used to refuse cards that reuse this
     /// device's keys.
     var compressedPublicKeys: Set<Data> {
-        [messagePublicKey.compressedRepresentation, agreementPublicKey.compressedRepresentation,
-         approvalPublicKey.compressedRepresentation]
+        Set([messagePublicKey.compressedRepresentation, agreementPublicKey.compressedRepresentation,
+             approvalPublicKey.compressedRepresentation] + (latticeKeys?.all ?? []))
     }
 
     var deviceID: DeviceID { DeviceID(messagePublicKey: messagePublicKey) }

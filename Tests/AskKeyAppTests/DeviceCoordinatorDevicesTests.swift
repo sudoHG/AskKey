@@ -184,11 +184,12 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
     func testPlantedKeyItemsAreRefusedAndOfferTheReset() async throws {
         try await harness.pairPhone()
         // Another App replaced a key item with a blob of its own.
-        harness.library.keys.deviceItems[.messageKey] = try harness.backend.createIdentity().blobs.message
+        let restoresBefore = harness.backend.restoredIdentities.count
+        harness.library.keys.deviceItems[.identityV2] = try harness.backend.createIdentity().blobs.message
         await harness.relaunch()
         XCTAssertEqual(harness.coordinator.availability, .identityUnusable)
         XCTAssertFalse(harness.coordinator.hasIdentity)
-        XCTAssertTrue(harness.backend.restoredIdentities.isEmpty, "the planted blob was never restored")
+        XCTAssertEqual(harness.backend.restoredIdentities.count, restoresBefore, "the planted blob was never restored")
         let reset = await harness.coordinator.resetIdentity()
         XCTAssertTrue(reset)
         XCTAssertTrue(harness.library.keys.deviceItems.isEmpty)

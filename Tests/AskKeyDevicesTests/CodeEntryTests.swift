@@ -129,7 +129,7 @@ final class CodeEntryTests: XCTestCase {
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
         var macPhases: [PairingPhase?] = []
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         macPhases.append(await mac.phase())
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -253,7 +253,7 @@ final class CodeEntryTests: XCTestCase {
                 XCTFail("no session: \(attempt)")
             } catch DeviceMessengerError.notAwaitingConfirmation {}
         }
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         do {
             try await mac.messenger.enterPairingCode("123456")
@@ -322,7 +322,9 @@ final class CodeEntryTests: XCTestCase {
     func testCodeEnteredForAReplacedSessionCountsNothingInTheNewOne() async throws {
         let harness = DeviceHarness()
         let transport = SuspendingTransport(harness.transport)
-        let mac = DeviceMessenger(identity: SoftwareDeviceIdentity(), platform: .macOS,
+        let identity = SoftwareDeviceIdentity()
+        try identity.freeze(platform: .macOS, date: harness.clock.now())
+        let mac = DeviceMessenger(identity: identity, platform: .macOS,
                                   registry: PairedDeviceRegistry(store: InMemoryPairedDeviceListStore()),
                                   transport: transport, clock: harness.clock)
         let phone = harness.makeDevice(.iOS)
@@ -406,7 +408,7 @@ final class CodeEntryTests: XCTestCase {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()

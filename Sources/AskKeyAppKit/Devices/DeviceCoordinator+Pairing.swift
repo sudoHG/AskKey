@@ -97,7 +97,12 @@ extension DeviceCoordinator {
             failPairing(.managementRequired)
             return false
         }
-        try vault.saveDeviceIdentityKeyBlobs(created.blobs)
+        let saved = try vault.saveDeviceIdentityKeyBlobs(created.blobs) { _ = try backend.restoreIdentity(from: $0) }
+        if saved != created.blobs {
+            guard openStoredServices() else { throw DeviceStorageError.identityRefused }
+            await refreshAccount()
+            return account == .available
+        }
         let state = DeviceInboxState(listAccount: name)
         try environment.inboxState.save(state)
         guard openServices(identity: created.identity, inbox: inbox) else {
@@ -197,7 +202,7 @@ extension DeviceCoordinator {
         let generation = pairingGeneration
         isAuthenticatingPairing = true
         let authenticate = environment.authenticate
-        let prompt = Task { @MainActor in await authenticate(reason) }
+        let prompt = Task { @MainActor in await authenticate(reason, []) }
         pairingAuthentication = prompt
         let result = await prompt.value
         if generation == pairingGeneration {
@@ -220,6 +225,27 @@ extension DeviceCoordinator {
         case .failed:
             throw DeviceIdentityError.authenticationFailed
         }
+    }
+
+    func consentToUpgrade(_ row: PairedDeviceRow) async {
+        guard row.phase == .authorizing, let services, account == .available, managementSessionIsOpen() else { return }
+        do {
+            try await services.messenger.consentToUpgrade(peer: row.id, pairingID: row.pairingID,
+                                                         reason: row.displayName)
+        } catch DeviceIdentityError.unusable {
+            if self.services?.messenger === services.messenger { identityBecameUnusable() }
+        } catch { environment.log(.pollFailed) }
+        await publish()
+    }
+
+    func authorizeUpgrade(statement: Data, peerName: String) async throws {
+        guard let services, account == .available, managementSessionIsOpen() else { throw DeviceIdentityError.authenticationCancelled }
+        let messenger = services.messenger
+        let generation = try vault.beginDeviceUpgradeConsent()
+        let result = await environment.authenticate(ManagementAuthenticationAction.upgradeDevice.reasonKey, [peerName])
+        guard self.services?.messenger === messenger, account == .available, managementSessionIsOpen(),
+              case .authenticated(let authenticator) = result else { throw DeviceIdentityError.authenticationCancelled }
+        try vault.authenticateDeviceUpgrade(statement: statement, generation: generation, using: authenticator)
     }
 
     // MARK: Phase

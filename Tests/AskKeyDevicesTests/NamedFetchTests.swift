@@ -24,7 +24,7 @@ final class NamedFetchTests: XCTestCase {
         XCTAssertEqual(Set(report.notYet), Set(names))
         XCTAssertEqual(report.outcomes, [:])
         XCTAssertNil(report.retryAfter)
-        XCTAssertEqual(fixture.harness.transport.namedFetchRequests, [names])
+        XCTAssertEqual(fixture.harness.transport.namedFetchRequests.last, names)
     }
 
     func testAFoundDecisionIsHandledDeletedAndLeavesTheChangeTokenUnchanged() async throws {

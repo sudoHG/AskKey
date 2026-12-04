@@ -53,7 +53,7 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
         let library = try AgentAccessPolicyTestLibrary()
         DeviceServicesHost.install(DeviceCoordinator(environment: DeviceCoordinatorEnvironment(
             vault: library.vault, backend: nil, inboxState: VaultDeviceInboxStateStore(vault: library.vault),
-            authenticate: { _ in .cancelled }, isManagementSessionActive: { false }, automaticPolling: false)))
+            authenticate: { _, _ in .cancelled }, isManagementSessionActive: { false }, automaticPolling: false)))
         try? library.close()
         if !keepsRenders { try? FileManager.default.removeItem(at: directory) }
     }
@@ -78,7 +78,7 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
         }
         let files = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".png") }
         XCTAssertEqual(Set(files), Set(names.map { $0 + ".png" }))
-        XCTAssertEqual(names.count, rendersWindow ? 40 : 38)
+        XCTAssertEqual(names.count, rendersWindow ? 44 : 42)
     }
 
     // MARK: Settings → Devices
@@ -104,6 +104,14 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
         let row = try XCTUnwrap(harness.coordinator.devices.first)
         XCTAssertTrue(row.isApprover, "pairing made the iPhone an approver")
         try section("01-\(tag)-devices-iphone-approves")
+        for phase in [UpgradePhase.legacy, .authorizing] {
+            var pending = row
+            pending.phase = phase
+            pending.isApprover = false
+            harness.coordinator.devices = [pending]
+            try section("upgrade-\(tag)-\(phase.rawValue)")
+        }
+        harness.coordinator.devices = [row]
         model.requestRemoval(row)
         try section("03-\(tag)-devices-remove-confirmation")
         model.cancelRemoval()

@@ -433,14 +433,14 @@ extension VaultViewModel {
         return nil
     }
 
-    func deviceOwnerAuthentication(reason: String) async -> ManagementAuthenticationResult {
+    func deviceOwnerAuthentication(reason: String, arguments: [String] = []) async -> ManagementAuthenticationResult {
         guard !Task.isCancelled else { return .cancelled }
         let generation = managementAuthorizationGeneration
         let id = UUID()
         let cancellation = ManagementAuthenticationCancellation()
         managementAuthentications[id] = cancellation
         defer { managementAuthentications[id] = nil }
-        let presentation = ManagementAuthenticationPresentation.current(reason: reason)
+        let presentation = ManagementAuthenticationPresentation.current(reason: reason, arguments: arguments)
         if let authenticateDeviceOwner {
             let result = await authenticateDeviceOwner(presentation)
             guard generation == managementAuthorizationGeneration,

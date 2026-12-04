@@ -35,7 +35,7 @@ struct FrozenSettingsPage: View {
                 agentAccessSection
                 generalSection
                 BackupSettingsSection()
-                DevicesSettingsSection()
+                if #available(macOS 26, *) { DevicesSettingsSection() }
                 dataSection
             }
             .padding(Theme.Spacing.xxl)

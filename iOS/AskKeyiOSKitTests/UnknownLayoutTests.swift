@@ -18,7 +18,7 @@ final class UnknownLayoutTests: XCTestCase {
         let entry = try await world.phoneEntry()
         let sentAt = UnixTime.seconds(world.macClock.now())
         let forged = try MessageCodec.seal(kind: .approvalRequest, payload: payload, identity: world.macIdentity,
-                                           recipient: entry.deviceID, recipientKey: entry.card.agreementPublicKey,
+                                           to: entry.card, scope: entry.pairingID.rawValue,
                                            preSharedKey: nil, sentAt: sentAt, expiresAt: sentAt + 600)
         try await world.deliver(forged.envelope)
         await world.model.processInbox()

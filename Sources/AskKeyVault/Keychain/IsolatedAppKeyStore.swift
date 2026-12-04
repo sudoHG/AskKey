@@ -52,16 +52,16 @@ final class IsolatedAppKeyStore: AppKeyStore {
 
     func saveAgentAccessPolicy(_ data: Data) throws { try writeItem(data, service: policyService) }
 
-    func loadDeviceItem(_ account: DeviceKeychainAccount) throws -> Data? { try readItem(deviceService(account)) }
+    func loadDeviceItem(_ account: DeviceKeychainAccount) throws -> Data? { try readItem(deviceService(account), limit: account.maximumItemSize) }
 
     func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws {
-        try writeItem(data, service: deviceService(account))
+        try writeItem(data, service: deviceService(account), limit: account.maximumItemSize)
     }
 
     func deleteDeviceItem(_ account: DeviceKeychainAccount) throws { try delete(deviceService(account)) }
 
     /// Reads an item of up to 64 KiB, or nil when none is stored.
-    private func readItem(_ service: String) throws -> Data? {
+    private func readItem(_ service: String, limit: Int = 65_536) throws -> Data? {
         let url = file(service)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         try verifyFile(directory, isDirectory: true)
@@ -69,7 +69,7 @@ final class IsolatedAppKeyStore: AppKeyStore {
         let descriptor = url.path.withCString { Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }
         guard descriptor >= 0 else { throw DebugRunDirectoryError.invalidDirectory }
         defer { Darwin.close(descriptor) }
-        var bytes = [UInt8](repeating: 0, count: 65_537)
+        var bytes = [UInt8](repeating: 0, count: limit + 1)
         var count = 0
         while count < bytes.count {
             let size = bytes.withUnsafeMutableBytes {
@@ -80,13 +80,13 @@ final class IsolatedAppKeyStore: AppKeyStore {
             if size == 0 { break }
             count += size
         }
-        guard count <= 65_536 else { throw AppKeyStoreError.conflictingKey }
+        guard count <= limit else { throw AppKeyStoreError.conflictingKey }
         return Data(bytes.prefix(count))
     }
 
     /// Replaces an item of up to 64 KiB with a new file renamed into place.
-    private func writeItem(_ data: Data, service: String) throws {
-        guard data.count <= 65_536 else { throw AppKeyStoreError.conflictingKey }
+    private func writeItem(_ data: Data, service: String, limit: Int = 65_536) throws {
+        guard data.count <= limit else { throw AppKeyStoreError.conflictingKey }
         if !FileManager.default.fileExists(atPath: directory.path) {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                    attributes: [.posixPermissions: 0o700])

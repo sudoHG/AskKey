@@ -22,9 +22,10 @@ final class DeviceStorageTests: XCTestCase {
         return library
     }
 
-    private func syntheticBlobs() -> DeviceIdentityKeyBlobs {
-        DeviceIdentityKeyBlobs(message: Data("synthetic-message-blob".utf8), agreement: Data("synthetic-agreement-blob".utf8),
-                               approval: Data("synthetic-approval-blob".utf8))
+    private let owner = SoftwareDeviceIdentity()
+
+    private func syntheticBlobs() throws -> DeviceIdentityKeyBlobs {
+        try owner.storedBlobs(platform: .macOS)
     }
 
     private func syntheticDevice(name: String = "Synthetic Phone") throws -> PairedDevice {
@@ -41,27 +42,65 @@ final class DeviceStorageTests: XCTestCase {
         try await library.vault.pairedDeviceRegistry().apply(.add(device))
     }
 
+    func testLegacyMigrationRecoversAfterEachMutation() throws {
+        enum Interrupt: Error { case powerLoss }
+        let blobs = try syntheticBlobs()
+        let oldKeys: [(DeviceKeychainAccount, Data)] = [(.messageKey, blobs.message), (.agreementKey, blobs.agreement),
+                                                         (.approvalKey, blobs.approval)]
+        var boundary = 1
+        while true {
+            let library = try makeLibrary()
+            let key = try library.key
+            for (account, data) in oldKeys {
+                library.keys.deviceItems[account] = DeviceKeyBlobAuthentication.seal(data, account: account, using: key)
+            }
+            library.keys.deviceItems[.pairedDevices] = try PairedDeviceListAuthentication.seal(PairedDeviceList(), using: key)
+            try library.vault.saveDeviceInboxState(DeviceInboxState(listAccount: "owned", inboxToken: Data([1]), tokenAccount: "owned"))
+            var step = 0
+            library.keys.afterDeviceMutation = { _ in
+                step += 1
+                if step == boundary { throw Interrupt.powerLoss }
+            }
+            do {
+                _ = try library.vault.storedDeviceIdentityKeyBlobs(upgrade: { _ in blobs })
+                break
+            } catch Interrupt.powerLoss {}
+            library.keys.afterDeviceMutation = nil
+            try library.reopen()
+            let recovered = try library.vault.storedDeviceIdentityKeyBlobs(upgrade: { _ in blobs })
+            let inbox = try library.vault.loadDeviceInboxState()
+            XCTAssertEqual(inbox.listAccount, "owned")
+            XCTAssertNil(inbox.inboxToken)
+            XCTAssertEqual(recovered, blobs, "interrupted after mutation \(boundary)")
+            XCTAssertEqual(Set(library.keys.deviceItems.keys), [.identityV2, .pairedDevices])
+            let authenticated = try XCTUnwrap(library.keys.deviceItems[.pairedDevices])
+            XCTAssertTrue(try PairedDeviceListAuthentication.open(authenticated, owner: owner.frozenCard, using: key).devices.isEmpty)
+            boundary += 1
+        }
+        XCTAssertGreaterThan(boundary, 10)
+    }
+
     func testIdentityAndListRoundTripAcrossReopening() async throws {
         let library = try makeLibrary()
         XCTAssertNil(try library.vault.storedDeviceIdentityKeyBlobs(), "a Mac that never paired has no identity")
         XCTAssertTrue(library.keys.deviceItems.isEmpty)
-        try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
+        try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         let device = try syntheticDevice()
         try await add(device, to: library)
 
         XCTAssertEqual(Set(library.keys.deviceItems.keys),
-                       [.messageKey, .agreementKey, .approvalKey, .pairedDevices])
+                       [.identityV2, .pairedDevices])
         library.vault.endManagementSession()
         try library.reopen()
         // Reading needs no management session: messages are verified in the background.
-        XCTAssertEqual(try library.vault.storedDeviceIdentityKeyBlobs(), syntheticBlobs())
+        XCTAssertEqual(try library.vault.storedDeviceIdentityKeyBlobs(), try syntheticBlobs())
         let list = try await library.vault.pairedDeviceRegistry().list()
         XCTAssertEqual(list.devices, [device])
     }
 
     func testListItemIsTheSerializationFollowedByItsTagOverTheExactBytes() async throws {
         let library = try makeLibrary()
-        try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
+        try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         try await add(try syntheticDevice(), to: library)
         let item = try XCTUnwrap(library.keys.deviceItems[.pairedDevices])
         let bytes = item.prefix(item.count - 32)
@@ -73,12 +112,12 @@ final class DeviceStorageTests: XCTestCase {
             for: Data("AskKey paired devices v1".utf8) + Data([0]) + bytes, using: key)
         XCTAssertEqual(Data(item.suffix(32)), Data(expected))
         let stored = try await library.vault.pairedDeviceRegistry().list()
-        XCTAssertEqual(try PairedDeviceList(serialized: Data(bytes)), stored)
+        XCTAssertEqual(try PairedDeviceList(serialized: Data(bytes), owner: owner.frozenCard), stored)
     }
 
     func testTamperedOrReencodedListIsRefusedAndNotRepaired() async throws {
         let library = try makeLibrary()
-        try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
+        try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         try await add(try syntheticDevice(), to: library)
         let registry = try library.vault.pairedDeviceRegistry()
         let original = try XCTUnwrap(library.keys.deviceItems[.pairedDevices])
@@ -111,7 +150,7 @@ final class DeviceStorageTests: XCTestCase {
     func testAddingNeedsTheManagementSessionAndThisSessionsAuthorization() async throws {
         let library = try makeLibrary()
         let vault = library.vault
-        try vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
+        try vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         let registry = try vault.pairedDeviceRegistry()
         let device = try syntheticDevice()
 
@@ -121,7 +160,8 @@ final class DeviceStorageTests: XCTestCase {
         await assertRefused(try await registry.apply(.add(device)), .pairingNotAuthorized, "after a cancelled authentication")
         try vault.authorizeDevicePairing(with: try syntheticDevice().deviceID, using: .allow)
         await assertRefused(try await registry.apply(.add(device)), .pairingNotAuthorized, "authorized for another device")
-        XCTAssertNil(library.keys.deviceItems[.pairedDevices], "nothing was stored")
+        let remainingPeers = try await library.vault.pairedDeviceRegistry().list().devices
+        XCTAssertTrue(remainingPeers.isEmpty)
 
         try vault.authorizeDevicePairing(with: device.deviceID, using: .allow)
         vault.endManagementSession()
@@ -134,7 +174,8 @@ final class DeviceStorageTests: XCTestCase {
         }
         XCTAssertThrowsError(try vault.authorizeDevicePairing(with: device.deviceID, using: .allow),
                              "authorizing needs the management session")
-        XCTAssertNil(library.keys.deviceItems[.pairedDevices])
+        let remainingPeers2 = try await library.vault.pairedDeviceRegistry().list().devices
+        XCTAssertTrue(remainingPeers2.isEmpty)
         try vault.beginManagementSession(using: .allow)
         await assertRefused(try await registry.apply(.add(device)), .pairingNotAuthorized,
                             "an authorization from an ended management session is gone")
@@ -163,7 +204,7 @@ final class DeviceStorageTests: XCTestCase {
     func testAnAuthorizationEndsWithItsManagementSessionEvenWithoutACheckInBetween() async throws {
         let library = try makeLibrary()
         let vault = library.vault
-        try vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
+        try vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         let registry = try vault.pairedDeviceRegistry()
         let device = try syntheticDevice()
         try vault.authorizeDevicePairing(with: device.deviceID, using: .allow)
@@ -171,7 +212,8 @@ final class DeviceStorageTests: XCTestCase {
         try vault.beginManagementSession(using: .allow)
         await assertRefused(try await registry.apply(.add(device)), .pairingNotAuthorized,
                             "a new management session does not inherit the old authorization")
-        XCTAssertNil(library.keys.deviceItems[.pairedDevices])
+        let remainingPeers = try await library.vault.pairedDeviceRegistry().list().devices
+        XCTAssertTrue(remainingPeers.isEmpty)
 
         try vault.authorizeDevicePairing(with: device.deviceID, using: .allow)
         vault.lock()
@@ -183,7 +225,7 @@ final class DeviceStorageTests: XCTestCase {
 
     func testListChangePreparedBeforeARemovalDoesNotRestoreTheDevice() async throws {
         let library = try makeLibrary()
-        try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
+        try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         let device = try syntheticDevice()
         try await add(device, to: library)
         let registry = try library.vault.pairedDeviceRegistry()
@@ -198,37 +240,21 @@ final class DeviceStorageTests: XCTestCase {
 
     func testKeyItemsCarryATagOverTheAccountAndBlobAndForeignItemsAreRefused() throws {
         let library = try makeLibrary()
-        try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
-        let item = try XCTUnwrap(library.keys.deviceItems[.agreementKey])
-        let blob = Data("synthetic-agreement-blob".utf8)
-        XCTAssertEqual(item.prefix(item.count - 32), blob)
-        let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: try library.key, salt: Data(),
-                                         info: Data("AskKey device key blob key v1".utf8) + Data([0]),
-                                         outputByteCount: 32)
-        let expected = HMAC<SHA256>.authenticationCode(
-            for: Data("AskKey device key blob v1".utf8) + Data([0]) + Data("device-agreement-key".utf8) + Data([0]) + blob,
-            using: key)
-        XCTAssertEqual(Data(item.suffix(32)), Data(expected))
-
+        try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         let stored = library.keys.deviceItems
-        let foreignKey = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(size: .bits256), salt: Data(),
-                                                info: Data("AskKey device key blob key v1".utf8) + Data([0]),
-                                                outputByteCount: 32)
-        let foreignTag = Data(HMAC<SHA256>.authenticationCode(
-            for: Data("AskKey device key blob v1".utf8) + Data([0]) + Data("device-agreement-key".utf8) + Data([0]) + blob,
-            using: foreignKey))
-        // A planted raw blob, a blob tagged under another key, and items moved between accounts.
-        for (account, planted) in [(DeviceKeychainAccount.messageKey, Data("synthetic-planted-blob".utf8)),
-                                   (.agreementKey, blob + foreignTag),
-                                   (.approvalKey, try XCTUnwrap(stored[.messageKey]))] {
-            library.keys.deviceItems = stored
-            library.keys.deviceItems[account] = planted
-            XCTAssertThrowsError(try library.vault.storedDeviceIdentityKeyBlobs(), "\(account)") {
-                XCTAssertEqual($0 as? DeviceStorageError, .identityRefused)
-            }
+        let item = try XCTUnwrap(stored[.identityV2])
+        let blob = Data(item.dropLast(32))
+        let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: try library.key, salt: Data(),
+                                         info: Data("AskKey device key blob key v1\0".utf8), outputByteCount: 32)
+        let expected = HMAC<SHA256>.authenticationCode(
+            for: Data("AskKey device key blob v1\0device-identity-v2\0".utf8) + blob, using: key)
+        XCTAssertEqual(Data(item.suffix(32)), Data(expected))
+        for planted in [blob, try XCTUnwrap(stored[.pairedDevices]), blob + Data(repeating: 0, count: 32)] {
+            library.keys.deviceItems[.identityV2] = planted
+            XCTAssertThrowsError(try library.vault.storedDeviceIdentityKeyBlobs())
         }
         library.keys.deviceItems = stored
-        XCTAssertEqual(try library.vault.storedDeviceIdentityKeyBlobs(), syntheticBlobs())
+        XCTAssertEqual(try library.vault.storedDeviceIdentityKeyBlobs(), try syntheticBlobs())
     }
 
     func testAnOpenPairingSheetsCheckRenewsTheManagementSession() async throws {
@@ -240,7 +266,7 @@ final class DeviceStorageTests: XCTestCase {
             clock.now = clock.now.addingTimeInterval(Vault.managementSessionIdleLimit - 30)
             XCTAssertNoThrow(try library.vault.requireDeviceManagementSession())
         }
-        try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
+        try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         let device = try syntheticDevice()
         try library.vault.authorizeDevicePairing(with: device.deviceID, using: .allow)
         clock.now = clock.now.addingTimeInterval(Vault.managementSessionIdleLimit + 1)
@@ -252,11 +278,12 @@ final class DeviceStorageTests: XCTestCase {
 
     func testIdentityIsNeverReplacedAndAPartialIdentityIsUnusable() throws {
         let library = try makeLibrary()
-        try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
-        XCTAssertThrowsError(try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())) {
+        try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
+        XCTAssertThrowsError(try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())) {
             XCTAssertEqual($0 as? DeviceStorageError, .identityExists)
         }
-        library.keys.deviceItems[.approvalKey] = nil
+        library.keys.deviceItems[.identityV2] = nil
+        library.keys.deviceItems[.agreementKey] = Data([1])
         XCTAssertThrowsError(try library.vault.storedDeviceIdentityKeyBlobs()) {
             XCTAssertEqual($0 as? DeviceStorageError, .incompleteIdentity)
         }
@@ -264,20 +291,19 @@ final class DeviceStorageTests: XCTestCase {
         XCTAssertThrowsError(try library.vault.resetDeviceIdentity(), "resetting needs the management session")
     }
 
-    func testCreatingAnIdentityNeedsTheManagementSessionAndDropsAListWithoutIdentity() throws {
+    func testCreatingAnIdentityNeedsManagementAndRefusesAListWithoutIdentity() throws {
         let library = try makeLibrary()
         library.keys.deviceItems[.pairedDevices] = Data("synthetic-stale-list".utf8)
         library.vault.endManagementSession()
-        XCTAssertThrowsError(try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs()))
-        XCTAssertNil(try library.vault.storedDeviceIdentityKeyBlobs())
+        XCTAssertThrowsError(try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs()))
         try library.vault.beginManagementSession(using: .allow)
-        try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
-        XCTAssertNil(library.keys.deviceItems[.pairedDevices])
+        XCTAssertThrowsError(try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs()))
+        XCTAssertEqual(library.keys.deviceItems[.pairedDevices], Data("synthetic-stale-list".utf8))
     }
 
     func testResetDeletesKeysListAndInboxStateAndClosesTheOldRegistry() async throws {
         let library = try makeLibrary()
-        try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
+        try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         let device = try syntheticDevice()
         try await add(device, to: library)
         try library.vault.saveDeviceInboxState(DeviceInboxState(listAccount: "_synthetic-account", inboxToken: Data([1])))
@@ -303,7 +329,7 @@ final class DeviceStorageTests: XCTestCase {
         let policyWrites = library.keys.policyWrites
         library.keys.appLoadFailure = SyntheticPolicyFailure()
 
-        try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
+        try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         _ = try library.vault.storedDeviceIdentityKeyBlobs()
         let device = try syntheticDevice()
         try await add(device, to: library)
@@ -321,7 +347,7 @@ final class DeviceStorageTests: XCTestCase {
 
     func testLocalEraseStopsDeviceServicesFirstThenRemovesAllFourItems() async throws {
         let library = try makeLibrary()
-        try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
+        try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         let device = try syntheticDevice()
         try await add(device, to: library)
         try library.vault.saveDeviceInboxState(DeviceInboxState(listAccount: "_synthetic-account"))
@@ -335,7 +361,7 @@ final class DeviceStorageTests: XCTestCase {
         try library.vault.eraseLocalLibrary(confirmation: LocalVaultEraseLanguage.english.confirmationText,
                                             language: .english, using: .allow)
 
-        XCTAssertEqual(itemsWhenStopped.value, 4, "the services stop before anything is deleted")
+        XCTAssertEqual(itemsWhenStopped.value, 2, "the services stop before anything is deleted")
         XCTAssertTrue(library.keys.deviceItems.isEmpty, "the keys and the list are gone")
         XCTAssertFalse(FileManager.default.fileExists(atPath: library.paths.directory.path))
         do {
@@ -347,7 +373,7 @@ final class DeviceStorageTests: XCTestCase {
 
     func testAnInterruptedEraseKeepsDeviceStorageClosedUntilItFinishes() async throws {
         let library = try makeLibrary()
-        try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
+        try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         let journal = FileLocalVaultEraseJournalStore(url: library.vault.localEraseJournalURL)
         try journal.save(.operationsQuiesced)
         XCTAssertThrowsError(try library.vault.storedDeviceIdentityKeyBlobs()) {
@@ -355,13 +381,13 @@ final class DeviceStorageTests: XCTestCase {
         }
         XCTAssertThrowsError(try library.vault.pairedDeviceRegistry())
         try journal.clear()
-        XCTAssertEqual(try library.vault.storedDeviceIdentityKeyBlobs(), syntheticBlobs())
+        XCTAssertEqual(try library.vault.storedDeviceIdentityKeyBlobs(), try syntheticBlobs())
     }
 
     func testBackupExportContainsNoDeviceItem() async throws {
         let library = try makeLibrary()
         try SyntheticBackupLibrary.populate(library.vault)
-        try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
+        try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         let device = try syntheticDevice(name: "Synthetic Backup Phone")
         try await add(device, to: library)
         try library.vault.saveDeviceInboxState(DeviceInboxState(listAccount: "_synthetic-account-name"))
@@ -378,7 +404,7 @@ final class DeviceStorageTests: XCTestCase {
 
     func testDeviceItemConflictsNameTheirItemAndTheManualRecovery() {
         XCTAssertEqual(Set(DeviceKeychainAccount.allCases.map(\.rawValue)),
-                       ["device-message-key", "device-agreement-key", "device-approval-key", "paired-devices"])
+                       ["device-message-key", "device-agreement-key", "device-approval-key", "paired-devices", "device-identity-v2", "device-state-write-v2"])
         for account in DeviceKeychainAccount.allCases {
             let message = account.itemKind.conflictMessage
             XCTAssertEqual(AppKeyStoreError.conflictingItem(account.itemKind).errorDescription, message)

@@ -113,21 +113,21 @@ final class CloudKitPollingTests: XCTestCase {
     func testAMessageKeptForAnOpenSessionIsNeitherDeletedNorCountedAndIsDroppedWhenTheSessionEnds() async throws {
         let mac = try await makeDevice(.macOS)
         let phone = try await makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
         // A writer to the account deletes the phone's reveal.
-        let reveal = try XCTUnwrap(inbox(mac).first)
+        let reveal = try XCTUnwrap(inbox(mac).first { $0 != qr.sessionID.description })
         service.removeRecord(named: reveal, fromZone: "inbox_" + mac.id.text)
         try await phone.confirm()
-        let confirmation = try XCTUnwrap(inbox(mac).first)
+        let confirmation = try XCTUnwrap(inbox(mac).first { $0 != qr.sessionID.description })
         let token = await mac.messenger.inboxToken
         for poll in 1...5 {
             let report = try await mac.poll()
             XCTAssertEqual(report.outcomes, [confirmation: .keptForSession], "poll \(poll)")
             XCTAssertEqual(report.failed, 0, "poll \(poll)")
-            XCTAssertEqual(inbox(mac), [confirmation], "poll \(poll)")
+            XCTAssertEqual(Set(inbox(mac)), [confirmation, qr.sessionID.description], "poll \(poll)")
             await XCTAssertEqualAsync(await mac.messenger.inboxToken, token)
         }
         await mac.messenger.cancelPairing()

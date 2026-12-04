@@ -23,10 +23,10 @@ final class ApprovalVectorTests: XCTestCase {
     }
 
     func testBindingDigests() throws {
-        XCTAssertEqual(try Self.bindingA().hex, "a5203d99ab8139de5cefac9aa2e442f2eeff1ef730cf7a4689a4ed2a9d217a5e")
+        XCTAssertEqual(try Self.bindingA().hex, "3839cd0356b3472297062c7e7a6725db645390424ebce95045dd2d58e7ffcba8")
         XCTAssertEqual(try Self.bindingA(retransmission: "").hex, try Self.bindingA().hex, "absent is the empty string")
         XCTAssertEqual(try Self.bindingA(retransmission: String(repeating: "C", count: 64)).hex,
-                       "28015f23edcfac3663bf6bb09301ca84c0a3a33c9bbc3233788016dc7eda85ab", "no case folding")
+                       "98d895c371613054ab87353da4e43f8f78799011075159c0aed4eb7eb25b7cbc", "no case folding")
         XCTAssertThrowsError(try ApprovalBinding.digest(requestID: String(repeating: "r", count: 4_097), operationID: "",
                                                         credentialID: "", targetID: "", operation: "read",
                                                         payloadDigest: nil, readProjectionDigest: nil,
@@ -39,18 +39,18 @@ final class ApprovalVectorTests: XCTestCase {
     }
 
     func testReceiptID() {
-        XCTAssertEqual(ApprovalReceipt.receiptID(for: Self.responseID).rawValue.hex, "3e47419d9ec526575d1e0b43950df617")
+        XCTAssertEqual(ApprovalReceipt.receiptID(for: Self.responseID).rawValue.hex, "dbc86501473a5a98746328a6309d6be8")
     }
 
     func testDecisionStatements() {
-        let timed = ApprovalDecision.statement(approver: Self.approver, requester: Self.requester, pairingID: Self.pairingID,
+        let timed = ApprovalDecision.statement(approver: Self.approver, requester: Self.requester, pairingID: Self.pairingID, responseID: Self.responseID,
                                                requestDigest: Self.requestDigest, code: .timedAllowance,
                                                durationCeiling: 1_800)
-        XCTAssertEqual(Data(SHA256.hash(data: timed)).hex, "76340bfb4dbe4fc9cec1595340818e19fcc05be332357a40770fd56151de97d6")
-        XCTAssertEqual(timed.count, 28 + 16 + 16 + 16 + 32 + 1 + 8)
-        let once = ApprovalDecision.statement(approver: Self.approver, requester: Self.requester, pairingID: Self.pairingID,
+        XCTAssertEqual(Data(SHA256.hash(data: timed)).hex, "afe8a9d86896ee30663f681abc9ced2e3e71b6781083f71e3643968563b09e30")
+        XCTAssertEqual(timed.count, 134)
+        let once = ApprovalDecision.statement(approver: Self.approver, requester: Self.requester, pairingID: Self.pairingID, responseID: Self.responseID,
                                               requestDigest: Self.requestDigest, code: .allowOnce, durationCeiling: 0)
-        XCTAssertEqual(Data(SHA256.hash(data: once)).hex, "0d3be7ecd11377e27d282442edde99f766ae0ea0124721beb8c07afa86901c0e")
+        XCTAssertEqual(Data(SHA256.hash(data: once)).hex, "4fe25bcf792efb7352c6327ff5c51c7434f0a94b056135d64c407f0439b8133f")
     }
 
     // MARK: Requests
@@ -67,11 +67,11 @@ final class ApprovalVectorTests: XCTestCase {
                                   offers: offers, timedDuration: timed)
     }
 
-    /// The inner message of ADR 0014's request-digest vector: its 64-byte
+    /// The inner message of ADR 0014's request-digest vector: its 3,373-byte
     /// signature slot holds 0x77 bytes, so it needs no signing.
     static func vectorInner(payload: Data) throws -> InnerMessage {
         var writer = ByteWriter()
-        writer.append(1)
+        writer.append(2)
         writer.append(MessageKind.approvalRequest.rawValue)
         writer.append(requester.rawValue)
         writer.append(approver.rawValue)
@@ -79,7 +79,7 @@ final class ApprovalVectorTests: XCTestCase {
         writer.appendTime(1_800_000_000)
         writer.appendTime(1_800_000_600)
         writer.appendLengthPrefixed(payload)
-        writer.append(Data(repeating: 0x77, count: 64))
+        writer.append(Data(repeating: 0x77, count: 3373))
         return try InnerMessage(parsing: writer.data)
     }
 
@@ -89,8 +89,8 @@ final class ApprovalVectorTests: XCTestCase {
         XCTAssertEqual(request.shortened, [])
         XCTAssertEqual(request.offers, .denyOrAllowOnce)
         let inner = try Self.vectorInner(payload: request.encoded)
-        XCTAssertEqual(inner.bytes.count, 325)
-        XCTAssertEqual(inner.digest.hex, "7127a61f029d89f0a3804eee11f5a13090388e21c34e6c51b5e796fc78c73067")
+        XCTAssertEqual(inner.bytes.count, 3634)
+        XCTAssertEqual(inner.digest.hex, "e4708b16afe070f09de924be269db93ef00f2e8dd4518ef187b6ad80d2ab4fb2")
         XCTAssertNil(request.checkTimes(sentAt: inner.sentAt, expiresAt: inner.expiresAt))
 
         let decoded = try ApprovalRequest(decoding: request.encoded)
@@ -107,7 +107,7 @@ final class ApprovalVectorTests: XCTestCase {
                        ["Codex", "", "GitHub Token", "./deploy.sh --prod", "~/src/app", "deploy.sh"])
         XCTAssertEqual(decoded.deliveryRows, Self.vectorDisplay.deliveryRows)
         XCTAssertEqual(request.encoded.subdata(in: 92..<96), Data([0, 0, 0, 5]), "the requester's length follows the 92 fixed bytes")
-        XCTAssertEqual(request.encoded.subdata(in: 0..<17), Self.pairingID.rawValue + [1])
+        XCTAssertEqual(request.encoded.subdata(in: 0..<17), Self.pairingID.rawValue + [2])
     }
 
     static func maximumDisplay(extra field: Int? = nil, longerFirstLabel: Bool = false) -> ApprovalRequestDisplay {
@@ -126,7 +126,7 @@ final class ApprovalVectorTests: XCTestCase {
         XCTAssertEqual(request.encoded.count, ApprovalRequest.maximumByteCount)
         XCTAssertEqual(request.encoded.count, 12_917)
         XCTAssertEqual(Data(SHA256.hash(data: request.encoded)).hex,
-                       "1c9f2352560a38c1720889efa5a0a7ce3de2ccbb2d6d384336ac1b82afbd088c")
+                       "7aa64cef0e7251ba018190eb7105c94ee0ad7bebfc9a68c157ab40e9a05d2534")
         XCTAssertEqual(request.shortened, [])
         XCTAssertEqual(request.offers, .all)
         XCTAssertEqual(request.deliveryRows.reduce(0) { $0 + $1.encodedByteCount }, 3_072)
@@ -135,12 +135,13 @@ final class ApprovalVectorTests: XCTestCase {
         let mac = SoftwareDeviceIdentity()
         let phone = SoftwareDeviceIdentity()
         let sealed = try MessageCodec.seal(kind: .approvalRequest, payload: request.encoded, identity: mac,
-                                           recipient: phone.deviceID, recipientKey: phone.agreementPublicKey,
+                                           to: DeviceCard.make(identity: phone, platform: .iOS, createdAt: Date()), scope: Self.pairingID.rawValue,
                                            preSharedKey: nil, sentAt: 1_800_000_000, expiresAt: 1_800_000_600)
+        XCTAssertEqual(sealed.envelope.body.count, 17_530)
         let now = Date(timeIntervalSince1970: 1_800_000_001)
         let routing = try MessageCodec.routing(of: sealed.envelope, ownID: phone.deviceID, now: now)
         let inner = try MessageCodec.open(sealed.envelope, routing: routing, ownID: phone.deviceID, identity: phone,
-                                          preSharedKey: nil, now: now)
+                                          scope: Self.pairingID.rawValue, preSharedKey: nil, now: now)
         XCTAssertEqual(try ApprovalRequest(decoding: inner.payload), request)
     }
 

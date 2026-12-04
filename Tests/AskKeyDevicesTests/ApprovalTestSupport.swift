@@ -208,7 +208,7 @@ final class ApprovalFixture {
         let report = try await device.poll()
         XCTAssertEqual(report.refusals, [refusal], file: file, line: line)
         XCTAssertEqual(report.processed, 0, file: file, line: line)
-        XCTAssertEqual(harness.transport.records(in: device.id), [], "refused and deleted", file: file, line: line)
+        XCTAssertEqual(harness.transport.records(in: device.id).filter { $0.recordName == envelope.recordName }, [], "refused and deleted", file: file, line: line)
         XCTAssertEqual(handled(by: device), handledBefore + (reachesHandler ? 1 : 0), "reaches the handler: \(reachesHandler)",
                        file: file, line: line)
         XCTAssertEqual(device.store.storedBytes, storedList, "the list is unchanged", file: file, line: line)
@@ -241,8 +241,8 @@ final class ApprovalFixture {
     /// sender's real message key, as a writer with that key could.
     static func seal(_ kind: MessageKind, _ payload: Data, from sender: SimulatedDevice, to recipient: SimulatedDevice,
                      messageID: MessageID = .random(), sentAt: Int64, lifetime: Int64 = 600) throws -> DeviceEnvelope {
-        try MessageCodec.seal(kind: kind, payload: payload, identity: sender.identity, recipient: recipient.id,
-                              recipientKey: recipient.identity.agreementPublicKey, preSharedKey: nil, sentAt: sentAt,
+        try MessageCodec.seal(kind: kind, payload: payload, identity: sender.identity, to: recipient.card, scope: try XCTUnwrap(sender.store.loadPairedDeviceList().device(recipient.id)).pairingID.rawValue,
+                              preSharedKey: nil, sentAt: sentAt,
                               expiresAt: sentAt + lifetime, messageID: messageID).envelope
     }
 
@@ -263,14 +263,26 @@ final class ApprovalFixture {
         writer.appendTime(sentAt + lifetime)
         writer.appendLengthPrefixed(payload)
         writer.append(try sender.identity.signWithMessageKey(DomainLabel.message + writer.data))
-        var context = try HPKE.Sender(recipientKey: recipient.identity.agreementPublicKey,
-                                      ciphersuite: MessageCodec.ciphersuite,
-                                      info: MessageCodec.info(sender: sender.id, recipient: recipient.id))
-        let body = Data([MessageCodec.bodyVersion]) + context.encapsulatedKey + (try context.seal(writer.data))
+        let header = Data([2, UInt8(recordKind)]) + writer.data.dropFirst(2).prefix(64)
+        let body = try wrap(writer.data, header: header, scope: Data(payload.prefix(16)), to: recipient)
         return DeviceEnvelope(recordType: .quiet, recordName: messageID.text, sender: sender.id.text,
                               recipient: recipient.id.text, kind: recordKind, sentAt: UnixTime.date(sentAt),
                               expiresAt: UnixTime.date(sentAt + lifetime), body: body)
     }
+    /// Independently wrap arbitrary signed inner bytes for decoder refusal tests.
+    static func wrap(_ bytes: Data, header: Data, scope: Data, to recipient: SimulatedDevice) throws -> Data {
+        guard #available(macOS 26, *) else { throw XCTSkip("CryptoKit ML-KEM requires macOS 26") }
+        let lattice = try XCTUnwrap(recipient.card.latticeKeys).recipient
+        let kem = try MLKEM768.PublicKey(rawRepresentation: lattice).encapsulate()
+        let curve = recipient.identity.agreementPublicKey
+        let (info, psk) = MessageCodec.parameters(header: header, scope: scope, curve: curve.compressedRepresentation,
+                                                  lattice: lattice, encapsulation: kem.encapsulated,
+                                                  secret: kem.sharedSecret, pairingSalt: nil)
+        var hpke = try HPKE.Sender(recipientKey: curve, ciphersuite: MessageCodec.ciphersuite, info: info,
+                                   presharedKey: psk.key, presharedKeyIdentifier: psk.identifier)
+        return try Data([2]) + kem.encapsulated + hpke.encapsulatedKey + hpke.seal(bytes)
+    }
+
 }
 
 /// Records each entry the removal hook receives, and whether the entry was

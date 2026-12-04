@@ -1,14 +1,13 @@
 import CryptoKit
 import Foundation
 
-/// The signed inner message (ADR 0013 → Encodings):
+/// The signed inner message (ADR 0015).
 ///
 ///     version (1) || kind (1) || sender ID (16) || recipient ID (16) || message ID (16)
 ///     || sent time (8) || expiry time (8) || payload length (4) || payload
-///     || raw ECDSA signature (64) by the sender's message key over
-///        "AskKey message v1\0" || every preceding byte
+///     || ECDSA and ML-DSA signatures over the v2 message label and every preceding byte
 struct InnerMessage {
-    static let version: UInt8 = 1
+    static let version: UInt8 = 2
     static let maximumPayloadByteCount = 16 * 1024
 
     let kind: MessageKind
@@ -23,6 +22,7 @@ struct InnerMessage {
 
     static func make(kind: MessageKind, sender: DeviceID, recipient: DeviceID, messageID: MessageID,
                      sentAt: Int64, expiresAt: Int64, payload: Data, identity: any DeviceIdentity) throws -> InnerMessage {
+        guard payload.count <= maximumPayloadByteCount else { throw MalformedEncoding() }
         var writer = ByteWriter()
         writer.append(version)
         writer.append(kind.rawValue)
@@ -50,7 +50,7 @@ struct InnerMessage {
         let sentAt = try reader.readTime()
         let expiresAt = try reader.readTime()
         let payload = try reader.readLengthPrefixed(maximumCount: Self.maximumPayloadByteCount)
-        _ = try reader.readBytes(64)
+        _ = try reader.readBytes(HybridSignature.byteCount)
         try reader.finish()
         self.kind = kind
         self.sender = sender
@@ -63,34 +63,43 @@ struct InnerMessage {
     }
 
     /// Verifies the exact received bytes; nothing is re-serialized.
-    func hasValidSignature(from key: P256.Signing.PublicKey) -> Bool {
-        guard let signature = try? P256.Signing.ECDSASignature(rawRepresentation: bytes.suffix(64)) else {
-            return false
-        }
-        return key.isValidSignature(signature, for: DomainLabel.message + bytes.dropLast(64))
+    func hasValidSignature(from card: DeviceCard) -> Bool {
+        HybridSignature.verify(Data(bytes.suffix(HybridSignature.byteCount)),
+                               data: DomainLabel.message + bytes.dropLast(HybridSignature.byteCount),
+                               curve: card.messagePublicKey, lattice: card.latticeKeys?.message)
     }
 
     /// SHA-256 over the exact bytes, signature included.
     var digest: Data { Data(SHA256.hash(data: bytes)) }
 }
 
-/// Seals and opens messages: the body is version (1) || the HPKE
-/// encapsulated key (65, uncompressed P-256 point) || the HPKE ciphertext of
-/// the inner message, with a new single-shot HPKE context per message.
+/// Seals v2 messages using an ML-KEM-768-derived PSK and P-256 HPKE.
 enum MessageCodec {
-    static let bodyVersion: UInt8 = 1
-    static let hpkeInfoVersion: UInt8 = 1
+    static let bodyVersion: UInt8 = 2
+    static let maximumBodySize = 20_997
     static let ciphersuite = HPKE.Ciphersuite.P256_SHA256_AES_GCM_256
     static let allowedClockSkew: Int64 = 5 * 60
 
-    /// `AskKey HPKE v1\0` || version (1) || sender ID (16) || recipient ID (16).
-    static func info(sender: DeviceID, recipient: DeviceID) -> Data {
+    static func header(kind: MessageKind, sender: DeviceID, recipient: DeviceID, messageID: MessageID,
+                       sentAt: Int64, expiresAt: Int64) -> Data {
         var writer = ByteWriter()
-        writer.append(DomainLabel.hpkeInfo)
-        writer.append(hpkeInfoVersion)
+        writer.append(2)
+        writer.append(kind.rawValue)
         writer.append(sender.rawValue)
         writer.append(recipient.rawValue)
+        writer.append(messageID.rawValue)
+        writer.appendTime(sentAt)
+        writer.appendTime(expiresAt)
         return writer.data
+    }
+
+    static func parameters(header: Data, scope: Data, curve: Data, lattice: Data, encapsulation: Data,
+                           secret: SymmetricKey, pairingSalt: HPKEPreSharedKey?) -> (Data, HPKEPreSharedKey) {
+        let context = header + scope + Data(SHA256.hash(data: curve + lattice + encapsulation))
+        let salt = pairingSalt?.key.withUnsafeBytes { Data($0) } ?? Data()
+        let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: secret, salt: salt,
+                                         info: DomainLabel.v2("ML-KEM psk") + context, outputByteCount: 32)
+        return (DomainLabel.hpkeInfo + context, HPKEPreSharedKey(key: key, identifier: DomainLabel.v2("HPKE psk id") + context))
     }
 
     struct Sealed {
@@ -98,27 +107,27 @@ enum MessageCodec {
         let inner: InnerMessage
     }
 
-    static func seal(kind: MessageKind, payload: Data, identity: any DeviceIdentity, recipient: DeviceID,
-                     recipientKey: P256.KeyAgreement.PublicKey, preSharedKey: HPKEPreSharedKey?,
-                     sentAt: Int64, expiresAt: Int64, messageID: MessageID = .random()) throws -> Sealed {
-        precondition(kind.usesPreSharedKey == (preSharedKey != nil), "the HPKE mode follows from the kind")
+    static func seal(kind: MessageKind, payload: Data, identity: any DeviceIdentity, to card: DeviceCard,
+                     scope: Data, preSharedKey: HPKEPreSharedKey?, sentAt: Int64, expiresAt: Int64,
+                     messageID: MessageID = .random()) throws -> Sealed {
+        guard #available(macOS 26, iOS 26, *), kind != .cardPublication, scope.count == 16,
+              kind.isPairing == (preSharedKey != nil), preSharedKey == nil || preSharedKey?.identifier == scope,
+              let lattice = card.latticeKeys?.recipient else { throw DeviceMessageRefusal.malformed }
         let sender = identity.deviceID
+        let recipient = card.deviceID
         let inner = try InnerMessage.make(kind: kind, sender: sender, recipient: recipient, messageID: messageID,
                                           sentAt: sentAt, expiresAt: expiresAt, payload: payload, identity: identity)
-        let info = info(sender: sender, recipient: recipient)
-        var context: HPKE.Sender
-        if let preSharedKey {
-            context = try HPKE.Sender(recipientKey: recipientKey, ciphersuite: ciphersuite, info: info,
-                                      presharedKey: preSharedKey.key, presharedKeyIdentifier: preSharedKey.identifier)
-        } else {
-            context = try HPKE.Sender(recipientKey: recipientKey, ciphersuite: ciphersuite, info: info)
-        }
+        let kem = try MLKEM768.PublicKey(rawRepresentation: lattice).encapsulate()
+        let (info, psk) = parameters(header: inner.bytes.prefix(66), scope: scope,
+                                     curve: card.agreementPublicKey.compressedRepresentation, lattice: lattice,
+                                     encapsulation: kem.encapsulated, secret: kem.sharedSecret, pairingSalt: preSharedKey)
+        var context = try HPKE.Sender(recipientKey: card.agreementPublicKey, ciphersuite: ciphersuite, info: info,
+                                      presharedKey: psk.key, presharedKeyIdentifier: psk.identifier)
         let ciphertext = try context.seal(inner.bytes)
-        precondition(context.encapsulatedKey.count == 65)
         let envelope = DeviceEnvelope(
             recordType: kind.recordType, recordName: messageID.text, sender: sender.text, recipient: recipient.text,
             kind: Int64(kind.rawValue), sentAt: UnixTime.date(sentAt), expiresAt: UnixTime.date(expiresAt),
-            body: Data([bodyVersion]) + context.encapsulatedKey + ciphertext
+            body: Data([bodyVersion]) + kem.encapsulated + context.encapsulatedKey + ciphertext
         )
         return Sealed(envelope: envelope, inner: inner)
     }
@@ -147,6 +156,11 @@ enum MessageCodec {
             throw DeviceMessageRefusal.malformed
         }
         guard expiresAt > UnixTime.seconds(now) else { throw DeviceMessageRefusal.expired }
+        guard sentAt <= UnixTime.seconds(now) + allowedClockSkew else { throw DeviceMessageRefusal.sentInFuture }
+        guard expiresAt > sentAt, TimeInterval(expiresAt - sentAt) <= kind.maximumLifetime else {
+            throw DeviceMessageRefusal.lifetimeTooLong
+        }
+        guard envelope.body.first == bodyVersion, envelope.body.count <= maximumBodySize else { throw DeviceMessageRefusal.malformed }
         return Routing(kind: kind, sender: sender, messageID: messageID, sentAt: sentAt, expiresAt: expiresAt)
     }
 
@@ -156,24 +170,32 @@ enum MessageCodec {
     /// rules. Throws `DeviceMessageRefusal`, or `DeviceIdentityError` when
     /// this device's own key no longer works.
     static func open(_ envelope: DeviceEnvelope, routing: Routing, ownID: DeviceID, identity: any DeviceIdentity,
-                     preSharedKey: HPKEPreSharedKey?, now: Date) throws -> InnerMessage {
-        precondition(routing.kind.usesPreSharedKey == (preSharedKey != nil), "the HPKE mode follows from the kind")
+                     scope: Data, preSharedKey: HPKEPreSharedKey?, now: Date) throws -> InnerMessage {
+        guard routing.kind != .cardPublication, scope.count == 16, routing.kind.isPairing == (preSharedKey != nil),
+              preSharedKey == nil || preSharedKey?.identifier == scope,
+              let lattice = identity.latticeKeys?.recipient,
+              (4613...maximumBodySize).contains(envelope.body.count) else { throw DeviceMessageRefusal.malformed }
         var reader = ByteReader(envelope.body)
         let encapsulatedKey: Data
+        let encapsulation: Data
         let ciphertext: Data
         do {
             guard try reader.readByte() == bodyVersion else { throw MalformedEncoding() }
+            encapsulation = try reader.readBytes(1088)
             encapsulatedKey = try reader.readBytes(65)
-            _ = try P256.KeyAgreement.PublicKey(x963Representation: encapsulatedKey)
+            guard encapsulatedKey.first == 4,
+                  try P256.KeyAgreement.PublicKey(x963Representation: encapsulatedKey).x963Representation == encapsulatedKey
+            else { throw MalformedEncoding() }
             ciphertext = reader.readRemaining()
-        } catch {
-            throw DeviceMessageRefusal.malformed
-        }
+        } catch { throw DeviceMessageRefusal.malformed }
         let plaintext: Data
         do {
-            plaintext = try identity.openHPKE(ciphertext, encapsulatedKey: encapsulatedKey,
-                                              info: info(sender: routing.sender, recipient: ownID),
-                                              preSharedKey: preSharedKey)
+            let header = header(kind: routing.kind, sender: routing.sender, recipient: ownID, messageID: routing.messageID,
+                                sentAt: routing.sentAt, expiresAt: routing.expiresAt)
+            let (info, psk) = try parameters(header: header, scope: scope, curve: identity.agreementPublicKey.compressedRepresentation,
+                                             lattice: lattice, encapsulation: encapsulation,
+                                             secret: identity.decapsulate(encapsulation), pairingSalt: preSharedKey)
+            plaintext = try identity.openHPKE(ciphertext, encapsulatedKey: encapsulatedKey, info: info, preSharedKey: psk)
         } catch let error as DeviceIdentityError {
             throw error
         } catch {

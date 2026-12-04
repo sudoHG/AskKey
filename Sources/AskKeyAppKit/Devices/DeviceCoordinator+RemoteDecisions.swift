@@ -137,7 +137,7 @@ extension DeviceCoordinator {
     private func sendReplacement(_ requestID: String, for predecessor: OutstandingRemoteRequest) {
         guard var track = remoteRequests[requestID], track.ended == nil, track.phase == .sent,
               listedDevices.contains(where: {
-                  $0.deviceID == predecessor.approverID && $0.pairingID == predecessor.pairingID && $0.isApprover
+                  $0.deviceID == predecessor.approverID && $0.pairingID == predecessor.pairingID && $0.activeApprover
               }),
               let generation = vault.approvalRequests.activeApproverGeneration(pairingID: predecessor.pairingID.rawValue),
               let content = sendableContent(for: track),

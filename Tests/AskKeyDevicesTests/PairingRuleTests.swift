@@ -8,7 +8,7 @@ final class PairingRuleTests: XCTestCase {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         harness.transport.dropping(.pairingChallenge)
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -30,7 +30,7 @@ final class PairingRuleTests: XCTestCase {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -39,6 +39,16 @@ final class PairingRuleTests: XCTestCase {
         let genuine = try XCTUnwrap(harness.transport.lastSent(.pairingConfirmation, from: phone.id))
         let transcriptHash = try Self.open(genuine, with: mac).payload.subdata(in: 17..<49)
 
+        let valid = try Self.open(genuine, with: mac).payload
+        for offset in [0, 64] {
+            var damaged = valid
+            damaged[damaged.count - HybridSignature.byteCount + offset] ^= 1
+            harness.transport.insert(try Self.seal(.pairingConfirmation, damaged, from: phone, to: mac, harness: harness),
+                                     intoInboxOf: mac.id)
+            let report = try await mac.poll()
+            XCTAssertEqual(report.refusals, [.bindingMismatch])
+            XCTAssertTrue(try mac.store.loadPairedDeviceList().devices.isEmpty)
+        }
         let stranger = SoftwareDeviceIdentity()
         for (role, signer) in [(PairingRole.initiator, phone.id), (.responder, mac.id),
                                (.responder, DeviceID(messagePublicKey: stranger.messagePublicKey))] {
@@ -71,7 +81,7 @@ final class PairingRuleTests: XCTestCase {
             let harness = DeviceHarness()
             let mac = harness.makeDevice(.macOS)
             let phone = harness.makeDevice(.iOS)
-            let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+            let qr = try await mac.startPairing(displayName: "Studio Mac")
             harness.clock.advance(by: PairingSession.qrLifetime - 10)
             try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
             harness.clock.advance(by: 10 + delay)
@@ -89,7 +99,7 @@ final class PairingRuleTests: XCTestCase {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         harness.transport.failNextSends(with: [.networkUnavailable, .networkUnavailable])
         let first = try await mac.poll()
@@ -110,7 +120,7 @@ final class PairingRuleTests: XCTestCase {
         let full = try PairedDeviceList(devices: (0..<8).map { _ in try Self.syntheticEntry(harness) })
         let mac = harness.makeDevice(.macOS, list: full)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Ninth Phone")
         try await mac.poll()
         await XCTAssertEqualAsync(await mac.phase()?.endReason, .deviceLimitReached)
@@ -151,12 +161,12 @@ final class PairingRuleTests: XCTestCase {
         let macApprovalKey = P256.Signing.PrivateKey()
         let mac = harness.makeDevice(.macOS, identity: SoftwareDeviceIdentity(
             messageKey: macMessageKey, agreementKey: P256.KeyAgreement.PrivateKey(), approvalKey: macApprovalKey))
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         // The Mac refuses a card that reuses its approval key, which the QR code does not show.
         let copycat = harness.makeDevice(.iOS, identity: SoftwareDeviceIdentity(
             messageKey: P256.Signing.PrivateKey(), agreementKey: P256.KeyAgreement.PrivateKey(), approvalKey: macApprovalKey))
-        try await copycat.messenger.joinPairing(scannedText: qr.text, displayName: "Copycat")
-        await XCTAssertEqualAsync(try await mac.poll().refusals, [.keyConflict])
+        await XCTAssertThrowsErrorAsync(try await copycat.messenger.joinPairing(scannedText: qr.text, displayName: "Copycat"))
+        await XCTAssertEqualAsync(try await mac.poll().processed, 0)
         guard case .showingQRCode = await mac.phase() else { return XCTFail("nothing frozen") }
         // A responder refuses a code whose keys are its own.
         let mirror = harness.makeDevice(.iOS, identity: SoftwareDeviceIdentity(
@@ -169,14 +179,14 @@ final class PairingRuleTests: XCTestCase {
         do {
             try await mac.messenger.joinPairing(scannedText: qr.text, displayName: "Itself")
             XCTFail("a device cannot answer its own code")
-        } catch DeviceMessengerError.keyConflict {}
+        } catch DeviceMessengerError.wrongRole {}
     }
 
     func testUnusableIdentityEndsTheSession() async throws {
         let harness = DeviceHarness()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -187,10 +197,9 @@ final class PairingRuleTests: XCTestCase {
         } catch DeviceIdentityError.unusable {}
         await XCTAssertEqualAsync(await phone.phase()?.endReason, .identityUnusable)
         await mac.messenger.cancelPairing()
-        do {
-            try await phone.poll()
-            XCTFail("a key-agreement key that no longer works is reported, not treated as a refusal")
-        } catch DeviceIdentityError.unusable {}
+        let report = try await phone.poll()
+        XCTAssertEqual(report.processed, 0)
+        XCTAssertTrue(try phone.store.loadPairedDeviceList().devices.isEmpty)
     }
 
     // MARK: Helpers
@@ -206,16 +215,17 @@ final class PairingRuleTests: XCTestCase {
                      preSharedKey: HPKEPreSharedKey? = nil) throws -> InnerMessage {
         let now = Date(timeIntervalSince1970: TimeInterval(UnixTime.exactSeconds(envelope.sentAt)!))
         let routing = try MessageCodec.routing(of: envelope, ownID: recipient.id, now: now)
+        let salt = routing.kind.isPairing ? preSharedKey ?? recipient.pairingSalt : nil
+        let scope = try XCTUnwrap(salt?.identifier ?? recipient.store.loadPairedDeviceList().device(routing.sender)?.pairingID.rawValue)
         return try MessageCodec.open(envelope, routing: routing, ownID: recipient.id, identity: recipient.identity,
-                                     preSharedKey: preSharedKey, now: now)
+                                     scope: scope, preSharedKey: salt, now: now)
     }
 
     /// Seals a message signed by `sender`'s real message key.
     static func seal(_ kind: MessageKind, _ payload: Data, from sender: SimulatedDevice, to recipient: SimulatedDevice,
                      harness: DeviceHarness, lifetime: Int64 = 300, sentOffset: Int64 = 0) throws -> DeviceEnvelope {
         let sentAt = UnixTime.seconds(harness.clock.now()) + sentOffset
-        return try MessageCodec.seal(kind: kind, payload: payload, identity: sender.identity, recipient: recipient.id,
-                                     recipientKey: recipient.identity.agreementPublicKey, preSharedKey: nil,
+        return try MessageCodec.seal(kind: kind, payload: payload, identity: sender.identity, to: recipient.card, scope: kind.isPairing ? try XCTUnwrap(recipient.pairingSalt?.identifier) : Data(payload.prefix(16)), preSharedKey: kind.isPairing ? recipient.pairingSalt : nil,
                                      sentAt: sentAt, expiresAt: sentAt + lifetime).envelope
     }
 }

@@ -1,13 +1,22 @@
 import AskKeyDevices
+import CryptoKit
 import Foundation
 import Security
 
 /// Items in one keychain service, by account.
 public protocol SecureItemStore: Sendable {
     func data(for account: String) throws -> Data?
+    func addData(_ data: Data, for account: String) throws
     func setData(_ data: Data, for account: String) throws
     /// Deleting an item that does not exist succeeds.
     func deleteData(for account: String) throws
+}
+
+public extension SecureItemStore {
+    func addData(_ data: Data, for account: String) throws {
+        guard try self.data(for: account) == nil else { throw KeychainError(status: errSecDuplicateItem) }
+        try setData(data, for: account)
+    }
 }
 
 public struct KeychainError: Error, Equatable, Sendable {
@@ -54,10 +63,21 @@ public final class DataProtectionKeychain: SecureItemStore, @unchecked Sendable 
         let status = SecItemCopyMatching(request as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else { throw KeychainError(status: status) }
+        try DeviceKeychainAccount.checkSize(data, account)
         return data
     }
 
+    public func addData(_ data: Data, for account: String) throws {
+        try DeviceKeychainAccount.checkSize(data, account)
+        var attributes = query(account)
+        attributes[kSecValueData] = data
+        attributes[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let result = SecItemAdd(attributes as CFDictionary, nil)
+        guard result == errSecSuccess else { throw KeychainError(status: result) }
+    }
+
     public func setData(_ data: Data, for account: String) throws {
+        try DeviceKeychainAccount.checkSize(data, account)
         let attributes: [CFString: Any] = [
             kSecValueData: data,
             kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
@@ -79,6 +99,18 @@ public final class DataProtectionKeychain: SecureItemStore, @unchecked Sendable 
 /// the Mac uses (ADR 0013 → Identifiers), and the notification extension's
 /// own state (ADR 0014 → Time-sensitive budget).
 enum DeviceKeychainAccount {
+    static let identity = "device-identity-v2"
+    static let deletion = "device-reset-pending"
+    static func checkSize(_ data: Data, _ account: String) throws {
+        let maximum: Int
+        switch account {
+        case messageKey, agreementKey, approvalKey: maximum = 32768
+        case identity: maximum = 262144
+        case pairedDevices: maximum = 1048576
+        default: return
+        }
+        guard data.count <= maximum else { throw StoredIdentityError.incomplete }
+    }
     static let messageKey = "device-message-key"
     static let agreementKey = "device-agreement-key"
     static let approvalKey = "device-approval-key"
@@ -86,7 +118,7 @@ enum DeviceKeychainAccount {
     /// Written only by the notification extension; deleted by an identity reset.
     static let notificationServiceState = "notification-service-state"
     /// Everything an identity reset deletes.
-    static let all = [messageKey, agreementKey, approvalKey, pairedDevices, notificationServiceState]
+    static let all = [identity, messageKey, agreementKey, approvalKey, pairedDevices, notificationServiceState]
 }
 
 enum StoredIdentityError: Error, Equatable {
@@ -94,25 +126,84 @@ enum StoredIdentityError: Error, Equatable {
     case incomplete
 }
 
-/// The three key blobs in the keychain.
+/// The installation item and its three predecessor accounts.
 struct IdentityKeychain {
     let store: any SecureItemStore
 
     /// Nil when no key is stored; throws `StoredIdentityError.incomplete`
     /// when only some are, and the keychain's error when it cannot be read.
+    func installedItem() throws -> DeviceIdentityItem? {
+        guard try store.data(for: DeviceKeychainAccount.deletion) == nil else { throw StoredIdentityError.incomplete }
+        guard let data = try store.data(for: DeviceKeychainAccount.identity) else { return nil }
+        guard let item = try? DeviceIdentityItem(bytes: data), item.blobs.hybrid?.card.platform == .iOS else { throw StoredIdentityError.incomplete }
+        return item
+    }
+
     func loadBlobs() throws -> DeviceIdentityKeyBlobs? {
+        if let item = try installedItem() { return item.blobs }
+        return try legacyBlobs()
+    }
+
+    private func legacyBlobs() throws -> DeviceIdentityKeyBlobs? {
         let message = try store.data(for: DeviceKeychainAccount.messageKey)
         let agreement = try store.data(for: DeviceKeychainAccount.agreementKey)
         let approval = try store.data(for: DeviceKeychainAccount.approvalKey)
-        if message == nil, agreement == nil, approval == nil { return nil }
+        if message == nil, agreement == nil, approval == nil {
+            guard try store.data(for: DeviceKeychainAccount.pairedDevices) == nil else { throw StoredIdentityError.incomplete }
+            return nil
+        }
         guard let message, let agreement, let approval else { throw StoredIdentityError.incomplete }
         return DeviceIdentityKeyBlobs(message: message, agreement: agreement, approval: approval)
     }
 
-    func save(_ blobs: DeviceIdentityKeyBlobs) throws {
-        try store.setData(blobs.message, for: DeviceKeychainAccount.messageKey)
-        try store.setData(blobs.agreement, for: DeviceKeychainAccount.agreementKey)
-        try store.setData(blobs.approval, for: DeviceKeychainAccount.approvalKey)
+    func install(_ blobs: DeviceIdentityKeyBlobs, verify: (DeviceIdentityKeyBlobs) throws -> Void,
+                 discardOldMessages: () throws -> Void) throws -> DeviceIdentityKeyBlobs {
+        let account = DeviceKeychainAccount.identity
+        let listAccount = DeviceKeychainAccount.pairedDevices
+        var saved = try installedItem()
+        if saved == nil {
+            let source = try store.data(for: listAccount)
+            if let source { _ = try PairedDeviceList(serialized: source) }
+            let old = try legacyBlobs()
+            guard source == nil || old != nil else { throw StoredIdentityError.incomplete }
+            if let old {
+                guard blobs.message == old.message, blobs.agreement == old.agreement, blobs.approval == old.approval
+                else { throw StoredIdentityError.incomplete }
+            }
+            let item = try DeviceIdentityItem(blobs: blobs, installed: false,
+                                              importSource: source.map { Data(SHA256.hash(data: $0)) } ?? Data(count: 32))
+            do { try store.addData(item.bytes, for: account) }
+            catch let error as KeychainError where error.status == errSecDuplicateItem {}
+            saved = try installedItem()
+            if let old {
+                guard saved?.blobs.message == old.message, saved?.blobs.agreement == old.agreement,
+                      saved?.blobs.approval == old.approval else { throw StoredIdentityError.incomplete }
+            }
+        }
+        guard let saved, let owner = saved.blobs.hybrid?.card else { throw StoredIdentityError.incomplete }
+        try verify(saved.blobs)
+        if !saved.installed {
+            let raw = try store.data(for: listAccount)
+            if let raw, (try? PairedDeviceList(serialized: raw, owner: owner)) != nil {
+                // Resuming after the list write.
+            } else {
+                guard (raw.map { Data(SHA256.hash(data: $0)) } ?? Data(count: 32)) == saved.importSource
+                else { throw StoredIdentityError.incomplete }
+                let list = try raw.map { try PairedDeviceList(serialized: $0) } ?? PairedDeviceList()
+                let bytes = try list.serialized(owner: owner)
+                _ = try PairedDeviceList(serialized: bytes, owner: owner)
+                try store.setData(bytes, for: listAccount)
+            }
+            try discardOldMessages()
+            let active = try DeviceIdentityItem(blobs: saved.blobs, installed: true, importSource: Data(count: 32))
+            try store.setData(active.bytes, for: account)
+        }
+        guard let active = try installedItem(), active.installed, active.blobs == saved.blobs,
+              let list = try store.data(for: listAccount) else { throw StoredIdentityError.incomplete }
+        _ = try PairedDeviceList(serialized: list, owner: owner)
+        for name in [DeviceKeychainAccount.messageKey, DeviceKeychainAccount.agreementKey, DeviceKeychainAccount.approvalKey]
+        where try store.data(for: name) != nil { try store.deleteData(for: name) }
+        return saved.blobs
     }
 
     /// Deletes the keys, the paired-device list and the notification
@@ -142,11 +233,35 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
     }
 
     func loadPairedDeviceList() throws -> PairedDeviceList {
-        guard let data = try store.data(for: DeviceKeychainAccount.pairedDevices) else { return PairedDeviceList() }
-        return try PairedDeviceList(serialized: data)
+        guard let item = try IdentityKeychain(store: store).installedItem(), item.installed, let owner = item.blobs.hybrid?.card,
+              let data = try store.data(for: DeviceKeychainAccount.pairedDevices) else { throw StoredIdentityError.incomplete }
+        return try PairedDeviceList(serialized: data, owner: owner)
     }
 
     func savePairedDeviceList(_ list: PairedDeviceList) throws {
-        try store.setData(try list.serialized(), for: DeviceKeychainAccount.pairedDevices)
+        let current = try loadPairedDeviceList()
+        for next in list.devices {
+            let samePair = current.devices.filter { $0.pairingID == next.pairingID }
+            if samePair.isEmpty {
+                guard next.phase == .active else { throw PairedDeviceListError.malformed }
+            } else {
+                guard let previous = samePair.first(where: { $0.deviceID == next.deviceID }),
+                      previous.isApprover == next.isApprover, previous.sameProtocolState(as: next)
+                else { throw PairedDeviceListError.malformed }
+            }
+        }
+        try write(list)
+    }
+
+    func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws {
+        try change.commit(to: loadPairedDeviceList(), save: write)
+    }
+
+    private func write(_ list: PairedDeviceList) throws {
+        guard let item = try IdentityKeychain(store: store).installedItem(), item.installed, let owner = item.blobs.hybrid?.card
+        else { throw StoredIdentityError.incomplete }
+        let bytes = try list.serialized(owner: owner)
+        _ = try PairedDeviceList(serialized: bytes, owner: owner)
+        try store.setData(bytes, for: DeviceKeychainAccount.pairedDevices)
     }
 }

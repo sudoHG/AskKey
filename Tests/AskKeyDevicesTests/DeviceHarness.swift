@@ -5,6 +5,7 @@ import XCTest
 /// Simulated devices in one process: software keys, one in-memory transport
 /// standing in for the account's private database, and one manual clock.
 final class DeviceHarness {
+    var qr: PairingQRPayload?
     let clock = ManualDeviceClock()
     let transport = InMemoryDeviceTransport()
     /// Builds each messenger's transport; nil gives every device the shared
@@ -30,7 +31,7 @@ final class DeviceHarness {
     @discardableResult
     func pair(_ mac: SimulatedDevice, _ phone: SimulatedDevice, file: StaticString = #filePath,
               line: UInt = #line) async throws -> PairingCode {
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         _ = try await mac.messenger.poll()
         _ = try await phone.messenger.poll()
@@ -72,6 +73,8 @@ final class SimulatedDevice {
     init(identity: SoftwareDeviceIdentity, store: InMemoryPairedDeviceListStore, platform: DevicePlatform,
          harness: DeviceHarness, registryStore: (any PairedDeviceListStore)? = nil, options: Options = Options()) {
         self.identity = identity
+        try! identity.freeze(platform: platform, date: harness.clock.now())
+        store.owner = identity.frozenCard
         self.store = store
         self.platform = platform
         self.harness = harness
@@ -81,6 +84,14 @@ final class SimulatedDevice {
         messenger = Self.messenger(identity, self.registryStore, platform, harness, clock, options)
     }
 
+    func startPairing(displayName: String) async throws -> PairingQRPayload {
+        let qr = try await messenger.startPairing(displayName: displayName)
+        harness.qr = qr
+        return qr
+    }
+
+    var pairingSalt: HPKEPreSharedKey? { harness.qr?.preSharedKey }
+    var card: DeviceCard { identity.frozenCard! }
     var id: DeviceID { messenger.deviceID }
 
     /// The same keys and stored list in a new process: sessions, processed
@@ -164,6 +175,8 @@ final class OffsetDeviceClock: DeviceClock, @unchecked Sendable {
         self.base = base
         self.offset = offset
     }
+
+    func sleep(for interval: TimeInterval) async throws { try await base.sleep(for: interval) }
 
     func now() -> Date { base.now().addingTimeInterval(offset) }
 }

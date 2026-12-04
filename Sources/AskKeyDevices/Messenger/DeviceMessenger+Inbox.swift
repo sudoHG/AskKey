@@ -87,6 +87,12 @@ extension DeviceMessenger {
             progressed = false
             var held: [DeviceEnvelope] = []
             for envelope in pending {
+                if envelope.kind == 15, let session, session.role == .initiator, !session.added, session.endReason == nil,
+                   envelope.recordName == session.qr.sessionID.description, session.qr.qrExpiry > clock.now(),
+                   (try? CardPublication.openQR(envelope, qr: session.qr, now: clock.now())) == session.ownCard {
+                    firstFetched[envelope.recordName] = nil
+                    continue
+                }
                 var outcome: Outcome
                 do {
                     outcome = try await processOne(envelope)
@@ -157,9 +163,16 @@ extension DeviceMessenger {
         } catch {
             return .refused(error as? DeviceMessageRefusal ?? .malformed, authenticated: false)
         }
+        guard routing.kind.canBeReceived(on: platform) else {
+            return .refused(routing.kind.isPairing ? .noSession : .unexpectedKind, authenticated: false)
+        }
+        if routing.kind.isUpgrade || routing.kind == .cardPublication {
+            do { return try await receiveUpgrade(envelope, routing: routing, now: now) }
+            catch let error as DeviceMessageRefusal { return .refused(error, authenticated: false) }
+        }
         let opened: (inner: InnerMessage, session: PairingSessionID?)
         do {
-            guard let result = try open(envelope, routing: routing, now: now) else {
+            guard let result = try await open(envelope, routing: routing, now: now) else {
                 return .refused(.noSession, authenticated: false)
             }
             opened = result
@@ -187,18 +200,35 @@ extension DeviceMessenger {
     /// retired one. Returns nil when no session can, and which session's
     /// pre-shared key opened the message.
     private func open(_ envelope: DeviceEnvelope, routing: MessageCodec.Routing,
-                      now: Date) throws -> (inner: InnerMessage, session: PairingSessionID?)? {
+                      now: Date) async throws -> (inner: InnerMessage, session: PairingSessionID?)? {
         guard routing.kind.usesPreSharedKey else {
-            return (try MessageCodec.open(envelope, routing: routing, ownID: deviceID, identity: identity,
-                                          preSharedKey: nil, now: now), nil)
+            let listed = try await registry.list().device(routing.sender)
+            let current = session.flatMap { $0.peerID == routing.sender && $0.isOpen(at: now) && !$0.added ? $0 : nil }
+            var scopes: [PairingID] = []
+            if let listed, listed.card.isHybrid { scopes.append(listed.pairingID) }
+            if let pending = current?.pairingID, !scopes.contains(pending) { scopes.append(pending) }
+            guard !scopes.isEmpty else { throw DeviceMessageRefusal.unknownSender }
+            for scope in scopes {
+                do {
+                    return (try MessageCodec.open(envelope, routing: routing, ownID: deviceID, identity: identity,
+                                                  scope: scope.rawValue, preSharedKey: nil, now: now), nil)
+                } catch DeviceMessageRefusal.decryptionFailed where scope != scopes.last { continue }
+            }
+            throw DeviceMessageRefusal.decryptionFailed
         }
         var candidates = [session].compactMap { $0 }
-        if routing.kind == .pairingWithdrawal { candidates += retiredSessions }
-        candidates = candidates.filter { $0.role == .initiator && $0.isOpen(at: now) }
+        if routing.kind == .pairingWithdrawal || routing.kind == .pairingCancellation { candidates += retiredSessions }
+        candidates = candidates.filter { candidate in
+            guard candidate.isOpen(at: now) else { return false }
+            switch routing.kind {
+            case .pairingRequest, .pairingWithdrawal: return candidate.role == .initiator
+            default: return candidate.peerID == routing.sender
+            }
+        }
         for (index, candidate) in candidates.enumerated() {
             do {
                 let inner = try MessageCodec.open(envelope, routing: routing, ownID: deviceID, identity: identity,
-                                                  preSharedKey: candidate.qr.preSharedKey, now: now)
+                                                  scope: candidate.qr.sessionID.rawValue, preSharedKey: candidate.qr.preSharedKey, now: now)
                 return (inner, candidate.qr.sessionID)
             } catch DeviceMessageRefusal.decryptionFailed where index < candidates.count - 1 {
                 continue
@@ -222,7 +252,11 @@ extension DeviceMessenger {
             }
             return inner.hasValidSignature(from: key) ? .held : .refused(.badSignature, authenticated: false)
         }
-        guard inner.hasValidSignature(from: entry.card.messagePublicKey) else {
+        if fromSessionPeer, let pending = open?.pairingID, pending != entry.pairingID,
+           inner.payload.prefix(16) == pending.rawValue, let candidate = open?.peerMessageKey {
+            return inner.hasValidSignature(from: candidate) ? .held : .refused(.badSignature, authenticated: false)
+        }
+        guard inner.hasValidSignature(from: entry.card) else {
             return .refused(.badSignature, authenticated: false)
         }
         if fromSessionPeer, inner.kind == .unpairNotice { return .held }

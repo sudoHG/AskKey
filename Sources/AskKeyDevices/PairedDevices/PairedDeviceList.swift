@@ -19,7 +19,7 @@ public enum DeliveryCheckResult: Hashable, Sendable {
 
 /// One entry of the paired-device list (ADR 0013 → Paired-device list).
 public struct PairedDevice: Hashable, Sendable {
-    public let card: DeviceCard
+    public internal(set) var card: DeviceCard
     public let pairingID: PairingID
     /// The local display name, cleaned like every display name.
     public internal(set) var displayName: String
@@ -34,10 +34,19 @@ public struct PairedDevice: Hashable, Sendable {
     /// iOS, and it never changes for the life of the entry: the Mac's Vault
     /// refuses any change to a stored entry's flag.
     public internal(set) var isApprover = false
+    public internal(set) var phase: UpgradePhase
+    public var activeApprover: Bool { phase == .active && card.isHybrid && isApprover }
+    var transaction: UpgradeTransaction?
+    var receipt: Data?
+
+    public func sameProtocolState(as other: PairedDevice) -> Bool {
+        card == other.card && phase == other.phase && transaction == other.transaction && receipt == other.receipt
+    }
 
     public init(card: DeviceCard, pairingID: PairingID, displayName: String, pairedAt: Date,
                 lastReachedAt: Date? = nil, lastDeliveryCheck: DeliveryCheckResult? = nil) {
         self.card = card
+        phase = card.isHybrid ? .active : .legacy
         self.pairingID = pairingID
         self.displayName = DeviceDisplayName.clean(displayName)
         self.pairedAt = UnixTime.date(UnixTime.seconds(pairedAt))
@@ -189,6 +198,13 @@ public protocol PairedDeviceListStore: Sendable {
     /// stored list cannot be read or fails authentication.
     func loadPairedDeviceList() throws -> PairedDeviceList
     func savePairedDeviceList(_ list: PairedDeviceList) throws
+    func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws
+}
+
+public extension PairedDeviceListStore {
+    func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws {
+        try change.commit(to: loadPairedDeviceList(), save: savePairedDeviceList)
+    }
 }
 
 /// Commits list changes as serialized read-modify-write steps: each change
@@ -203,6 +219,10 @@ public actor PairedDeviceRegistry {
 
     public func list() throws -> PairedDeviceList {
         try store.loadPairedDeviceList()
+    }
+
+    func apply(_ upgrade: VerifiedUpgradeChange) throws {
+        try store.applyVerifiedUpgrade(upgrade)
     }
 
     /// Calls no removal hook. A change that may remove an entry and has to

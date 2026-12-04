@@ -82,16 +82,16 @@ final class ApprovalFlowTests: XCTestCase {
 
             let inner = try PairingRuleTests.open(decision.envelope, with: fixture.mac)
             XCTAssertEqual(inner.payload.count, ApprovalDecision.byteCount)
-            let slot = inner.payload.suffix(64)
+            let slot = inner.payload.suffix(3373)
             let ceiling: UInt64 = code == .timedAllowance ? 1_800 : 0
             if code == .deny {
-                XCTAssertEqual(slot, Data(count: 64), "Deny carries a zero slot")
+                XCTAssertEqual(slot, Data(count: HybridSignature.byteCount), "Deny carries a zero slot")
             } else {
                 let statement = ApprovalDecision.statement(approver: fixture.phone.id, requester: fixture.mac.id,
-                                                           pairingID: try await fixture.macEntryForPhone().pairingID,
+                                                           pairingID: try await fixture.macEntryForPhone().pairingID, responseID: request.request.responseID,
                                                            requestDigest: request.requestDigest, code: code,
                                                            durationCeiling: ceiling)
-                let signature = try P256.Signing.ECDSASignature(rawRepresentation: slot)
+                let signature = try P256.Signing.ECDSASignature(rawRepresentation: slot.prefix(64))
                 XCTAssertTrue(fixture.phone.identity.approvalPublicKey.isValidSignature(signature, for: statement))
                 XCTAssertFalse(fixture.phone.identity.messagePublicKey.isValidSignature(signature, for: statement))
             }
@@ -202,7 +202,7 @@ final class ApprovalFlowTests: XCTestCase {
         let (mac, phone, harness) = (fixture.mac!, fixture.phone!, fixture.harness)
         let old = try await fixture.macEntryForPhone()
         // Pairing again: the phone adds the Mac under the new pairing before the Mac adds the phone.
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -230,7 +230,7 @@ final class ApprovalFlowTests: XCTestCase {
         let early = try await mac.poll()
         XCTAssertEqual(early.outcomes[receipt.envelope.recordName], .keptForSession)
         XCTAssertTrue(fixture.outstanding.messages.isEmpty, "the handler has not seen it")
-        XCTAssertEqual(harness.transport.records(in: mac.id).map(\.recordName), [receipt.envelope.recordName])
+        XCTAssertEqual(harness.transport.records(in: mac.id).filter { $0.kind != 15 }.map(\.recordName), [receipt.envelope.recordName])
 
         harness.transport.releaseDelayed()
         let later = try await mac.poll()

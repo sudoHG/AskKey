@@ -27,8 +27,7 @@ final class WelcomeTests: XCTestCase {
         await world.setUpPhone()
         let phone = try world.phone
         XCTAssertEqual(world.identities.createdCount, 1)
-        XCTAssertEqual(world.keychain.accounts, ["device-message-key", "device-agreement-key", "device-approval-key",
-                                                 "paired-devices"])
+        XCTAssertEqual(world.keychain.accounts, ["device-identity-v2", "paired-devices"])
         XCTAssertEqual(world.cloud.preparedDevices, [phone.deviceID])
         XCTAssertEqual(world.factory.madeTransports, [phone.deviceID])
         XCTAssertEqual(world.notifications.authorizationRequests, 1)
@@ -95,7 +94,7 @@ final class WelcomeTests: XCTestCase {
     func testNetworkFailureKeepsTheIdentityAndRetryFinishesWithTheSameKeys() async throws {
         let (world, step) = await failure { $0.cloud.prepareError = .networkUnavailable }
         XCTAssertEqual(step, .failed(.networkUnavailable))
-        XCTAssertEqual(world.keychain.accounts.count, 4)
+        XCTAssertEqual(world.keychain.accounts, [DeviceKeychainAccount.identity, DeviceKeychainAccount.pairedDevices])
         world.cloud.prepareError = nil
         await world.model.runWelcomeChecks()
         XCTAssertEqual(world.model.stage, .ready)

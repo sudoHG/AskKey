@@ -117,7 +117,9 @@ extension TestWorld {
                                 pairedAt: device.pairedAt, lastReachedAt: device.lastReachedAt,
                                 lastDeliveryCheck: device.lastDeliveryCheck)
         }
-        try store.savePairedDeviceList(try PairedDeviceList(devices: devices))
+        let owner = try XCTUnwrap(phone.frozenCard)
+        let data = try PairedDeviceList(devices: devices).serialized(owner: owner)
+        try keychain.setData(data, for: DeviceKeychainAccount.pairedDevices)
         await model.refreshList()
     }
 

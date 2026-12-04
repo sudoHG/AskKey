@@ -68,12 +68,13 @@ final class PairedDeviceListTests: XCTestCase {
         var list = try PairedDeviceList(devices: [try entry(name: "One"), try entry(name: "Two", pairing: 2)])
         try list.apply(.recordDeliveryCheck(list.devices[1].deviceID, pairingID: list.devices[1].pairingID,
                                             result: .replied(at: now.addingTimeInterval(5))))
-        let data = try list.serialized()
-        XCTAssertEqual(try PairedDeviceList(serialized: data), list)
+        let owner = try DeviceCard.make(identity: SoftwareDeviceIdentity(), platform: .macOS, createdAt: now)
+        let data = try list.serialized(owner: owner)
+        XCTAssertEqual(try PairedDeviceList(serialized: data, owner: owner), list)
 
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let damaged: [(String, ([String: Any]) -> [String: Any])] = [
-            ("newer version", { var j = $0; j["version"] = 3; return j }),
+            ("newer version", { var j = $0; j["version"] = 4; return j }),
             ("damaged card", { j in
                 var j = j
                 var devices = j["devices"] as! [[String: Any]]
@@ -90,8 +91,8 @@ final class PairedDeviceListTests: XCTestCase {
         ]
         for (name, change) in damaged {
             let bytes = try JSONSerialization.data(withJSONObject: change(json))
-            XCTAssertThrowsError(try PairedDeviceList(serialized: bytes), name) {
-                XCTAssertEqual($0 as? PairedDeviceListError, .malformed, name)
+            XCTAssertThrowsError(try PairedDeviceList(serialized: bytes, owner: owner), name) {
+                XCTAssertEqual($0 as? PairedDeviceListError, name == "duplicate device" ? .keyConflict : .malformed, name)
             }
         }
         json["devices"] = Array(repeating: (json["devices"] as! [[String: Any]])[0], count: 9)
@@ -101,6 +102,7 @@ final class PairedDeviceListTests: XCTestCase {
 
     func testRegistryCommitsEachChangeAgainstTheStoredList() async throws {
         let store = InMemoryPairedDeviceListStore()
+        store.owner = try DeviceCard.make(identity: SoftwareDeviceIdentity(), platform: .macOS, createdAt: now)
         let registry = PairedDeviceRegistry(store: store)
         let device = try entry()
         try await registry.apply(.add(device))

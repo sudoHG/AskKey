@@ -78,7 +78,7 @@ extension Vault {
         for _ in 0..<3 {
             let count = approvalRequests.activeApproverRevocationCount()
             let flagged = try storedPairedDeviceList().devices
-                .filter { $0.isApprover && (pairingID == nil || $0.pairingID == pairingID) && !excluded.contains($0.pairingID) }
+                .filter { $0.activeApprover && (pairingID == nil || $0.pairingID == pairingID) && !excluded.contains($0.pairingID) }
                 .map(\.pairingID)
             do {
                 let generations = try approvalRequests.addActiveApprovers(flagged.map(\.rawValue), revocationCount: count)
@@ -93,7 +93,7 @@ extension Vault {
     /// Reads the stored list, not a registry snapshot, under the device lock.
     func pairedDeviceCarriesApprovalFlag(_ deviceID: DeviceID, pairingID: PairingID) throws -> Bool {
         try storedPairedDeviceList().devices.contains {
-            $0.deviceID == deviceID && $0.pairingID == pairingID && $0.isApprover
+            $0.deviceID == deviceID && $0.pairingID == pairingID && $0.activeApprover
         }
     }
 }

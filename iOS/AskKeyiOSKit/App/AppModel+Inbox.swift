@@ -173,7 +173,7 @@ extension AppModel {
             }
             outcomes = report.outcomes
             AppLog.refusals(report.refusals)
-        } catch is DeviceIdentityError {
+        } catch DeviceIdentityError.unusable {
             guard self.services === services else { return }
             identityBecameUnusable()
             return
@@ -207,7 +207,7 @@ extension AppModel {
             let report = try await services.messenger.fetchNamedMessages(names)
             outcomes.merge(report.outcomes) { polled, _ in polled }
             if let wait = report.retryAfter { postponeNamedFetches(by: wait) }
-        } catch is DeviceIdentityError {
+        } catch DeviceIdentityError.unusable {
             guard self.services === services else { return false }
             identityBecameUnusable()
             return false
@@ -277,6 +277,7 @@ extension AppModel {
         let transport: (any InboxTransport)? = services?.transport
             ?? environment.localState.deviceID.flatMap(DeviceID.init(text:)).flatMap(environment.cloud.makeTransport(for:))
         do {
+            try environment.keychain.setData(Data([1]), for: DeviceKeychainAccount.deletion)
             try keychain.deleteEverything()
         } catch {
             AppLog.failure("Deleting the keys", error)
@@ -291,6 +292,13 @@ extension AppModel {
         }
         dropAllApprovals()
         deleteHistory()
+        do {
+            try environment.approvals.removeApprovals()
+            try environment.keychain.deleteData(for: DeviceKeychainAccount.deletion)
+        } catch {
+            resetFailed = true
+            return
+        }
         revokedPairings = []
         deliveryRecords = []
         pairedMacs = []

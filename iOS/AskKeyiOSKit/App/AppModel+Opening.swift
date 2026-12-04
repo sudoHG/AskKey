@@ -152,7 +152,7 @@ extension AppModel {
             } else {
                 recordDeliveries(report.outcomes, kinds: [:])
             }
-        } catch is DeviceIdentityError {
+        } catch DeviceIdentityError.unusable {
             guard self.services === services else { return }
             return identityBecameUnusable()
         } catch {

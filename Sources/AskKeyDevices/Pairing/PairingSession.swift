@@ -78,6 +78,7 @@ struct PairingSession {
     private var reveal: DeviceEnvelope?
     private(set) var revealSent = false
 
+    private var publishedCard: DeviceCard?
     private(set) var peer: Peer?
     private(set) var transcriptHash: Data?
     /// Never shown on the initiator; there it only checks the typed code.
@@ -111,21 +112,21 @@ struct PairingSession {
 
     /// Step 1: a new session with a random session ID and pairing secret, a
     /// QR expiry 5 minutes ahead and a session expiry 5 minutes after that.
-    static func initiate(identity: any DeviceIdentity, card: DeviceCard, displayName: String, now: Date) -> PairingSession {
-        let qr = PairingQRPayload(sessionID: .random(), secret: RandomBytes.make(32),
+    static func initiate(identity: any DeviceIdentity, card: DeviceCard, displayName: String, now: Date) throws -> PairingSession {
+        let qr = try PairingQRPayload(sessionID: .random(), secret: RandomBytes.make(32),
                                   qrExpiry: UnixTime.date(UnixTime.seconds(now)).addingTimeInterval(qrLifetime),
-                                  initiatorMessageKey: identity.messagePublicKey,
-                                  initiatorAgreementKey: identity.agreementPublicKey)
+                                  initiatorID: card.deviceID, cardCommitment: PairingQRPayload.commitment(to: card.bytes))
         return PairingSession(role: .initiator, qr: qr, identity: identity, ownCard: card, displayName: displayName)
     }
 
     /// Step 2: refuses an expired code, sets the session expiry to the QR
     /// expiry plus 5 minutes, and queues the PSK-mode request.
-    static func respond(to qr: PairingQRPayload, identity: any DeviceIdentity, card: DeviceCard, displayName: String,
+    static func respond(to qr: PairingQRPayload, publishedCard: DeviceCard, identity: any DeviceIdentity, card: DeviceCard, displayName: String,
                         now: Date, list: PairedDeviceList) throws -> PairingSession {
         guard now < qr.qrExpiry else { throw PairingQRPayloadError.expired }
-        let initiatorKeys: Set<Data> = [qr.initiatorMessageKey.compressedRepresentation,
-                                        qr.initiatorAgreementKey.compressedRepresentation]
+        guard card.platform == .iOS, publishedCard.platform == .macOS, qr.initiatorID == publishedCard.deviceID,
+              qr.cardCommitment == PairingQRPayload.commitment(to: publishedCard.bytes) else { throw DeviceMessageRefusal.bindingMismatch }
+        let initiatorKeys = publishedCard.compressedPublicKeys
         guard initiatorKeys.isDisjoint(with: identity.compressedPublicKeys),
               !list.devices.contains(where: { $0.deviceID != qr.initiatorID && !$0.card.compressedPublicKeys.isDisjoint(with: initiatorKeys) }) else {
             throw DeviceMessengerError.keyConflict
@@ -136,12 +137,12 @@ struct PairingSession {
         var session = PairingSession(role: .responder, qr: qr, identity: identity, ownCard: card, displayName: displayName)
         let secret = RandomBytes.make(32)
         let commitment = PairingDerivation.commitment(sessionID: qr.sessionID, secret: secret)
+        session.publishedCard = publishedCard
         session.revealSecret = secret
         session.commitment = commitment
         let payload = PairingRequestPayload(sessionID: qr.sessionID, card: card, commitment: commitment,
                                             displayName: session.ownDisplayName)
-        guard let sealed = try session.seal(.pairingRequest, payload.encoded, to: qr.initiatorID,
-                                            key: qr.initiatorAgreementKey, now: now) else {
+        guard let sealed = try session.seal(.pairingRequest, payload.encoded, to: publishedCard, now: now) else {
             throw PairingQRPayloadError.expired
         }
         session.requestDigest = sealed.inner.digest
@@ -161,8 +162,8 @@ struct PairingSession {
 
     /// The key that signs the peer's messages. The responder knows the
     /// initiator's from the QR code before any challenge.
-    var peerMessageKey: P256.Signing.PublicKey? {
-        role == .responder ? qr.initiatorMessageKey : peer?.card.messagePublicKey
+    var peerMessageKey: DeviceCard? {
+        role == .responder ? publishedCard : peer?.card
     }
 
     /// Both confirmations are held but the peer is not on the list yet.
@@ -219,8 +220,8 @@ struct PairingSession {
         do { payload = try PairingRequestPayload(decoding: inner.payload) } catch {
             return .refused(Self.refusal(error), authenticated: false)
         }
-        guard payload.card.deviceID == inner.sender else { return .refused(.routingMismatch, authenticated: false) }
-        guard inner.hasValidSignature(from: payload.card.messagePublicKey) else {
+        guard payload.card.platform == .iOS, payload.card.deviceID == inner.sender else { return .refused(.routingMismatch, authenticated: false) }
+        guard inner.hasValidSignature(from: payload.card) else {
             return .refused(.badSignature, authenticated: false)
         }
         guard payload.sessionID == qr.sessionID else { return .refused(.bindingMismatch, authenticated: true) }
@@ -242,8 +243,7 @@ struct PairingSession {
         self.nonce = nonce
         let challenge = PairingChallengePayload(sessionID: qr.sessionID, requestDigest: inner.digest, card: ownCard,
                                                 nonce: nonce, displayName: ownDisplayName)
-        guard let sealed = try seal(.pairingChallenge, challenge.encoded, to: payload.card.deviceID,
-                                    key: payload.card.agreementPublicKey, now: now) else { return .accepted([]) }
+        guard let sealed = try seal(.pairingChallenge, challenge.encoded, to: payload.card, now: now) else { return .accepted([]) }
         challengeDigest = sealed.inner.digest
         return .accepted([.send(sealed.envelope)])
     }
@@ -278,8 +278,8 @@ struct PairingSession {
         do { payload = try PairingWithdrawalPayload(decoding: inner.payload) } catch {
             return .refused(Self.refusal(error), authenticated: false)
         }
-        guard payload.card.deviceID == inner.sender else { return .refused(.routingMismatch, authenticated: false) }
-        guard inner.hasValidSignature(from: payload.card.messagePublicKey) else {
+        guard payload.card.platform == .iOS, payload.card.deviceID == inner.sender else { return .refused(.routingMismatch, authenticated: false) }
+        guard inner.hasValidSignature(from: payload.card) else {
             return .refused(.badSignature, authenticated: false)
         }
         guard payload.sessionID == qr.sessionID else { return .refused(.bindingMismatch, authenticated: true) }
@@ -322,8 +322,7 @@ struct PairingSession {
             return .refused(Self.refusal(error), authenticated: true)
         }
         guard payload.sessionID == qr.sessionID, let requestDigest, payload.requestDigest == requestDigest,
-              payload.card.messagePublicKey.compressedRepresentation == qr.initiatorMessageKey.compressedRepresentation,
-              payload.card.agreementPublicKey.compressedRepresentation == qr.initiatorAgreementKey.compressedRepresentation else {
+              payload.card == publishedCard else {
             return .refused(.bindingMismatch, authenticated: true)
         }
         if let challengeDigest {
@@ -344,8 +343,7 @@ struct PairingSession {
         // the challenge to be processed again as the first one.
         let revealPayload = PairingRevealPayload(sessionID: qr.sessionID, challengeDigest: inner.digest,
                                                  secret: revealSecret)
-        let sealed = try seal(.pairingReveal, revealPayload.encoded, to: payload.card.deviceID,
-                              key: payload.card.agreementPublicKey, now: now)
+        let sealed = try seal(.pairingReveal, revealPayload.encoded, to: payload.card, now: now)
         challengeDigest = inner.digest
         peer = Peer(card: payload.card, displayName: payload.displayName)
         derive(responderCard: ownCard, initiatorCard: payload.card, commitment: commitment, nonce: payload.nonce,
@@ -364,8 +362,8 @@ struct PairingSession {
             return .refused(Self.refusal(error), authenticated: true)
         }
         guard payload.role == role.other, payload.signer == inner.sender, payload.transcriptHash == transcriptHash,
-              let signature = try? P256.Signing.ECDSASignature(rawRepresentation: payload.signature),
-              peer.card.approvalPublicKey.isValidSignature(signature, for: DomainLabel.pairingConfirmation + payload.signedFields) else {
+              HybridSignature.verify(payload.signature, data: DomainLabel.pairingConfirmation + payload.signedFields,
+                                     curve: peer.card.approvalPublicKey, lattice: peer.card.latticeKeys?.approval) else {
             return .refused(.bindingMismatch, authenticated: true)
         }
         guard !peerConfirmed else { return .accepted([]) }
@@ -438,8 +436,7 @@ struct PairingSession {
         let payload = PairingConfirmationPayload.encode(role: role, signer: ownCard.deviceID,
                                                         transcriptHash: transcriptHash, signature: approvalSignature)
         var effects: [PairingEffect] = []
-        if let sealed = try seal(.pairingConfirmation, payload, to: peer.card.deviceID,
-                                 key: peer.card.agreementPublicKey, now: now) {
+        if let sealed = try seal(.pairingConfirmation, payload, to: peer.card, now: now) {
             effects.append(.send(sealed.envelope))
         }
         return effects + addEffects()
@@ -522,13 +519,12 @@ struct PairingSession {
         outbox.removeAll()
         guard tellPeer else { return [] }
         let sealed: MessageCodec.Sealed?
-        if role == .responder, peer == nil {
+        if role == .responder, peer == nil, let publishedCard {
             let payload = PairingWithdrawalPayload(sessionID: qr.sessionID, card: ownCard)
-            sealed = try? seal(.pairingWithdrawal, payload.encoded, to: qr.initiatorID, key: qr.initiatorAgreementKey, now: now)
+            sealed = try? seal(.pairingWithdrawal, payload.encoded, to: publishedCard, now: now)
         } else if let peer {
             let payload = PairingCancellationPayload(sessionID: qr.sessionID)
-            sealed = try? seal(.pairingCancellation, payload.encoded, to: peer.card.deviceID,
-                               key: peer.card.agreementPublicKey, now: now)
+            sealed = try? seal(.pairingCancellation, payload.encoded, to: peer.card, now: now)
         } else {
             sealed = nil
         }
@@ -543,13 +539,13 @@ struct PairingSession {
 
     /// Seals a session message that expires with the session, and never
     /// lives longer than a pairing message may. Nil once the session expired.
-    private func seal(_ kind: MessageKind, _ payload: Data, to recipient: DeviceID, key: P256.KeyAgreement.PublicKey,
+    private func seal(_ kind: MessageKind, _ payload: Data, to card: DeviceCard,
                       now: Date) throws -> MessageCodec.Sealed? {
         let sentAt = UnixTime.seconds(now)
         let expiresAt = min(UnixTime.seconds(expiry), sentAt + Int64(MessageKind.pairingLifetime))
         guard expiresAt > sentAt else { return nil }
-        return try MessageCodec.seal(kind: kind, payload: payload, identity: identity, recipient: recipient,
-                                     recipientKey: key, preSharedKey: kind.usesPreSharedKey ? qr.preSharedKey : nil,
+        return try MessageCodec.seal(kind: kind, payload: payload, identity: identity, to: card,
+                                     scope: qr.sessionID.rawValue, preSharedKey: qr.preSharedKey,
                                      sentAt: sentAt, expiresAt: expiresAt)
     }
 

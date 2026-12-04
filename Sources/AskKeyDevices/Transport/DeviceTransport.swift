@@ -70,6 +70,13 @@ public enum DeviceTransportError: Error, Equatable, Sendable {
 /// Every time-dependent path takes an injected clock.
 public protocol DeviceClock: Sendable {
     func now() -> Date
+    func sleep(for interval: TimeInterval) async throws
+}
+
+public extension DeviceClock {
+    func sleep(for interval: TimeInterval) async throws {
+        try await Task.sleep(for: .seconds(interval))
+    }
 }
 
 public struct SystemDeviceClock: DeviceClock {

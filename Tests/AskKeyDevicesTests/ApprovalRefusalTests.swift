@@ -26,15 +26,15 @@ final class ApprovalRefusalTests: XCTestCase {
 
     /// A decision payload from the phone, signed as given.
     private func decisionPayload(code: ApprovalDecisionCode, ceiling: UInt64? = nil, pairingID: PairingID? = nil,
-                                 digest: Data? = nil, slot: Data? = nil) async throws -> Data {
+                                 digest: Data? = nil, slot: Data? = nil, responseID: MessageID? = nil) async throws -> Data {
         var pairing = try await fixture.phoneEntryForMac().pairingID
         if let pairingID { pairing = pairingID }
         let digest = digest ?? request.requestDigest
         let ceiling = ceiling ?? (code == .timedAllowance ? 1_800 : 0)
-        var signature = slot ?? Data(count: 64)
+        var signature = slot ?? Data(count: HybridSignature.byteCount)
         if slot == nil, code != .deny {
             let statement = ApprovalDecision.statement(approver: fixture.phone.id, requester: fixture.mac.id,
-                                                       pairingID: pairing, requestDigest: digest, code: code,
+                                                       pairingID: pairing, responseID: responseID ?? request.request.responseID, requestDigest: digest, code: code,
                                                        durationCeiling: ceiling)
             signature = try await fixture.phone.identity.signWithApprovalKey(statement, reason: "test")
         }
@@ -49,9 +49,9 @@ final class ApprovalRefusalTests: XCTestCase {
 
     private func statementSignature(approver: DeviceID, requester: DeviceID, pairingID: PairingID,
                                     code: ApprovalDecisionCode = .allowOnce, key: P256.Signing.PrivateKey) throws -> Data {
-        let statement = ApprovalDecision.statement(approver: approver, requester: requester, pairingID: pairingID,
+        let statement = ApprovalDecision.statement(approver: approver, requester: requester, pairingID: pairingID, responseID: request.request.responseID,
                                                    requestDigest: request.requestDigest, code: code, durationCeiling: 0)
-        return try key.signature(for: statement).rawRepresentation
+        return try key.signature(for: statement).rawRepresentation + Data(count: 3309)
     }
 
     /// The refusal left the outstanding entry as it was: it is still there,
@@ -82,7 +82,7 @@ final class ApprovalRefusalTests: XCTestCase {
 
     func testAllowSignedOnlyWithTheMessageKeyIsRefused() async throws {
         let statement = ApprovalDecision.statement(approver: fixture.phone.id, requester: fixture.mac.id,
-                                                   pairingID: try await fixture.phoneEntryForMac().pairingID,
+                                                   pairingID: try await fixture.phoneEntryForMac().pairingID, responseID: request.request.responseID,
                                                    requestDigest: request.requestDigest, code: .allowOnce, durationCeiling: 0)
         let messageKeySignature = try fixture.phone.identity.signWithMessageKey(statement)
         let payload = try await decisionPayload(code: .allowOnce, slot: messageKeySignature)
@@ -102,7 +102,7 @@ final class ApprovalRefusalTests: XCTestCase {
     func testAllowWhoseStatementNamesAnotherRequesterIsRefused() async throws {
         let otherMac = SoftwareDeviceIdentity().deviceID
         let statement = ApprovalDecision.statement(approver: fixture.phone.id, requester: otherMac,
-                                                   pairingID: try await fixture.phoneEntryForMac().pairingID,
+                                                   pairingID: try await fixture.phoneEntryForMac().pairingID, responseID: request.request.responseID,
                                                    requestDigest: request.requestDigest, code: .allowOnce, durationCeiling: 0)
         let signature = try await fixture.phone.identity.signWithApprovalKey(statement, reason: "test")
         let payload = try await decisionPayload(code: .allowOnce, slot: signature)
@@ -110,9 +110,20 @@ final class ApprovalRefusalTests: XCTestCase {
         try await assertEntryUnchanged()
     }
 
+    func testEitherInvalidAllowSignatureLeavesTheReadPending() async throws {
+        let good = try await decisionPayload(code: .allowOnce)
+        for offset in [0, 64] {
+            var payload = good
+            payload[payload.count - HybridSignature.byteCount + offset] ^= 1
+            try await assertRefused(try decisionEnvelope(payload), at: fixture.mac, .badSignature)
+            fixture.mac.restart()
+        }
+        try await assertEntryUnchanged()
+    }
+
     func testAllowWhoseStatementNamesAnotherPairingIDIsRefused() async throws {
         let statement = ApprovalDecision.statement(approver: fixture.phone.id, requester: fixture.mac.id,
-                                                   pairingID: PairingID(rawValue: RandomBytes.make(16))!,
+                                                   pairingID: PairingID(rawValue: RandomBytes.make(16))!, responseID: request.request.responseID,
                                                    requestDigest: request.requestDigest, code: .allowOnce, durationCeiling: 0)
         let signature = try await fixture.phone.identity.signWithApprovalKey(statement, reason: "test")
         let payload = try await decisionPayload(code: .allowOnce, slot: signature)
@@ -122,7 +133,7 @@ final class ApprovalRefusalTests: XCTestCase {
 
     func testAllowWhoseStatementSwapsApproverAndRequesterIsRefused() async throws {
         let statement = ApprovalDecision.statement(approver: fixture.mac.id, requester: fixture.phone.id,
-                                                   pairingID: try await fixture.phoneEntryForMac().pairingID,
+                                                   pairingID: try await fixture.phoneEntryForMac().pairingID, responseID: request.request.responseID,
                                                    requestDigest: request.requestDigest, code: .allowOnce, durationCeiling: 0)
         let signature = try await fixture.phone.identity.signWithApprovalKey(statement, reason: "test")
         try await assertRefused(try decisionEnvelope(try await decisionPayload(code: .allowOnce, slot: signature)),
@@ -131,7 +142,7 @@ final class ApprovalRefusalTests: XCTestCase {
 
     func testTimedAllowanceSignedForAnotherCeilingIsRefused() async throws {
         let statement = ApprovalDecision.statement(approver: fixture.phone.id, requester: fixture.mac.id,
-                                                   pairingID: try await fixture.phoneEntryForMac().pairingID,
+                                                   pairingID: try await fixture.phoneEntryForMac().pairingID, responseID: request.request.responseID,
                                                    requestDigest: request.requestDigest, code: .timedAllowance,
                                                    durationCeiling: 60)
         let signature = try await fixture.phone.identity.signWithApprovalKey(statement, reason: "test")
@@ -143,7 +154,7 @@ final class ApprovalRefusalTests: XCTestCase {
     func testAnApprovalSignatureMovedToAnotherCodeOrDigestIsRefused() async throws {
         let pairingID = try await fixture.phoneEntryForMac().pairingID
         let onceStatement = ApprovalDecision.statement(approver: fixture.phone.id, requester: fixture.mac.id,
-                                                       pairingID: pairingID, requestDigest: request.requestDigest,
+                                                       pairingID: pairingID, responseID: request.request.responseID, requestDigest: request.requestDigest,
                                                        code: .allowOnce, durationCeiling: 0)
         let once = try await fixture.phone.identity.signWithApprovalKey(onceStatement, reason: "test")
         let asTimed = try await decisionPayload(code: .timedAllowance, slot: once)
@@ -155,7 +166,7 @@ final class ApprovalRefusalTests: XCTestCase {
     }
 
     func testDenyWithANonZeroSlotIsRefused() async throws {
-        var slot = Data(count: 64)
+        var slot = Data(count: HybridSignature.byteCount)
         slot[63] = 1
         let payload = try await decisionPayload(code: .deny, slot: slot)
         try await assertRefused(try decisionEnvelope(payload), at: fixture.mac, .malformed)
@@ -166,8 +177,7 @@ final class ApprovalRefusalTests: XCTestCase {
 
     func testDecisionWhoseMessageIDIsNotTheResponseIDReachesTheHandlerAndIsRefused() async throws {
         let payload = try await decisionPayload(code: .allowOnce)
-        try await assertRefused(try decisionEnvelope(payload, messageID: .random()), at: fixture.mac, .bindingMismatch,
-                                reachesHandler: true)
+        try await assertRefused(try decisionEnvelope(payload, messageID: .random()), at: fixture.mac, .badSignature)
         try await assertEntryUnchanged()
     }
 
@@ -181,7 +191,7 @@ final class ApprovalRefusalTests: XCTestCase {
         let payload = try await decisionPayload(code: .timedAllowance, ceiling: 3_600)
         try await assertRefused(try decisionEnvelope(payload), at: fixture.mac, .bindingMismatch, reachesHandler: true)
         let denyOnly = try await fixture.sendRequest(offers: .denyOnly)
-        let notOffered = try await decisionPayload(code: .allowOnce, digest: denyOnly.requestDigest)
+        let notOffered = try await decisionPayload(code: .allowOnce, digest: denyOnly.requestDigest, responseID: denyOnly.request.responseID)
         let envelope = try ApprovalFixture.seal(.approvalDecision, notOffered, from: fixture.phone, to: fixture.mac,
                                                 messageID: denyOnly.request.responseID, sentAt: now)
         try await assertRefused(envelope, at: fixture.mac, .bindingMismatch, reachesHandler: true)
@@ -230,7 +240,7 @@ final class ApprovalRefusalTests: XCTestCase {
     /// kind 14, as an older build sealed it, is refused as an unknown kind
     /// from its plaintext kind, before decryption, and an inner message of
     /// kind 14 in a record of a known kind is refused as malformed by the
-    /// inner layout, exactly as for kind 15, which was never assigned: in
+    /// inner layout, exactly as for kind 20, which was never assigned: in
     /// both directions, through a poll and a named fetch, and with the same
     /// verdict from the stateless verifier.
     func testKind14IsRefusedLikeAnyUnknownKind() async throws {
@@ -240,7 +250,7 @@ final class ApprovalRefusalTests: XCTestCase {
         let routes: [(SimulatedDevice, SimulatedDevice, knownKind: Int64)] = [
             (fixture.phone, fixture.mac, 13), (fixture.mac, fixture.phone, 12),
         ]
-        for kind: UInt8 in [14, 15] {
+        for kind: UInt8 in [14, 20] {
             XCTAssertNil(MessageKind(rawValue: kind))
             for (sender, recipient, knownKind) in routes {
                 for (recordKind, refusal) in [(Int64(kind), DeviceMessageRefusal.unknownKind), (knownKind, .malformed)] {

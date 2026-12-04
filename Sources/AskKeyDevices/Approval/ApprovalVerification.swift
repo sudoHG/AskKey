@@ -101,10 +101,11 @@ enum ApprovalVerification {
         case .decision(let decision):
             if let signature = decision.approvalSignature {
                 let statement = ApprovalDecision.statement(approver: inner.sender, requester: inner.recipient,
-                                                           pairingID: decision.pairingID,
+                                                           pairingID: decision.pairingID, responseID: inner.messageID,
                                                            requestDigest: decision.requestDigest, code: decision.code,
                                                            durationCeiling: decision.durationCeiling)
-                guard isValid(signature, over: statement, by: entry.card.approvalPublicKey) else {
+                guard HybridSignature.verify(signature, data: statement, curve: entry.card.approvalPublicKey,
+                                             lattice: entry.card.latticeKeys?.approval) else {
                     return .failure(.badSignature)
                 }
             }

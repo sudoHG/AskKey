@@ -2,7 +2,7 @@ import Foundation
 
 package enum AppKeychainItemKind: Equatable, Sendable {
     case vaultKey, pendingKey, legacyKey, agentAccessPolicy
-    case deviceMessageKey, deviceAgreementKey, deviceApprovalKey, pairedDevices
+    case deviceMessageKey, deviceAgreementKey, deviceApprovalKey, pairedDevices, deviceIdentityV2, deviceWriteIntent
 
     package var conflictMessage: String {
         switch self {
@@ -20,6 +20,9 @@ package enum AppKeychainItemKind: Equatable, Sendable {
             return "Ask Key found a device-agreement-key item outside login.keychain-db or duplicate device-agreement-key items. Quit Ask Key. In Keychain Access, remove the Ask Key device-agreement-key items that are not in the login keychain, then reopen Ask Key. If Devices then reports that this Mac's device identity is unusable, reset it and pair your devices again. Do not remove vault-key items."
         case .deviceApprovalKey:
             return "Ask Key found a device-approval-key item outside login.keychain-db or duplicate device-approval-key items. Quit Ask Key. In Keychain Access, remove the Ask Key device-approval-key items that are not in the login keychain, then reopen Ask Key. If Devices then reports that this Mac's device identity is unusable, reset it and pair your devices again. Do not remove vault-key items."
+        case .deviceIdentityV2, .deviceWriteIntent:
+            let account = self == .deviceIdentityV2 ? "device-identity-v2" : "device-state-write-v2"
+            return "Ask Key found conflicting \(account) items. Quit Ask Key and inspect login.keychain-db in Keychain Access. Do not remove vault-key items."
         case .pairedDevices:
             return "Ask Key found a paired-devices item outside login.keychain-db or duplicate paired-devices items. Quit Ask Key. In Keychain Access, remove the conflicting Ask Key paired-devices items, then reopen Ask Key and pair your devices again. Do not remove vault-key items."
         }
@@ -34,6 +37,8 @@ package enum DeviceKeychainAccount: String, CaseIterable, Sendable {
     case agreementKey = "device-agreement-key"
     case approvalKey = "device-approval-key"
     case pairedDevices = "paired-devices"
+    case identityV2 = "device-identity-v2"
+    case writeIntent = "device-state-write-v2"
 
     package var itemKind: AppKeychainItemKind {
         switch self {
@@ -41,10 +46,19 @@ package enum DeviceKeychainAccount: String, CaseIterable, Sendable {
         case .agreementKey: return .deviceAgreementKey
         case .approvalKey: return .deviceApprovalKey
         case .pairedDevices: return .pairedDevices
+        case .identityV2: return .deviceIdentityV2
+        case .writeIntent: return .deviceWriteIntent
         }
     }
 
     /// The largest item a store accepts: a key blob is a few hundred bytes
     /// and a list of 8 devices a few kilobytes.
-    static let maximumItemSize = 65_536
+    var maximumItemSize: Int {
+        switch self {
+        case .identityV2: return 256 * 1024
+        case .pairedDevices: return 1024 * 1024
+        case .writeIntent: return 1024 * 1024 + 71
+        default: return 32768 + 32
+        }
+    }
 }

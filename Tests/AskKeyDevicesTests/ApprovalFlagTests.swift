@@ -62,28 +62,35 @@ final class ApprovalFlagTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(list.device(id)).isApprover, "pairing again stores the new entry's flag")
     }
 
-    func testSerializationVersionTwoCarriesTheFlag() throws {
+    func testSerializationVersionThreeCarriesTheFlag() throws {
         var second = try entry(pairing: 2, name: "Two")
         second.isApprover = true
         let list = try PairedDeviceList(devices: [try entry(name: "One"), second])
-        let data = try list.serialized()
-        let decoded = try PairedDeviceList(serialized: data)
+        let owner = try DeviceCard.make(identity: SoftwareDeviceIdentity(), platform: .macOS, createdAt: now)
+        let data = try list.serialized(owner: owner)
+        let decoded = try PairedDeviceList(serialized: data, owner: owner)
         XCTAssertEqual(decoded, list)
         XCTAssertEqual(decoded.devices.map(\.isApprover), [false, true])
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(json["version"] as? Int, 2)
+        XCTAssertEqual(json["version"] as? Int, 3)
         let entries = try XCTUnwrap(json["devices"] as? [[String: Any]])
         XCTAssertEqual(entries.map { $0["approver"] as? Bool }, [false, true])
-        XCTAssertEqual(PairedDeviceList.serializationVersion, 2)
+        XCTAssertEqual(PairedDeviceList.serializationVersion, 3)
     }
 
     func testVersionOneDecodesWithEveryFlagOffAndVersionTwoRequiresIt() throws {
         var first = try entry(name: "One")
         first.isApprover = true
         let list = try PairedDeviceList(devices: [first, try entry(pairing: 2, name: "Two")])
-        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: try list.serialized()) as? [String: Any])
+        let owner = try DeviceCard.make(identity: SoftwareDeviceIdentity(), platform: .macOS, createdAt: now)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: try list.serialized(owner: owner)) as? [String: Any])
+        json["owner"] = nil
         var entries = try XCTUnwrap(json["devices"] as? [[String: Any]])
 
+        for index in entries.indices {
+            entries[index]["phase"] = nil
+            entries[index]["card"] = try SoftwareDeviceIdentity().legacyCardBytes(platform: .iOS, at: 1_800_000_000).base64EncodedString()
+        }
         json["version"] = 1
         json["devices"] = entries.map { var entry = $0; entry["approver"] = nil; return entry }
         let versionOne = try PairedDeviceList(serialized: try JSONSerialization.data(withJSONObject: json))
@@ -138,8 +145,12 @@ final class ApprovalFlagTests: XCTestCase {
         let fixture = try await ApprovalFixture.make()
         let (mac, phone, harness) = (fixture.mac!, fixture.phone!, fixture.harness)
         let old = try await fixture.macEntryForPhone()
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
+        let onlooker = harness.makeDevice(.iOS)
+        harness.transport.delaying(.pairingRequest, from: onlooker.id)
+        try await onlooker.messenger.joinPairing(scannedText: qr.text, displayName: "Onlooker")
+        harness.transport.interceptor = nil
         try await mac.poll()
         try await phone.poll()
         try await mac.poll()
@@ -153,8 +164,7 @@ final class ApprovalFlagTests: XCTestCase {
         XCTAssertTrue(fixture.removals.allBeforeCommit)
 
         // A QR holder withdraws within the new session, which undoes its result.
-        let onlooker = harness.makeDevice(.iOS)
-        try await onlooker.messenger.joinPairing(scannedText: qr.text, displayName: "Onlooker")
+        harness.transport.releaseDelayed()
         await onlooker.messenger.cancelPairing()
         try await mac.poll()
         XCTAssertEqual(fixture.removals.entries.map(\.pairingID), [old.pairingID, new.pairingID])
@@ -180,7 +190,7 @@ final class ApprovalFlagTests: XCTestCase {
         canceller.arm(mac.messenger, cancellingOn: old.pairingID)
 
         // Pairing again; Cancel arrives while the replacing write waits for the hook.
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -217,7 +227,7 @@ final class ApprovalFlagTests: XCTestCase {
 
         // Pairing again; Cancel arrives while the replacing write waits for
         // the hook, and the rollback's own write then fails.
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()

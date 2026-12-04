@@ -212,10 +212,38 @@ final class NotificationProcessorTests: XCTestCase {
         world.restoreFails = false
         world.phone.isUnusable = true
         try await assertGeneric(world, push, .keysUnavailable)
-        world.keychain.seed(nil, for: DeviceKeychainAccount.messageKey)
-        world.keychain.seed(nil, for: DeviceKeychainAccount.agreementKey)
-        world.keychain.seed(nil, for: DeviceKeychainAccount.approvalKey)
+        world.keychain.seed(nil, for: DeviceKeychainAccount.identity)
         try await assertGeneric(world, push, .noIdentity)
+    }
+
+    func testOlderAppAndUnfinishedInstallationLeaveTheNotificationGeneric() async throws {
+        let world = try NotificationWorld()
+        let push = try world.sendRequest().push
+        let blobs = try world.phone.makeBlobs(platform: .iOS)
+        world.keychain.seed(nil, for: DeviceKeychainAccount.identity)
+        world.keychain.seed(blobs.message, for: DeviceKeychainAccount.messageKey)
+        world.keychain.seed(blobs.agreement, for: DeviceKeychainAccount.agreementKey)
+        world.keychain.seed(blobs.approval, for: DeviceKeychainAccount.approvalKey)
+        try await assertGeneric(world, push, .noIdentity)
+        let pending = try DeviceIdentityItem(blobs: blobs, installed: false, importSource: Data(count: 32))
+        world.keychain.seed(pending.bytes, for: DeviceKeychainAccount.identity)
+        try await assertGeneric(world, push, .noIdentity)
+        XCTAssertTrue(world.cloud.calls.isEmpty)
+    }
+
+    func testV1AndEveryUpgradeKindLeaveTheNotificationGeneric() async throws {
+        let world = try NotificationWorld()
+        var old = try world.sealRequest().sealed.envelope
+        old.body[0] = 1
+        try world.cloud.insert(old)
+        try await assertGeneric(world, world.push(for: old.recordName), .refused(.malformed))
+        for kind in 15...19 {
+            var record = try world.sealRequest().sealed.envelope
+            record.recordType = .quiet
+            record.kind = Int64(kind)
+            try world.cloud.insert(record)
+            try await assertGeneric(world, world.push(for: record.recordName), .refused(.unexpectedKind))
+        }
     }
 
     func testAnUnreadableListStaysGeneric() async throws {
@@ -227,13 +255,13 @@ final class NotificationProcessorTests: XCTestCase {
 
     func testARequestFromAMacWithoutTheApprovalFlagStaysGeneric() async throws {
         let world = try NotificationWorld(approver: false)
-        try await assertGeneric(world, try world.sendRequest().push, .notApprover)
+        try await assertGeneric(world, try world.sendRequest().push, .refused(.unexpectedKind))
     }
 
     func testARequestFromADeviceThatIsNotAMacStaysGeneric() async throws {
         let world = try NotificationWorld()
         let phoneLike = try world.addMac(named: "Other iPhone", platform: .iOS)
-        try await assertGeneric(world, try world.sendRequest(from: phoneLike).push, .notFromMac)
+        try await assertGeneric(world, try world.sendRequest(from: phoneLike).push, .listUnavailable)
     }
 
     func testAClosedMessageStaysGeneric() async throws {

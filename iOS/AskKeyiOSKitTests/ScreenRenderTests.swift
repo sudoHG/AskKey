@@ -307,6 +307,13 @@ final class ScreenRenderTests: XCTestCase {
             MacDetailContent(row: approving, now: Self.now, onRename: {}, onRemove: {})
         })
         let withoutFlag = PairedMacRow(id: "mac", name: Self.mac, pairedAt: Self.pairedAt, lastReachedAt: nil)
+        for phase in [UpgradePhase.legacy, .answering] {
+            var pending = withoutFlag
+            pending.phase = phase
+            try render("mac-upgrade-\(phase.rawValue)", PushedScreenStandIn {
+                MacDetailContent(row: pending, now: Self.now, onRename: {}, onRemove: {})
+            })
+        }
         try render("35-mac-detail-without-approval-flag", PushedScreenStandIn {
             MacDetailContent(row: withoutFlag, now: Self.now, onRename: {}, onRemove: {})
         })

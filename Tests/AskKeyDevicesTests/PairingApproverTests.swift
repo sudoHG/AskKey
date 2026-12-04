@@ -23,11 +23,13 @@ final class PairingApproverTests: XCTestCase {
             let harness = DeviceHarness()
             let first = harness.makeDevice(initiator)
             let second = harness.makeDevice(responder)
-            try await harness.pair(first, second)
-            let firstEntry = try await XCTUnwrapAsync(try await first.entry(for: second))
-            let secondEntry = try await XCTUnwrapAsync(try await second.entry(for: first))
-            XCTAssertFalse(firstEntry.isApprover, "\(initiator) initiator, \(responder) responder")
-            XCTAssertFalse(secondEntry.isApprover, "\(initiator) initiator, \(responder) responder")
+            do {
+                let qr = try await first.startPairing(displayName: "Initiator")
+                try await second.messenger.joinPairing(scannedText: qr.text, displayName: "Responder")
+                XCTFail("accepted unsupported pairing roles")
+            } catch {}
+            XCTAssertTrue(try first.store.loadPairedDeviceList().devices.isEmpty)
+            XCTAssertTrue(try second.store.loadPairedDeviceList().devices.isEmpty)
         }
     }
 
@@ -55,7 +57,7 @@ final class PairingApproverTests: XCTestCase {
         let inbox = ApprovalInbox()
         let mac = harness.makeDevice(.macOS)
         let phone = harness.makeDevice(.iOS, approvalHandler: inbox.handler)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()

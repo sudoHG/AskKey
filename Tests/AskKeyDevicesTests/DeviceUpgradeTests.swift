@@ -1,0 +1,325 @@
+@testable import AskKeyDevices
+import AskKeyDevicesTestSupport
+import XCTest
+
+final class DeviceUpgradeTests: XCTestCase {
+    private func seed(_ other: SimulatedDevice, on device: SimulatedDevice, pair: PairingID, flagged: Bool) throws {
+        let legacy = try DeviceCard(bytes: other.identity.legacyCardBytes(platform: other.platform, at: 1_800_000_000), legacy: true)
+        var entry = PairedDevice(card: legacy, pairingID: pair, displayName: "Local name", pairedAt: device.clock.now())
+        entry.isApprover = flagged
+        try device.store.savePairedDeviceList(PairedDeviceList(devices: [entry]))
+    }
+
+    func testInterruptedCommitPreservesConsentsFlagsAndIdentity() async throws {
+        let h = DeviceHarness()
+        let mac = h.makeDevice(.macOS)
+        let phone = h.makeDevice(.iOS)
+        let pair = PairingID(rawValue: Data(repeating: 42, count: 16))!
+        try seed(phone, on: mac, pair: pair, flagged: true)
+        try seed(mac, on: phone, pair: pair, flagged: false)
+        _ = try await phone.poll()
+        _ = try await mac.poll()
+        _ = try await phone.poll()
+        let answering = try XCTUnwrap(phone.store.loadPairedDeviceList().device(mac.id))
+        XCTAssertEqual(answering.phase, .answering)
+        XCTAssertFalse(answering.activeApprover)
+        phone.identity.approvalBehavior = .cancel
+        do {
+            try await phone.messenger.consentToUpgrade(peer: mac.id, pairingID: pair, reason: "Upgrade")
+            XCTFail("cancelled consent advanced the transaction")
+        } catch DeviceIdentityError.authenticationCancelled {}
+        XCTAssertEqual(try phone.store.loadPairedDeviceList().device(mac.id), answering)
+        phone.restart()
+        phone.identity.approvalBehavior = .sign
+        try await phone.messenger.consentToUpgrade(peer: mac.id, pairingID: pair, reason: "Upgrade")
+        _ = try await mac.poll()
+        XCTAssertEqual(try mac.store.loadPairedDeviceList().device(phone.id)?.phase, .authorizing)
+        mac.restart()
+        try await mac.messenger.consentToUpgrade(peer: phone.id, pairingID: pair, reason: "Upgrade")
+        let committing = try XCTUnwrap(mac.store.loadPairedDeviceList().device(phone.id))
+        XCTAssertEqual(committing.phase, .committing)
+        XCTAssertFalse(committing.activeApprover)
+        let commit = try XCTUnwrap(committing.transaction?.outbox)
+        h.transport.dropping(.upgradeAcknowledgement)
+        h.clock.advance(by: 31)
+        _ = try await phone.poll()
+        let activePhone = try XCTUnwrap(phone.store.loadPairedDeviceList().device(mac.id))
+        XCTAssertEqual(activePhone.phase, .active)
+        XCTAssertFalse(activePhone.isApprover)
+        XCTAssertEqual(activePhone.card, mac.card)
+        phone.restart()
+        mac.restart()
+        h.transport.interceptor = nil
+        _ = try await mac.poll()
+        XCTAssertEqual(h.transport.sentEnvelopes.last, commit)
+        _ = try await phone.poll()
+        _ = try await mac.poll()
+        let activeMac = try XCTUnwrap(mac.store.loadPairedDeviceList().device(phone.id))
+        XCTAssertTrue(activeMac.activeApprover)
+        XCTAssertEqual(activeMac.card, phone.card)
+        XCTAssertEqual(activeMac.pairingID, pair)
+        XCTAssertEqual(activeMac.displayName, "Local name")
+        XCTAssertEqual(activeMac.receipt, activePhone.receipt)
+        XCTAssertEqual(phone.identity.approvalReasons.count, 2)
+        XCTAssertEqual(mac.identity.approvalReasons.count, 1)
+    }
+
+    func testEightCommittingPeersFitAndRoundTripWithProofs() async throws {
+        let harness = DeviceHarness()
+        let mac = harness.makeDevice(.macOS)
+        var entries: [PairedDevice] = []
+        for index in 0..<8 {
+            let phone = harness.makeDevice(.iOS)
+            let pair = PairingID(rawValue: Data(repeating: UInt8(index), count: 16))!
+            try seed(phone, on: mac, pair: pair, flagged: index.isMultiple(of: 2))
+            var entry = try XCTUnwrap(mac.store.loadPairedDeviceList().device(phone.id))
+            let proof = try UpgradeProof(owner: mac.card, peer: entry, candidate: phone.card)
+            let m = RandomBytes.make(32), p = RandomBytes.make(32)
+            let t = proof.transcript(macNonce: m, phoneNonce: p)
+            let ready = try await proof.base + m + p + t + phone.identity.signWithApprovalKey(
+                UpgradeProof.statement(.iOS, transcript: t), reason: "Upgrade")
+            let commit = try await proof.base + t + mac.identity.signWithApprovalKey(
+                UpgradeProof.statement(.macOS, transcript: t), reason: "Upgrade")
+            let sealed = try MessageCodec.seal(kind: .upgradeCommit, payload: commit, identity: mac.identity, to: phone.card,
+                                               scope: pair.rawValue, preSharedKey: nil, sentAt: 1800000000, expiresAt: 1800000600)
+            entry.phase = .committing
+            entry.transaction = UpgradeTransaction(candidate: phone.card.bytes, offer: proof.offer(macNonce: m),
+                                                   ready: ready, commit: commit, outbox: sealed.envelope)
+            entries.append(entry)
+        }
+        let list = try PairedDeviceList(devices: entries)
+        let bytes = try list.serialized(owner: mac.card)
+        XCTAssertGreaterThan(bytes.count, 65536)
+        XCTAssertLessThanOrEqual(bytes.count + 32, 1048576)
+        XCTAssertEqual(try PairedDeviceList(serialized: bytes, owner: mac.card), list)
+        XCTAssertFalse(list.devices.contains(where: \.activeApprover))
+    }
+
+    func testProofRequiresBothApprovalSignaturesAndTheSavedNonces() async throws {
+        let h = DeviceHarness()
+        let mac = h.makeDevice(.macOS), phone = h.makeDevice(.iOS)
+        let pair = PairingID(rawValue: Data(repeating: 95, count: 16))!
+        try seed(phone, on: mac, pair: pair, flagged: false)
+        let peer = try XCTUnwrap(mac.store.loadPairedDeviceList().device(phone.id))
+        let proof = try UpgradeProof(owner: mac.card, peer: peer, candidate: phone.card)
+        let m = RandomBytes.make(32), p = RandomBytes.make(32)
+        let t = proof.transcript(macNonce: m, phoneNonce: p)
+        let receipt = proof.base + t
+        let a = try await phone.identity.signWithApprovalKey(UpgradeProof.statement(.iOS, transcript: t), reason: "Upgrade")
+        let b = try await mac.identity.signWithApprovalKey(UpgradeProof.statement(.macOS, transcript: t), reason: "Upgrade")
+        let ready = proof.base + m + p + t + a
+        let commit = receipt + b
+        XCTAssertEqual(try proof.checkReady(ready, macNonce: m, phoneNonce: p), t)
+        XCTAssertNoThrow(try proof.checkCommit(commit, receipt: receipt))
+        for offset in [0, 64] {
+            var damagedReady = ready, damagedCommit = commit
+            damagedReady[ready.count - 3373 + offset] ^= 1
+            damagedCommit[commit.count - 3373 + offset] ^= 1
+            XCTAssertThrowsError(try proof.checkReady(damagedReady, macNonce: m))
+            XCTAssertThrowsError(try proof.checkCommit(damagedCommit, receipt: receipt))
+        }
+        for offset in [0, 2, 18, 34, 50, 82, 114, 146, 178] {
+            var changed = ready
+            changed[offset] ^= 1
+            XCTAssertThrowsError(try proof.checkReady(changed, macNonce: m, phoneNonce: p))
+        }
+        let wrongRole = try await phone.identity.signWithApprovalKey(UpgradeProof.statement(.macOS, transcript: t), reason: "Upgrade")
+        let messageKeys = try phone.identity.signWithMessageKey(UpgradeProof.statement(.iOS, transcript: t))
+        for invalid in [wrongRole, messageKeys, b] {
+            XCTAssertThrowsError(try proof.checkReady(proof.base + m + p + t + invalid, macNonce: m))
+        }
+    }
+
+    func testLostOfferRetriesIdenticallyAndResealsOnlyAfterExpiry() async throws {
+        let h = DeviceHarness(), pair = PairingID(rawValue: Data(repeating: 11, count: 16))!
+        let mac = h.makeDevice(.macOS), phone = h.makeDevice(.iOS)
+        try seed(mac, on: phone, pair: pair, flagged: false)
+        try seed(phone, on: mac, pair: pair, flagged: true)
+        _ = try await phone.poll()
+        h.transport.dropping(.upgradeOffer)
+        _ = try await mac.poll()
+        let first = try XCTUnwrap(mac.store.loadPairedDeviceList().device(phone.id)?.transaction)
+        let envelope = try XCTUnwrap(first.outbox)
+        mac.restart()
+        _ = try await mac.poll()
+        XCTAssertEqual(h.transport.sentEnvelopes.last, envelope)
+        h.clock.advance(by: 601)
+        h.transport.interceptor = nil
+        _ = try await mac.poll()
+        let retried = try XCTUnwrap(mac.store.loadPairedDeviceList().device(phone.id)?.transaction)
+        XCTAssertEqual(retried.offer, first.offer)
+        XCTAssertEqual(retried.candidate, first.candidate)
+        XCTAssertNotEqual(retried.outbox?.recordName, envelope.recordName)
+        _ = try await phone.poll()
+        let accepted = try XCTUnwrap(phone.store.loadPairedDeviceList().device(mac.id))
+        XCTAssertEqual(accepted.phase, .answering)
+        XCTAssertEqual(accepted.transaction?.offer, first.offer)
+        XCTAssertTrue(mac.identity.approvalReasons.isEmpty)
+        XCTAssertTrue(phone.identity.approvalReasons.isEmpty)
+    }
+
+    func testSamePlatformLegacyPeerRemainsRemovableWithoutTraffic() async throws {
+        let h = DeviceHarness()
+        let phone = h.makeDevice(.iOS), oldPhone = h.makeDevice(.iOS)
+        let pair = PairingID(rawValue: Data(repeating: 9, count: 16))!
+        try seed(oldPhone, on: phone, pair: pair, flagged: false)
+        phone.restart()
+        _ = try await phone.poll()
+        let entry = try XCTUnwrap(phone.store.loadPairedDeviceList().device(oldPhone.id))
+        XCTAssertEqual(entry.phase, .legacy)
+        XCTAssertFalse(entry.activeApprover)
+        _ = try await phone.messenger.removeDevice(oldPhone.id)
+        XCTAssertTrue(try phone.store.loadPairedDeviceList().devices.isEmpty)
+        XCTAssertTrue(h.transport.sentEnvelopes.isEmpty)
+    }
+
+    func testRestartAtEveryUpgradeWriteAndLostPacket() async throws {
+        // Walk every journal write on each platform, then drop the first instance of every wire kind.
+        for platform in [DevicePlatform.macOS, .iOS] {
+            var boundary = 1
+            while true {
+                let reached = try await runInterruptedUpgrade(at: boundary, on: platform, dropping: nil)
+                if !reached { break }
+                boundary += 1
+                XCTAssertLessThan(boundary, 15)
+                if boundary >= 15 { break }
+            }
+            XCTAssertGreaterThanOrEqual(boundary, 5)
+        }
+        for kind in 15...19 {
+            let reached = try await runInterruptedUpgrade(at: nil, on: .macOS, dropping: Int64(kind))
+            XCTAssertTrue(reached, "kind \\(kind)")
+        }
+    }
+
+    private func runInterruptedUpgrade(at boundary: Int?, on platform: DevicePlatform, dropping kind: Int64?) async throws -> Bool {
+        let harness = DeviceHarness()
+        let storage = InMemoryPairedDeviceListStore()
+        let interruption = InterruptedUpgradeStore(storage: storage, boundary: boundary)
+        let instrumented = SimulatedDevice(identity: SoftwareDeviceIdentity(), store: storage, platform: platform,
+                                           harness: harness, registryStore: interruption)
+        let mac = platform == .macOS ? instrumented : harness.makeDevice(.macOS)
+        let phone = platform == .iOS ? instrumented : harness.makeDevice(.iOS)
+        let pair = PairingID(rawValue: Data(repeating: 52, count: 16))!
+        try seed(mac, on: phone, pair: pair, flagged: false)
+        try seed(phone, on: mac, pair: pair, flagged: true)
+        if let kind {
+            harness.transport.interceptor = { message in
+                if message.kind == kind, interruption.cut() { return .drop }
+                return .deliver
+            }
+        }
+        var restarted = false
+        for _ in 0..<24 {
+            for (device, peer) in [(phone, mac), (mac, phone)] {
+                _ = try await device.poll()
+                if interruption.triggered && !restarted { break }
+                let entry = try XCTUnwrap(device.store.loadPairedDeviceList().device(peer.id))
+                if entry.phase == .authorizing || entry.phase == .answering {
+                    do { try await device.messenger.consentToUpgrade(peer: peer.id, pairingID: pair, reason: "Upgrade") }
+                    catch InterruptedUpgradeStore.Failure.powerLoss {}
+                }
+                if interruption.triggered && !restarted { break }
+            }
+            if interruption.triggered && !restarted {
+                phone.restart()
+                mac.restart()
+                restarted = true
+            }
+            let m = try XCTUnwrap(mac.store.loadPairedDeviceList().device(phone.id))
+            let p = try XCTUnwrap(phone.store.loadPairedDeviceList().device(mac.id))
+            if m.phase == .active && p.phase == .active {
+                XCTAssertTrue(m.activeApprover)
+                XCTAssertFalse(p.activeApprover)
+                XCTAssertEqual(m.receipt, p.receipt)
+                XCTAssertEqual(m.card, phone.card)
+                XCTAssertEqual(p.card, mac.card)
+                XCTAssertEqual(m.pairingID, pair)
+                return restarted
+            }
+            XCTAssertFalse(m.activeApprover)
+            harness.clock.advance(by: 31)
+        }
+        XCTFail("the interrupted upgrade did not finish")
+        return restarted
+    }
+
+    func testRemovalOrNewPairDuringUpgradeConsentWins() async throws {
+        for replace in [false, true] {
+            let h = DeviceHarness()
+            let phone = h.makeDevice(.iOS), mac = h.makeDevice(.macOS)
+            let pair = PairingID(rawValue: Data(repeating: 32, count: 16))!
+            try seed(phone, on: mac, pair: pair, flagged: true)
+            try seed(mac, on: phone, pair: pair, flagged: true)
+            _ = try await phone.poll()
+            _ = try await mac.poll()
+            _ = try await phone.poll()
+            let newPair = PairingID(rawValue: Data(repeating: 9, count: 16))!
+            let newEntry = PairedDevice(card: mac.card, pairingID: newPair, displayName: "New pair", pairedAt: h.clock.now())
+            let after = try PairedDeviceList(devices: replace ? [newEntry] : [])
+            let store = phone.store
+            phone.identity.duringApprovalPrompt = { try? store.savePairedDeviceList(after) }
+            do {
+                try await phone.messenger.consentToUpgrade(peer: mac.id, pairingID: pair, reason: "Upgrade")
+                XCTFail("stale consent changed the new list")
+            } catch DeviceMessageRefusal.bindingMismatch {}
+            XCTAssertEqual(try store.loadPairedDeviceList().devices, after.devices)
+            XCTAssertFalse(h.transport.sentEnvelopes.contains { $0.kind == 17 })
+        }
+    }
+
+    func testRevocationDuringConsentCannotWriteReady() async throws {
+        let h = DeviceHarness()
+        let mac = h.makeDevice(.macOS)
+        let phone = h.makeDevice(.iOS)
+        let pair = PairingID(rawValue: Data(repeating: 17, count: 16))!
+        try seed(phone, on: mac, pair: pair, flagged: true)
+        try seed(mac, on: phone, pair: pair, flagged: true)
+        _ = try await phone.poll()
+        _ = try await mac.poll()
+        _ = try await phone.poll()
+        let before = phone.store.storedBytes
+        let access = phone.messenger.upgradeAccess
+        phone.identity.duringApprovalPrompt = { access.setAvailable(false); access.setAvailable(true) }
+        do {
+            try await phone.messenger.consentToUpgrade(peer: mac.id, pairingID: pair, reason: "Upgrade")
+            XCTFail("stale consent committed")
+        } catch DeviceMessageRefusal.bindingMismatch {}
+        XCTAssertEqual(phone.store.storedBytes, before)
+        XCTAssertFalse(h.transport.sentEnvelopes.contains { $0.kind == 17 })
+    }
+}
+
+private final class InterruptedUpgradeStore: PairedDeviceListStore, @unchecked Sendable {
+    enum Failure: Error { case powerLoss }
+    let storage: InMemoryPairedDeviceListStore
+    let boundary: Int?
+    private let lock = NSLock()
+    private var writes = 0
+    private var stopped = false
+    var triggered: Bool { lock.withLock { stopped } }
+
+    init(storage: InMemoryPairedDeviceListStore, boundary: Int?) {
+        self.storage = storage
+        self.boundary = boundary
+    }
+
+    func cut() -> Bool {
+        lock.withLock {
+            if stopped { return false }
+            stopped = true
+            return true
+        }
+    }
+
+    func loadPairedDeviceList() throws -> PairedDeviceList { try storage.loadPairedDeviceList() }
+
+    func savePairedDeviceList(_ list: PairedDeviceList) throws {
+        let interrupt = lock.withLock {
+            writes += 1
+            return writes == boundary
+        }
+        if interrupt, cut() { throw Failure.powerLoss }
+        try storage.savePairedDeviceList(list)
+    }
+}

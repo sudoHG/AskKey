@@ -1,0 +1,89 @@
+@testable import AskKeyDevices
+import XCTest
+@testable import AskKeyiOSKit
+
+final class IdentityMigrationTests: XCTestCase {
+    @MainActor
+    func testPhoneImportsOldPairAndWaitsForExplicitBiometricConsent() async throws {
+        let w = TestWorld(), mac = SoftwareIdentity()
+        let made = try w.identities.create()
+        let phone = try XCTUnwrap(made.identity as? SoftwareIdentity)
+        let blobs = made.blobs
+        w.localState.inboxPosition = InboxPosition(userRecordName: "_user-a", token: nil)
+        let pair = PairingID(rawValue: Data(repeating: 4, count: 16))!
+        func oldEntry(_ identity: SoftwareIdentity, _ role: DevicePlatform) throws -> PairedDevice {
+            let card = try DeviceCard(bytes: identity.oldCard(platform: role), legacy: true)
+            var entry = PairedDevice(card: card, pairingID: pair, displayName: "Local name", pairedAt: w.clock.now())
+            entry.isApprover = true
+            return entry
+        }
+        let oldMac = try oldEntry(mac, .macOS)
+        try w.keychain.setData(blobs.message, for: DeviceKeychainAccount.messageKey)
+        try w.keychain.setData(blobs.agreement, for: DeviceKeychainAccount.agreementKey)
+        try w.keychain.setData(blobs.approval, for: DeviceKeychainAccount.approvalKey)
+        try w.keychain.setData(PairedDeviceList(devices: [oldMac]).serialized(), for: DeviceKeychainAccount.pairedDevices)
+        let owner = try XCTUnwrap(mac.makeBlobs(platform: .macOS).hybrid?.card)
+        let store = InMemoryListStore(owner: owner)
+        try store.savePairedDeviceList(PairedDeviceList(devices: [oldEntry(phone, .iOS)]))
+        let messenger = DeviceMessenger(identity: mac, platform: .macOS, registry: PairedDeviceRegistry(store: store),
+                                        transport: w.cloud.transport(for: mac.deviceID), clock: w.clock)
+        await w.model.start()
+        await w.model.processInbox()
+        _ = try await messenger.poll()
+        await w.model.processInbox()
+        XCTAssertEqual(w.model.pairedMacs.first?.phase, .answering)
+        XCTAssertFalse(try XCTUnwrap(w.model.pairedMacs.first).isApprover)
+        XCTAssertTrue(phone.approvalReasons.isEmpty)
+        phone.approvalBehavior = .cancel
+        await w.model.consentToUpgrade(mac: mac.deviceID.text)
+        XCTAssertEqual(w.model.pairedMacs.first?.phase, .answering)
+        phone.approvalBehavior = .sign
+        await w.model.consentToUpgrade(mac: mac.deviceID.text)
+        w.clock.advance(by: 31)
+        await w.model.processInbox()
+        _ = try await messenger.poll()
+        try await messenger.consentToUpgrade(peer: phone.deviceID, pairingID: pair, reason: "Upgrade")
+        for _ in 0..<2 {
+            w.clock.advance(by: 31)
+            _ = try await messenger.poll()
+            await w.model.processInbox()
+        }
+        _ = try await messenger.poll()
+        XCTAssertEqual(w.model.pairedMacs.first?.phase, .active)
+        XCTAssertTrue(try XCTUnwrap(w.model.pairedMacs.first).isApprover)
+        XCTAssertEqual(try store.loadPairedDeviceList().device(phone.deviceID)?.phase, .active)
+    }
+
+    func testEveryInterruptedInstallationResumesWithTheSameCardAndPins() throws {
+        enum Stop: Error { case powerLoss }
+        let identity = SoftwareIdentity()
+        let blobs = try identity.makeBlobs(platform: .iOS)
+        let legacy = DeviceIdentityKeyBlobs(message: blobs.message, agreement: blobs.agreement, approval: blobs.approval)
+        var boundary = 1
+        while true {
+            let store = InMemoryKeychain()
+            let keys = IdentityKeychain(store: store)
+            try store.setData(legacy.message, for: DeviceKeychainAccount.messageKey)
+            try store.setData(legacy.agreement, for: DeviceKeychainAccount.agreementKey)
+            try store.setData(legacy.approval, for: DeviceKeychainAccount.approvalKey)
+            try store.setData(Data(#"{"version":2,"devices":[]}"#.utf8), for: DeviceKeychainAccount.pairedDevices)
+            var step = 0
+            store.afterMutation = {
+                step += 1
+                if step == boundary { throw Stop.powerLoss }
+            }
+            do {
+                _ = try keys.install(blobs, verify: { XCTAssertEqual($0, blobs) }, discardOldMessages: {})
+                break
+            } catch Stop.powerLoss {}
+            store.afterMutation = nil
+            let reopened = IdentityKeychain(store: store)
+            XCTAssertEqual(try reopened.install(blobs, verify: { XCTAssertEqual($0, blobs) }, discardOldMessages: {}), blobs)
+            XCTAssertEqual(try reopened.installedItem()?.installed, true)
+            XCTAssertTrue(try PairedDeviceListKeychainStore(store: store).loadPairedDeviceList().devices.isEmpty)
+            XCTAssertEqual(store.accounts, [DeviceKeychainAccount.identity, DeviceKeychainAccount.pairedDevices])
+            boundary += 1
+        }
+        XCTAssertGreaterThan(boundary, 6)
+    }
+}

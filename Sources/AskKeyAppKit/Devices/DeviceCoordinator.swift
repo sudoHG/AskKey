@@ -12,7 +12,7 @@ package struct DeviceCoordinatorEnvironment {
     package var backend: (any DeviceServicesBackend)?
     package var inboxState: any DeviceInboxStateStore
     /// System authentication for one pairing confirmation.
-    package var authenticate: @MainActor (String) async -> ManagementAuthenticationResult
+    package var authenticate: @MainActor (String, [String]) async -> ManagementAuthenticationResult
     /// Whether the person's management session is open in the App.
     package var isManagementSessionActive: @MainActor () -> Bool
     /// The name this Mac proposes to the iPhone.
@@ -42,7 +42,7 @@ package struct DeviceCoordinatorEnvironment {
         vault: Vault,
         backend: (any DeviceServicesBackend)?,
         inboxState: any DeviceInboxStateStore,
-        authenticate: @escaping @MainActor (String) async -> ManagementAuthenticationResult,
+        authenticate: @escaping @MainActor (String, [String]) async -> ManagementAuthenticationResult,
         isManagementSessionActive: @escaping @MainActor () -> Bool,
         displayName: @escaping @MainActor () -> String = DeviceCoordinatorEnvironment.computerName,
         log: @escaping @Sendable (DeviceServicesEvent) -> Void = DeviceServicesEvent.systemLog,
@@ -125,7 +125,9 @@ package final class DeviceCoordinator {
     package internal(set) var availability: DeviceServicesAvailability
     /// Whether this Mac has its device identity and its services are open.
     package internal(set) var hasIdentity = false
-    package internal(set) var account: DeviceAccountStatus = .unknown
+    package internal(set) var account: DeviceAccountStatus = .unknown {
+        didSet { services?.messenger.upgradeAccess.setAvailable(account == .available) }
+    }
     package internal(set) var devices: [PairedDeviceRow] = []
     package internal(set) var pairing: PairingSheetState?
     /// When the open pairing session ends whether or not it succeeded.
@@ -147,6 +149,7 @@ package final class DeviceCoordinator {
     @ObservationIgnored var pollRequested = false
     @ObservationIgnored var pollGeneration = 0
     @ObservationIgnored var pairingPollTask: Task<Void, Never>?
+    @ObservationIgnored var upgradePollTask: Task<Void, Never>?
     @ObservationIgnored var deliveryPollTask: Task<Void, Never>?
     @ObservationIgnored var deliveryPollDeadline: Date?
     @ObservationIgnored var accountTask: Task<Void, Never>?
@@ -256,6 +259,8 @@ package final class DeviceCoordinator {
         pollTask = nil
         pairingPollTask?.cancel()
         pairingPollTask = nil
+        upgradePollTask?.cancel()
+        upgradePollTask = nil
         deliveryPollTask?.cancel()
         deliveryPollTask = nil
         deliveryPollDeadline = nil
@@ -265,6 +270,7 @@ package final class DeviceCoordinator {
         vault.endDevicePairingAuthorization()
         stopRemoteApproval()
         stopAccountRecheck()
+        services?.messenger.upgradeAccess.setAvailable(false)
         services = nil
         hasIdentity = false
         pairing = nil
@@ -309,8 +315,9 @@ package final class DeviceCoordinator {
         guard let backend = environment.backend else { return false }
         let blobs: DeviceIdentityKeyBlobs?
         do {
-            blobs = try vault.storedDeviceIdentityKeyBlobs()
-        } catch DeviceStorageError.incompleteIdentity, DeviceStorageError.identityRefused {
+            blobs = try vault.storedDeviceIdentityKeyBlobs(upgrade: backend.upgradeIdentity,
+                                                          verify: { _ = try backend.restoreIdentity(from: $0) })
+        } catch DeviceStorageError.incompleteIdentity, DeviceStorageError.identityRefused, DeviceIdentityError.unusable {
             identityBecameUnusable()
             return false
         } catch {
@@ -324,6 +331,10 @@ package final class DeviceCoordinator {
         let identity: any DeviceIdentity
         do {
             identity = try backend.restoreIdentity(from: blobs)
+        } catch let error as DeviceIdentityError where [.authenticationCancelled, .authenticationUnavailable,
+                                                         .authenticationFailed].contains(error) {
+            storageUnavailable(error)
+            return false
         } catch {
             // A blob that no longer restores, also on a Mac without a Secure
             // Enclave, leaves an identity that has to be reset.
@@ -342,11 +353,16 @@ package final class DeviceCoordinator {
             storageUnavailable(error)
             return false
         }
-        let identity = PairingAuthorizingIdentity(base: base) { [weak self] reason in
+        let identity = PairingAuthorizingIdentity(base: base) { [weak self] data, reason in
             guard let self else { throw DeviceIdentityError.authenticationCancelled }
-            try await self.authorizePairingSignature(reason: reason)
+            if data.starts(with: Data("AskKey upgrade consent v2\0".utf8)) {
+                try await self.authorizeUpgrade(statement: data, peerName: reason)
+            } else {
+                try await self.authorizePairingSignature(reason: reason)
+            }
         }
         let messenger = makeMessenger(identity: identity, registry: registry, inbox: inbox, clock: backend.clock)
+        messenger.upgradeAccess.setAvailable(false)
         services = DeviceServices(identity: identity, inbox: inbox, registry: registry, messenger: messenger)
         lifecycle += 1
         hasIdentity = true
@@ -368,6 +384,8 @@ package final class DeviceCoordinator {
         environment.log(.identityUnusable)
         if pairing?.isActive == true { pairing = .ended(.identityUnusable) }
         finishPairingSession()
+        upgradePollTask?.cancel()
+        upgradePollTask = nil
         deliveryPollTask?.cancel()
         deliveryPollTask = nil
         // Nothing can be sealed or opened any more; sealed closing messages
@@ -379,6 +397,7 @@ package final class DeviceCoordinator {
     // MARK: Account
 
     func accountMayHaveChanged() async {
+        services?.messenger.upgradeAccess.setAvailable(false)
         guard services != nil else { return }
         await refreshAccount()
         await refresh()
@@ -391,7 +410,13 @@ package final class DeviceCoordinator {
         accountCheck += 1
         let check = accountCheck
         let lifecycle = self.lifecycle
-        let stored = (try? environment.inboxState.load()) ?? DeviceInboxState()
+        let stored: DeviceInboxState
+        do { stored = try environment.inboxState.load() }
+        catch {
+            services.messenger.upgradeAccess.setAvailable(false)
+            storageUnavailable(error)
+            return
+        }
         let answer = await services.inbox.accountState(storedUserRecordName: stored.listAccount)
         // A check that started earlier and answered later describes an older account.
         guard lifecycle == self.lifecycle, check == accountCheck else { return }
@@ -460,8 +485,10 @@ package final class DeviceCoordinator {
                   self.services === services, services.messengerAccount != name else { return }
         }
         let token = state.tokenAccount == name ? state.inboxToken.map(InboxChangeToken.init(data:)) : nil
+        services.messenger.upgradeAccess.setAvailable(false)
         services.messenger = makeMessenger(identity: services.identity, registry: services.registry, inbox: services.inbox,
                                            clock: backend.clock, inboxToken: token)
+        services.messenger.upgradeAccess.setAvailable(account == .available)
         services.messengerAccount = name
         let lifecycle = self.lifecycle
         do {
@@ -532,55 +559,7 @@ package final class DeviceCoordinator {
         try? environment.inboxState.save(state)
     }
 
-    // MARK: Publishing
 
-    /// Reads the list and the pairing phase from the messenger and publishes them.
-    func publish() async {
-        guard let services else { return }
-        let lifecycle = self.lifecycle
-        let messenger = services.messenger
-        let list: PairedDeviceList?
-        do {
-            list = try await services.registry.list()
-        } catch DeviceStorageError.listRefused {
-            guard lifecycle == self.lifecycle else { return }
-            availability = .listRefused
-            list = nil
-        } catch {
-            list = nil
-        }
-        let phase = await messenger.pairingPhase
-        guard lifecycle == self.lifecycle else { return }
-        if let list {
-            listedDevices = list.devices
-            unreachableDevices = unreachableDevices.filter { id in list.device(id) != nil }
-            reconcileActiveApprovers(with: list.devices)
-            publishRows()
-        }
-        if services.messenger === messenger { applyPairingPhase(phase) }
-        if let paired = deliveryCheckAfterPairing {
-            deliveryCheckAfterPairing = nil
-            await sendDeliveryCheck(to: paired)
-        }
-    }
-
-    func publishRows() {
-        let reachable = account == .available
-        devices = listedDevices.map { device in
-            let reachability: DeviceReachability
-            if !reachable || unreachableDevices.contains(device.deviceID) {
-                reachability = .unreachable
-            } else if let reached = device.lastReachedAt {
-                reachability = .reached(at: reached)
-            } else {
-                reachability = .notReachedYet
-            }
-            return PairedDeviceRow(id: device.deviceID, pairingID: device.pairingID, displayName: device.displayName,
-                                   platform: device.platform, pairedAt: device.pairedAt,
-                                   lastDeliveryCheck: device.lastDeliveryCheck, reachability: reachability,
-                                   isApprover: device.isApprover)
-        }
-    }
 }
 
 /// The App's one coordinator, which the Devices section reads. The App
@@ -588,6 +567,23 @@ package final class DeviceCoordinator {
 @MainActor
 package enum DeviceServicesHost {
     package private(set) static var coordinator: DeviceCoordinator?
+
+    enum Event {
+        case push([AnyHashable: Any])
+        case screenLock
+        case unlockOrWake
+        case pendingRequestsChanged
+    }
+
+    static func receive(_ event: Event) {
+        guard let coordinator else { return }
+        switch event {
+        case .push(let hint): coordinator.handleRemoteNotification(hint)
+        case .screenLock: coordinator.screenDidLock()
+        case .unlockOrWake: coordinator.screenDidUnlockOrWake()
+        case .pendingRequestsChanged: coordinator.approvalRequestsChanged()
+        }
+    }
 
     static func install(_ coordinator: DeviceCoordinator) {
         self.coordinator = coordinator

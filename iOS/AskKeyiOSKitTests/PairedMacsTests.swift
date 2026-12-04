@@ -131,13 +131,19 @@ final class PairedMacsTests: XCTestCase {
         XCTAssertNil(world.model.accountNotice)
     }
 
-    func testAccountChangeDropsTheTokenAndPreparesTheInboxAgain() async throws {
+    func testAStoredPairCannotMoveToAnotherAccount() async throws {
         let phoneID = try world.phone.deviceID
+        let prior = world.localState.inboxPosition
+        let preparations = world.cloud.preparedDevices.filter { $0 == phoneID }.count
         world.cloud.accountState = .available(userRecordName: "_user-b")
         await world.model.refreshAccount()
-        XCTAssertEqual(world.localState.inboxPosition, InboxPosition(userRecordName: "_user-b", token: nil))
-        XCTAssertEqual(world.cloud.preparedDevices.filter { $0 == phoneID }.count, 2)
-        XCTAssertEqual(world.model.pairedMacs.count, 1, "the list is kept")
+        XCTAssertEqual(world.model.accountNotice, .unavailable)
+        XCTAssertEqual(world.localState.inboxPosition, prior)
+        XCTAssertEqual(world.cloud.preparedDevices.filter { $0 == phoneID }.count, preparations)
+        XCTAssertEqual(world.model.pairedMacs.count, 1)
+        world.cloud.accountState = .available(userRecordName: "_user-a")
+        await world.model.refreshAccount()
+        XCTAssertNil(world.model.accountNotice)
     }
 
     func testTokenIsStoredWithTheAccountAfterAPoll() async throws {

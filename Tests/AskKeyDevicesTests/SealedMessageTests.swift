@@ -25,19 +25,17 @@ final class SealedMessageTests: XCTestCase {
         XCTAssertEqual(envelope.recipient, phone.id.text)
         XCTAssertEqual(envelope.kind, 7)
         XCTAssertEqual(envelope.expiresAt.timeIntervalSince(envelope.sentAt), 600)
-        XCTAssertEqual(envelope.body.first, 1)
-        XCTAssertEqual(envelope.body[1], 0x04, "the encapsulated key is an uncompressed point")
+        XCTAssertEqual(envelope.body.first, 2)
+        XCTAssertEqual(envelope.body[1089], 0x04, "the encapsulated key is an uncompressed point")
         let inner = try PairingRuleTests.open(envelope, with: phone)
-        XCTAssertEqual(inner.bytes.count, 70 + 16 + 64, "header, the pairing ID, the signature")
-        XCTAssertEqual(inner.bytes.first, 1)
+        XCTAssertEqual(inner.bytes.count, 70 + 16 + 3373, "header, the pairing ID, the signature")
+        XCTAssertEqual(inner.bytes.first, 2)
         XCTAssertEqual(inner.bytes[1], 7)
         XCTAssertEqual(inner.bytes.subdata(in: 2..<18), mac.id.rawValue)
         XCTAssertEqual(inner.bytes.subdata(in: 18..<34), phone.id.rawValue)
         XCTAssertEqual(inner.bytes.subdata(in: 34..<50), checkID.rawValue)
         XCTAssertEqual(inner.bytes.subdata(in: 66..<70), Data([0, 0, 0, 16]))
-        XCTAssertTrue(inner.hasValidSignature(from: mac.identity.messagePublicKey))
-        XCTAssertEqual(MessageCodec.info(sender: mac.id, recipient: phone.id),
-                       Data("AskKey HPKE v1".utf8) + [0, 1] + mac.id.rawValue + phone.id.rawValue)
+        XCTAssertTrue(inner.hasValidSignature(from: mac.card))
 
         try await mac.messenger.sendDeliveryCheck(to: phone.id)
         let second = try XCTUnwrap(harness.transport.lastSent(.deliveryCheck, from: mac.id))
@@ -45,22 +43,22 @@ final class SealedMessageTests: XCTestCase {
                           "every message uses a new HPKE context")
         for kind in MessageKind.allCases {
             XCTAssertEqual(kind.recordType, kind == .deliveryCheck || kind == .approvalRequest ? .alert : .quiet)
-            XCTAssertEqual(kind.usesPreSharedKey, kind == .pairingRequest || kind == .pairingWithdrawal)
+            XCTAssertEqual(kind.usesPreSharedKey, kind.isPairing)
         }
     }
 
     func testTamperedOrRedirectedMessagesAreRefusedAndChangeNothing() async throws {
         let cases: [(String, DeviceMessageRefusal, @Sendable (DeviceEnvelope) -> DeviceEnvelope)] = [
             ("ciphertext", .decryptionFailed, { var e = $0; e.body[e.body.count - 1] ^= 1; return e }),
-            ("encapsulated key", .malformed, { var e = $0; e.body[1] = 0x05; return e }),
-            ("body version", .malformed, { var e = $0; e.body[0] = 2; return e }),
-            ("sent time", .routingMismatch, { var e = $0; e.sentAt += 1; return e }),
-            ("expiry", .routingMismatch, { var e = $0; e.expiresAt -= 1; return e }),
-            ("record name", .routingMismatch, { var e = $0; e.recordName = MessageID.random().text; return e }),
-            ("kind", .routingMismatch, { var e = $0; e.kind = 8; e.recordType = .quiet; return e }),
+            ("encapsulated key", .malformed, { var e = $0; e.body[1089] = 0x05; return e }),
+            ("body version", .malformed, { var e = $0; e.body[0] = 1; return e }),
+            ("sent time", .decryptionFailed, { var e = $0; e.sentAt += 1; return e }),
+            ("expiry", .decryptionFailed, { var e = $0; e.expiresAt -= 1; return e }),
+            ("record name", .decryptionFailed, { var e = $0; e.recordName = MessageID.random().text; return e }),
+            ("kind", .decryptionFailed, { var e = $0; e.kind = 8; e.recordType = .quiet; return e }),
             ("record type", .recordTypeMismatch, { var e = $0; e.recordType = .quiet; return e }),
-            ("unknown kind", .unknownKind, { var e = $0; e.kind = 15; return e }),
-            ("sender", .decryptionFailed, { var e = $0; e.sender = DeviceID(rawValue: Data(count: 16))!.text; return e }),
+            ("unknown kind", .unknownKind, { var e = $0; e.kind = 14; return e }),
+            ("sender", .unknownSender, { var e = $0; e.sender = DeviceID(rawValue: Data(count: 16))!.text; return e }),
             ("non-canonical sender", .malformed, { var e = $0; e.sender = e.sender.uppercased(); return e }),
             ("fractional time", .malformed, { var e = $0; e.sentAt += 0.5; return e }),
         ]
@@ -73,6 +71,31 @@ final class SealedMessageTests: XCTestCase {
             XCTAssertNil(harness.transport.records(in: mac.id).first, "\(name): no reply")
         }
         await XCTAssertFalseAsync(try await XCTUnwrapAsync(try await phone.entry(for: mac)).isReached)
+    }
+
+    func testLegacyRemovalAndDecisionCannotBeRewrappedForAnActivePair() async throws {
+        let before = try XCTUnwrap(mac.store.loadPairedDeviceList().device(phone.id))
+        let sent = UnixTime.seconds(harness.clock.now())
+        for kind in [MessageKind.unpairNotice, .approvalDecision] {
+            let sealed = try MessageCodec.seal(kind: kind, payload: before.pairingID.rawValue, identity: phone.identity,
+                                               to: mac.card, scope: before.pairingID.rawValue, preSharedKey: nil,
+                                               sentAt: sent, expiresAt: sent + 60)
+            let header = sealed.inner.bytes.prefix(66)
+            var legacy = Data(sealed.inner.bytes.dropLast(HybridSignature.byteCount))
+            legacy[0] = 1
+            let signature = try phone.identity.signWithMessageKey(legacy)
+            legacy += signature.prefix(64)
+            var old = sealed.envelope
+            old.body = Data([1]) + legacy
+            var wrapped = sealed.envelope
+            wrapped.body = try ApprovalFixture.wrap(legacy, header: header, scope: before.pairingID.rawValue, to: mac)
+            for envelope in [old, wrapped] {
+                harness.transport.insert(envelope, intoInboxOf: mac.id)
+                let report = try await mac.poll()
+                XCTAssertEqual(report.refusals, [.malformed])
+                XCTAssertEqual(try mac.store.loadPairedDeviceList().device(phone.id), before)
+            }
+        }
     }
 
     func testMessageForOneDeviceIsRefusedByAnother() async throws {
@@ -122,7 +145,7 @@ final class SealedMessageTests: XCTestCase {
                                                      from: mac, to: phone, harness: harness)
         let trailing = try PairingRuleTests.seal(.deliveryCheck, payload + [0], from: mac, to: phone, harness: harness)
         for (envelope, refusal) in [(future, DeviceMessageRefusal.sentInFuture), (tooLong, .lifetimeTooLong),
-                                    (backwards, .malformed), (wrongPairing, .bindingMismatch), (trailing, .malformed)] {
+                                    (backwards, .lifetimeTooLong), (wrongPairing, .decryptionFailed), (trailing, .malformed)] {
             harness.transport.insert(envelope, intoInboxOf: phone.id)
             await XCTAssertEqualAsync(try await phone.poll().refusals, [refusal])
         }
@@ -131,7 +154,7 @@ final class SealedMessageTests: XCTestCase {
         let stranger = SoftwareDeviceIdentity()
         let sentAt = UnixTime.seconds(harness.clock.now())
         var writer = ByteWriter()
-        writer.append(1)
+        writer.append(2)
         writer.append(MessageKind.deliveryCheck.rawValue)
         writer.append(mac.id.rawValue)
         writer.append(phone.id.rawValue)
@@ -141,9 +164,7 @@ final class SealedMessageTests: XCTestCase {
         writer.appendTime(sentAt + 300)
         writer.appendLengthPrefixed(payload)
         writer.append(try stranger.signWithMessageKey(DomainLabel.message + writer.data))
-        var context = try HPKE.Sender(recipientKey: phone.identity.agreementPublicKey, ciphersuite: .P256_SHA256_AES_GCM_256,
-                                      info: MessageCodec.info(sender: mac.id, recipient: phone.id))
-        let body = Data([1]) + context.encapsulatedKey + (try context.seal(writer.data))
+        let body = try ApprovalFixture.wrap(writer.data, header: writer.data.prefix(66), scope: Data(payload.prefix(16)), to: phone)
         let forged = DeviceEnvelope(recordType: .alert, recordName: messageID.text, sender: mac.id.text,
                                     recipient: phone.id.text, kind: 7, sentAt: UnixTime.date(sentAt),
                                     expiresAt: UnixTime.date(sentAt + 300), body: body)
@@ -153,10 +174,10 @@ final class SealedMessageTests: XCTestCase {
     }
 
     func testPairingRequestWithoutAnOpenSessionIsRefused() async throws {
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
-        await mac.messenger.cancelPairing()
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         let other = harness.makeDevice(.iOS)
         try await other.messenger.joinPairing(scannedText: qr.text, displayName: "Other")
+        await mac.messenger.cancelPairing()
         await XCTAssertEqualAsync(try await mac.poll().refusals, [.noSession])
         let report = try await mac.poll()
         XCTAssertEqual(report, InboxReport())

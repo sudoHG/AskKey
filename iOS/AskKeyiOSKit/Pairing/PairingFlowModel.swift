@@ -53,6 +53,7 @@ public final class PairingFlowModel: Identifiable {
     @ObservationIgnored private let cameraAccess: any CameraAccessChecking
     @ObservationIgnored private let deviceName: String
     @ObservationIgnored private weak var host: AppModel?
+    @ObservationIgnored private var attempt: UUID?
     @ObservationIgnored private var joined = false
     /// The last refused text, so a code that stays in view is not handled again.
     @ObservationIgnored private var rejectedText: String?
@@ -109,21 +110,25 @@ public final class PairingFlowModel: Identifiable {
     /// Checks the code and sends the pairing request, as a scan does; a
     /// refused code goes to `refused` with its explanation.
     private func send(_ text: String, refused: (ScanProblem) -> Void) async {
+        let attempt = UUID()
+        self.attempt = attempt
         stage = .sending
         scanProblem = nil
         do {
-            try await messenger.joinPairing(scannedText: text, displayName: deviceName)
-            joined = true
-            // Cancel was chosen while the request was being created. A newer
-            // pairing whose own request is under way replaces (and cancels)
-            // this session; otherwise this session is still current.
-            guard !finished else {
-                if host?.pairing?.isSessionOpen != true { await messenger.cancelPairing() }
-                return
+            if let host {
+                if !host.accountChecked || host.accountNotice != nil { await host.refreshAccount() }
+                guard !finished, self.attempt == attempt else { return }
+                guard host.accountNotice == nil, host.services?.messenger === messenger else {
+                    throw DeviceTransportError.notAuthenticated
+                }
             }
+            try await messenger.joinPairing(scannedText: text, displayName: deviceName, attempt: attempt)
+            guard self.attempt == attempt, !finished else { return }
+            joined = true
             stage = .waitingForCode
             await refresh()
         } catch {
+            guard self.attempt == attempt, !finished else { return }
             if error as? DeviceIdentityError == .unusable {
                 stage = .scanning
                 host?.identityBecameUnusable()
@@ -287,13 +292,17 @@ public final class PairingFlowModel: Identifiable {
 
     /// Cancel: ends the session and tells the Mac, by a withdrawal when no
     /// challenge has arrived. It changes nothing once the Mac is on the list.
-    func cancelIfOpen() async {
-        guard joined, !finished else {
-            finished = true
-            return
-        }
+    func abandonForAccountChange() {
         finished = true
-        await messenger.cancelPairing()
+        attempt = nil
+        Task { await messenger.abandonPairingForAccountChange() }
+    }
+
+    func cancelIfOpen() async {
+        guard !finished else { return }
+        finished = true
+        if let attempt { await messenger.cancelPairingAttempt(attempt) }
+        attempt = nil
     }
 }
 

@@ -18,6 +18,7 @@ package protocol DeviceServicesBackend: AnyObject, Sendable {
     var registersForRemoteNotifications: Bool { get }
     /// New keys with the Mac's protections; nothing is stored yet.
     func createIdentity() throws -> (identity: any DeviceIdentity, blobs: DeviceIdentityKeyBlobs)
+    func upgradeIdentity(from legacy: DeviceIdentityKeyBlobs) throws -> DeviceIdentityKeyBlobs
     /// Throws `DeviceIdentityError.unusable` when a blob no longer restores.
     func restoreIdentity(from blobs: DeviceIdentityKeyBlobs) throws -> any DeviceIdentity
     func makeInbox(for device: DeviceID) -> any DeviceInbox
@@ -66,6 +67,10 @@ package final class CloudKitDeviceServicesBackend: DeviceServicesBackend {
         return (identity, identity.keyBlobs)
     }
 
+    package func upgradeIdentity(from legacy: DeviceIdentityKeyBlobs) throws -> DeviceIdentityKeyBlobs {
+        try SecureEnclaveDeviceIdentity.upgrade(from: legacy, protections: Self.macKeyProtections, platform: .macOS).keyBlobs
+    }
+
     package func restoreIdentity(from blobs: DeviceIdentityKeyBlobs) throws -> any DeviceIdentity {
         try SecureEnclaveDeviceIdentity.restore(from: blobs)
     }
@@ -110,13 +115,19 @@ package final class VaultDeviceInboxStateStore: DeviceInboxStateStore {
 /// failed prompt throws and signs nothing.
 final class PairingAuthorizingIdentity: DeviceIdentity, @unchecked Sendable {
     private let base: any DeviceIdentity
-    private let authorize: @Sendable (String) async throws -> Void
+    private let authorize: @Sendable (Data, String) async throws -> Void
 
-    init(base: any DeviceIdentity, authorize: @escaping @Sendable (String) async throws -> Void) {
+    init(base: any DeviceIdentity, authorize: @escaping @Sendable (Data, String) async throws -> Void) {
         self.base = base
         self.authorize = authorize
     }
 
+    var latticeKeys: DeviceLatticeKeys? { base.latticeKeys }
+    var frozenCard: DeviceCard? { base.frozenCard }
+    func decapsulate(_ encapsulation: Data) throws -> SymmetricKey { try base.decapsulate(encapsulation) }
+    func publicationKey(peer: P256.KeyAgreement.PublicKey, salt: Data, info: Data) throws -> SymmetricKey {
+        try base.publicationKey(peer: peer, salt: salt, info: info)
+    }
     var messagePublicKey: P256.Signing.PublicKey { base.messagePublicKey }
     var agreementPublicKey: P256.KeyAgreement.PublicKey { base.agreementPublicKey }
     var approvalPublicKey: P256.Signing.PublicKey { base.approvalPublicKey }
@@ -127,7 +138,7 @@ final class PairingAuthorizingIdentity: DeviceIdentity, @unchecked Sendable {
     }
 
     func signWithApprovalKey(_ data: Data, reason: String) async throws -> Data {
-        try await authorize(reason)
+        try await authorize(data, reason)
         return try await base.signWithApprovalKey(data, reason: reason)
     }
 

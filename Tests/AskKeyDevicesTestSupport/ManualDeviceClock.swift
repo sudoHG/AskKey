@@ -12,6 +12,8 @@ public final class ManualDeviceClock: DeviceClock, @unchecked Sendable {
 
     public func now() -> Date { lock.withLock { current } }
 
+    public func sleep(for interval: TimeInterval) async throws { advance(by: interval) }
+
     public func advance(by interval: TimeInterval) {
         lock.withLock { current = current.addingTimeInterval(interval) }
     }

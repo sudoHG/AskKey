@@ -52,8 +52,8 @@ final class ApprovalPayloadTests: XCTestCase {
 
     func testRequestWithReservedValuesIsMalformed() throws {
         var bytes = try fields().encoded
-        bytes[16] = 2
-        assertMalformed(bytes, "layout version 2")
+        bytes[16] = 1
+        assertMalformed(bytes, "layout version 1")
         bytes[16] = 0
         assertMalformed(bytes, "layout version 0")
         for offers: UInt8 in [0x00, 0x02, 0x04, 0x05, 0x06, 0x0F, 0xFF] {
@@ -246,7 +246,7 @@ final class ApprovalPayloadTests: XCTestCase {
 
     // MARK: Kinds 11–13
 
-    private let header = ApprovalVectorTests.pairingID.rawValue + [1]
+    private let header = ApprovalVectorTests.pairingID.rawValue + [2]
     private let digest = ApprovalVectorTests.requestDigest
 
     private func decision(code: UInt8, ceiling: UInt64, slot: Data) -> Data {
@@ -260,8 +260,8 @@ final class ApprovalPayloadTests: XCTestCase {
     }
 
     func testDecisionLayout() throws {
-        let signature = Data(repeating: 0xAB, count: 64)
-        let zero = Data(count: 64)
+        let signature = Data(repeating: 0xAB, count: HybridSignature.byteCount)
+        let zero = Data(count: HybridSignature.byteCount)
         XCTAssertEqual(decision(code: 0, ceiling: 0, slot: zero).count, ApprovalDecision.byteCount)
         let deny = try ApprovalDecision(decoding: decision(code: 0, ceiling: 0, slot: zero))
         XCTAssertEqual(deny.code, .deny)
@@ -281,14 +281,14 @@ final class ApprovalPayloadTests: XCTestCase {
             ("short", decision(code: 1, ceiling: 0, slot: signature).dropLast()),
             ("long", decision(code: 1, ceiling: 0, slot: signature) + [0]),
         ]
-        for index in [0, 31, 63] {
+        for index in [0, 31, 63, 64, 3372] {
             var slot = zero
             slot[index] = 1
             malformed.append(("Deny with slot byte \(index) set", decision(code: 0, ceiling: 0, slot: slot)))
         }
         var version = decision(code: 0, ceiling: 0, slot: zero)
-        version[16] = 2
-        malformed.append(("layout version 2", version))
+        version[16] = 1
+        malformed.append(("layout version 1", version))
         for (name, payload) in malformed {
             XCTAssertThrowsError(try ApprovalDecision(decoding: payload), name) {
                 XCTAssertEqual($0 as? DeviceMessageRefusal, .malformed, name)
@@ -345,7 +345,7 @@ final class ApprovalPayloadTests: XCTestCase {
         XCTAssertEqual(receipt.count, ApprovalReceipt.byteCount)
         XCTAssertEqual(try ApprovalReceipt(decoding: receipt).requestDigest, digest)
         var receiptVersion = receipt
-        receiptVersion[16] = 2
+        receiptVersion[16] = 1
         let malformedReceipts = [receipt.dropLast(), receipt + [0], receiptVersion]
         for payload in malformedReceipts {
             XCTAssertThrowsError(try ApprovalReceipt(decoding: Data(payload))) {

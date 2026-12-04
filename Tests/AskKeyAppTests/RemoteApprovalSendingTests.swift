@@ -31,6 +31,7 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         try await harness.addUnflaggedEntry(for: harness.phone, name: "Synthetic Phone")
         XCTAssertEqual(harness.coordinator.devices.map(\.isApprover), [false])
         try harness.addCredential()
+        let fetchesBefore = harness.transport.namedFetchRequests.count
         let sentBefore = harness.transport.sentEnvelopes.count
         try harness.submitRead()
         harness.script.screenUnlocked = true
@@ -42,7 +43,7 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         harness.coordinator.screenDidLock()
         await harness.coordinator.remoteApprovalTick()
         XCTAssertEqual(harness.transport.sentEnvelopes.count, sentBefore)
-        XCTAssertTrue(harness.transport.namedFetchRequests.isEmpty)
+        XCTAssertEqual(harness.transport.namedFetchRequests.count, fetchesBefore)
         XCTAssertEqual(harness.script.activityBegins, 0)
     }
 
@@ -297,7 +298,7 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
             if harness.transport.namedFetchRequests.count > before { fetchTimes.append(second) }
         }
         XCTAssertEqual(fetchTimes, Array(1...60) + [63, 66, 69, 72])
-        let names = try XCTUnwrap(harness.transport.namedFetchRequests.first)
+        let names = try XCTUnwrap(harness.transport.namedFetchRequests.first { $0.count == 2 })
         let entry = try XCTUnwrap(harness.coordinator.remoteRequests.values.first?.entries.first)
         XCTAssertEqual(Set(names), [entry.responseID.text, entry.receiptID.text])
     }

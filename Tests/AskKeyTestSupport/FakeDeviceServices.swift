@@ -112,9 +112,15 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
         let agreement = P256.KeyAgreement.PrivateKey()
         let approval = P256.Signing.PrivateKey()
         let identity = SoftwareDeviceIdentity(messageKey: message, agreementKey: agreement, approvalKey: approval)
-        let blobs = DeviceIdentityKeyBlobs(message: message.rawRepresentation, agreement: agreement.rawRepresentation,
-                                           approval: approval.rawRepresentation)
+        let blobs = try identity.storedBlobs(platform: .macOS)
         return (identity, blobs)
+    }
+
+    package func upgradeIdentity(from legacy: DeviceIdentityKeyBlobs) throws -> DeviceIdentityKeyBlobs {
+        let identity = try SoftwareDeviceIdentity(messageKey: .init(rawRepresentation: legacy.message),
+                                                  agreementKey: .init(rawRepresentation: legacy.agreement),
+                                                  approvalKey: .init(rawRepresentation: legacy.approval))
+        return try identity.storedBlobs(platform: .macOS)
     }
 
     package func restoreIdentity(from blobs: DeviceIdentityKeyBlobs) throws -> any DeviceIdentity {
@@ -125,6 +131,7 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
             throw DeviceIdentityError.unusable
         }
         let identity = SoftwareDeviceIdentity(messageKey: message, agreementKey: agreement, approvalKey: approval)
+        try identity.restoreHybrid(blobs)
         lock.withLock { restored.append(identity) }
         return identity
     }
@@ -244,6 +251,8 @@ package final class SimulatedPairingPhone: @unchecked Sendable {
     package init(transport: any DeviceTransport, clock: any DeviceClock) {
         self.transport = transport
         let approvals = self.approvals
+        try! identity.freeze(platform: .iOS, date: clock.now())
+        store.owner = identity.frozenCard
         messenger = DeviceMessenger(identity: identity, platform: .iOS, registry: PairedDeviceRegistry(store: store),
                                     transport: transport, clock: clock,
                                     approvalHandler: { approvals.handle($0) })
@@ -251,7 +260,10 @@ package final class SimulatedPairingPhone: @unchecked Sendable {
 
     package var deviceID: DeviceID { messenger.deviceID }
 
+    package private(set) var scannedQR: PairingQRPayload?
+
     package func scan(_ qrText: String, name: String = "Synthetic Phone") async throws {
+        scannedQR = try PairingQRPayload(text: qrText)
         try await messenger.joinPairing(scannedText: qrText, displayName: name)
     }
 

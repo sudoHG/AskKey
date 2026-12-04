@@ -58,7 +58,7 @@ extension AppModel {
     /// services changed meanwhile.
     private func senderApproves(_ message: VerifiedApprovalMessage, services: DeviceServices,
                                 generation: Int) async -> Bool? {
-        guard message.sender.isApprover, !revokedPairings.contains(message.pairingID) else { return false }
+        guard message.sender.activeApprover, !revokedPairings.contains(message.pairingID) else { return false }
         guard let list = try? await services.registry.list(), isCurrent(services, generation: generation) else { return nil }
         knownList = list
         return approves(message.senderID, pairingID: message.pairingID, in: list)
@@ -66,7 +66,7 @@ extension AppModel {
 
     func approves(_ mac: DeviceID, pairingID: PairingID, in list: PairedDeviceList) -> Bool {
         guard let entry = list.device(mac) else { return false }
-        return entry.pairingID == pairingID && entry.isApprover && !revokedPairings.contains(pairingID)
+        return entry.pairingID == pairingID && entry.activeApprover && !revokedPairings.contains(pairingID)
     }
 
     private func accept(_ request: ApprovalRequest, _ message: VerifiedApprovalMessage,

@@ -37,7 +37,7 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         defer { try? library.close() }
         let coordinator = DeviceCoordinator(environment: DeviceCoordinatorEnvironment(
             vault: library.vault, backend: nil, inboxState: VaultDeviceInboxStateStore(vault: library.vault),
-            authenticate: { _ in .authenticated(.allow) }, isManagementSessionActive: { true },
+            authenticate: { _, _ in .authenticated(.allow) }, isManagementSessionActive: { true },
             automaticPolling: false
         ))
         XCTAssertFalse(DevicesSettingsModel(coordinator: coordinator).isSectionVisible)
@@ -65,7 +65,7 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         let sheet = try XCTUnwrap(model.sheet)
         guard case .qrCode(let text, _) = sheet.stage else { return XCTFail("the QR code") }
         XCTAssertTrue(text.hasPrefix("https://askkey.sudohg.com/pair#"))
-        XCTAssertEqual(text.count, 195)
+        XCTAssertEqual(text.count, 171)
         XCTAssertEqual(sheet.title, "Scan with Your iPhone")
         XCTAssertEqual(sheet.message, "Scan with the iPhone Camera. If Ask Key isn't installed, scanning leads you to install it.")
         XCTAssertTrue(sheet.showsApprovalStatement)
@@ -110,7 +110,7 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
             let cgImage = try XCTUnwrap(image?.cgImage(forProposedRect: nil, context: nil, hints: nil))
             return detector.features(in: CIImage(cgImage: cgImage)).count
         }
-        XCTAssertEqual(try codes(in: DevicesSettingsModel.makeQRImage(String(repeating: "x", count: 195))), 1)
+        XCTAssertEqual(try codes(in: DevicesSettingsModel.makeQRImage(String(repeating: "x", count: 171))), 1)
         XCTAssertEqual(try codes(in: DevicesSettingsModel.expiredQRImage), 0)
         await model.pairAgain()
         guard case .qrCode(let third, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("a new QR code") }
@@ -193,7 +193,8 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         XCTAssertTrue(model.canConfirm, "confirming again needs no new entry")
         XCTAssertTrue(harness.macConfirmations().isEmpty)
         XCTAssertTrue(harness.coordinator.devices.isEmpty)
-        XCTAssertNil(harness.library.keys.deviceItems[.pairedDevices], "a cancelled authentication stores nothing")
+        let remainingPeers = try await harness.library.vault.pairedDeviceRegistry().list().devices
+        XCTAssertTrue(remainingPeers.isEmpty)
 
         await model.confirm()
         XCTAssertEqual(model.sheet?.feedback, "System authentication didn't succeed; you can confirm again.")
@@ -240,7 +241,8 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         XCTAssertEqual(model.sheet?.message, "Another device also scanned this QR code, so pairing ended.")
 
         XCTAssertTrue(harness.coordinator.devices.isEmpty)
-        XCTAssertNil(harness.library.keys.deviceItems[.pairedDevices])
+        let remainingPeers = try await harness.library.vault.pairedDeviceRegistry().list().devices
+        XCTAssertTrue(remainingPeers.isEmpty)
         XCTAssertTrue(harness.script.authenticationReasons.isEmpty)
         await model.closeSheet()
     }

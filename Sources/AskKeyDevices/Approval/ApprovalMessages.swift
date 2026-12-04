@@ -10,7 +10,7 @@ import Foundation
 /// over the decision statement; for code 0 it is 64 zero bytes, so Allow
 /// and Deny have the same length. The message ID is the request's response ID.
 public struct ApprovalDecision: Hashable, Sendable {
-    public static let byteCount = 122
+    public static let byteCount = 3431
 
     public let pairingID: PairingID
     public let requestDigest: Data
@@ -24,13 +24,15 @@ public struct ApprovalDecision: Hashable, Sendable {
     /// device ID ‖ pairing ID ‖ request digest ‖ decision code ‖ duration
     /// ceiling. The approver is the decision's sender, the requester its
     /// recipient.
-    public static func statement(approver: DeviceID, requester: DeviceID, pairingID: PairingID, requestDigest: Data,
+    public static func statement(approver: DeviceID, requester: DeviceID, pairingID: PairingID, responseID: MessageID, requestDigest: Data,
                                  code: ApprovalDecisionCode, durationCeiling: UInt64) -> Data {
         var writer = ByteWriter()
         writer.append(DomainLabel.approvalDecision)
+        writer.append(ApprovalLayout.version)
         writer.append(approver.rawValue)
         writer.append(requester.rawValue)
         writer.append(pairingID.rawValue)
+        writer.append(responseID.rawValue)
         writer.append(requestDigest)
         writer.append(code.rawValue)
         writer.appendUInt64(durationCeiling)
