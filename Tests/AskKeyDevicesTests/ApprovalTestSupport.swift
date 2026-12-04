@@ -11,7 +11,7 @@ final class ApprovalInbox: @unchecked Sendable {
     var messages: [VerifiedApprovalMessage] { lock.withLock { received } }
 
     var handler: ApprovalMessageHandler {
-        { [self] message in
+        { [self] message, _ in
             lock.withLock { received.append(message) }
             return .processed
         }
@@ -57,7 +57,7 @@ final class OutstandingRequests: @unchecked Sendable {
     }
 
     var handler: ApprovalMessageHandler {
-        { [self] message in
+        { [self] message, _ in
             await beforeHandling?()
             return lock.withLock { handle(message) }
         }

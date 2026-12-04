@@ -6,22 +6,30 @@ import os
 /// so cleanup knows exactly which completions it must wait for.
 public final class CloudKitRecordSubmission: Sendable {
     private let retirement: OSAllocatedUnfairLock<Bool>
-    private let permit: DeviceSendPermit?
+    private let permit: DeviceSendPermit
+    private let removing: DeviceID?
     private let submitted = OSAllocatedUnfairLock(initialState: false)
 
-    init(retirement: OSAllocatedUnfairLock<Bool>, permit: DeviceSendPermit?) {
+    init(retirement: OSAllocatedUnfairLock<Bool>, permit: DeviceSendPermit, removing: DeviceID? = nil) {
         self.retirement = retirement
         self.permit = permit
+        self.removing = removing
     }
 
     var wasSubmitted: Bool { submitted.withLock { $0 } }
 
-    public func submit(_ add: () throws -> Void) throws {
-        try retirement.withLock { retired in
-            guard !retired else { throw CancellationError() }
-            try DeviceSendPermit.submit(with: permit, add)
-            submitted.withLock { $0 = true }
+    public func submit<T>(_ add: () throws -> T) throws -> T {
+        func submitWhileActive() throws -> T {
+            try retirement.withLock { retired in
+                try Task.checkCancellation()
+                guard retired == (removing != nil) else { throw CancellationError() }
+                let result = try add()
+                submitted.withLock { $0 = true }
+                return result
+            }
         }
+        if let removing { return try permit.checkedRemoval(of: removing, submitWhileActive) }
+        return try permit.checked(submitWhileActive)
     }
 }
 
@@ -37,21 +45,21 @@ public protocol CloudKitInboxService: Sendable {
 
     /// Whether the zone exists; false when CloudKit answers that it does not.
     func zoneExists(_ zoneID: CKRecordZone.ID) async throws -> Bool
-    func saveZone(_ zoneID: CKRecordZone.ID) async throws
-    func deleteZone(_ zoneID: CKRecordZone.ID) async throws
+    func saveZone(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws
+    func deleteZone(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws
 
     /// Each requested subscription, or CloudKit's error for it
     /// (`CKError.unknownItem` when it does not exist). An ID without an
     /// entry got no answer. Throws when the request as a whole failed.
     func fetchSubscriptions(_ ids: [CKSubscription.ID]) async throws -> [CKSubscription.ID: Result<CKSubscription, Error>]
-    func saveSubscription(_ subscription: CKSubscription) async throws
-    func deleteSubscriptions(_ ids: [CKSubscription.ID]) async throws -> [CKSubscription.ID: Result<Void, Error>]
+    func saveSubscription(_ subscription: CKSubscription, submission: CloudKitRecordSubmission) async throws
+    func deleteSubscriptions(_ ids: [CKSubscription.ID], submission: CloudKitRecordSubmission) async throws -> [CKSubscription.ID: Result<Void, Error>]
 
     /// Saves a new record without overwriting: a record with the same ID
     /// fails with `CKError.serverRecordChanged`.
     func createRecord(_ record: CKRecord, submission: CloudKitRecordSubmission) async throws
     /// Each record's deletion result; an ID without an entry got no answer.
-    func deleteRecords(_ ids: [CKRecord.ID], permit: DeviceInboxDeletionPermit?) async throws -> [CKRecord.ID: Result<Void, Error>]
+    func deleteRecords(_ ids: [CKRecord.ID], submission: CloudKitRecordSubmission) async throws -> [CKRecord.ID: Result<Void, Error>]
     /// Fetches records by ID in one request with the user-initiated quality
     /// of service: each record, or CloudKit's error for it
     /// (`CKError.unknownItem` when it does not exist). An ID without an entry

@@ -4,7 +4,6 @@ import Foundation
 
 extension Vault {
     func revokeDeviceIdentity() {
-        approvalRequests.removeAllActiveApprovers()
         deviceState.endEpoch()
     }
 
@@ -25,7 +24,7 @@ extension Vault {
 
     /// Called by the device coordinator before opening services after a restart.
     package func resumeDeviceReset() throws -> DeviceID? {
-        try deviceState.withLock {
+        try withResetStorage {
             let keys = try policyKeyStore()
             guard let intent = try keys.loadDeviceItem(.resetIntent) else { return nil }
             let id = try resetID(in: intent, key: requireKey())
@@ -35,12 +34,27 @@ extension Vault {
         }
     }
 
+    package func deviceItemsWereErased() throws -> Bool {
+        try withResetStorage {
+            let keys = try appKeyStore()
+            return try DeviceKeychainAccount.allCases.filter { $0 != .resetIntent }
+                .allSatisfy { try keys.loadDeviceItem($0) == nil }
+        }
+    }
+
     package func finishInboxRemoval(for id: DeviceID) throws {
-        try deviceState.withLock {
+        try withResetStorage {
             let keys = try policyKeyStore()
             if let intent = try keys.loadDeviceItem(.resetIntent), try resetID(in: intent, key: requireKey()) == id {
                 try keys.deleteDeviceItem(.resetIntent)
             }
+        }
+    }
+
+    private func withResetStorage<T>(_ body: () throws -> T) throws -> T {
+        try deviceState.withLock {
+            do { return try body() }
+            catch { revokeDeviceIdentity(); throw error }
         }
     }
 
@@ -159,20 +173,9 @@ extension Vault {
         withUnsafeBytes(of: UInt32(raw.count).bigEndian) { intent.append(contentsOf: $0) }
         intent += raw
         let sealed = DeviceKeyBlobAuthentication.seal(intent, account: .writeIntent, using: key)
-        do {
-            try keys.addDeviceItem(sealed, account: .writeIntent)
-        } catch {
-            // A confirmed absent intent leaves the authenticated predecessor untouched.
-            if (try? keys.loadDeviceItem(.writeIntent) == nil) != true { revokeDeviceIdentity() }
-            throw error
-        }
-        do {
-            guard try keys.loadDeviceItem(.writeIntent) == sealed else { throw DeviceStorageError.identityRefused }
-            try recoverDeviceIntent(sealed, keys: keys, key: key)
-        } catch {
-            revokeDeviceIdentity()
-            throw error
-        }
+        try keys.addDeviceItem(sealed, account: .writeIntent)
+        guard try keys.loadDeviceItem(.writeIntent) == sealed else { throw DeviceStorageError.identityRefused }
+        try recoverDeviceIntent(sealed, keys: keys, key: key)
     }
 
     func recoverDeviceIntent(_ intent: Data, keys: AppKeyStore, key: SymmetricKey) throws {

@@ -8,77 +8,83 @@ public protocol DeviceTransport: Sendable {
     /// Writes the envelope into the inbox of `envelope.recipient`. A missing
     /// inbox is reported as `DeviceTransportError.recipientUnreachable`; a
     /// failed send is never retried without the caller.
-    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit?) async throws
+    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws
 
     /// The changes in `device`'s own inbox since `token`, or all of it when
     /// `token` is nil. An expired token throws
     /// `DeviceTransportError.changeTokenExpired`.
-    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges
+    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges
 
     /// Deletes processed or refused messages from `device`'s own inbox.
-    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws
 }
 
-public extension DeviceTransport {
-    func send(_ envelope: DeviceEnvelope) async throws { try await send(envelope, permit: nil) }
-
-    func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {
-        try await deleteMessages(recordNames, from: device, permit: nil)
-    }
-}
-
-/// A fetched batch may delete records only in the account generation that issued the fetch.
-public struct DeviceInboxDeletionPermit: Sendable {
-    let access: DeviceUpgradeAccess
-    let generation: UInt64
-
-    public static func submit<T>(with permit: Self?, _ submit: () throws -> T) throws -> T {
-        guard let permit else { return try submit() }
-        return try permit.access.checked(permit.generation, submit)
-    }
-}
-
-/// Revocable authority checked under lock at the synchronous submission boundary.
+/// Authority for a single unit of work, including its retries and result.
 public final class DeviceSendPermit: @unchecked Sendable {
-    private let lock = NSLock()
+    let access: DeviceUpgradeAccess
+    let epoch: UInt64
+    private let pairing: PairingID?
+    private let afterRemoval: Bool
+    let retiredDevice: DeviceID?
+    private let verifyStorage: @Sendable () throws -> Bool
     private var valid = true
-    private let account: (access: DeviceUpgradeAccess, epoch: UInt64)?
 
-    package init() {
-        account = nil
+    init(access: DeviceUpgradeAccess, epoch: UInt64, pairing: PairingID? = nil, retiredDevice: DeviceID? = nil, afterRemoval: Bool = false,
+         verifyStorage: @escaping @Sendable () throws -> Bool = { true }) {
+        self.access = access
+        self.epoch = epoch
+        self.afterRemoval = afterRemoval
+        self.pairing = pairing
+        self.retiredDevice = retiredDevice
+        self.verifyStorage = verifyStorage
     }
 
-    init(access: DeviceUpgradeAccess, epoch: UInt64) {
-        account = (access, epoch)
-    }
+    func invalidate() { access.serialized { valid = false } }
+    public func belongs(to gate: DeviceUpgradeAccess) -> Bool { access === gate }
+    public var isValid: Bool { (try? checked { true }) == true }
 
-    package func invalidate() { lock.withLock { valid = false } }
-    package var isValid: Bool { (try? Self.submit(with: self) { true }) == true }
-
-    public static func submit<T>(with permit: DeviceSendPermit?, _ submit: () throws -> T) throws -> T {
-        guard let permit else { return try submit() }
-        return try permit.lock.withLock {
-            guard permit.valid else { throw DeviceMessageRefusal.bindingMismatch }
-            if let account = permit.account {
-                return try account.access.checked(account.epoch, submit)
-            }
-            return try submit()
+    public func checked<T>(_ body: () throws -> T) throws -> T {
+        try access.checked(epoch) {
+            guard retiredDevice == nil, valid, (pairing.map(access.isRevoked) ?? false) == afterRemoval else { throw DeviceMessageRefusal.bindingMismatch }
+            guard try verifyStorage() else { throw DeviceMessageRefusal.bindingMismatch }
+            return try body()
         }
+    }
+
+    /// Only the terminal notices for a removal may use its revoked pairing.
+    /// They still belong to the account and storage epoch that began the work.
+    public func removalNotice(for id: PairingID) throws -> DeviceSendPermit {
+        let notice = DeviceSendPermit(access: access, epoch: epoch, pairing: id, afterRemoval: true)
+        try notice.checked {}
+        return notice
+    }
+
+    func checkedRemoval<T>(of device: DeviceID, _ body: () throws -> T) throws -> T {
+        try access.serialized {
+            guard valid, retiredDevice == device, access.generation == epoch, try verifyStorage() else { throw CancellationError() }
+            return try body()
+        }
+    }
+
+    public static func submit<T>(with permit: DeviceSendPermit, _ body: () throws -> T) throws -> T {
+        try permit.checked(body)
     }
 }
 
 public protocol DeviceInboxRemoval: Sendable {
     /// Stop admitting work for this identity without waiting for the network.
     func retireInbox()
-    func removeInbox() async throws
+    func removeInbox(permit: DeviceSendPermit) async throws
 }
 
 public extension DeviceInboxRemoval {
     /// Bound the caller's wait even when the transport does not cooperate with cancellation.
-    func removeInboxBestEffort(timeout: Duration = .seconds(10)) async {
+    func removeInboxBestEffort(timeout: Duration = .seconds(10), authorize: @escaping @Sendable () async -> DeviceSendPermit?) async {
         let (completion, signal) = AsyncStream<Void>.makeStream()
         let removal = Task {
-            try? await removeInbox()
+            if let permit = await authorize(), !Task.isCancelled {
+                try? await removeInbox(permit: permit)
+            }
             signal.finish()
         }
         let timer = Task {

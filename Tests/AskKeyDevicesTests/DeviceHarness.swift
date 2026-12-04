@@ -165,7 +165,7 @@ final class SimulatedDevice {
                                   _ platform: DevicePlatform, _ harness: DeviceHarness, _ clock: any DeviceClock,
                                   _ options: Options) -> DeviceMessenger {
         DeviceMessenger(identity: identity, platform: platform, registry: PairedDeviceRegistry(store: store),
-                        transport: harness.transport(for: identity.deviceID, platform: platform), clock: clock,
+                        transport: harness.transport(for: identity.deviceID, platform: platform), clock: clock, upgradeAccess: .init(enabled: true),
                         approvalHandler: options.approvalHandler, removalHook: options.removalHook)
     }
 }

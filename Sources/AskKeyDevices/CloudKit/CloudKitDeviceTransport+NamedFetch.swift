@@ -7,8 +7,8 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
 
     /// `fetchMessages(named:from:recreatingMissingZone:)` with a missing own
     /// inbox zone created again, as the zone-change poll does.
-    public func fetchMessages(named recordNames: [String], from device: DeviceID) async throws -> NamedInboxFetch {
-        try await fetchMessages(named: recordNames, from: device, recreatingMissingZone: true)
+    public func fetchMessages(named recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws -> NamedInboxFetch {
+        try await fetchMessages(named: recordNames, from: device, repairPermit: permit)
     }
 
     /// Fetches the named records by record ID, at most 100 per CloudKit
@@ -29,7 +29,7 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
     /// from a process that must not repair the inbox, such as the
     /// notification extension.
     public func fetchMessages(named recordNames: [String], from device: DeviceID,
-                              recreatingMissingZone: Bool) async throws -> NamedInboxFetch {
+                              repairPermit: DeviceSendPermit?) async throws -> NamedInboxFetch {
         try requireActive()
         let zoneID = CloudKitInboxLayout.zoneID(for: device)
         var result = NamedInboxFetch()
@@ -92,8 +92,8 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
             }
         }
         try requireActive()
-        if zoneMissing, device == deviceID, recreatingMissingZone {
-            try await recreateOwnZone()
+        if zoneMissing, device == deviceID, let repairPermit {
+            try await recreateOwnZone(repairPermit)
         }
         return result
     }

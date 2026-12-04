@@ -98,7 +98,7 @@ final class ReviewFixTests: XCTestCase {
         let notice = try XCTUnwrap(harness.transport.lastSent(.pairingCancellation, from: phone.id))
         let inner = try PairingRuleTests.open(notice, with: mac, preSharedKey: qr.preSharedKey)
         _ = try await mac.messenger.handlePairingMessage(inner, recordName: notice.recordName, pskSession: second.sessionID,
-                                                         now: harness.clock.now())
+                                                         now: harness.clock.now(), epoch: mac.messenger.upgradeAccess.generation)
         await XCTAssertNotNilAsync(try await mac.entry(for: phone), "another PSK session cannot undo this result")
         try await mac.poll()
         await XCTAssertNilAsync(try await mac.entry(for: phone), "the retired session undid its result")

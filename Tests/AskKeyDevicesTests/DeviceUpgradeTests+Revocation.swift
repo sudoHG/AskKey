@@ -3,6 +3,32 @@ import AskKeyDevicesTestSupport
 import XCTest
 
 extension DeviceUpgradeTests {
+    func testStorageFailureWhileUpgradeSaveWaitsRejectsEvenAfterRecovery() async throws {
+        let h = DeviceHarness(), mac = try h.makeDevice(.macOS), phone = try h.makeDevice(.iOS)
+        let pair = try XCTUnwrap(PairingID(rawValue: Data(repeating: 5, count: 16)))
+        try seed(mac, on: phone, pair: pair, flagged: true)
+        try seed(phone, on: mac, pair: pair, flagged: true)
+        _ = try await phone.poll()
+        _ = try await mac.poll()
+        _ = try await phone.poll()
+        h.clock.advance(by: 31)
+        try await phone.messenger.consentToUpgrade(peer: mac.id, pairingID: pair, reason: "Upgrade")
+        _ = try await mac.poll()
+        XCTAssertEqual(try mac.store.loadPairedDeviceList().device(phone.id)?.phase, .authorizing)
+        h.clock.advance(by: 31)
+        let gate = Gate()
+        defer { gate.open() }
+        h.transport.beforeSubmission = { if $0.kind == Int64(MessageKind.upgradeCommit.rawValue) { await gate.wait() } }
+        let sending = Task { try await mac.messenger.consentToUpgrade(peer: phone.id, pairingID: pair, reason: "Upgrade") }
+        try await gate.waitForArrivals(1)
+        let access = mac.messenger.upgradeAccess
+        access.invalidateStorage()
+        access.setAvailable(true)
+        gate.open()
+        await XCTAssertThrowsErrorAsync(try await sending.value)
+        XCTAssertNil(h.transport.lastSent(.upgradeCommit, from: mac.id))
+    }
+
     func testFailedRemovalWhileConsentIsOpenKeepsThePairingRevoked() async throws {
         let h = DeviceHarness(), mac = try h.makeDevice(.macOS), phone = try h.makeDevice(.iOS)
         let pair = try XCTUnwrap(PairingID(rawValue: Data(repeating: 5, count: 16)))

@@ -23,7 +23,7 @@ package protocol DeviceServicesBackend: AnyObject, Sendable {
     func restoreIdentity(from blobs: DeviceIdentityKeyBlobs) throws -> any DeviceIdentity
     func makeInbox(for device: DeviceID) -> any DeviceInbox
     /// Yields whenever the iCloud account may have changed.
-    func accountChanges() -> AsyncStream<Void>
+    func accountChanges(invalidate: @escaping @Sendable () -> Void) -> AsyncStream<Void>
     /// Whether a remote notification is a hint for `device`'s own inbox. A
     /// hint only means "fetch now"; nothing in it is trusted or shown.
     func isPushHint(_ userInfo: [AnyHashable: Any], for device: DeviceID) -> Bool
@@ -32,7 +32,7 @@ package protocol DeviceServicesBackend: AnyObject, Sendable {
 /// One device's inbox: the message transport plus the account and inbox
 /// calls `CloudKitDeviceTransport` makes.
 package protocol DeviceInbox: DeviceTransport, DeviceInboxRemoval {
-    func prepareInbox() async throws -> InboxPreparation
+    func prepareInbox(permit: DeviceSendPermit) async throws -> InboxPreparation
     func accountState(storedUserRecordName: String?) async -> CloudKitAccountState
 }
 
@@ -78,8 +78,8 @@ package final class CloudKitDeviceServicesBackend: DeviceServicesBackend {
         CloudKitDeviceTransport(containerIdentifier: containerIdentifier, deviceID: device, platform: .macOS)
     }
 
-    package func accountChanges() -> AsyncStream<Void> {
-        CloudKitDeviceTransport.accountChanges()
+    package func accountChanges(invalidate: @escaping @Sendable () -> Void) -> AsyncStream<Void> {
+        CloudKitDeviceTransport.accountChanges(invalidate: invalidate)
     }
 
     package func isPushHint(_ userInfo: [AnyHashable: Any], for device: DeviceID) -> Bool {

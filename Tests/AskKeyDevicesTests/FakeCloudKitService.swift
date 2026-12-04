@@ -158,7 +158,8 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
         locked { zones.contains(zoneID.zoneName) }
     }
 
-    func saveZone(_ zoneID: CKRecordZone.ID) async throws {
+    func saveZone(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws {
+        try submission.submit {}
         await beforeZoneSave()
         try locked {
             savedZones.append(zoneID.zoneName)
@@ -167,7 +168,8 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
         }
     }
 
-    func deleteZone(_ zoneID: CKRecordZone.ID) async throws {
+    func deleteZone(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws {
+        try submission.submit {}
         try locked {
             guard zones.remove(zoneID.zoneName) != nil else { throw CKError(.zoneNotFound) }
             records[zoneID.zoneName] = nil
@@ -193,7 +195,8 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
         }
     }
 
-    func saveSubscription(_ subscription: CKSubscription) async throws {
+    func saveSubscription(_ subscription: CKSubscription, submission: CloudKitRecordSubmission) async throws {
+        try submission.submit {}
         try locked {
             savedSubscriptions.append(subscription.subscriptionID)
             if let error = _subscriptionSaveErrors[subscription.subscriptionID] { throw error }
@@ -201,8 +204,9 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
         }
     }
 
-    func deleteSubscriptions(_ ids: [CKSubscription.ID]) async throws -> [CKSubscription.ID: Result<Void, Error>] {
-        locked {
+    func deleteSubscriptions(_ ids: [CKSubscription.ID], submission: CloudKitRecordSubmission) async throws -> [CKSubscription.ID: Result<Void, Error>] {
+        try submission.submit {}
+        return locked {
             var results: [CKSubscription.ID: Result<Void, Error>] = [:]
             for id in ids {
                 results[id] = subscriptions.removeValue(forKey: id) == nil ? .failure(CKError(.unknownItem)) : .success(())
@@ -228,9 +232,9 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
         await afterRecordSubmission()
     }
 
-    func deleteRecords(_ ids: [CKRecord.ID], permit: DeviceInboxDeletionPermit?) async throws -> [CKRecord.ID: Result<Void, Error>] {
+    func deleteRecords(_ ids: [CKRecord.ID], submission: CloudKitRecordSubmission) async throws -> [CKRecord.ID: Result<Void, Error>] {
         defer { afterDeleteBatch() }
-        return try DeviceInboxDeletionPermit.submit(with: permit) { deleteRecords(ids) }
+        return try submission.submit { deleteRecords(ids) }
     }
 
     private func deleteRecords(_ ids: [CKRecord.ID]) -> [CKRecord.ID: Result<Void, Error>] {

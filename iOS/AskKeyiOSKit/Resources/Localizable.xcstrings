@@ -1713,13 +1713,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pairing ended."
+            "value": "Pairing ended. Scan a new QR code to try again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对已结束。"
+            "value": "配对已结束。请重新扫描二维码再试一次。"
           }
         }
       }

@@ -41,19 +41,20 @@ extension DeviceCoordinator {
             if account != .available { await refreshAccount() }
             guard generation == pairingGeneration else { return }
             guard account == .available else { return failPairing(.accountUnavailable(account)) }
+            let permit = try vault.deviceAccess.permit()
             do {
-                _ = try await services.inbox.prepareInbox()
+                _ = try await services.inbox.prepareInbox(permit: permit)
             } catch {
                 guard generation == pairingGeneration else { return }
                 return failPairing(.iCloudUnavailable)
             }
             guard generation == pairingGeneration, self.services === services else { return }
-            let qr = try await services.messenger.startPairing(displayName: environment.displayName())
+            let qr = try await services.messenger.startPairing(displayName: environment.displayName(), permit: permit)
             guard generation == pairingGeneration, self.services === services else {
                 await services.messenger.cancelPairing()
                 return
             }
-            pairing = .showingQRCode(text: qr.text, expiresAt: qr.qrExpiry)
+            try permit.checked { pairing = .showingQRCode(text: qr.text, expiresAt: qr.qrExpiry) }
             pairingExpiresAt = qr.qrExpiry.addingTimeInterval(Self.sessionExtension)
             startPairingPolling()
         } catch DeviceIdentityError.secureEnclaveUnavailable {
@@ -86,6 +87,8 @@ extension DeviceCoordinator {
         guard backend.isSecureEnclaveAvailable else { throw DeviceIdentityError.secureEnclaveUnavailable }
         let created = try backend.createIdentity()
         let inbox = backend.makeInbox(for: DeviceID(messagePublicKey: created.identity.messagePublicKey))
+        let access = vault.deviceAccess
+        let check = access.beginRecheck()
         let answer = await inbox.accountState(storedUserRecordName: nil)
         guard generation == pairingGeneration else { return false }
         guard case .available(let name) = answer else {
@@ -97,13 +100,16 @@ extension DeviceCoordinator {
             failPairing(.managementRequired)
             return false
         }
-        let saved = try vault.saveDeviceIdentityKeyBlobs(created.blobs) { _ = try backend.restoreIdentity(from: $0) }
+        let saved = try access.serialized {
+            guard access.isCurrentCheck(check) else { throw DeviceMessageRefusal.bindingMismatch }
+            return try vault.saveDeviceIdentityKeyBlobs(created.blobs) { _ = try backend.restoreIdentity(from: $0) }
+        }
         if saved != created.blobs {
             guard await openStoredServices() else { throw DeviceStorageError.identityRefused }
             await refreshAccount()
             return account == .available
         }
-        guard try vault.adoptDeviceListAccount(name) else {
+        guard try access.finishRecheck(check, account: name, verify: { try vault.adoptDeviceListAccount(name) }) else {
             failPairing(.accountUnavailable(.accountChanged))
             return false
         }
@@ -111,10 +117,8 @@ extension DeviceCoordinator {
             failPairing(.storageUnavailable)
             return false
         }
-        account = .available
-        await use(account: name, state: DeviceInboxState())
-        activateApproversIfNeeded()
-        return true
+        await refreshAccount()
+        return account == .available
     }
 
     /// The person typed the code the iPhone shows. Nothing here signs or

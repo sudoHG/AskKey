@@ -27,8 +27,11 @@ extension CloudKitDeviceTransport {
     /// `prepareInbox()` prepares the inbox again, in the new account.
     public func accountState(storedUserRecordName: String?) async -> CloudKitAccountState {
         guard !isRetired else { return .temporarilyUnavailable }
+        accountQuery &+= 1
+        let query = accountQuery
         let state = await currentAccountState(storedUserRecordName: storedUserRecordName)
         guard !isRetired else { return .temporarilyUnavailable }
+        guard query == accountQuery else { return .temporarilyUnavailable }
         switch state {
         case .available(let userRecordName), .accountChanged(let userRecordName):
             accountIsSignedIn(userRecordName)
@@ -70,9 +73,11 @@ extension CloudKitDeviceTransport {
 
     /// Yields whenever the system reports that the iCloud account changed
     /// (`CKAccountChanged`); the caller then asks for `accountState` again.
-    public nonisolated static func accountChanges(notificationCenter: NotificationCenter = .default) -> AsyncStream<Void> {
+    public nonisolated static func accountChanges(notificationCenter: NotificationCenter = .default,
+                                                  invalidate: @escaping @Sendable () -> Void = {}) -> AsyncStream<Void> {
         AsyncStream { continuation in
             let observer = notificationCenter.addObserver(forName: .CKAccountChanged, object: nil, queue: nil) { _ in
+                invalidate()
                 continuation.yield()
             }
             continuation.onTermination = { _ in notificationCenter.removeObserver(observer) }

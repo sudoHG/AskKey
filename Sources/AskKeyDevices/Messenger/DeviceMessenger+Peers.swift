@@ -10,21 +10,23 @@ extension DeviceMessenger {
     /// one the check is recorded as unanswered. Returns the check's message ID.
     @discardableResult
     public func sendDeliveryCheck(to id: DeviceID) async throws -> MessageID {
+        let epoch = try upgradeAccess.token()
         guard let entry = try await registry.list().device(id) else { throw DeviceMessengerError.unknownDevice }
+        let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch, pairing: entry.pairingID)
         let now = clock.now()
         let sealed = try seal(.deliveryCheck, PairingIDPayload(pairingID: entry.pairingID).encoded, to: entry.card,
                               lifetime: MessageKind.deliveryCheckLifetime, now: now)
-        let check = PendingCheck(peer: id, pairingID: entry.pairingID, sentAt: UnixTime.date(UnixTime.seconds(now)),
+        let check = PendingCheck(permit: permit, peer: id, pairingID: entry.pairingID, sentAt: UnixTime.date(UnixTime.seconds(now)),
                                  expiresAt: sealed.envelope.expiresAt)
         let messageID = sealed.inner.messageID
         pendingChecks[messageID] = check
-        try await registry.apply(.recordDeliveryCheck(id, pairingID: entry.pairingID, result: .pending(sentAt: check.sentAt)))
+        try await registry.apply(.recordDeliveryCheck(id, pairingID: entry.pairingID, result: .pending(sentAt: check.sentAt)), permit: permit)
         do {
-            try await transport.send(sealed.envelope)
+            try await transport.send(sealed.envelope, permit: permit)
         } catch {
             pendingChecks[messageID] = nil
             _ = try? await registry.apply(.recordDeliveryCheck(id, pairingID: entry.pairingID,
-                                                               result: .noReply(sentAt: check.sentAt)))
+                                                               result: .noReply(sentAt: check.sentAt)), permit: permit)
             throw error
         }
         return messageID
@@ -37,6 +39,8 @@ extension DeviceMessenger {
     public func removeDevice(_ id: DeviceID) async throws -> Bool {
         // End the sessions first, so that none can add the device back while
         // the list is being written.
+        let noticePermit = try? upgradeAccess.permit()
+        upgradeAccess.revokePeer(id)
         beginChangingPeer(id)
         defer { endChangingPeer(id) }
         let effects = endSessions(with: id)
@@ -51,8 +55,9 @@ extension DeviceMessenger {
         do {
             let sealed = try seal(.unpairNotice, PairingIDPayload(pairingID: entry.pairingID).encoded, to: entry.unpairCard(),
                                   lifetime: MessageKind.unpairNoticeLifetime, now: clock.now())
-            try await transport.send(sealed.envelope)
-            return true
+            guard let noticePermit else { return false }
+            try await transport.send(sealed.envelope, permit: noticePermit.removalNotice(for: entry.pairingID))
+            return noticePermit.isValid
         } catch {
             return false
         }

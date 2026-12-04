@@ -231,7 +231,10 @@ extension DeviceCoordinator {
             environment.log(.closedMessageNotSealed)
             return
         }
-        closedMessages[sealed.messageID] = PendingClosedMessage(envelope: sealed.envelope, retryAt: nil)
+        let permit = outcome == .cancelled && vault.deviceAccess.isRevoked(entry.pairingID)
+            ? try? entry.permit.removalNotice(for: entry.pairingID) : entry.permit
+        guard let permit, permit.isValid else { return }
+        closedMessages[sealed.messageID] = PendingClosedMessage(permit: permit, envelope: sealed.envelope, retryAt: nil)
         Task { [weak self] in await self?.transmitClosedMessage(sealed.messageID) }
     }
 
@@ -242,7 +245,7 @@ extension DeviceCoordinator {
         let lifecycle = self.lifecycle
         var retryAt: Date?
         do {
-            try await services.inbox.send(message.envelope, permit: services.storagePermit)
+            try await services.inbox.send(message.envelope, permit: message.permit)
         } catch DeviceTransportError.rateLimited(let retryAfter) {
             retryAt = now.addingTimeInterval(max(retryAfter ?? 0, Self.remoteRetryInterval))
         } catch {
@@ -266,8 +269,7 @@ extension DeviceCoordinator {
     /// joins the set again, so an addition that runs after this, before the
     /// write commits, cannot bring it back.
     func deviceWillBeRemoved(_ entry: PairedDevice) {
-        revokedApprovers.insert(entry.pairingID)
-        vault.approvalRequests.removeActiveApprover(pairingID: entry.pairingID.rawValue)
+        vault.deviceAccess.revoke(entry.pairingID)
         closeRemoteRequests(of: entry.deviceID, pairingID: entry.pairingID)
     }
 

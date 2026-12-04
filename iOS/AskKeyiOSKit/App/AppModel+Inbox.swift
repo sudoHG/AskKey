@@ -140,24 +140,24 @@ extension AppModel {
 
     private func pollOnce() async {
         guard stage == .ready, let services else { return }
-        var preparing = false
-        if !accountChecked || accountNotice != nil {
-            guard await checkAccount(services) else { return }
-            preparing = true
+        var preparing: DeviceSendPermit?
+        if !accountChecked || accountNotice != nil || (try? deviceAccess.token()) == nil {
+            guard let verified = await checkAccount(services) else { return }
+            preparing = verified
         }
         let messenger = services.messenger
-        guard let generation = try? messenger.upgradeAccess.token() else { return }
+        guard let permit = try? preparing ?? messenger.upgradeAccess.permit() else { return }
         func accountIsCurrent() -> Bool {
             self.services === services && services.messenger === messenger && accountChecked && accountNotice == nil
-                && (try? messenger.upgradeAccess.token()) == generation
+                && permit.isValid
         }
         guard accountIsCurrent() else { return }
         // The tapped record goes before the inbox preparation and the zone
         // poll: one fetch by name shows its card (#337).
         await fetchOpenedRecord(services)
         guard accountIsCurrent(), stage == .ready else { return }
-        if preparing {
-            await prepareInbox(services)
+        if let preparing {
+            await prepareInbox(services, permit: preparing)
             guard accountIsCurrent() else { return }
         }
         let before = try? await services.registry.list()
@@ -177,9 +177,11 @@ extension AppModel {
             let report = try await messenger.poll()
             let token = await messenger.inboxToken
             guard accountIsCurrent() else { return }
-            if let token, var position = environment.localState.inboxPosition {
-                position.token = token.data
-                environment.localState.inboxPosition = position
+            try permit.checked {
+                if let token, var position = environment.localState.inboxPosition {
+                    position.token = token.data
+                    environment.localState.inboxPosition = position
+                }
             }
             outcomes = report.outcomes
             AppLog.refusals(report.refusals)
@@ -279,6 +281,7 @@ extension AppModel {
     /// answers in time, and returns to the welcome screen.
     public func resetIdentity() async {
         guard stage == .unusableIdentity, !isResetting else { return }
+        deviceAccess.invalidateStorage()
         isResetting = true
         resetFailed = false
         defer { isResetting = false }
@@ -314,14 +317,22 @@ extension AppModel {
             try environment.approvals.removeApprovals()
             let transport = resetInbox ?? oldDeviceID.flatMap(environment.cloud.makeTransport(for:))
             transport?.retireInbox()
-            await transport?.removeInboxBestEffort()
+            if let transport, let id = oldDeviceID, let probe = environment.cloud.makeTransport(for: id) {
+                let check = deviceAccess.beginRecheck()
+                let access = deviceAccess, store = environment.keychain
+                await transport.removeInboxBestEffort {
+                    guard case .available = await probe.accountState(storedUserRecordName: nil) else { return nil }
+                    return try? access.removalPermit(for: id, check: check) {
+                        try DeviceKeychainAccount.all.allSatisfy { try store.data(for: $0) == nil }
+                    }
+                }
+            }
             resetInbox = nil
             try environment.keychain.deleteData(for: DeviceKeychainAccount.deletion)
         } catch {
             resetFailed = true
             return
         }
-        revokedPairings = []
         deliveryRecords = []
         pairedMacs = []
         pushHints = [:]

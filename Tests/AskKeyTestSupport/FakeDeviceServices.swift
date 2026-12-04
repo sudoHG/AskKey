@@ -31,7 +31,7 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
     private var preparationError: DeviceTransportError?
     private var namedFetchFailures: [DeviceTransportError] = []
     private var namedFetchWaits: [TimeInterval] = []
-    private var continuations: [UUID: AsyncStream<Void>.Continuation] = [:]
+    private var continuations: [UUID: @Sendable () -> Void] = [:]
 
     package init(transport: InMemoryDeviceTransport = InMemoryDeviceTransport(), clock: any DeviceClock = SystemDeviceClock(),
                  account: CloudKitAccountState = .available(userRecordName: "_synthetic-account-1")) {
@@ -149,10 +149,10 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
         FakeDeviceInbox(backend: self, device: device)
     }
 
-    package func accountChanges() -> AsyncStream<Void> {
+    package func accountChanges(invalidate: @escaping @Sendable () -> Void) -> AsyncStream<Void> {
         AsyncStream { continuation in
             let id = UUID()
-            lock.withLock { continuations[id] = continuation }
+            lock.withLock { continuations[id] = { invalidate(); continuation.yield() } }
             continuation.onTermination = { [weak self] _ in
                 self?.lock.withLock { _ = self?.continuations.removeValue(forKey: id) }
             }
@@ -161,7 +161,7 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
 
     /// Plays the system's account-change notification.
     package func signalAccountChange() {
-        for continuation in lock.withLock({ Array(continuations.values) }) { continuation.yield() }
+        for continuation in lock.withLock({ Array(continuations.values) }) { continuation() }
     }
 
     /// The push a test sends for `device`'s inbox.
@@ -202,23 +202,23 @@ final class FakeDeviceInbox: DeviceInbox, @unchecked Sendable {
         self.device = device
     }
 
-    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit?) async throws {
+    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws {
         await backend.beforeSend?()
         try await backend.transport.send(envelope, permit: permit)
         await backend.afterSend?()
     }
 
-    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {
+    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
         await backend.beforeFetch?()
-        return try await backend.transport.fetchInboxChanges(of: device, since: token)
+        return try await backend.transport.fetchInboxChanges(of: device, since: token, permit: permit)
     }
 
-    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws {
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws {
         try await backend.transport.deleteMessages(recordNames, from: device, permit: permit)
     }
 
-    func prepareInbox() async throws -> InboxPreparation {
-        try backend.recordPreparation(device)
+    func prepareInbox(permit: DeviceSendPermit) async throws -> InboxPreparation {
+        try permit.checked { try backend.recordPreparation(device) }
         return InboxPreparation()
     }
 
@@ -233,17 +233,17 @@ final class FakeDeviceInbox: DeviceInbox, @unchecked Sendable {
 
     func retireInbox() {} // This in-memory transport has no zone repair or preparation tasks.
 
-    func removeInbox() async throws {
+    func removeInbox(permit: DeviceSendPermit) async throws {
         backend.recordRemoval(device)
         await backend.afterInboxRemoval?()
     }
 }
 
 extension FakeDeviceInbox: NamedInboxFetching {
-    func fetchMessages(named recordNames: [String], from device: DeviceID) async throws -> NamedInboxFetch {
+    func fetchMessages(named recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws -> NamedInboxFetch {
         await backend.beforeFetch?()
         let wait = try backend.namedFetchAnswer()
-        var fetch = try await backend.transport.fetchMessages(named: recordNames, from: device)
+        var fetch = try await backend.transport.fetchMessages(named: recordNames, from: device, permit: permit)
         fetch.retryAfter = wait
         return fetch
     }
@@ -267,8 +267,8 @@ package final class SimulatedPairingPhone: @unchecked Sendable {
         try identity.freeze(platform: .iOS, date: clock.now())
         store.owner = identity.frozenCard
         messenger = DeviceMessenger(identity: identity, platform: .iOS, registry: PairedDeviceRegistry(store: store),
-                                    transport: transport, clock: clock,
-                                    approvalHandler: { approvals.handle($0) })
+                                    transport: transport, clock: clock, upgradeAccess: .init(enabled: true),
+                                    approvalHandler: { message, _ in approvals.handle(message) })
     }
 
     package var deviceID: DeviceID { messenger.deviceID }

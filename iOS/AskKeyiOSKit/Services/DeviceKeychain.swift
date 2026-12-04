@@ -240,29 +240,39 @@ struct IdentityKeychain {
 /// is refused, not repaired.
 final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sendable {
     private let store: any SecureItemStore
-    private let lock = NSLock()
+    let access: DeviceUpgradeAccess
     private var stopped = false
 
-    func invalidate() { lock.withLock { stopped = true } }
+    func invalidate() { access.serialized { stopped = true; access.invalidateStorage() } }
 
-    init(store: any SecureItemStore) {
+    init(store: any SecureItemStore, access: DeviceUpgradeAccess = DeviceUpgradeAccess()) {
         self.store = store
+        self.access = access
     }
 
     func loadPairedDeviceList() throws -> PairedDeviceList {
-        try lock.withLock { try read() }
+        try access.serialized { try read() }
     }
 
     private func read() throws -> PairedDeviceList {
         guard !stopped else { throw StoredIdentityError.incomplete }
+        do { return try readInstalledList() }
+        catch { access.invalidateStorage(); throw error }
+    }
+
+    private func readInstalledList() throws -> PairedDeviceList {
         guard let item = try IdentityKeychain(store: store).installedItem(), item.installed, let owner = item.blobs.hybrid?.card,
               let data = try store.data(for: DeviceKeychainAccount.pairedDevices) else { throw StoredIdentityError.incomplete }
-        return try PairedDeviceList(serialized: data, owner: owner)
+        let list = try PairedDeviceList(serialized: data, owner: owner)
+        access.observed(list)
+        return list
     }
 
     func savePairedDeviceList(_ list: PairedDeviceList) throws {
-        lock.lock()
-        defer { lock.unlock() }
+        try access.serialized { try save(list) }
+    }
+
+    private func save(_ list: PairedDeviceList) throws {
         let current = try read()
         guard list.listAccount == current.listAccount else { throw PairedDeviceListError.malformed }
         for next in list.devices {
@@ -279,11 +289,11 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
     }
 
     func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws {
-        try lock.withLock { try change.commit(to: read(), save: write) }
+        try access.serialized { try change.commit(to: read(), save: write) }
     }
 
     func adoptAccount(_ name: String) throws -> Bool {
-        try lock.withLock {
+        try access.serialized {
             var list = try read()
             if list.listAccount == name { return true }
             guard list.devices.isEmpty else { return false }
@@ -294,10 +304,16 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
     }
 
     private func write(_ list: PairedDeviceList) throws {
+        do { try writeInstalledList(list) }
+        catch { access.invalidateStorage(); throw error }
+    }
+
+    private func writeInstalledList(_ list: PairedDeviceList) throws {
         guard let item = try IdentityKeychain(store: store).installedItem(), item.installed, let owner = item.blobs.hybrid?.card
         else { throw StoredIdentityError.incomplete }
         let bytes = try list.serialized(owner: owner)
         _ = try PairedDeviceList(serialized: bytes, owner: owner)
         try store.setData(bytes, for: DeviceKeychainAccount.pairedDevices)
+        access.observed(list)
     }
 }

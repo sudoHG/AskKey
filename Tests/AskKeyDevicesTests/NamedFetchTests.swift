@@ -316,7 +316,7 @@ final class NamedFetchTests: XCTestCase {
         service.removeZone(named: zone)
         let savedZones = service.savedZoneNames.count
         let name = MessageID.random().text
-        let fetch = try await transport.fetchMessages(named: [name], from: device, recreatingMissingZone: false)
+        let fetch = try await transport.fetchMessages(named: [name], from: device, repairPermit: nil)
         XCTAssertEqual(fetch.missingRecordNames, [name])
         XCTAssertFalse(service.zoneNames.contains(zone))
         XCTAssertEqual(service.savedZoneNames.count, savedZones)
@@ -362,7 +362,7 @@ private final class FailingHandler: @unchecked Sendable {
     var calls: Int { lock.withLock { count } }
 
     var handler: ApprovalMessageHandler {
-        { [self] _ in
+        { [self] _, _ in
             lock.withLock { count += 1 }
             return .failed
         }
@@ -371,11 +371,11 @@ private final class FailingHandler: @unchecked Sendable {
 
 /// A transport that only has `DeviceTransport`'s requirements.
 private struct PlainTransport: DeviceTransport {
-    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit?) async throws {}
+    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws {}
 
-    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {
+    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
         InboxChanges(envelopes: [], newToken: InboxChangeToken(data: Data()))
     }
 
-    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws {}
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws {}
 }

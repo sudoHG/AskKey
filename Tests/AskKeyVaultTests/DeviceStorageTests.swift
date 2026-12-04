@@ -185,7 +185,6 @@ final class DeviceStorageTests: XCTestCase {
         let library = try makeLibrary()
         try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
         try await add(try syntheticDevice(), to: library)
-        let registry = try library.vault.pairedDeviceRegistry()
         let original = try XCTUnwrap(library.keys.deviceItems[.pairedDevices])
 
         var flipped = original
@@ -196,6 +195,7 @@ final class DeviceStorageTests: XCTestCase {
         let reencoded = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted]) + original.suffix(32)
         let otherKeyTag = Data(HMAC<SHA256>.authenticationCode(for: bytes, using: SymmetricKey(size: .bits256)))
         for stored in [flipped, reencoded, Data(bytes) + otherKeyTag, Data(original.prefix(31))] {
+            let registry = try library.vault.pairedDeviceRegistry()
             library.keys.deviceItems[.pairedDevices] = stored
             do {
                 _ = try await registry.list()
@@ -207,7 +207,7 @@ final class DeviceStorageTests: XCTestCase {
                 try await registry.apply(.add(try syntheticDevice()))
                 XCTFail("a refused list is not overwritten")
             } catch {
-                XCTAssertEqual(error as? DeviceStorageError, .listRefused)
+                XCTAssertEqual(error as? DeviceStorageError, .servicesStopped)
             }
             XCTAssertEqual(library.keys.deviceItems[.pairedDevices], stored, "nothing repairs the item")
         }

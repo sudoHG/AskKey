@@ -1,36 +1,6 @@
 import CryptoKit
 import Foundation
 
-/// Revocation and durable writes are serialized. Every in-flight operation captures its generation.
-public final class DeviceUpgradeAccess: @unchecked Sendable {
-    private let lock = NSLock()
-    private var enabled = true
-    private var epoch: UInt64 = 0
-
-    var generation: UInt64 { lock.withLock { epoch } }
-
-    public func setAvailable(_ value: Bool) {
-        lock.withLock {
-            if !value || value != enabled { epoch &+= 1 }
-            enabled = value
-        }
-    }
-
-    public func token() throws -> UInt64 {
-        try lock.withLock {
-            guard enabled else { throw DeviceMessageRefusal.bindingMismatch }
-            return epoch
-        }
-    }
-
-    func checked<T>(_ token: UInt64, _ body: () throws -> T) throws -> T {
-        try lock.withLock {
-            guard enabled, token == epoch else { throw DeviceMessageRefusal.bindingMismatch }
-            return try body()
-        }
-    }
-}
-
 /// Only the protocol can create this capability. The store checks the predecessor under its writer lock.
 public struct VerifiedUpgradeChange: Sendable {
     fileprivate let previous: PairedDevice
@@ -68,10 +38,10 @@ extension DeviceMessenger {
 
     private func registerUpgradePermit(for entry: PairedDevice, epoch: UInt64) throws -> DeviceSendPermit {
         let peer = entry.deviceID
-        guard changingPeers[peer] == nil, !revokedUpgradePairings.contains(entry.pairingID) else {
+        guard changingPeers[peer] == nil, !upgradeAccess.isRevoked(entry.pairingID) else {
             throw DeviceMessageRefusal.bindingMismatch
         }
-        let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch)
+        let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch, pairing: entry.pairingID)
         sendPermits.updateValue(permit, forKey: peer)?.invalidate()
         return permit
     }
@@ -194,7 +164,7 @@ extension DeviceMessenger {
     public func consentToUpgrade(peer: DeviceID, pairingID: PairingID, reason: String) async throws {
         let epoch = try upgradeAccess.token()
         guard let owner = identity.frozenCard, let entry = try await registry.list().device(peer), entry.pairingID == pairingID,
-              !revokedUpgradePairings.contains(pairingID), var tx = entry.transaction, entry.phase == .answering || entry.phase == .authorizing,
+              !upgradeAccess.isRevoked(pairingID), var tx = entry.transaction, entry.phase == .answering || entry.phase == .authorizing,
               upgradeInFlight.insert(pairingID).inserted else { throw DeviceMessageRefusal.bindingMismatch }
         defer { upgradeInFlight.remove(pairingID) }
         let proof = try UpgradeProof(owner: owner, peer: entry, candidate: DeviceCard(bytes: tx.candidate))
@@ -316,7 +286,7 @@ extension DeviceMessenger {
         do {
             try await transport.send(envelope, permit: permit)
             // An inbound reply or removal can supersede a save while CloudKit is answering.
-            guard sendPermits[expected.deviceID] === permit else { return }
+            guard permit.isValid, sendPermits[expected.deviceID] === permit else { return }
             if expected.acknowledgement != nil {
                 var delivered = expected
                 delivered.acknowledgementPending = false

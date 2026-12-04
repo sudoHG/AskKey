@@ -415,7 +415,7 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         let template = try XCTUnwrap(harness.entries(pending).first)
         harness.coordinator.remoteRequests[pending.requestID]?.entries += (0..<59).map { _ in
             let id = MessageID.random()
-            return OutstandingRemoteRequest(recipient: template.recipient, generation: template.generation,
+            return OutstandingRemoteRequest(recipient: template.recipient, permit: template.permit, generation: template.generation,
                                             responseID: id, receiptID: ApprovalReceipt.receiptID(for: id),
                                             requestDigest: template.requestDigest, offers: template.offers,
                                             timedDuration: template.timedDuration, envelope: template.envelope,

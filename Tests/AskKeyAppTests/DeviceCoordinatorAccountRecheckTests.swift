@@ -33,6 +33,36 @@ final class DeviceCoordinatorAccountRecheckTests: AskKeyAppTestCase {
         return harness.vault.approvalRequests.activeApproverGeneration(pairingID: row.pairingID.rawValue)
     }
 
+    func testSecondNotificationRevokesWhileFirstAccountAnswerIsSuspended() async throws {
+        try await harness.pairApprover()
+        let backend = harness.backend, coordinator = harness.coordinator
+        coordinator.start()
+        await coordinator.launchTask?.value
+        let access = harness.vault.deviceAccess
+        let permit = try access.permit()
+        let first = SyntheticLatch(), second = SyntheticLatch()
+        let before = backend.accountChecks
+        backend.accountAnswerGate = {
+            if backend.accountChecks == before + 1 { await first.wait() }
+            else { await second.wait() }
+        }
+        backend.signalAccountChange()
+        XCTAssertFalse(permit.isValid)
+        XCTAssertNil(activeGeneration)
+        try await harness.waitUntil { backend.accountChecks == before + 1 }
+        let epoch = access.generation
+        backend.accountState = .noAccount
+        backend.signalAccountChange()
+        XCTAssertGreaterThan(access.generation, epoch)
+        try await harness.waitUntil { backend.accountChecks == before + 2 }
+        await second.open()
+        try await harness.waitUntil { coordinator.account == .noAccount }
+        await first.open()
+        await coordinator.refresh()
+        XCTAssertNil(activeGeneration)
+        XCTAssertThrowsError(try access.token())
+    }
+
     /// A paired Mac whose account check at launch fails for now, as at a
     /// login launch before the network is up.
     private func relaunchWithTemporaryFailure() async throws {

@@ -26,7 +26,7 @@ final class IdentityMigrationTests: XCTestCase {
         let store = InMemoryListStore(owner: owner)
         try store.savePairedDeviceList(PairedDeviceList(devices: [oldEntry(phone, .iOS)]))
         let messenger = DeviceMessenger(identity: mac, platform: .macOS, registry: PairedDeviceRegistry(store: store),
-                                        transport: w.cloud.transport(for: mac.deviceID), clock: w.clock)
+                                        transport: w.cloud.transport(for: mac.deviceID), clock: w.clock, upgradeAccess: .init(enabled: true))
         func pollPhone() async {
             await w.model.processInbox()
             if let current = w.model.services?.messenger {
@@ -73,7 +73,7 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertNotNil(w.model.upgradePollTask, "the last active peer still owes an acknowledgement")
         // No duplicate Commit or creation push arrives to drive the retry.
         let commits = w.cloud.records(in: phone.deviceID).filter { $0.kind == Int64(MessageKind.upgradeCommit.rawValue) }
-        try await w.cloud.transport(for: phone.deviceID).deleteMessages(commits.map(\.recordName), from: phone.deviceID)
+        try await w.cloud.transport(for: phone.deviceID).deleteMessages(commits.map(\.recordName), from: phone.deviceID, permit: DeviceUpgradeAccess(enabled: true).permit())
         w.clock.advance(by: 31)
         await pollPhone()
         XCTAssertNotNil(w.model.upgradePollTask, "a failed acknowledgement keeps its scheduled retry")

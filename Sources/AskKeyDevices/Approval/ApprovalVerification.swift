@@ -62,7 +62,7 @@ public enum ApprovalMessageHandling: Hashable, Sendable {
 /// ID never overlap; calls for different messages can, when the zone poll
 /// and a named fetch run at the same time, so the handler keeps its own
 /// state consistent.
-public typealias ApprovalMessageHandler = @Sendable (VerifiedApprovalMessage) async -> ApprovalMessageHandling
+public typealias ApprovalMessageHandler = @Sendable (VerifiedApprovalMessage, DeviceSendPermit) async -> ApprovalMessageHandling
 
 enum ApprovalVerification {
     /// The checks of a kind 10–13 message whose sender is `entry` and whose

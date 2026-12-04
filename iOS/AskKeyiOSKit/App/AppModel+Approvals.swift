@@ -2,7 +2,8 @@ import AskKeyDevices
 import Foundation
 
 /// A receipt sealed once and sent until CloudKit saves it.
-struct OutgoingMessage: Hashable, Sendable {
+struct OutgoingMessage: Sendable {
+    let permit: DeviceSendPermit
     let envelope: DeviceEnvelope
     /// The record name of the request it acknowledges.
     let request: String
@@ -35,17 +36,21 @@ extension AppModel {
     /// from a messenger an account change replaced, one made while the
     /// account is unavailable, or one while the stored state cannot be read
     /// fails, and the message stays in the inbox.
-    func handleApproval(_ message: VerifiedApprovalMessage, generation: Int) async -> ApprovalMessageHandling {
-        guard let services, isCurrent(services, generation: generation),
+    func handleApproval(_ message: VerifiedApprovalMessage, permit: DeviceSendPermit, generation: Int) async -> ApprovalMessageHandling {
+        guard permit.belongs(to: deviceAccess), let services, isCurrent(services, generation: generation),
               message.envelope.recipient == services.deviceID.text else { return .failed }
-        switch message.message {
-        case .request(let request):
-            return await accept(request, message, services: services, generation: generation)
-        case .closed(let closed):
-            return await accept(closed, message, services: services, generation: generation)
-        case .decision, .receipt:
-            return .refused(.unexpectedKind)
+        switch await senderApproves(message, services: services, generation: generation) {
+        case nil: return .failed
+        case false?: return .refused(.bindingMismatch)
+        case true?: break
         }
+        return (try? permit.checked {
+            switch message.message {
+            case .request(let request): return accept(request, message, services: services, permit: permit)
+            case .closed(let closed): return accept(closed, message)
+            case .decision, .receipt: return .refused(.unexpectedKind)
+            }
+        }) ?? .failed
     }
 
     private func isCurrent(_ services: DeviceServices, generation: Int) -> Bool {
@@ -70,12 +75,7 @@ extension AppModel {
     }
 
     private func accept(_ request: ApprovalRequest, _ message: VerifiedApprovalMessage,
-                        services: DeviceServices, generation: Int) async -> ApprovalMessageHandling {
-        switch await senderApproves(message, services: services, generation: generation) {
-        case nil: return .failed
-        case false?: return .refused(.bindingMismatch)
-        case true?: break
-        }
+                        services: DeviceServices, permit: DeviceSendPermit) -> ApprovalMessageHandling {
         let now = environment.clock.now()
         var state = approvals
         let expired = state.prune(now: now)
@@ -127,20 +127,14 @@ extension AppModel {
         openedContent[recordName] = message
         forget(expired)
         if let receipt = try? services.sealer.sealApprovalReceipt(answering: message) {
-            outbox[receipt.envelope.recordName] = OutgoingMessage(envelope: receipt.envelope, request: recordName)
+            outbox[receipt.envelope.recordName] = OutgoingMessage(permit: permit, envelope: receipt.envelope, request: recordName)
         }
         rebuildRequests()
         settleRequestNotifications(also: expired)
         return .processed
     }
 
-    private func accept(_ closed: ApprovalClosed, _ message: VerifiedApprovalMessage,
-                        services: DeviceServices, generation: Int) async -> ApprovalMessageHandling {
-        switch await senderApproves(message, services: services, generation: generation) {
-        case nil: return .failed
-        case false?: return .refused(.bindingMismatch)
-        case true?: break
-        }
+    private func accept(_ closed: ApprovalClosed, _ message: VerifiedApprovalMessage) -> ApprovalMessageHandling {
         var state = approvals
         let expired = state.prune(now: environment.clock.now())
         let mac = message.senderID.text
@@ -200,7 +194,7 @@ extension AppModel {
     /// Refuses the pairing's messages from now on and drops the Mac's
     /// requests, without suspending. Running it again changes nothing.
     func revoke(_ entry: PairedDevice) {
-        revokedPairings.insert(entry.pairingID)
+        deviceAccess.revoke(entry.pairingID)
         dropApprovals(forMac: entry.deviceID.text)
     }
 
@@ -300,6 +294,7 @@ extension AppModel {
             openedContent[name] = nil
             decisionProblems[name] = nil
             nextAttempts[name] = nil
+            decisionPermits[name] = nil
             uncheckedRequests.remove(name)
         }
         if let opened = openedRequest, recordNames.contains(opened.id),

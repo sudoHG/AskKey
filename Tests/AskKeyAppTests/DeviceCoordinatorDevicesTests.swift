@@ -98,6 +98,10 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         let renamed = await coordinator.renameDevice(row, to: "Renamed Phone")
         XCTAssertFalse(renamed)
         XCTAssertEqual(coordinator.lastIssue, .actionFailed)
+        XCTAssertNil(coordinator.services)
+        harness.library.keys.deviceSaveFailure = nil
+        await coordinator.devicesOpened()
+        harness.library.keys.deviceSaveFailure = AppKeyStoreError.securityFailure(-25244)
         let removed = await coordinator.removeDevice(row.id)
         XCTAssertFalse(removed)
         XCTAssertEqual(coordinator.lastIssue, .actionFailed)
@@ -109,9 +113,11 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         }
         XCTAssertEqual(failures, [.renameFailed("AppKeyStoreError.securityFailure(-25244)"),
                                   .removalFailed("AppKeyStoreError.securityFailure(-25244)")])
-        XCTAssertEqual(coordinator.devices.map(\.displayName), ["Synthetic Phone"])
+        XCTAssertNil(coordinator.services)
 
         harness.library.keys.deviceSaveFailure = nil
+        await coordinator.devicesOpened()
+        XCTAssertEqual(coordinator.devices.map(\.displayName), ["Synthetic Phone"])
         let retried = await coordinator.removeDevice(row.id)
         XCTAssertTrue(retried)
         XCTAssertTrue(coordinator.devices.isEmpty)

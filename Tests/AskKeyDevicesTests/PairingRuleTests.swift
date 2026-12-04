@@ -4,6 +4,21 @@ import CryptoKit
 import XCTest
 
 final class PairingRuleTests: XCTestCase {
+    func testQRPublicationCannotSubmitOrReturnAfterAccountChange() async throws {
+        let h = DeviceHarness(), mac = try h.makeDevice(.macOS)
+        let gate = Gate()
+        defer { gate.open() }
+        h.transport.beforeSubmission = { _ in await gate.wait() }
+        let pairing = Task { try await mac.messenger.startPairing(displayName: "Mac") }
+        try await gate.waitForArrivals(1)
+        mac.messenger.upgradeAccess.invalidateAccount()
+        gate.open()
+        await XCTAssertThrowsErrorAsync(try await pairing.value)
+        XCTAssertTrue(h.transport.records(in: mac.id).isEmpty)
+        let phase = await mac.messenger.pairingPhase
+        XCTAssertNil(phase)
+    }
+
     func testPublicationCleanupKeepsTheRecordWhenItsAccountIsInvalidatedAtSubmission() async throws {
         let h = DeviceHarness(), mac = try h.makeDevice(.macOS)
         let qr = try await mac.startPairing(displayName: "Mac")

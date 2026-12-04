@@ -76,6 +76,7 @@ public struct InboxReport: Hashable, Sendable {
 /// their authentication, storage and polling schedule.
 public actor DeviceMessenger {
     struct PendingCheck {
+        let permit: DeviceSendPermit
         let peer: DeviceID
         let pairingID: PairingID
         let sentAt: Date
@@ -98,17 +99,16 @@ public actor DeviceMessenger {
     let approvalHandler: ApprovalMessageHandler?
     let removalHook: PairedDeviceRemovalHook?
 
-    public nonisolated let upgradeAccess = DeviceUpgradeAccess()
+    public nonisolated let upgradeAccess: DeviceUpgradeAccess
     var upgradeRetry: [PairingID: Date] = [:]
     var upgradeRetryTasks: [PairingID: Task<Void, Never>] = [:]
     var upgradeInFlight: Set<PairingID> = []
     var sendPermits: [DeviceID: DeviceSendPermit] = [:]
     var changingPeers: [DeviceID: Int] = [:]
-    var revokedUpgradePairings = Set<PairingID>()
     var pairingAttempt: UUID?
-    private var sessionSendPermit: DeviceSendPermit?
-    private let journalPublication: (@Sendable (String, Bool) async throws -> Void)?
-    var ownPublications: [String: DeviceEnvelope] = [:]
+    private(set) var sessionSendPermit: DeviceSendPermit?
+    private let journalPublication: (@Sendable (String, Bool, DeviceSendPermit) async throws -> Void)?
+    var ownPublications: [String: (envelope: DeviceEnvelope, epoch: UInt64)] = [:]
     private var publishing = Set<String>()
     var session: PairingSession?
     /// Changes whenever `session` is replaced, so work that awaited can tell.
@@ -139,14 +139,15 @@ public actor DeviceMessenger {
     /// `removalHook` is called with each entry before any removal of it
     /// commits, including one caused by an unpair notice or by pairing again.
     public init(identity: any DeviceIdentity, platform: DevicePlatform, registry: PairedDeviceRegistry,
-                transport: any DeviceTransport, clock: any DeviceClock, inboxToken: InboxChangeToken? = nil,
+                transport: any DeviceTransport, clock: any DeviceClock, upgradeAccess: DeviceUpgradeAccess, inboxToken: InboxChangeToken? = nil,
                 approvalHandler: ApprovalMessageHandler? = nil, removalHook: PairedDeviceRemovalHook? = nil,
-                journalPublication: (@Sendable (String, Bool) async throws -> Void)? = nil) {
+                journalPublication: (@Sendable (String, Bool, DeviceSendPermit) async throws -> Void)? = nil) {
         self.identity = identity
         self.platform = platform
         self.registry = registry
         self.transport = transport
         self.clock = clock
+        self.upgradeAccess = upgradeAccess
         self.inboxToken = inboxToken
         self.approvalHandler = approvalHandler
         self.removalHook = removalHook
@@ -162,37 +163,42 @@ public actor DeviceMessenger {
     // MARK: Pairing
 
     /// The current or last session's phase, or nil before any session.
-    public var pairingPhase: PairingPhase? { session?.phase }
+    public var pairingPhase: PairingPhase? {
+        if let sessionSendPermit, !sessionSendPermit.isValid { abandonPairingForAccountChange() }
+        return session?.phase
+    }
 
     /// Initiator, step 1: ends any open session that has not added its peer,
     /// then starts a new one and returns the QR payload to show. Throws
     /// `DeviceIdentityError`.
-    public func startPairing(displayName: String) async throws -> PairingQRPayload {
+    public func startPairing(displayName: String, permit initialPermit: DeviceSendPermit? = nil) async throws -> PairingQRPayload {
         guard let card = identity.frozenCard, card.platform == platform else { throw DeviceIdentityError.unusable }
         guard platform == .macOS else { throw DeviceMessengerError.wrongRole }
+        let permit = try initialPermit ?? upgradeAccess.permit()
+        guard permit.access === upgradeAccess, permit.isValid else { throw DeviceMessengerError.sessionEnded }
         let attempt = UUID()
         pairingAttempt = attempt
         await endOpenSession()
-        while pairingAttempt == attempt {
+        while pairingAttempt == attempt, permit.isValid {
             let new = try PairingSession.initiate(identity: identity, card: card, displayName: displayName, now: clock.now())
             let qr = new.qr
             let publication = try CardPublication.seal(card: card, to: deviceID, id: MessageID(rawValue: qr.sessionID.rawValue)!,
                                                        scope: qr.sessionID.rawValue, purpose: 1, key: CardPublication.qrKey(qr),
                                                        sentAt: UnixTime.seconds(clock.now()), expiresAt: UnixTime.seconds(qr.qrExpiry))
             let name = publication.recordName
-            try await journalPublication?(name, true)
+            try await journalPublication?(name, true, permit)
             guard pairingAttempt == attempt else {
-                try await journalPublication?(name, false)
+                try await journalPublication?(name, false, permit)
                 break
             }
             publishing.insert(name)
-            ownPublications[name] = publication
+            ownPublications[name] = (publication, permit.epoch)
             do {
-                try await transport.send(publication)
+                try await transport.send(publication, permit: permit)
             } catch CardPublicationError.collision {
                 publishing.remove(name)
                 ownPublications[name] = nil
-                try await journalPublication?(name, false)
+                try await journalPublication?(name, false, permit)
                 continue
             } catch {
                 publishing.remove(name)
@@ -201,10 +207,10 @@ public actor DeviceMessenger {
                 throw error
             }
             publishing.remove(name)
-            guard pairingAttempt == attempt, qr.qrExpiry > clock.now() else { break }
-            replaceSession(with: new)
+            guard permit.isValid, pairingAttempt == attempt, qr.qrExpiry > clock.now() else { break }
+            replaceSession(with: new, permit: permit)
             await cleanPublications()
-            guard pairingAttempt == attempt, session?.endReason == nil, qr.qrExpiry > clock.now()
+            guard permit.isValid, pairingAttempt == attempt, session?.endReason == nil, qr.qrExpiry > clock.now()
             else { throw DeviceMessengerError.sessionEnded }
             return qr
         }
@@ -216,29 +222,30 @@ public actor DeviceMessenger {
     /// foreign code, and sends the pairing request. Throws
     /// `PairingQRPayloadError`, `DeviceMessengerError` or `DeviceIdentityError`.
     public func joinPairing(scannedText: String, displayName: String, attempt: UUID = UUID(),
-                            accountGeneration: UInt64? = nil) async throws {
-        let epoch = try accountGeneration ?? upgradeAccess.token()
-        try upgradeAccess.checked(epoch) {}
+                            permit initialPermit: DeviceSendPermit? = nil) async throws {
+        let permit = try initialPermit ?? upgradeAccess.permit()
+        guard permit.access === upgradeAccess else { throw DeviceMessengerError.sessionEnded }
+        try permit.checked {}
         pairingAttempt = attempt
         let qr = try PairingQRPayload(text: scannedText)
         guard let card = identity.frozenCard, card.platform == platform else { throw DeviceIdentityError.unusable }
         guard platform == .iOS else { throw DeviceMessengerError.wrongRole }
         guard clock.now() < qr.qrExpiry else { throw PairingQRPayloadError.expired }
         guard let named = transport as? any NamedInboxFetching else { throw DeviceMessengerError.namedFetchUnavailable }
-        let envelope = try await fetchPublication(qr, from: named, attempt: attempt, epoch: epoch)
+        let envelope = try await fetchPublication(qr, from: named, attempt: attempt, permit: permit)
         let published = try CardPublication.openQR(envelope, qr: qr, now: clock.now())
         let list = try await registry.list()
-        try upgradeAccess.checked(epoch) {}
+        try permit.checked {}
         guard pairingAttempt == attempt else { throw DeviceMessengerError.sessionEnded }
         let new = try PairingSession.respond(to: qr, publishedCard: published, identity: identity, card: card, displayName: displayName,
                                              now: clock.now(), list: list)
         await endOpenSession()
-        try upgradeAccess.checked(epoch) {}
+        try permit.checked {}
         guard pairingAttempt == attempt, qr.qrExpiry > clock.now() else { throw DeviceMessengerError.sessionEnded }
-        replaceSession(with: new, permit: DeviceSendPermit(access: upgradeAccess, epoch: epoch))
+        replaceSession(with: new, permit: permit)
         await flushOutbox()
         guard pairingAttempt == attempt else { throw DeviceMessengerError.sessionEnded }
-        do { try upgradeAccess.checked(epoch) {} }
+        do { try permit.checked {} }
         catch {
             abandonPairingForAccountChange()
             throw error
@@ -320,7 +327,7 @@ public actor DeviceMessenger {
         }
         // The prompt may have outlasted the session or seen it end.
         await perform(session?.tick(now: clock.now()) ?? [])
-        guard generation == sessionGeneration, session?.confirmationBytes == bytes else {
+        guard sessionSendPermit?.isValid == true, generation == sessionGeneration, session?.confirmationBytes == bytes else {
             throw DeviceMessengerError.sessionEnded
         }
         let effects: [PairingEffect]
@@ -343,13 +350,13 @@ public actor DeviceMessenger {
 
     /// Invalidate a responder's work locally when its CloudKit account disappears.
     /// A withdrawal belongs to the old account and must not be sent through the new one.
-    public func abandonPairingForAccountChange() {
-        guard platform == .iOS else { return }
+    public func abandonPairingForAccountChange(attempt: UUID? = nil) {
+        if let attempt, attempt != pairingAttempt { return }
         pairingAttempt = nil
         sessionGeneration += 1
         sessionSendPermit?.invalidate()
         sessionSendPermit = nil
-        session = nil
+        session?.close(.cancelled)
         retiredSessions.removeAll()
     }
 
@@ -357,12 +364,12 @@ public actor DeviceMessenger {
         if pairingAttempt == attempt { await cancelPairing() }
     }
 
-    private func fetchPublication(_ qr: PairingQRPayload, from named: any NamedInboxFetching, attempt: UUID, epoch: UInt64) async throws -> DeviceEnvelope {
+    private func fetchPublication(_ qr: PairingQRPayload, from named: any NamedInboxFetching, attempt: UUID, permit: DeviceSendPermit) async throws -> DeviceEnvelope {
         while pairingAttempt == attempt && !Task.isCancelled {
-            try upgradeAccess.checked(epoch) {}
+            try permit.checked {}
             guard clock.now() < qr.qrExpiry else { throw PairingQRPayloadError.expired }
-            let result = try await named.fetchMessages(named: [qr.sessionID.description], from: qr.initiatorID)
-            try upgradeAccess.checked(epoch) {}
+            let result = try await named.fetchMessages(named: [qr.sessionID.description], from: qr.initiatorID, permit: permit)
+            try permit.checked {}
             guard pairingAttempt == attempt else { throw DeviceMessengerError.sessionEnded }
             if let envelope = result.envelopes.first { return envelope }
             guard result.malformedRecordNames.isEmpty else { throw DeviceMessageRefusal.malformed }
@@ -375,14 +382,21 @@ public actor DeviceMessenger {
     func cleanPublications() async {
         let live = session.flatMap { $0.role == .initiator && !$0.added && $0.endReason == nil && $0.qr.qrExpiry > clock.now()
             ? $0.qr.sessionID.description : nil }
-        let obsolete = ownPublications.keys.filter { $0 != live && !publishing.contains($0) }
+        var obsolete = ownPublications.keys.filter { $0 != live && !publishing.contains($0) }
         guard !obsolete.isEmpty, let epoch = try? upgradeAccess.token() else { return }
         do {
-            let permit = DeviceInboxDeletionPermit(access: upgradeAccess, generation: epoch)
+            let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch)
+            let stale = obsolete.filter { ownPublications[$0]?.epoch != epoch }
+            if !stale.isEmpty {
+                guard let fetcher = transport as? any NamedInboxFetching else { return }
+                let fetched = try await fetcher.fetchMessages(named: stale, from: deviceID, permit: permit)
+                let verified = Set(fetched.envelopes.filter { ownPublications[$0.recordName]?.envelope == $0 }.map(\.recordName))
+                obsolete.removeAll { stale.contains($0) && !verified.contains($0) }
+            }
             try await transport.deleteMessages(obsolete, from: deviceID, permit: permit)
             for name in obsolete {
                 try upgradeAccess.checked(epoch) {}
-                try await journalPublication?(name, false)
+                try await journalPublication?(name, false, permit)
                 ownPublications[name] = nil
             }
         } catch { /* Retry at the next poll. */ }
@@ -393,7 +407,7 @@ public actor DeviceMessenger {
         await perform(self.session?.cancel(.cancelled, now: clock.now()) ?? [])
     }
 
-    func replaceSession(with new: PairingSession, permit: DeviceSendPermit? = nil) {
+    func replaceSession(with new: PairingSession, permit: DeviceSendPermit) {
         if let old = session, old.added, old.isOpen(at: clock.now()) {
             retiredSessions.append(old)
         }
@@ -438,19 +452,21 @@ public actor DeviceMessenger {
         for (id, check) in pendingChecks where check.expiresAt <= now {
             pendingChecks[id] = nil
             _ = try? await registry.apply(.recordDeliveryCheck(check.peer, pairingID: check.pairingID,
-                                                               result: .noReply(sentAt: check.sentAt)))
+                                                               result: .noReply(sentAt: check.sentAt)), permit: check.permit)
         }
     }
 
     /// A check recorded as pending by an earlier run cannot be answered in
     /// this one; it becomes unanswered when its lifetime ends.
     private func adoptStoredChecks() async {
-        guard !adoptedStoredChecks, let list = try? await registry.list() else { return }
+        guard !adoptedStoredChecks, let epoch = try? upgradeAccess.token(), let list = try? await registry.list(),
+              (try? upgradeAccess.token()) == epoch else { return }
         adoptedStoredChecks = true
         for device in list.devices {
             guard case .pending(let sentAt) = device.lastDeliveryCheck,
                   !pendingChecks.values.contains(where: { $0.peer == device.deviceID && $0.sentAt == sentAt }) else { continue }
-            pendingChecks[.random()] = PendingCheck(peer: device.deviceID, pairingID: device.pairingID, sentAt: sentAt,
+            let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch, pairing: device.pairingID)
+            pendingChecks[.random()] = PendingCheck(permit: permit, peer: device.deviceID, pairingID: device.pairingID, sentAt: sentAt,
                                                     expiresAt: sentAt.addingTimeInterval(MessageKind.deliveryCheckLifetime))
         }
     }
@@ -487,10 +503,11 @@ public actor DeviceMessenger {
             guard entry.card.compressedPublicKeys.isDisjoint(with: identity.compressedPublicKeys) else {
                 throw PairedDeviceListError.keyConflict
             }
-            try await commit(.add(entry))
+            guard let sessionSendPermit else { return }
+            try await commit(.add(entry), permit: sessionSendPermit)
             // The session may have ended while the list was written, for
             // example by Cancel, a cancellation or a removal; then it stores nothing.
-            guard generation == sessionGeneration, let current = session, current.isOpen(at: clock.now()) else {
+            guard sessionSendPermit.isValid, generation == sessionGeneration, let current = session, current.isOpen(at: clock.now()) else {
                 await roll(back: PendingRollback(deviceID: entry.deviceID, pairingID: entry.pairingID))
                 return
             }
@@ -522,6 +539,8 @@ public actor DeviceMessenger {
     /// queued and is resent with the same message ID; an expired one is dropped.
     func flushOutbox() async {
         let generation = sessionGeneration
+        guard let sessionSendPermit else { return }
+        guard sessionSendPermit.isValid else { abandonPairingForAccountChange(); return }
         var attempted = Set<String>()
         while generation == sessionGeneration,
               let envelope = session?.outbox.first(where: { !attempted.contains($0.recordName) }) {
@@ -532,7 +551,7 @@ public actor DeviceMessenger {
             }
             do {
                 try await transport.send(envelope, permit: sessionSendPermit)
-                if generation == sessionGeneration {
+                if generation == sessionGeneration, sessionSendPermit.isValid {
                     session?.outbox.removeAll { $0.recordName == envelope.recordName }
                     session?.messageSent(envelope.recordName)
                 }
@@ -545,41 +564,28 @@ public actor DeviceMessenger {
     /// Commits a list change, calling the removal hook first for every
     /// entry the change removes.
     @discardableResult
-    func commit(_ change: PairedDeviceChange) async throws -> PairedDeviceChangeOutcome {
+    func commit(_ change: PairedDeviceChange, permit: DeviceSendPermit? = nil) async throws -> PairedDeviceChangeOutcome {
         let peer: DeviceID
         switch change {
-        case .add(let entry): peer = entry.deviceID
+        case .add(let entry):
+            peer = entry.deviceID
+            upgradeAccess.revokePeer(peer, keeping: entry.pairingID)
         case .remove(let id, let pairingID):
-            revokedUpgradePairings.insert(pairingID)
+            upgradeAccess.revoke(pairingID)
             peer = id
-        default: return try await registry.apply(change)
+        default: return try await registry.apply(change, permit: permit)
         }
         beginChangingPeer(peer)
         defer { endChangingPeer(peer) }
-        return try await registry.apply(change) { entry in await self.willRemove(entry) }
+        return try await registry.apply(change, permit: permit) { entry in await self.willRemove(entry) }
     }
 
     private func willRemove(_ entry: PairedDevice) async {
-        revokedUpgradePairings.insert(entry.pairingID)
+        upgradeAccess.revoke(entry.pairingID)
         await removalHook?(entry)
     }
 
     func dropChecks(for peer: DeviceID) {
         pendingChecks = pendingChecks.filter { $0.value.peer != peer }
-    }
-}
-
-/// Processed message IDs, kept in memory until their messages expire.
-struct ProcessedMessageIDs {
-    private var expiries: [MessageID: Date] = [:]
-
-    func contains(_ id: MessageID) -> Bool { expiries[id] != nil }
-
-    mutating func insert(_ id: MessageID, until expiry: Date) {
-        expiries[id] = max(expiries[id] ?? expiry, expiry)
-    }
-
-    mutating func prune(now: Date) {
-        expiries = expiries.filter { $0.value > now }
     }
 }

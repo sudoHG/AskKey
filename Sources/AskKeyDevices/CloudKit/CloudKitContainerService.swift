@@ -31,14 +31,24 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
         }
     }
 
-    func saveZone(_ zoneID: CKRecordZone.ID) async throws {
-        let results = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: zoneID)], deleting: [])
-        _ = try Self.answer(results.saveResults[zoneID]).get()
+    func saveZone(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws {
+        try await modifyZone(CKModifyRecordZonesOperation(recordZonesToSave: [CKRecordZone(zoneID: zoneID)]), submission)
     }
 
-    func deleteZone(_ zoneID: CKRecordZone.ID) async throws {
-        let results = try await database.modifyRecordZones(saving: [], deleting: [zoneID])
-        try Self.answer(results.deleteResults[zoneID]).get()
+    func deleteZone(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws {
+        try await modifyZone(CKModifyRecordZonesOperation(recordZoneIDsToDelete: [zoneID]), submission)
+    }
+
+    private func modifyZone(_ operation: CKModifyRecordZonesOperation, _ submission: CloudKitRecordSubmission) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            operation.modifyRecordZonesResultBlock = { result in
+                continuation.resume(with: result.mapError { error in
+                    (error as? CKError)?.partialErrorsByItemID?.values.first ?? error
+                })
+            }
+            do { try submission.submit { database.add(operation) } }
+            catch { continuation.resume(throwing: error) }
+        }
     }
 
     func fetchSubscriptions(_ ids: [CKSubscription.ID]) async throws -> [CKSubscription.ID: Result<CKSubscription, Error>] {
@@ -53,13 +63,34 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
         }
     }
 
-    func saveSubscription(_ subscription: CKSubscription) async throws {
-        let results = try await database.modifySubscriptions(saving: [subscription], deleting: [])
-        _ = try Self.answer(results.saveResults[subscription.subscriptionID]).get()
+    func saveSubscription(_ subscription: CKSubscription, submission: CloudKitRecordSubmission) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let operation = CKModifySubscriptionsOperation(subscriptionsToSave: [subscription])
+            operation.modifySubscriptionsResultBlock = { result in
+                continuation.resume(with: result.mapError { error in
+                    (error as? CKError)?.partialErrorsByItemID?[subscription.subscriptionID] ?? error
+                })
+            }
+            do { try submission.submit { database.add(operation) } }
+            catch { continuation.resume(throwing: error) }
+        }
     }
 
-    func deleteSubscriptions(_ ids: [CKSubscription.ID]) async throws -> [CKSubscription.ID: Result<Void, Error>] {
-        try await database.modifySubscriptions(saving: [], deleting: ids).deleteResults
+    func deleteSubscriptions(_ ids: [CKSubscription.ID], submission: CloudKitRecordSubmission) async throws -> [CKSubscription.ID: Result<Void, Error>] {
+        try await withCheckedThrowingContinuation { continuation in
+            let results = OSAllocatedUnfairLock(initialState: [CKSubscription.ID: Result<Void, Error>]())
+            let operation = CKModifySubscriptionsOperation(subscriptionIDsToDelete: ids)
+            operation.perSubscriptionDeleteBlock = { id, result in results.withLock { $0[id] = result } }
+            operation.modifySubscriptionsResultBlock = { result in
+                if case .failure(let error) = result, (error as? CKError)?.code != .partialFailure {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: results.withLock { $0 })
+                }
+            }
+            do { try submission.submit { database.add(operation) } }
+            catch { continuation.resume(throwing: error) }
+        }
     }
 
     func createRecord(_ record: CKRecord, submission: CloudKitRecordSubmission) async throws {
@@ -77,7 +108,7 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
         }
     }
 
-    func deleteRecords(_ ids: [CKRecord.ID], permit: DeviceInboxDeletionPermit?) async throws -> [CKRecord.ID: Result<Void, Error>] {
+    func deleteRecords(_ ids: [CKRecord.ID], submission: CloudKitRecordSubmission) async throws -> [CKRecord.ID: Result<Void, Error>] {
         try await withCheckedThrowingContinuation { continuation in
             let results = OSAllocatedUnfairLock(initialState: [CKRecord.ID: Result<Void, Error>]())
             let operation = CKModifyRecordsOperation(recordIDsToDelete: ids)
@@ -90,7 +121,7 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
                     continuation.resume(returning: results.withLock { $0 })
                 }
             }
-            do { try DeviceInboxDeletionPermit.submit(with: permit) { database.add(operation) } }
+            do { try submission.submit { database.add(operation) } }
             catch { continuation.resume(throwing: error) }
         }
     }
@@ -135,8 +166,4 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
         return CloudKitZoneChanges(records: records, failedRecordIDs: failed, token: tokenData, moreComing: changes.moreComing)
     }
 
-    /// A per-item result CloudKit left out counts as a failed request.
-    private static func answer<T>(_ result: Result<T, Error>?) -> Result<T, Error> {
-        result ?? .failure(CKError(.internalError))
-    }
 }

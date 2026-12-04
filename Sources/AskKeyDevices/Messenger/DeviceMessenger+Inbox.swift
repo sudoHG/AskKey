@@ -1,5 +1,20 @@
 import Foundation
 
+/// Processed message IDs, kept in memory until their messages expire.
+struct ProcessedMessageIDs {
+    private var expiries: [MessageID: Date] = [:]
+
+    func contains(_ id: MessageID) -> Bool { expiries[id] != nil }
+
+    mutating func insert(_ id: MessageID, until expiry: Date) {
+        expiries[id] = max(expiries[id] ?? expiry, expiry)
+    }
+
+    mutating func prune(now: Date) {
+        expiries = expiries.filter { $0.value > now }
+    }
+}
+
 private extension InboxReport {
     mutating func recordBusy(_ name: String) {
         failed += 1
@@ -49,7 +64,7 @@ extension DeviceMessenger {
         while true {
             let changes: InboxChanges
             do {
-                changes = try await transport.fetchInboxChanges(of: deviceID, since: cursor)
+                changes = try await transport.fetchInboxChanges(of: deviceID, since: cursor, permit: DeviceSendPermit(access: upgradeAccess, epoch: upgradeEpoch))
             } catch DeviceTransportError.changeTokenExpired where !restarted {
                 cursor = nil
                 restarted = true
@@ -66,7 +81,7 @@ extension DeviceMessenger {
             let page = try await process(changes.envelopes, malformed: changes.malformedRecordNames,
                                          failed: changes.failedRecordNames, carrying: held, upgradeEpoch: upgradeEpoch, into: &report)
             held = page.held
-            guard upgradeAccess.generation == upgradeEpoch else { break }
+            guard upgradeAccess.generation == upgradeEpoch else { return report }
             committable = committable && page.settled
             if committable, held.isEmpty {
                 do { try upgradeAccess.checked(upgradeEpoch) { inboxToken = changes.newToken } }
@@ -128,7 +143,7 @@ extension DeviceMessenger {
             var held: [DeviceEnvelope] = []
             for envelope in pending {
                 guard upgradeAccess.generation == upgradeEpoch else { return (false, []) }
-                if envelope.expiresAt > clock.now(), ownPublications[envelope.recordName] == envelope {
+                if envelope.expiresAt > clock.now(), ownPublications[envelope.recordName]?.envelope == envelope {
                     firstFetched[envelope.recordName] = nil
                     settled = false
                     continue
@@ -171,9 +186,15 @@ extension DeviceMessenger {
             pending = held
         }
         if !deletable.isEmpty {
-            guard upgradeAccess.generation == upgradeEpoch else { return (false, []) }
-            let permit = DeviceInboxDeletionPermit(access: upgradeAccess, generation: upgradeEpoch)
-            try await transport.deleteMessages(deletable, from: deviceID, permit: permit)
+            let permit = upgradeAccess.inboxPermit(epoch: upgradeEpoch)
+            do {
+                try await transport.deleteMessages(deletable, from: deviceID, permit: permit)
+                try permit.checked {}
+            } catch {
+                if permit.isValid { throw error }
+                for name in deletable { report.recordBusy(name) }
+                return (false, pending)
+            }
         }
         for name in deletable {
             firstFetched[name] = nil
@@ -221,13 +242,15 @@ extension DeviceMessenger {
         } catch let refusal as DeviceMessageRefusal {
             return .refused(refusal, authenticated: false)
         }
+        guard (try? upgradeAccess.token()) == upgradeEpoch else { return .busy }
         let inner = opened.inner
         guard !processed.contains(inner.messageID) else { return .refused(.replayed, authenticated: false) }
         guard inFlight.insert(inner.messageID).inserted else { return .busy }
         defer { inFlight.remove(inner.messageID) }
         let outcome = routing.kind.isPairing
-            ? try await handlePairingMessage(inner, recordName: envelope.recordName, pskSession: opened.session, now: now)
-            : try await handlePeerMessage(inner, envelope: envelope, now: now)
+            ? try await handlePairingMessage(inner, recordName: envelope.recordName, pskSession: opened.session, now: now, epoch: upgradeEpoch)
+            : try await handlePeerMessage(inner, envelope: envelope, now: now, epoch: upgradeEpoch)
+        guard (try? upgradeAccess.token()) == upgradeEpoch else { return .busy }
         switch outcome {
         case .processed, .refused(_, authenticated: true):
             processed.insert(inner.messageID, until: UnixTime.date(inner.expiresAt))
@@ -286,7 +309,7 @@ extension DeviceMessenger {
     /// pairing this session is replacing, or that is an unpair notice, is
     /// held until the session ends, so a notice from before a removal and a
     /// new pairing cannot end the new pairing.
-    private func handlePeerMessage(_ inner: InnerMessage, envelope: DeviceEnvelope, now: Date) async throws -> Outcome {
+    private func handlePeerMessage(_ inner: InnerMessage, envelope: DeviceEnvelope, now: Date, epoch: UInt64) async throws -> Outcome {
         let list = try await registry.list()
         let open = session.flatMap { $0.isOpen(at: now) && !$0.added ? $0 : nil }
         let fromSessionPeer = open?.peerID == inner.sender
@@ -300,20 +323,30 @@ extension DeviceMessenger {
            inner.payload.prefix(16) == pending.rawValue, let candidate = open?.peerMessageKey {
             return inner.hasValidSignature(from: candidate) ? .held : .refused(.badSignature, authenticated: false)
         }
+        let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch, pairing: entry.pairingID)
+        guard permit.isValid else { return .busy }
         let signingCard = try inner.kind == .unpairNotice ? entry.unpairCard() : entry.card
         guard inner.hasValidSignature(from: signingCard) else {
             return .refused(.badSignature, authenticated: false)
         }
         if fromSessionPeer, inner.kind == .unpairNotice { return .held }
-        if inner.kind.isApproval {
-            return try await applyApproval(inner, envelope: envelope, from: entry, holdingMismatch: fromSessionPeer)
+        let outcome: Outcome
+        do {
+            if inner.kind.isApproval {
+                outcome = try await applyApproval(inner, envelope: envelope, from: entry, holdingMismatch: fromSessionPeer, permit: permit)
+            } else {
+                outcome = try await apply(inner, from: entry, now: now, permit: permit)
+            }
+        } catch {
+            if !permit.isValid { return .busy }
+            throw error
         }
-        let outcome = try await apply(inner, from: entry, now: now)
+        guard inner.kind == .unpairNotice || permit.isValid else { return .busy }
         if case .refused(.bindingMismatch, _) = outcome, fromSessionPeer { return .held }
         return outcome
     }
 
-    private func apply(_ inner: InnerMessage, from entry: PairedDevice, now: Date) async throws -> Outcome {
+    private func apply(_ inner: InnerMessage, from entry: PairedDevice, now: Date, permit: DeviceSendPermit) async throws -> Outcome {
         switch inner.kind {
         case .unpairNotice:
             guard let payload = try? PairingIDPayload(decoding: inner.payload) else {
@@ -322,7 +355,8 @@ extension DeviceMessenger {
             guard payload.pairingID == entry.pairingID else { return .refused(.bindingMismatch, authenticated: true) }
             let effects = endSessions(with: entry.deviceID)
             dropChecks(for: entry.deviceID)
-            try await commit(.remove(entry.deviceID, pairingID: entry.pairingID))
+            try await commit(.remove(entry.deviceID, pairingID: entry.pairingID),
+                             permit: DeviceSendPermit(access: upgradeAccess, epoch: permit.epoch))
             await perform(effects)
             return .processed
         case .deliveryCheck:
@@ -333,8 +367,8 @@ extension DeviceMessenger {
             let reply = DeliveryCheckReplyPayload(pairingID: entry.pairingID, checkMessageID: inner.messageID)
             let sealed = try seal(.deliveryCheckReply, reply.encoded, to: entry.card,
                                   lifetime: MessageKind.deliveryCheckLifetime, now: now)
-            try await transport.send(sealed.envelope)
-            try await registry.apply(.recordReached(entry.deviceID, pairingID: entry.pairingID, at: now))
+            try await transport.send(sealed.envelope, permit: permit)
+            try await registry.apply(.recordReached(entry.deviceID, pairingID: entry.pairingID, at: now), permit: permit)
             return .processed
         case .deliveryCheckReply:
             guard let payload = try? DeliveryCheckReplyPayload(decoding: inner.payload) else {
@@ -345,7 +379,7 @@ extension DeviceMessenger {
                 return .refused(.bindingMismatch, authenticated: true)
             }
             try await registry.apply(.recordDeliveryCheck(entry.deviceID, pairingID: entry.pairingID,
-                                                          result: .replied(at: now)))
+                                                          result: .replied(at: now)), permit: permit)
             pendingChecks[payload.checkMessageID] = nil
             return .processed
         default:

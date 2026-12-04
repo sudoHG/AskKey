@@ -188,6 +188,24 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
         XCTAssertNil(approvals.activeApproverGeneration(pairingID: revoked))
     }
 
+    func testSteadyStateRefusalRetiresBrokerAndQueuedSendsBeforeTheReadReturns() async throws {
+        for item in [DeviceKeychainAccount.pairedDevices, .identityV2] {
+            let h = try DeviceCoordinatorHarness()
+            defer { try? h.close() }
+            try await h.pairPhone()
+            let row = try XCTUnwrap(h.coordinator.devices.first)
+            let permit = try h.vault.deviceAccess.permit(for: row.pairingID)
+            XCTAssertNotNil(h.vault.approvalRequests.activeApproverGeneration(pairingID: row.pairingID.rawValue))
+            XCTAssertNil(h.library.keys.deviceItems[.writeIntent])
+            h.library.keys.deviceItems[item] = Data([0])
+            await h.coordinator.publish()
+            XCTAssertNil(h.vault.approvalRequests.activeApproverGeneration(pairingID: row.pairingID.rawValue))
+            XCTAssertFalse(permit.isValid)
+            XCTAssertNil(h.coordinator.services)
+            XCTAssertEqual(h.coordinator.availability, item == .pairedDevices ? .listRefused : .identityUnusable)
+        }
+    }
+
     func testListReadWithConflictingIntentImmediatelyRetiresCurrentApprovers() async throws {
         let h = try DeviceCoordinatorHarness()
         defer { try? h.close() }
@@ -201,7 +219,7 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
             XCTFail("unreadable intent should refuse the list")
         } catch { XCTAssertEqual(error as? DeviceStorageError, .identityRefused) }
         XCTAssertNil(h.vault.approvalRequests.activeApproverGeneration(pairingID: id))
-        XCTAssertFalse(services.storagePermit.isValid)
+        XCTAssertNotEqual(services.storageGeneration, h.vault.deviceAccess.storageGeneration)
         await h.coordinator.publish()
         XCTAssertEqual(h.coordinator.availability, .storageUnavailable)
         XCTAssertNil(h.coordinator.services)

@@ -151,7 +151,7 @@ final class NotificationWorld {
                                                 clock: clock, log: { _ in })
         let messenger = DeviceMessenger(identity: mac.identity, platform: .macOS,
                                         registry: PairedDeviceRegistry(store: mac.listStore), transport: transport,
-                                        clock: clock, inboxToken: nil)
+                                        clock: clock, upgradeAccess: .init(enabled: true), inboxToken: nil)
         return try await messenger.sendDeliveryCheck(to: phone.id)
     }
 

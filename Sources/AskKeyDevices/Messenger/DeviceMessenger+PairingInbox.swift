@@ -6,19 +6,22 @@ extension DeviceMessenger {
     /// session; cancellations and withdrawals go to the session they name,
     /// which may be a retired one that can still undo its result.
     func handlePairingMessage(_ inner: InnerMessage, recordName: String, pskSession: PairingSessionID?,
-                              now: Date) async throws -> Outcome {
+                              now: Date, epoch: UInt64) async throws -> Outcome {
+        let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch)
         let list = try await registry.list()
+        guard permit.isValid else { return .busy }
         if let retiredID = retiredSessionID(for: inner, pskSession: pskSession, now: now),
            let index = retiredSessions.firstIndex(where: { $0.qr.sessionID == retiredID }) {
             let outcome = inner.kind == .pairingWithdrawal
                 ? retiredSessions[index].handleWithdrawal(inner, now: now)
                 : try retiredSessions[index].handlePeerMessage(inner, now: now, list: list)
-            return try await finish(outcome, sessionID: retiredID, retired: true)
+            return try await finish(outcome, sessionID: retiredID, retired: true, permit: permit)
         }
         guard let current = session, current.isOpen(at: now),
               pskSession == nil || pskSession == current.qr.sessionID else {
             return .refused(.noSession, authenticated: false)
         }
+        guard sessionSendPermit?.isValid == true else { return .busy }
         let outcome: PairingOutcome
         do {
             switch inner.kind {
@@ -34,7 +37,7 @@ extension DeviceMessenger {
             session?.close(.identityUnusable)
             throw DeviceIdentityError.unusable
         }
-        return try await finish(outcome, sessionID: current.qr.sessionID, retired: false)
+        return try await finish(outcome, sessionID: current.qr.sessionID, retired: false, permit: permit)
     }
 
     /// The retired session a cancellation or withdrawal belongs to, if it
@@ -57,7 +60,7 @@ extension DeviceMessenger {
     /// Commits an undo before the session that asked for it closes, so a
     /// failed removal leaves the message to be retried and the session able
     /// to undo again; then performs the remaining effects.
-    private func finish(_ outcome: PairingOutcome, sessionID: PairingSessionID, retired: Bool) async throws -> Outcome {
+    private func finish(_ outcome: PairingOutcome, sessionID: PairingSessionID, retired: Bool, permit: DeviceSendPermit) async throws -> Outcome {
         switch outcome {
         case .accepted(let effects):
             var remaining: [PairingEffect] = []
@@ -67,7 +70,7 @@ extension DeviceMessenger {
                     continue
                 }
                 dropChecks(for: id)
-                try await commit(.remove(id, pairingID: pairingID))
+                try await commit(.remove(id, pairingID: pairingID), permit: permit)
                 if retired {
                     retiredSessions.removeAll { $0.qr.sessionID == sessionID }
                 } else if session?.qr.sessionID == sessionID {

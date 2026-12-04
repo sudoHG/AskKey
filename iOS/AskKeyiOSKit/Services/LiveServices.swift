@@ -130,8 +130,8 @@ public struct CloudKitTransportFactory: InboxTransportFactory {
         return CloudKitDeviceTransport(containerIdentifier: containerIdentifier, deviceID: device, platform: .iOS)
     }
 
-    public func accountChanges() -> AsyncStream<Void> {
-        CloudKitDeviceTransport.accountChanges()
+    public func accountChanges(invalidate: @escaping @Sendable () -> Void) -> AsyncStream<Void> {
+        CloudKitDeviceTransport.accountChanges(invalidate: invalidate)
     }
 }
 

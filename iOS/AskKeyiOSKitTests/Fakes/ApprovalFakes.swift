@@ -75,7 +75,7 @@ final class MacInbox: @unchecked Sendable {
     var messages: [VerifiedApprovalMessage] { lock.withLock { received } }
 
     var handler: ApprovalMessageHandler {
-        { [weak self] message in
+        { [weak self] message, _ in
             self?.lock.withLock { self?.received.append(message) }
             return .processed
         }
@@ -170,7 +170,7 @@ extension TestWorld {
     }
 
     func deliver(_ envelope: DeviceEnvelope) async throws {
-        try await cloud.transport(for: try XCTUnwrap(DeviceID(text: envelope.sender))).send(envelope)
+        try await cloud.transport(for: try XCTUnwrap(DeviceID(text: envelope.sender))).send(envelope, permit: DeviceUpgradeAccess(enabled: true).permit())
     }
 
     /// The decisions in a Mac's inbox, verified as the Mac verifies them.

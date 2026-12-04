@@ -15,6 +15,56 @@ final class PairingFlowTests: XCTestCase {
         world = nil
     }
 
+    func testSameAccountNotificationEndsTheJoinedSession() async throws {
+        let flow = try await world.scanMacCode()
+        XCTAssertEqual(flow.stage, .waitingForCode)
+        let old = try world.model.deviceAccess.permit()
+        world.factory.signalAccountChange()
+        XCTAssertFalse(old.isValid)
+        for _ in 0..<200 where flow.stage != .failed(.ended) { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(flow.stage, .failed(.ended))
+        await world.model.refreshAccount()
+        XCTAssertTrue(try world.model.deviceAccess.permit().isValid)
+        XCTAssertFalse(old.isValid)
+    }
+
+    func testNotificationDuringAccountRecheckDiscardsTheEarlierAnswer() async throws {
+        let phone = try world.phone.deviceID
+        let cloud = world.cloud
+        let first = expectation(description: "first account check")
+        let second = expectation(description: "notification started another check")
+        let (waitingFirst, resumeFirst) = AsyncStream<Void>.makeStream()
+        let (waitingSecond, resumeSecond) = AsyncStream<Void>.makeStream()
+        defer { resumeFirst.finish(); resumeSecond.finish(); cloud.callHook = nil }
+        cloud.clearCalls()
+        cloud.callHook = { call in
+            guard call.kind == .accountState else { return }
+            if cloud.calls(by: phone).filter({ $0 == .accountState }).count == 1 {
+                first.fulfill()
+                for await _ in waitingFirst {}
+            } else {
+                second.fulfill()
+                for await _ in waitingSecond {}
+            }
+        }
+        let earlier = Task { await world.model.refreshAccount() }
+        await fulfillment(of: [first], timeout: 2)
+        let permit = try world.model.deviceAccess.permit()
+        world.factory.signalAccountChange()
+        XCTAssertFalse(permit.isValid)
+        await fulfillment(of: [second], timeout: 2)
+        resumeFirst.finish()
+        await earlier.value
+        XCTAssertThrowsError(try world.model.deviceAccess.permit())
+        XCTAssertFalse(cloud.calls(by: phone).contains(.prepareInbox))
+        resumeSecond.finish()
+        for _ in 0..<200 where !cloud.calls(by: phone).contains(.prepareInbox) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(try world.model.deviceAccess.permit().isValid)
+        XCTAssertFalse(permit.isValid)
+    }
+
     // MARK: Scanner
 
     func testScannerRefusesInvalidForeignAndExpiredCodesWithTheirOwnMessages() async throws {

@@ -93,7 +93,7 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
 
     // MARK: DeviceTransport
 
-    public func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit?) async throws {
+    public func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws {
         await beforeSubmission?(envelope)
         let disposition = try DeviceSendPermit.submit(with: permit) { try admission(envelope) }
         deliver(envelope, disposition)
@@ -121,7 +121,7 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
         }
     }
 
-    public func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {
+    public func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
         onZoneFetch?()
         return try lock.withLock {
             let generation = tokenGenerations[device.text, default: 0]
@@ -147,7 +147,7 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
 
     /// Records that exist are returned, unreadable ones (`failFetches`)
     /// fail, and every other name is missing. Nothing changes the token.
-    public func fetchMessages(named recordNames: [String], from device: DeviceID) async throws -> NamedInboxFetch {
+    public func fetchMessages(named recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws -> NamedInboxFetch {
         onNamedFetch?()
         return lock.withLock {
             namedFetches.append(recordNames)
@@ -165,9 +165,9 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
         }
     }
 
-    public func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws {
+    public func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws {
         beforeDeletion?()
-        try DeviceInboxDeletionPermit.submit(with: permit) {
+        try DeviceSendPermit.submit(with: permit) {
             lock.withLock { for name in recordNames { inboxes[device.text]?[name] = nil } }
         }
     }

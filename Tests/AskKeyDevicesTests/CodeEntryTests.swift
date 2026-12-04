@@ -327,7 +327,7 @@ final class CodeEntryTests: XCTestCase {
         try identity.freeze(platform: .macOS, date: harness.clock.now())
         let mac = DeviceMessenger(identity: identity, platform: .macOS,
                                   registry: PairedDeviceRegistry(store: InMemoryPairedDeviceListStore()),
-                                  transport: transport, clock: harness.clock)
+                                  transport: transport, clock: harness.clock, upgradeAccess: .init(enabled: true))
         let phone = try harness.makeDevice(.iOS)
         let first = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: first.text, displayName: "Pocket Phone")
@@ -524,7 +524,7 @@ private final class SuspendingTransport: DeviceTransport, @unchecked Sendable {
         continuation?.resume()
     }
 
-    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit?) async throws {
+    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws {
         let mustHold = lock.withLock { () -> Bool in
             defer { holdsNext = false }
             return holdsNext
@@ -535,11 +535,11 @@ private final class SuspendingTransport: DeviceTransport, @unchecked Sendable {
         try await inner.send(envelope, permit: permit)
     }
 
-    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {
+    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
         try await inner.fetchInboxChanges(of: device, since: token)
     }
 
-    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws {
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws {
         try await inner.deleteMessages(recordNames, from: device, permit: permit)
     }
 }

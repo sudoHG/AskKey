@@ -4,6 +4,13 @@ import AskKeyDevicesTestSupport
 import CryptoKit
 import Foundation
 import XCTest
+
+private extension Vault {
+    func activateStoredApprovers(only pairing: PairingID? = nil) throws -> [PairingID: UInt64] {
+        deviceAccess.finishRecheck(deviceAccess.beginRecheck(), account: "synthetic-account") { true }
+        return try activateStoredApprovers(only: pairing, permit: deviceAccess.permit())
+    }
+}
 @testable import AskKeyVault
 
 /// The approval flag's write rule on the Mac and the remote entry with the

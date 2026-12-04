@@ -26,22 +26,24 @@ extension DeviceCoordinator {
     func makeMessenger(identity: PairingAuthorizingIdentity, registry: PairedDeviceRegistry, inbox: any DeviceInbox,
                        clock: any DeviceClock, account: String? = nil) -> DeviceMessenger {
         DeviceMessenger(
-            identity: identity, platform: .macOS, registry: registry, transport: inbox, clock: clock,
-            approvalHandler: { [weak self] message in
-                guard let self else { return .failed }
+            identity: identity, platform: .macOS, registry: registry, transport: inbox, clock: clock, upgradeAccess: vault.deviceAccess,
+            approvalHandler: { [weak self] message, permit in
+                guard let self, permit.isValid else { return .failed }
                 return await self.handleApprovalMessage(message)
             },
             removalHook: { [weak self] entry in
                 await self?.deviceWillBeRemoved(entry)
             },
-            journalPublication: { @MainActor [weak self] name, pending in
+            journalPublication: { @MainActor [weak self] name, pending, permit in
                 guard let self, let account, self.services?.messengerAccount == account,
                       self.services?.registry === registry else { throw DeviceStorageError.servicesStopped }
-                var state = try self.environment.inboxState.load()
-                var names = state.pendingPublications ?? []
-                if pending { names.insert(name) } else { names.remove(name) }
-                state.pendingPublications = names.isEmpty ? nil : names
-                try self.environment.inboxState.save(state)
+                try permit.checked {
+                    var state = try self.environment.inboxState.load()
+                    var names = state.pendingPublications ?? []
+                    if pending { names.insert(name) } else { names.remove(name) }
+                    state.pendingPublications = names.isEmpty ? nil : names
+                    try self.environment.inboxState.save(state)
+                }
             }
         )
     }
@@ -73,17 +75,11 @@ extension DeviceCoordinator {
     }
 
     /// The requests still pending stay on the Mac, also once the account is
-    /// back; their outstanding entries are forgotten, and so are the closing
-    /// messages unless `keepingClosed`.
-    func forgetOutstandingRemoteRequests(keepingClosed: Bool = false) {
+    /// back. Outstanding entries and closing messages lose their authority together.
+    func forgetOutstandingRemoteRequests() {
         let seen = remoteRequests.mapValues { RemoteRequestTrack(pending: $0.pending, phase: .stayingOnMac) }
-        let closed = closedMessages
         dropRemoteState()
         remoteRequests = seen
-        if keepingClosed, !closed.isEmpty {
-            closedMessages = closed.mapValues { PendingClosedMessage(envelope: $0.envelope, retryAt: now) }
-            startRemoteLoopIfNeeded()
-        }
     }
 
     /// The services stopped or were replaced. Requests still pending stay on
@@ -91,7 +87,6 @@ extension DeviceCoordinator {
     /// first pairing.
     func stopRemoteApproval() {
         approversLoaded = false
-        revokedApprovers = []
         forgetOutstandingRemoteRequests()
     }
 
@@ -254,7 +249,7 @@ extension DeviceCoordinator {
                 content.display, bindingDigest: content.bindingDigest, deadline: deadline, launchTime: launchTime,
                 offers: content.offers, timedDuration: content.timedDuration, to: device)
             track.entries.append(OutstandingRemoteRequest(
-                recipient: device, generation: generation, responseID: request.request.responseID,
+                recipient: device, permit: try vault.deviceAccess.permit(for: device.pairingID), generation: generation, responseID: request.request.responseID,
                 receiptID: ApprovalReceipt.receiptID(for: request.request.responseID),
                 requestDigest: request.requestDigest, offers: request.request.offers,
                 timedDuration: request.request.timedDuration, envelope: request.sealed.envelope, sealedAt: now))
@@ -281,7 +276,7 @@ extension DeviceCoordinator {
         let lifecycle = self.lifecycle
         var delivery = OutstandingRemoteRequest.Delivery.sent
         do {
-            try await services.inbox.send(envelope, permit: services.storagePermit)
+            try await services.inbox.send(envelope, permit: track.entries[index].permit)
         } catch DeviceTransportError.connectionLost
                     where firstUpload && mayResendAtOnce(requestID, responseID: responseID, lifecycle: lifecycle) {
             // The entry stays `.sending`, so no turn of the schedule sends it too.
@@ -292,7 +287,7 @@ extension DeviceCoordinator {
         } catch {
             delivery = .retry(at: now.addingTimeInterval(Self.remoteRetryInterval))
         }
-        guard lifecycle == self.lifecycle, var current = remoteRequests[requestID],
+        guard track.entries[index].permit.isValid, lifecycle == self.lifecycle, var current = remoteRequests[requestID],
               let position = current.entries.firstIndex(where: { $0.responseID == responseID }) else { return }
         current.entries[position].delivery = delivery
         if delivery == .sent, current.entries[position].sentAt == nil { current.entries[position].sentAt = now }
@@ -347,7 +342,7 @@ extension DeviceCoordinator {
     /// due. A send is marked before its task starts, so overlapping turns
     /// never send the same bytes twice at once.
     func remoteApprovalTick(waitingForFetch: Bool = true) async {
-        guard deviceStorageIsCurrent() else { return }
+        guard deviceStorageIsCurrent(), canActivateApprovers else { return }
         reconcileRemoteRequests()
         let now = self.now
         for (requestID, track) in remoteRequests {
@@ -403,7 +398,7 @@ extension DeviceCoordinator {
     /// ago, otherwise every 3 seconds, and never before CloudKit's
     /// retry-after (ADR 0014 → Polling the known records).
     func fetchKnownRecordsIfDue() async {
-        guard deviceStorageIsCurrent(), knownRecordFetchGeneration != remoteStateGeneration,
+        guard deviceStorageIsCurrent(), canActivateApprovers, knownRecordFetchGeneration != remoteStateGeneration,
               let services, account == .available else { return }
         let start = now
         if let next = nextKnownRecordFetch, start < next { return }

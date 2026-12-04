@@ -24,8 +24,8 @@ extension DeviceCoordinator {
             list = try await services.registry.list()
         } catch DeviceStorageError.listRefused {
             guard lifecycle == self.lifecycle else { return }
-            availability = .listRefused
-            list = nil
+            _ = deviceStorageIsCurrent(DeviceStorageError.listRefused)
+            return
         } catch {
             guard lifecycle == self.lifecycle, deviceStorageIsCurrent(error) else { return }
             list = nil

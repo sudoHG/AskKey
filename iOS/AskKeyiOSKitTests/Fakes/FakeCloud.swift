@@ -1,4 +1,11 @@
 import AskKeyDevices
+
+extension DeviceUpgradeAccess {
+    convenience init(enabled: Bool) {
+        self.init()
+        if enabled { finishRecheck(beginRecheck(), account: "synthetic-account") { true } }
+    }
+}
 import Foundation
 @testable import AskKeyiOSKit
 
@@ -204,23 +211,23 @@ final class FakeInboxTransport: InboxTransport, NamedInboxFetching, @unchecked S
         self.device = device
     }
 
-    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit?) async throws {
+    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws {
         await cloud.record(.send(envelope.kind), by: device)
         await cloud.sendHook?(envelope)
         try DeviceSendPermit.submit(with: permit) { try cloud.send(envelope) }
     }
 
-    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {
+    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
         await cloud.record(.zoneFetch, by: self.device)
         return try cloud.fetch(device, since: token)
     }
 
-    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws {
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws {
         await cloud.record(.delete(recordNames), by: self.device)
-        try DeviceInboxDeletionPermit.submit(with: permit) { cloud.delete(recordNames, from: device) }
+        try DeviceSendPermit.submit(with: permit) { cloud.delete(recordNames, from: device) }
     }
 
-    func fetchMessages(named recordNames: [String], from device: DeviceID) async throws -> NamedInboxFetch {
+    func fetchMessages(named recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws -> NamedInboxFetch {
         await cloud.record(.namedFetch(recordNames), by: self.device)
         return try cloud.fetch(named: recordNames, from: device)
     }
@@ -234,14 +241,14 @@ final class FakeInboxTransport: InboxTransport, NamedInboxFetching, @unchecked S
         return state
     }
 
-    func prepareInbox() async throws -> InboxPreparation {
+    func prepareInbox(permit: DeviceSendPermit) async throws -> InboxPreparation {
         await cloud.record(.prepareInbox, by: device)
-        return try cloud.prepare(device)
+        return try permit.checked { try cloud.prepare(device) }
     }
 
     func retireInbox() {} // The fake never repairs an inbox.
 
-    func removeInbox() async throws {
+    func removeInbox(permit: DeviceSendPermit) async throws {
         cloud.removeInbox(device)
     }
 }
@@ -252,7 +259,9 @@ final class FakeCloudFactory: InboxTransportFactory, @unchecked Sendable {
     private let lock = NSLock()
     private var configured = true
     private var made: [DeviceID] = []
-    private var continuations: [AsyncStream<Void>.Continuation] = []
+    private var signal: (@Sendable () -> Void)?
+
+    func signalAccountChange() { lock.withLock { signal }?() }
 
     init(cloud: FakeCloud) {
         self.cloud = cloud
@@ -274,7 +283,7 @@ final class FakeCloudFactory: InboxTransportFactory, @unchecked Sendable {
         }
     }
 
-    func accountChanges() -> AsyncStream<Void> {
-        AsyncStream { continuation in lock.withLock { continuations.append(continuation) } }
+    func accountChanges(invalidate: @escaping @Sendable () -> Void) -> AsyncStream<Void> {
+        AsyncStream { continuation in lock.withLock { signal = { invalidate(); continuation.yield() } } }
     }
 }

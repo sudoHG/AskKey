@@ -54,6 +54,7 @@ public final class PairingFlowModel: Identifiable {
     @ObservationIgnored private let deviceName: String
     @ObservationIgnored private weak var host: AppModel?
     @ObservationIgnored private var attempt: UUID?
+    @ObservationIgnored private var permit: DeviceSendPermit?
     @ObservationIgnored private var joined = false
     /// The last refused text, so a code that stays in view is not handled again.
     @ObservationIgnored private var rejectedText: String?
@@ -121,14 +122,16 @@ public final class PairingFlowModel: Identifiable {
             guard host.accountChecked, host.accountNotice == nil, host.services?.messenger === messenger else {
                 throw DeviceTransportError.notAuthenticated
             }
-            let generation = try messenger.upgradeAccess.token()
-            try await messenger.joinPairing(scannedText: text, displayName: deviceName, attempt: attempt, accountGeneration: generation)
+            let permit = try messenger.upgradeAccess.permit()
+            self.permit = permit
+            try await messenger.joinPairing(scannedText: text, displayName: deviceName, attempt: attempt, permit: permit)
             guard self.attempt == attempt, !finished else { return }
             joined = true
             stage = .waitingForCode
             await refresh()
         } catch {
             guard self.attempt == attempt, !finished else { return }
+            if permit?.isValid == false { return abandonForAccountChange() }
             if error as? DeviceIdentityError == .unusable {
                 stage = .scanning
                 host?.identityBecameUnusable()
@@ -227,6 +230,7 @@ public final class PairingFlowModel: Identifiable {
     private func followPhase() async {
         guard joined, !finished else { return }
         let phase = await messenger.pairingPhase
+        guard permit?.isValid == true else { return abandonForAccountChange() }
         switch phase {
         case nil, .waitingForChallenge?:
             stage = .waitingForCode
@@ -293,9 +297,11 @@ public final class PairingFlowModel: Identifiable {
     /// Cancel: ends the session and tells the Mac, by a withdrawal when no
     /// challenge has arrived. It changes nothing once the Mac is on the list.
     func abandonForAccountChange() {
+        guard !finished else { return }
+        stage = .failed(.ended)
         finished = true
+        if let attempt { Task { await messenger.abandonPairingForAccountChange(attempt: attempt) } }
         attempt = nil
-        Task { await messenger.abandonPairingForAccountChange() }
     }
 
     func cancelIfOpen() async {

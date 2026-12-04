@@ -1,0 +1,105 @@
+import AskKeyDevices
+import Foundation
+
+extension AppModel {
+    // MARK: Account
+
+    func restoreAccount(_ name: String?) {
+        listAccount = name
+        environment.localState.inboxPosition = name.map { InboxPosition(userRecordName: $0, token: nil) }
+    }
+
+    func watchAccount() {
+        guard accountWatch == nil else { return }
+        let access = deviceAccess
+        let changes = environment.cloud.accountChanges { access.invalidateAccount() }
+        accountWatch = Task { [weak self] in
+            for await _ in changes {
+                guard let self else { return }
+                self.accountChecked = false
+                self.pairing?.abandonForAccountChange()
+                Task { await self.refreshAccount() }
+            }
+        }
+    }
+
+    /// Compares the signed-in account with the stored one. After a change
+    /// the old token and any pairing session are dropped. Adoption of the
+    /// new account waits until the paired list is empty. Without an account,
+    /// every paired Mac is unreachable until the person signs back in. A
+    /// change, a sign-out or a restriction drops the stored requests,
+    /// decisions and markers and deletes the history, even when no request
+    /// is stored; the approval flags stay (ADR 0014 → Revocation).
+    func refreshAccount() async {
+        guard let services, let permit = await checkAccount(services) else { return }
+        await prepareInbox(services, permit: permit)
+    }
+
+    /// The account part of `refreshAccount`. Returns true when an account is
+    /// signed in, so the inbox is to be prepared; an inbox pass prepares it
+    /// only after the tapped record's own fetch (#337).
+    func checkAccount(_ services: DeviceServices) async -> DeviceSendPermit? {
+        accountChecked = false
+        let check = deviceAccess.beginRecheck()
+        let state = await services.transport.accountState(storedUserRecordName: listAccount)
+        return deviceAccess.serialized {
+            guard self.services === services, deviceAccess.isCurrentCheck(check),
+                  applyAccount(state, services: services, check: check) else { return nil }
+            return try? deviceAccess.permit()
+        }
+    }
+
+    private func applyAccount(_ state: CloudKitAccountState, services: DeviceServices, check: UInt64) -> Bool {
+        accountChecked = true
+        switch state {
+        case .available(let name), .accountChanged(let name):
+            if let listAccount, listAccount != name {
+                dropAllApprovals()
+                deleteHistory()
+                pairing?.abandonForAccountChange()
+                pairing = nil
+                services.restartMessenger()
+            }
+            do {
+                guard try deviceAccess.finishRecheck(check, account: name, verify: { try services.listStore.adoptAccount(name) }) else {
+                    accountNotice = .previousAccount
+                    return false
+                }
+                if listAccount != name { restoreAccount(name) }
+                accountNotice = nil
+            } catch {
+                accountNotice = .unavailable
+                pairing?.abandonForAccountChange()
+                return false
+            }
+        case .noAccount:
+            deviceAccess.invalidateAccount()
+            pairing?.abandonForAccountChange()
+            accountNotice = .signedOut
+            dropAllApprovals()
+            deleteHistory()
+            return false
+        case .restricted:
+            deviceAccess.invalidateAccount()
+            pairing?.abandonForAccountChange()
+            accountNotice = .restricted
+            dropAllApprovals()
+            deleteHistory()
+            return false
+        case .temporarilyUnavailable:
+            deviceAccess.invalidateAccount()
+            pairing?.abandonForAccountChange()
+            accountNotice = .unavailable
+            return false
+        }
+        return true
+    }
+
+    func prepareInbox(_ services: DeviceServices, permit: DeviceSendPermit) async {
+        do {
+            _ = try await services.transport.prepareInbox(permit: permit)
+        } catch {
+            AppLog.failure("Preparing the inbox", error)
+        }
+    }
+}

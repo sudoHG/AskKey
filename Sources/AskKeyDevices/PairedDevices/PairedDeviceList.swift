@@ -263,11 +263,11 @@ public actor PairedDeviceRegistry {
     /// end the device's authority first goes through
     /// `apply(_:beforeRemoving:)` or `DeviceMessenger`.
     @discardableResult
-    public func apply(_ change: PairedDeviceChange) throws -> PairedDeviceChangeOutcome {
+    public func apply(_ change: PairedDeviceChange, permit: DeviceSendPermit? = nil) throws -> PairedDeviceChangeOutcome {
         var list = try store.loadPairedDeviceList()
         let outcome = try list.apply(change)
         if outcome == .applied {
-            try store.savePairedDeviceList(list)
+            try save(list, permit: permit)
         }
         return outcome
     }
@@ -280,7 +280,7 @@ public actor PairedDeviceRegistry {
     /// not prove the removal: the write may still fail or be dropped, and
     /// concurrent changes can pass the same entry twice.
     @discardableResult
-    public func apply(_ change: PairedDeviceChange,
+    public func apply(_ change: PairedDeviceChange, permit: DeviceSendPermit? = nil,
                       beforeRemoving hook: @Sendable (PairedDevice) async -> Void) async throws -> PairedDeviceChangeOutcome {
         var announced: Set<RemovedEntry> = []
         while true {
@@ -297,10 +297,15 @@ public actor PairedDeviceRegistry {
                 continue
             }
             if outcome == .applied {
-                try store.savePairedDeviceList(list)
+                try save(list, permit: permit)
             }
             return outcome
         }
+    }
+
+    private func save(_ list: PairedDeviceList, permit: DeviceSendPermit?) throws {
+        if let permit { try permit.checked { try store.savePairedDeviceList(list) } }
+        else { try store.savePairedDeviceList(list) }
     }
 
     private struct RemovedEntry: Hashable {

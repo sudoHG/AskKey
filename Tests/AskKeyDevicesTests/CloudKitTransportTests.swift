@@ -163,8 +163,8 @@ final class CloudKitTransportTests: XCTestCase {
     }
 
     func testDeletionChecksTheFetchGenerationAtEachCloudKitSubmission() async throws {
-        let access = DeviceUpgradeAccess()
-        let permit = DeviceInboxDeletionPermit(access: access, generation: access.generation)
+        let access = DeviceUpgradeAccess(enabled: true)
+        let permit = DeviceSendPermit(access: access, epoch: access.generation)
         let service = FakeCloudKitService(afterDeleteBatch: { access.setAvailable(false) })
         let inbox = CloudKitDeviceTransport(service: service, deviceID: phone, platform: .iOS)
         _ = try await inbox.prepareInbox()
@@ -176,10 +176,10 @@ final class CloudKitTransportTests: XCTestCase {
     }
 
     func testRepeatedDisableInvalidatesOutstandingFetchesEvenWhileUnavailable() async throws {
-        let access = DeviceUpgradeAccess()
+        let access = DeviceUpgradeAccess(enabled: true)
         access.setAvailable(false)
         let generation = access.generation
-        let permit = DeviceInboxDeletionPermit(access: access, generation: generation)
+        let permit = DeviceSendPermit(access: access, epoch: generation)
         let inbox = transport(phone, .iOS)
         _ = try await inbox.prepareInbox()
         let names = [MessageID.random().text]
@@ -272,7 +272,7 @@ final class CloudKitTransportTests: XCTestCase {
             if alreadySubmitted {
                 XCTAssertFalse(service.zoneNames.isEmpty)
                 gate.open()
-                try await save.value
+                await XCTAssertThrowsErrorAsync(try await save.value)
             } else {
                 for _ in 0..<400 where !service.zoneNames.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
                 XCTAssertTrue(service.zoneNames.isEmpty)

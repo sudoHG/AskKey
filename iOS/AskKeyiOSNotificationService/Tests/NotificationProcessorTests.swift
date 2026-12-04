@@ -122,7 +122,7 @@ final class NotificationProcessorTests: XCTestCase {
                                                 clock: world.clock, log: { _ in })
         let messenger = DeviceMessenger(identity: world.mac.identity, platform: .macOS,
                                         registry: PairedDeviceRegistry(store: world.mac.listStore), transport: transport,
-                                        clock: world.clock, inboxToken: nil)
+                                        clock: world.clock, upgradeAccess: .init(enabled: true), inboxToken: nil)
         let check = try await messenger.sendDeliveryCheck(to: world.phone.id)
 
         let decision = try await world.process(world.push(for: check.text))
@@ -149,7 +149,7 @@ final class NotificationProcessorTests: XCTestCase {
                                                 clock: world.clock, log: { _ in })
         let messenger = DeviceMessenger(identity: world.mac.identity, platform: .macOS,
                                         registry: PairedDeviceRegistry(store: world.mac.listStore), transport: transport,
-                                        clock: world.clock, inboxToken: nil)
+                                        clock: world.clock, upgradeAccess: .init(enabled: true), inboxToken: nil)
         let check = try await messenger.sendDeliveryCheck(to: world.phone.id)
         world.cloud.sendsFail = true
 

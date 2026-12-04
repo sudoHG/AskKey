@@ -93,19 +93,19 @@ final class DeviceServices {
     let identity: PairingAuthorizingIdentity
     let inbox: any DeviceInbox
     let registry: PairedDeviceRegistry
-    let storagePermit: DeviceSendPermit
+    let storageGeneration: UInt64
     var messenger: DeviceMessenger
     var listAccount: String?
     /// The account the messenger polls after the first account check.
     var messengerAccount: String?
 
     init(identity: PairingAuthorizingIdentity, inbox: any DeviceInbox, registry: PairedDeviceRegistry,
-         messenger: DeviceMessenger, listAccount: String?, storagePermit: DeviceSendPermit) {
+         messenger: DeviceMessenger, listAccount: String?, storageGeneration: UInt64) {
         deviceID = identity.deviceID
         self.identity = identity
         self.inbox = inbox
         self.registry = registry
-        self.storagePermit = storagePermit
+        self.storageGeneration = storageGeneration
         self.messenger = messenger
         self.listAccount = listAccount
     }
@@ -128,9 +128,7 @@ package final class DeviceCoordinator {
     package internal(set) var availability: DeviceServicesAvailability
     /// Whether this Mac has its device identity and its services are open.
     package internal(set) var hasIdentity = false
-    package internal(set) var account: DeviceAccountStatus = .unknown {
-        didSet { services?.messenger.upgradeAccess.setAvailable(account == .available) }
-    }
+    package internal(set) var account: DeviceAccountStatus = .unknown
     package internal(set) var devices: [PairedDeviceRow] = []
     package internal(set) var pairing: PairingSheetState?
     /// When the open pairing session ends whether or not it succeeded.
@@ -169,7 +167,7 @@ package final class DeviceCoordinator {
     /// it is cancelled when the session ends or is left.
     @ObservationIgnored var pairingAuthentication: Task<ManagementAuthenticationResult, Never>?
     /// Changes with every account check, so only the latest one applies.
-    @ObservationIgnored var accountCheck = 0
+    @ObservationIgnored var accountCheck: UInt64 = 0
     @ObservationIgnored var accountRecheck = AccountRecheck()
 
     // MARK: Remote approval (ADR 0014)
@@ -196,8 +194,6 @@ package final class DeviceCoordinator {
     /// Whether the Broker's active-approver set was loaded from the list for
     /// the current services and account.
     @ObservationIgnored var approversLoaded = false
-    /// Pairing IDs whose removal began; they never join the set again.
-    @ObservationIgnored var revokedApprovers: Set<PairingID> = []
     @ObservationIgnored var registeredForRemoteNotifications = false
 
     package init(environment: DeviceCoordinatorEnvironment) {
@@ -216,10 +212,13 @@ package final class DeviceCoordinator {
     /// makes no CloudKit request.
     package func start() {
         guard let backend = environment.backend, launchTask == nil else { return }
-        let changes = backend.accountChanges()
+        let access = vault.deviceAccess
+        let changes = backend.accountChanges { access.invalidateAccount() }
         accountTask = Task { [weak self] in
             for await _ in changes {
-                await self?.accountMayHaveChanged()
+                guard let self else { return }
+                self.accountInvalidated()
+                Task { await self.refreshAccount(); await self.refresh() }
             }
         }
         launchTask = Task { [weak self] in
@@ -246,14 +245,13 @@ package final class DeviceCoordinator {
     /// already refuses every later write of these services. The inbox is
     /// deleted on a best-effort basis, without waiting for the network.
     package func stopForLocalErase() {
+        let id = services?.deviceID
         let inbox = services?.inbox ?? resetInbox
         resetInbox = nil
         inbox?.retireInbox()
         stopServices()
         unregisterForRemoteNotifications()
-        if let inbox {
-            Task.detached { try? await inbox.removeInbox() }
-        }
+        if let inbox, let id { Task { await removeRetired(inbox, id: id) } }
         availability = environment.backend == nil ? .notConfigured : .ready
     }
 
@@ -278,7 +276,7 @@ package final class DeviceCoordinator {
         vault.endDevicePairingAuthorization()
         if !remoteApprovalSuspended { stopRemoteApproval() }
         stopAccountRecheck()
-        services?.messenger.upgradeAccess.setAvailable(false)
+        vault.deviceAccess.invalidateAccount()
         services = nil
         hasIdentity = false
         pairing = nil
@@ -362,7 +360,7 @@ package final class DeviceCoordinator {
         guard let backend = environment.backend else { return false }
         let registry: PairedDeviceRegistry
         let listAccount: String?
-        let storagePermit = vault.deviceStorageSendPermit
+        let storageGeneration = vault.deviceAccess.storageGeneration
         do {
             registry = try vault.pairedDeviceRegistry()
             listAccount = try vault.storedPairedDeviceList().listAccount
@@ -379,9 +377,8 @@ package final class DeviceCoordinator {
             }
         }
         let messenger = makeMessenger(identity: identity, registry: registry, inbox: inbox, clock: backend.clock)
-        messenger.upgradeAccess.setAvailable(false)
         services = DeviceServices(identity: identity, inbox: inbox, registry: registry, messenger: messenger,
-                                  listAccount: listAccount, storagePermit: storagePermit)
+                                  listAccount: listAccount, storageGeneration: storageGeneration)
         lifecycle += 1
         hasIdentity = true
         availability = .ready
@@ -399,119 +396,14 @@ package final class DeviceCoordinator {
     /// A stored key no longer works: stop polling and pairing, keep the
     /// services' inbox for the reset, and offer the reset.
     func identityBecameUnusable() {
+        vault.deviceAccess.invalidateStorage()
+        if let services { resetInbox = services.inbox }
+        let wasPairing = pairing?.isActive == true
+        suspendRemoteApproval()
+        stopServices(remoteApprovalSuspended: true)
+        if wasPairing { pairing = .ended(.identityUnusable) }
         environment.log(.identityUnusable)
-        if pairing?.isActive == true { pairing = .ended(.identityUnusable) }
-        finishPairingSession()
-        upgradePollTask?.cancel()
-        upgradePollTask = nil
-        deliveryPollTask?.cancel()
-        deliveryPollTask = nil
-        // Nothing can be sealed or opened any more; sealed closing messages
-        // still go out.
-        forgetOutstandingRemoteRequests(keepingClosed: true)
         availability = .identityUnusable
-    }
-
-    // MARK: Account
-
-    func accountMayHaveChanged() async {
-        services?.messenger.upgradeAccess.setAvailable(false)
-        guard services != nil else { return }
-        await refreshAccount()
-        await refresh()
-    }
-
-    /// Asks CloudKit for the account and compares it with the one the list
-    /// belongs to.
-    func refreshAccount() async {
-        guard let services, availability == .ready else { return }
-        accountCheck += 1
-        let check = accountCheck
-        let lifecycle = self.lifecycle
-        let stored: DeviceInboxState
-        do { stored = try environment.inboxState.load() }
-        catch {
-            suspendRemoteApproval()
-            stopServices(remoteApprovalSuspended: true)
-            storageUnavailable(error)
-            return
-        }
-        let answer = await services.inbox.accountState(storedUserRecordName: services.listAccount)
-        // A check that started earlier and answered later describes an older account.
-        guard lifecycle == self.lifecycle, check == accountCheck, deviceStorageIsCurrent() else { return }
-        await apply(answer, stored: stored, check: check)
-    }
-
-    func apply(_ answer: CloudKitAccountState, stored: DeviceInboxState, check: Int) async {
-        guard let services else { return }
-        let previous = account
-        switch answer {
-        case .available(let name), .accountChanged(let name):
-            if services.listAccount != name {
-                account = .accountChanged
-                suspendRemoteApproval()
-                do {
-                    if try vault.adoptDeviceListAccount(name) { services.listAccount = name }
-                } catch {
-                    stopServices(remoteApprovalSuspended: true)
-                    storageUnavailable(error)
-                    return
-                }
-            }
-            if services.listAccount == name {
-                account = .available
-            } else {
-                if previous != .accountChanged { environment.log(.accountChanged) }
-                account = .accountChanged
-            }
-            await use(account: name, state: stored, check: check)
-        case .noAccount:
-            account = .noAccount
-        case .restricted:
-            account = .restricted
-        case .temporarilyUnavailable:
-            account = .temporarilyUnavailable
-        }
-        if account == .available {
-            activateApproversIfNeeded()
-        } else {
-            suspendRemoteApproval()
-        }
-        publishRows()
-        accountCheckApplied()
-    }
-
-    /// Starts a fresh fetch in `name`'s inbox. A pairing session started under
-    /// another account ends: its messages are in the other account.
-    func use(account name: String, state: DeviceInboxState, check: Int? = nil) async {
-        guard let services, services.messengerAccount != name, let backend = environment.backend else { return }
-        if services.messengerAccount != nil, pairing?.isActive == true {
-            let lifecycle = self.lifecycle
-            await cancelPairing()
-            // A newer account check may have switched the messenger, and a new
-            // session started on it, while the cancellation was sent.
-            guard lifecycle == self.lifecycle, check.map({ $0 == accountCheck }) ?? true,
-                  self.services === services, services.messengerAccount != name else { return }
-        }
-        if state.pendingPublications != nil, services.listAccount == name {
-            // QR secrets died with the old session. Rediscover its records through normal inbox validation.
-            var rewind = state
-            rewind.pendingPublications = nil
-            rewind.inboxToken = nil
-            try? environment.inboxState.save(rewind)
-        }
-        services.messenger.upgradeAccess.setAvailable(false)
-        services.messenger = makeMessenger(identity: services.identity, registry: services.registry, inbox: services.inbox,
-                                           clock: backend.clock, account: name)
-        services.messenger.upgradeAccess.setAvailable(account == .available)
-        services.messengerAccount = name
-        let lifecycle = self.lifecycle
-        do {
-            _ = try await services.inbox.prepareInbox()
-        } catch {
-            guard lifecycle == self.lifecycle else { return }
-            environment.log(.inboxPreparationFailed)
-        }
     }
 
     // MARK: Polling
@@ -545,6 +437,7 @@ package final class DeviceCoordinator {
             await publish()
             return
         }
+        guard let permit = try? vault.deviceAccess.permit() else { return }
         let messenger = services.messenger
         let lifecycle = self.lifecycle
         do {
@@ -552,7 +445,7 @@ package final class DeviceCoordinator {
             let token = await messenger.inboxToken
             guard lifecycle == self.lifecycle else { return }
             for refusal in report.refusals { environment.log(.messageRefused(refusal)) }
-            if services.messenger === messenger, let token { saveToken(token, account: account) }
+            if services.messenger === messenger, let token { try? permit.checked { saveToken(token, account: account) } }
         } catch DeviceIdentityError.unusable {
             guard lifecycle == self.lifecycle else { return }
             identityBecameUnusable()

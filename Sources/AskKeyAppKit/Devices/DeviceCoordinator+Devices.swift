@@ -87,6 +87,7 @@ extension DeviceCoordinator {
         lastIssue = nil
         var removed = false
         do {
+            if let entry = listedDevices.first(where: { $0.deviceID == id }) { deviceWillBeRemoved(entry) }
             let noticeSent = try await services.messenger.removeDevice(id)
             removed = true
             if !noticeSent, lifecycle == self.lifecycle { lastIssue = .unpairNoticeNotSent }
@@ -138,13 +139,23 @@ extension DeviceCoordinator {
         return true
     }
 
+    func removeRetired(_ inbox: any DeviceInbox, id: DeviceID) async {
+        let check = vault.deviceAccess.beginRecheck()
+        guard let probe = environment.backend?.makeInbox(for: id) else { return }
+        let vault = self.vault
+        await inbox.removeInboxBestEffort {
+            guard case .available = await probe.accountState(storedUserRecordName: nil) else { return nil }
+            return try? vault.deviceAccess.removalPermit(for: id, check: check) { try vault.deviceItemsWereErased() }
+        }
+    }
+
     func removeResetInbox(id: DeviceID?) async throws {
         removingResetInbox = true
         defer { removingResetInbox = false }
         let oldInbox = resetInbox ?? id.flatMap { environment.backend?.makeInbox(for: $0) }
         resetInbox = nil
         oldInbox?.retireInbox()
-        await oldInbox?.removeInboxBestEffort()
+        if let oldInbox, let id { await removeRetired(oldInbox, id: id) }
         if let id { try vault.finishInboxRemoval(for: id) }
     }
 }

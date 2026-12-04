@@ -1,4 +1,11 @@
 import AskKeyDevices
+
+extension DeviceUpgradeAccess {
+    convenience init(enabled: Bool) {
+        self.init()
+        if enabled { finishRecheck(beginRecheck(), account: "synthetic-account") { true } }
+    }
+}
 import CloudKit
 import CryptoKit
 import Foundation
@@ -283,18 +290,18 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
         return true
     }
 
-    func saveZone(_ zoneID: CKRecordZone.ID) async throws { note("saveZone", zoneID.zoneName) }
+    func saveZone(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws { note("saveZone", zoneID.zoneName) }
 
-    func deleteZone(_ zoneID: CKRecordZone.ID) async throws { note("deleteZone", zoneID.zoneName) }
+    func deleteZone(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws { note("deleteZone", zoneID.zoneName) }
 
     func fetchSubscriptions(_ ids: [CKSubscription.ID]) async throws -> [CKSubscription.ID: Result<CKSubscription, Error>] {
         note("fetchSubscriptions")
         return [:]
     }
 
-    func saveSubscription(_ subscription: CKSubscription) async throws { note("saveSubscription") }
+    func saveSubscription(_ subscription: CKSubscription, submission: CloudKitRecordSubmission) async throws { note("saveSubscription") }
 
-    func deleteSubscriptions(_ ids: [CKSubscription.ID]) async throws -> [CKSubscription.ID: Result<Void, Error>] {
+    func deleteSubscriptions(_ ids: [CKSubscription.ID], submission: CloudKitRecordSubmission) async throws -> [CKSubscription.ID: Result<Void, Error>] {
         note("deleteSubscriptions")
         return [:]
     }
@@ -311,9 +318,9 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
         }
     }
 
-    func deleteRecords(_ ids: [CKRecord.ID], permit: DeviceInboxDeletionPermit?) async throws -> [CKRecord.ID: Result<Void, Error>] {
+    func deleteRecords(_ ids: [CKRecord.ID], submission: CloudKitRecordSubmission) async throws -> [CKRecord.ID: Result<Void, Error>] {
         note("deleteRecords", ids.first?.zoneID.zoneName ?? "")
-        return try DeviceInboxDeletionPermit.submit(with: permit) { deleteRecords(ids) }
+        return try submission.submit { deleteRecords(ids) }
     }
 
     private func deleteRecords(_ ids: [CKRecord.ID]) -> [CKRecord.ID: Result<Void, Error>] {

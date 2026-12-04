@@ -101,16 +101,20 @@ final class ApprovalRaceTests: XCTestCase {
         world.cloud.accountState = .available(userRecordName: "_user-b")
         await world.model.refreshAccount()
         XCTAssertEqual(services.generation, 1)
-        let stale = await world.model.handleApproval(message, generation: 0)
+        let stale = await world.model.handleApproval(message, permit: try DeviceUpgradeAccess(enabled: true).permit(), generation: 0)
         XCTAssertEqual(stale, .failed)
-        let foreign = await world.model.handleApproval(message, generation: 1)
+        let foreign = await world.model.handleApproval(message, permit: try DeviceUpgradeAccess(enabled: true).permit(), generation: 1)
         XCTAssertEqual(foreign, .failed)
         XCTAssertTrue(world.model.requests.isEmpty)
         world.cloud.accountState = .available(userRecordName: "_user-a")
         await world.model.refreshAccount()
-        let replaced = await world.model.handleApproval(message, generation: 0)
+        let replaced = await world.model.handleApproval(message, permit: try DeviceUpgradeAccess(enabled: true).permit(), generation: 0)
         XCTAssertEqual(replaced, .failed)
-        let current = await world.model.handleApproval(message, generation: 1)
+        let foreignPermit = try DeviceUpgradeAccess(enabled: true).permit(for: message.pairingID)
+        let wrongGate = await world.model.handleApproval(message, permit: foreignPermit, generation: 1)
+        XCTAssertEqual(wrongGate, .failed)
+        let permit = try world.model.deviceAccess.permit(for: message.pairingID)
+        let current = await world.model.handleApproval(message, permit: permit, generation: 1)
         XCTAssertEqual(current, .processed)
     }
 
@@ -165,17 +169,18 @@ final class ApprovalRaceTests: XCTestCase {
         XCTAssertEqual(world.card?.phase(at: world.clock.now()), .waiting(.deny))
     }
 
-    func testADenyMadeWhileICloudCannotAnswerIsStoredAndSentLater() async throws {
+    func testADenyRequiresVerifiedAccountBeforeItCanBeStoredAndSent() async throws {
         let id = try await receive()
         world.cloud.accountState = .temporarilyUnavailable
         world.cloud.failSends { $0.kind == Self.decisionKind }
         await world.model.decide(.deny, requestID: id)
-        XCTAssertNil(world.model.decisionProblems[id])
-        XCTAssertEqual(world.card?.phase(at: world.clock.now()), .sending(.deny))
+        XCTAssertEqual(world.model.decisionProblems[id], .account)
+        XCTAssertTrue(try world.decisionAttempts().isEmpty)
         world.cloud.accountState = .available(userRecordName: "_user-a")
         world.cloud.failSends(where: nil)
         world.clock.advance(by: 2)
         await world.model.processInbox()
+        await world.model.decide(.deny, requestID: id)
         XCTAssertEqual(world.card?.phase(at: world.clock.now()), .waiting(.deny))
     }
 
