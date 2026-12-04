@@ -1171,12 +1171,20 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Requested by!!]" } }
       }
     },
-    "Replacing keeps this credential's current permission. You can change it on the credential page.": {
+    "Replacing keeps the current permission, expiry and delivery. You can change them on the credential page.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Replacing keeps this credential's current permission. You can change it on the credential page." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "替换时保留这份凭证现有的权限，可在凭证页修改。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Replacing keeps this credential's current permission. You can change it on the credential page.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Replacing keeps the current permission, expiry and delivery. You can change them on the credential page." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "替换时保留现有的权限、到期时间和交付方式，可在凭证页修改。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Replacing keeps the current permission, expiry and delivery. You can change them on the credential page.!!]" } }
+      }
+    },
+    "Agents can use the new items without asking you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Agents can use the new items without asking you." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Agent 无需询问就能使用新增内容。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Agents can use the new items without asking you.!!]" } }
       }
     },
     "Ask your Agent to run one command with this credential. With Allow, it runs without a prompt and appears in Access records.": {

@@ -35,6 +35,8 @@ struct CredentialEditorView: View {
         preferredGroup: String? = nil,
         initialTemplate: CredentialTemplate = .custom,
         initialMoreExpanded: Bool = false,
+        initialImport: [(name: String, value: String)] = [],
+        initialConflictChoice: FrozenImportConflictChoice = .skip,
         onClose: (() -> Void)? = nil,
         onChooseAnotherType: (() -> Void)? = nil
     ) {
@@ -72,11 +74,18 @@ struct CredentialEditorView: View {
                 ? [CredentialComponentDraft(kind: .file), CredentialComponentDraft(isOptional: true)]
                 : initialTemplate.components)
         }
+        if credential == nil, !initialImport.isEmpty {
+            _components = State(initialValue: Self.importedDrafts(initialImport))
+            _isEnvImport = State(initialValue: true)
+            _name = State(initialValue: Self.importedName)
+        }
+        _importConflictChoice = State(initialValue: initialConflictChoice)
     }
 
     private var isValid: Bool {
         let named = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let expiryIsValid = expiryDateText.isEmpty || parsedExpiryDate != nil
+        // A replacement keeps the existing expiry; the hidden field is not saved.
+        let expiryIsValid = existingImportCredential != nil || expiryDateText.isEmpty || parsedExpiryDate != nil
         if credential != nil, !didLoadSecrets {
             return named && expiryIsValid
         }
@@ -94,7 +103,13 @@ struct CredentialEditorView: View {
     }
 
     var body: some View {
-        ScrollView {
+        let existingImport = existingImportCredential
+        let replacement = existingImport.map(replacementPresentation)
+        let conflict = FrozenImportConflictPresentation(
+            existingName: existingImport?.name,
+            choice: importConflictChoice
+        )
+        return ScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.xl) {
                 VStack(alignment: .leading, spacing: Theme.Spacing.md) {
                     if credential == nil, let onChooseAnotherType {
@@ -109,16 +124,18 @@ struct CredentialEditorView: View {
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("credential-editor-name")
                 }
-                CredentialFormField(appLocalized("Agent Permission")) {
-                    CredentialPermissionPicker(permission: $permission)
+                if let replacement {
+                    // Replacing changes contents only; what takes effect is shown read-only.
+                    FrozenImportReplacementPolicy(presentation: replacement)
+                } else {
+                    CredentialFormField(appLocalized("Agent Permission")) {
+                        CredentialPermissionPicker(permission: $permission)
+                    }
                 }
                 CredentialFormField(appLocalized("Contents")) { contents }
-                moreSettings
-                if let existingImportCredential {
-                    let conflict = FrozenImportConflictPresentation(
-                        existingName: existingImportCredential.name,
-                        choice: importConflictChoice
-                    )
+                if replacement == nil {
+                    moreSettings
+                } else {
                     HStack(alignment: .top, spacing: 10) {
                         Text("⚠︎").foregroundStyle(Theme.warning)
                         Text(conflict.warning ?? "")
@@ -132,13 +149,17 @@ struct CredentialEditorView: View {
                         options: Array(zip(FrozenImportConflictChoice.allCases, conflict.choices)),
                         selection: $importConflictChoice
                     )
+                    if let replacement, importConflictChoice == .replace {
+                        FrozenImportReplacementChanges(presentation: replacement)
+                    }
                 }
             }
             .padding(Theme.Spacing.xxl)
         }
         .credentialFormBottomBar(
             CredentialFormBottomBar(
-                primaryTitle: credential == nil ? appLocalized("Save Credential") : appLocalized("Save Changes"),
+                primaryTitle: replacement != nil ? conflict.confirmTitle
+                    : credential == nil ? appLocalized("Save Credential") : appLocalized("Save Changes"),
                 primaryIdentifier: "credential-editor-save",
                 isPrimaryDisabled: !isValid,
                 onCancel: close,

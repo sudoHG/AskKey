@@ -103,6 +103,20 @@ extension CredentialEditorView {
         FrozenEditorMoreSettingsPresentation.expiryDate(from: expiryDateText)
     }
 
+    /// What replacing `existing` with the imported items keeps and changes.
+    func replacementPresentation(_ existing: ManagedTextCredential) -> FrozenImportReplacementPresentation {
+        FrozenImportReplacementPresentation(
+            existing: existing,
+            imported: CredentialEditorComponentValidation.inputs(components) ?? []
+        )
+    }
+
+    static var importedName: String { appLocalized("Imported environment variables") }
+
+    static func importedDrafts(_ pairs: [(name: String, value: String)]) -> [CredentialComponentDraft] {
+        pairs.map { CredentialComponentDraft(name: $0.name, text: $0.value) }
+    }
+
     var existingImportCredential: ManagedTextCredential? {
         guard credential == nil, isEnvImport else { return nil }
         let candidate = normalizedCredentialName(name)
