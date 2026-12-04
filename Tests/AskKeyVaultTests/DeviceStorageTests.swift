@@ -55,7 +55,8 @@ final class DeviceStorageTests: XCTestCase {
                 library.keys.deviceItems[account] = DeviceKeyBlobAuthentication.seal(data, account: account, using: key)
             }
             library.keys.deviceItems[.pairedDevices] = try PairedDeviceListAuthentication.seal(PairedDeviceList(), using: key)
-            try library.vault.saveDeviceInboxState(DeviceInboxState(listAccount: "owned", inboxToken: Data([1]), tokenAccount: "owned"))
+            let cache = Data(#"{"listAccount":"owned","inboxToken":"AQ==","tokenAccount":"owned"}"#.utf8)
+            try cache.write(to: library.paths.directory.appendingPathComponent("device-inbox.json"))
             var step = 0
             library.keys.afterDeviceMutation = { _ in
                 step += 1
@@ -69,7 +70,8 @@ final class DeviceStorageTests: XCTestCase {
             try library.reopen()
             let recovered = try library.vault.storedDeviceIdentityKeyBlobs(upgrade: { _ in blobs })
             let inbox = try library.vault.loadDeviceInboxState()
-            XCTAssertEqual(inbox.listAccount, "owned")
+            XCTAssertNil(inbox.listAccount)
+            XCTAssertEqual(try library.vault.storedPairedDeviceList().listAccount, "owned")
             XCTAssertNil(inbox.inboxToken)
             XCTAssertEqual(recovered, blobs, "interrupted after mutation \(boundary)")
             XCTAssertEqual(Set(library.keys.deviceItems.keys), [.identityV2, .pairedDevices])
@@ -98,9 +100,27 @@ final class DeviceStorageTests: XCTestCase {
         XCTAssertEqual(list.devices, [device])
     }
 
+    func testOlderInstalledListBackfillsItsSavedAccountBeforeDiscardingTheCache() async throws {
+        let library = try makeLibrary()
+        let vault = library.vault
+        try vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
+        let peer = try syntheticDevice()
+        try await add(peer, to: library)
+        let cache = library.paths.directory.appendingPathComponent("device-inbox.json")
+        try Data(#"{"listAccount":"original","inboxToken":"Aw==","tokenAccount":"other"}"#.utf8).write(to: cache)
+        _ = try vault.storedDeviceIdentityKeyBlobs()
+        XCTAssertEqual(try vault.loadDeviceInboxState(), DeviceInboxState())
+        try FileManager.default.removeItem(at: cache)
+        _ = try vault.storedDeviceIdentityKeyBlobs()
+        XCTAssertEqual(try vault.storedPairedDeviceList().listAccount, "original")
+        XCTAssertEqual(try vault.storedPairedDeviceList().devices, [peer])
+        XCTAssertFalse(try vault.adoptDeviceListAccount("other"))
+    }
+
     func testListItemIsTheSerializationFollowedByItsTagOverTheExactBytes() async throws {
         let library = try makeLibrary()
         try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
+        XCTAssertTrue(try library.vault.adoptDeviceListAccount("original"))
         try await add(try syntheticDevice(), to: library)
         let item = try XCTUnwrap(library.keys.deviceItems[.pairedDevices])
         let bytes = item.prefix(item.count - 32)
@@ -113,6 +133,12 @@ final class DeviceStorageTests: XCTestCase {
         XCTAssertEqual(Data(item.suffix(32)), Data(expected))
         let stored = try await library.vault.pairedDeviceRegistry().list()
         XCTAssertEqual(try PairedDeviceList(serialized: Data(bytes), owner: owner.frozenCard), stored)
+        XCTAssertEqual(stored.listAccount, "original")
+        var edited = stored
+        edited.listAccount = "other"
+        XCTAssertThrowsError(try library.vault.savePairedDevices(edited, epoch: library.vault.deviceState.currentEpoch))
+        let tampered = try edited.serialized(owner: owner.frozenCard) + item.suffix(32)
+        XCTAssertThrowsError(try PairedDeviceListAuthentication.open(tampered, owner: owner.frozenCard, using: library.key))
     }
 
     func testTamperedOrReencodedListIsRefusedAndNotRepaired() async throws {
@@ -304,9 +330,10 @@ final class DeviceStorageTests: XCTestCase {
     func testResetDeletesKeysListAndInboxStateAndClosesTheOldRegistry() async throws {
         let library = try makeLibrary()
         try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
+        XCTAssertTrue(try library.vault.adoptDeviceListAccount("_synthetic-account"))
         let device = try syntheticDevice()
         try await add(device, to: library)
-        try library.vault.saveDeviceInboxState(DeviceInboxState(listAccount: "_synthetic-account", inboxToken: Data([1])))
+        try library.vault.saveDeviceInboxState(DeviceInboxState(inboxToken: Data([1]), tokenAccount: "_synthetic-account"))
         let old = try library.vault.pairedDeviceRegistry()
 
         try library.vault.resetDeviceIdentity()
@@ -321,6 +348,8 @@ final class DeviceStorageTests: XCTestCase {
         }
         XCTAssertTrue(library.keys.deviceItems.isEmpty)
         XCTAssertFalse(old === (try library.vault.pairedDeviceRegistry()))
+        try library.vault.saveDeviceIdentityKeyBlobs(try SoftwareDeviceIdentity().storedBlobs(platform: .macOS))
+        XCTAssertNil(try library.vault.storedPairedDeviceList().listAccount)
     }
 
     func testOnlyAnAuthenticatedResetResumesAndRevokesTheEpoch() async throws {
@@ -330,7 +359,7 @@ final class DeviceStorageTests: XCTestCase {
         try vault.saveDeviceIdentityKeyBlobs(blobs)
         let old = try vault.pairedDeviceRegistry()
         let saved = library.keys.deviceItems
-        let state = DeviceInboxState(listAccount: "owned", inboxToken: Data([3]))
+        let state = DeviceInboxState(inboxToken: Data([3]), tokenAccount: "owned")
         try vault.saveDeviceInboxState(state)
         try Data().write(to: library.paths.directory.appendingPathComponent("device-reset-pending"))
         XCTAssertEqual(try vault.storedDeviceIdentityKeyBlobs(), blobs)
@@ -378,7 +407,7 @@ final class DeviceStorageTests: XCTestCase {
         let registry = try library.vault.pairedDeviceRegistry()
         _ = try await registry.list()
         try await registry.apply(.remove(device.deviceID, pairingID: device.pairingID))
-        try library.vault.saveDeviceInboxState(DeviceInboxState(listAccount: "_synthetic-account"))
+        try library.vault.saveDeviceInboxState(DeviceInboxState(tokenAccount: "_synthetic-account"))
         _ = try library.vault.loadDeviceInboxState()
         try library.vault.resetDeviceIdentity()
 
@@ -390,9 +419,10 @@ final class DeviceStorageTests: XCTestCase {
     func testLocalEraseStopsDeviceServicesFirstThenRemovesAllFourItems() async throws {
         let library = try makeLibrary()
         try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
+        XCTAssertTrue(try library.vault.adoptDeviceListAccount("_synthetic-account"))
         let device = try syntheticDevice()
         try await add(device, to: library)
-        try library.vault.saveDeviceInboxState(DeviceInboxState(listAccount: "_synthetic-account"))
+        try library.vault.saveDeviceInboxState(DeviceInboxState(tokenAccount: "_synthetic-account"))
         let registry = try library.vault.pairedDeviceRegistry()
         let keys = library.keys
         let itemsWhenStopped = LockedCount()
@@ -430,9 +460,10 @@ final class DeviceStorageTests: XCTestCase {
         let library = try makeLibrary()
         try SyntheticBackupLibrary.populate(library.vault)
         try library.vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
+        XCTAssertTrue(try library.vault.adoptDeviceListAccount("_synthetic-account-name"))
         let device = try syntheticDevice(name: "Synthetic Backup Phone")
         try await add(device, to: library)
-        try library.vault.saveDeviceInboxState(DeviceInboxState(listAccount: "_synthetic-account-name"))
+        try library.vault.saveDeviceInboxState(DeviceInboxState(tokenAccount: "_synthetic-account-name"))
 
         let export = try library.vault.exportBackup(using: .allow)
         let document = try BackupFileForge.document(of: export)

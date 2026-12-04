@@ -90,18 +90,10 @@ extension Vault {
 
     private func finishInstallation(_ item: DeviceIdentityItem, keys: AppKeyStore, key: SymmetricKey) throws -> DeviceIdentityKeyBlobs {
         guard let owner = item.blobs.hybrid?.card else { throw DeviceStorageError.identityRefused }
+        let cache = readDeviceInboxState()
+        try installDeviceList(for: item, owner: owner, legacyAccount: cache.listAccount, keys: keys, key: key)
+        try discardLegacyInboxMetadata(cache, installing: !item.installed)
         if !item.installed {
-            let raw = try keys.loadDeviceItem(.pairedDevices)
-            if let raw, (try? PairedDeviceListAuthentication.open(raw, owner: owner, using: key)) != nil {
-                // The list was installed before the previous run stopped.
-            } else {
-                guard (raw.map { Data(SHA256.hash(data: $0)) } ?? Data(count: 32)) == item.importSource else {
-                    throw DeviceStorageError.listRefused
-                }
-                let legacy = try raw.map { try PairedDeviceListAuthentication.open($0, using: key) } ?? PairedDeviceList()
-                try replaceDeviceList(legacy, keys: keys, key: key)
-            }
-            try discardLegacyInboxToken()
             let active = try DeviceIdentityItem(blobs: item.blobs, installed: true, importSource: Data(count: 32))
             try replaceDeviceItem(DeviceKeyBlobAuthentication.seal(active.bytes, account: .identityV2, using: key),
                                   account: .identityV2, keys: keys, key: key)
@@ -109,6 +101,22 @@ extension Vault {
         _ = try storedPairedDevices(keys: keys, vaultKey: key)
         for account in Self.deviceKeyAccounts where try keys.loadDeviceItem(account) != nil { try keys.deleteDeviceItem(account) }
         return item.blobs
+    }
+
+    private func installDeviceList(for item: DeviceIdentityItem, owner: DeviceCard, legacyAccount: String?,
+                                   keys: AppKeyStore, key: SymmetricKey) throws {
+        let raw = try keys.loadDeviceItem(.pairedDevices)
+        var list: PairedDeviceList
+        if let raw, let current = try? PairedDeviceListAuthentication.open(raw, owner: owner, using: key) {
+            guard current.listAccount == nil, let legacyAccount, !legacyAccount.isEmpty else { return }
+            list = current
+        } else {
+            guard !item.installed, (raw.map { Data(SHA256.hash(data: $0)) } ?? Data(count: 32)) == item.importSource
+            else { throw DeviceStorageError.listRefused }
+            list = try raw.map { try PairedDeviceListAuthentication.open($0, using: key) } ?? PairedDeviceList()
+        }
+        if let legacyAccount, !legacyAccount.isEmpty { list.listAccount = legacyAccount }
+        try replaceDeviceList(list, keys: keys, key: key)
     }
 
     func replaceDeviceList(_ list: PairedDeviceList, keys: AppKeyStore, key: SymmetricKey) throws {

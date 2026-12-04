@@ -41,7 +41,8 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
         }
         let phones = try PairedDeviceList(devices: [oldPeer(phone.identity, .iOS, name: "Pocket phone")])
         h.library.keys.deviceItems[.pairedDevices] = try PairedDeviceListAuthentication.seal(phones, using: key)
-        try h.library.vault.saveDeviceInboxState(DeviceInboxState(listAccount: "_synthetic-account-1"))
+        let cache = h.library.vault.libraryDirectory.appendingPathComponent("device-inbox.json")
+        try Data(#"{"listAccount":"_synthetic-account-1"}"#.utf8).write(to: cache)
         try phone.store.savePairedDeviceList(PairedDeviceList(devices: [oldPeer(mac, .macOS, name: "Studio Mac")]))
         await h.coordinator.launch()
         XCTAssertNil(h.library.vault.approvalRequests.activeApproverGeneration(pairingID: pair.rawValue))
@@ -70,6 +71,38 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
         await h.coordinator.refresh()
         XCTAssertEqual(h.coordinator.devices.first?.phase, .active)
         XCTAssertNotNil(h.library.vault.approvalRequests.activeApproverGeneration(pairingID: pair.rawValue))
+    }
+
+    func testPhaseZeroWithDamagedInboxFinishesAndKeepsUnboundPeersPaused() async throws {
+        let h = try DeviceCoordinatorHarness()
+        defer { try? h.close() }
+        try await h.pairPhone()
+        let vault = h.library.vault
+        let keys = h.library.keys
+        let key = try SymmetricKey(data: keys.loadAppKey())
+        let blobs = try XCTUnwrap(vault.storedDeviceIdentityKeyBlobs())
+        let owner = try XCTUnwrap(blobs.hybrid?.card)
+        var list = try vault.storedPairedDeviceList()
+        let peer = try XCTUnwrap(list.devices.first)
+        list.listAccount = nil
+        keys.deviceItems[.pairedDevices] = try PairedDeviceListAuthentication.seal(list, owner: owner, using: key)
+        let pending = try DeviceIdentityItem(blobs: blobs, installed: false, importSource: Data(count: 32))
+        keys.deviceItems[.identityV2] = DeviceKeyBlobAuthentication.seal(pending.bytes, account: .identityV2, using: key)
+        try Data("{".utf8).write(to: vault.libraryDirectory.appendingPathComponent("device-inbox.json"))
+
+        for _ in 0..<2 {
+            await h.relaunch()
+            XCTAssertEqual(h.coordinator.availability, .ready)
+            XCTAssertEqual(h.coordinator.account, .accountChanged)
+            XCTAssertEqual(try vault.storedPairedDeviceList(), list)
+            XCTAssertNil(vault.approvalRequests.activeApproverGeneration(pairingID: peer.pairingID.rawValue))
+            XCTAssertEqual(try vault.identityItem(keys: keys, key: key)?.installed, true)
+        }
+        let removed = await h.coordinator.removeDevice(peer.deviceID)
+        XCTAssertTrue(removed)
+        await h.coordinator.refreshAccount()
+        XCTAssertEqual(h.coordinator.account, .available)
+        XCTAssertEqual(try vault.storedPairedDeviceList().listAccount, "_synthetic-account-1")
     }
 
     func testStartupOffersResetForAnOlderListOrARefusedMigrationSource() async throws {

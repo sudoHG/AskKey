@@ -292,6 +292,7 @@ extension AppModel {
             return
         }
         environment.localState.removeAll()
+        restoreAccount(nil)
         do {
             try environment.approvals.removeApprovals()
         } catch {

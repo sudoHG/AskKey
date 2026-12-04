@@ -16,6 +16,7 @@ final class IdentityResetTests: XCTestCase {
         }
         let services = try XCTUnwrap(world.model.services)
         let oldList = try await services.registry.list()
+        XCTAssertEqual(oldList.listAccount, "_user-a")
         let poll = Task { await world.model.processInbox() }
         await fulfillment(of: [entered], timeout: 2)
         world.model.identityBecameUnusable()
@@ -24,6 +25,7 @@ final class IdentityResetTests: XCTestCase {
         Task { await reset.value; finished.fulfill() }
         await fulfillment(of: [finished], timeout: 2)
         XCTAssertTrue(world.keychain.accounts.isEmpty)
+        XCTAssertNil(world.model.listAccount)
         XCTAssertEqual(world.model.stage, .welcome)
         gate.finish()
         await poll.value

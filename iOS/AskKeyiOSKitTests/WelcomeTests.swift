@@ -126,14 +126,19 @@ final class WelcomeTests: XCTestCase {
     func testRetryAfterAnUnreadableKeychainRestoresAnExistingIdentityInsteadOfReplacingIt() async throws {
         let world = TestWorld()
         await world.setUpPhone()
-        let stored = world.keychain.accounts
+        let stored = try world.keychain.data(for: DeviceKeychainAccount.identity)
+        let deviceID = try world.phone.deviceID
         let relaunched = AppModel(environment: world.environment)
-        relaunched.stage = .welcome
-        relaunched.welcomeStep = .failed(.keychainFailed)
+        world.keychain.unreadableAccounts = [DeviceKeychainAccount.deletion]
+        await relaunched.start()
+        XCTAssertEqual(relaunched.stage, .welcome)
+        XCTAssertEqual(relaunched.welcomeStep, .failed(.keychainFailed))
+        world.keychain.unreadableAccounts = []
         await relaunched.runWelcomeChecks()
         XCTAssertEqual(relaunched.stage, .ready)
         XCTAssertEqual(world.identities.createdCount, 1)
-        XCTAssertEqual(world.keychain.accounts, stored)
+        XCTAssertEqual(relaunched.services?.deviceID, deviceID)
+        XCTAssertEqual(try world.keychain.data(for: DeviceKeychainAccount.identity), stored)
     }
 }
 

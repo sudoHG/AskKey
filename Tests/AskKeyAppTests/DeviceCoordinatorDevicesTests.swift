@@ -178,7 +178,37 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         harness.backend.accountState = .available(userRecordName: "_synthetic-account-2")
         await harness.coordinator.accountMayHaveChanged()
         XCTAssertEqual(harness.coordinator.account, .available)
-        XCTAssertEqual(try harness.library.vault.loadDeviceInboxState().listAccount, "_synthetic-account-2")
+        XCTAssertEqual(try harness.library.vault.storedPairedDeviceList().listAccount, "_synthetic-account-2")
+    }
+
+    func testPairedMacRestoresApproverWithMissingDamagedOrConflictingInboxCache() async throws {
+        try await harness.pairPhone()
+        let peer = try XCTUnwrap(harness.coordinator.devices.first)
+        let vault = harness.library.vault
+        let cache = vault.libraryDirectory.appendingPathComponent("device-inbox.json")
+        for bytes in [nil, Data("{".utf8), Data(#"{"listAccount":"other","inboxToken":"AQ==","tokenAccount":"other"}"#.utf8)] {
+            if let bytes { try bytes.write(to: cache) } else { try FileManager.default.removeItem(at: cache) }
+            await harness.relaunch()
+            XCTAssertEqual(harness.coordinator.availability, .ready)
+            XCTAssertEqual(harness.coordinator.account, .available)
+            XCTAssertEqual(harness.coordinator.devices.first?.pairingID, peer.pairingID)
+            XCTAssertNotNil(vault.approvalRequests.activeApproverGeneration(pairingID: peer.pairingID.rawValue))
+            XCTAssertEqual(try vault.storedPairedDeviceList().listAccount, "_synthetic-account-1")
+        }
+    }
+
+    func testStartupDiscardsEvenAMatchingAccountToken() async throws {
+        try await harness.pairPhone()
+        let account = "_synthetic-account-1"
+        let vault = harness.library.vault
+        try vault.saveDeviceInboxState(DeviceInboxState(inboxToken: Data([99]), tokenAccount: account))
+        let coordinator = harness.coordinator
+        coordinator.stop()
+        XCTAssertTrue(coordinator.openStoredServices())
+        await coordinator.refreshAccount()
+        let token = await coordinator.services?.messenger.inboxToken
+        XCTAssertEqual(coordinator.account, .available)
+        XCTAssertNil(token)
     }
 
     func testPlantedKeyItemsAreRefusedAndOfferTheReset() async throws {
@@ -324,7 +354,8 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         let state = try harness.library.vault.loadDeviceInboxState()
         XCTAssertNotNil(state.inboxToken)
         XCTAssertEqual(state.tokenAccount, "_synthetic-account-1")
-        XCTAssertEqual(state.listAccount, "_synthetic-account-1")
+        XCTAssertNil(state.listAccount)
+        XCTAssertEqual(try harness.library.vault.storedPairedDeviceList().listAccount, "_synthetic-account-1")
         XCTAssertGreaterThanOrEqual(harness.backend.preparedInboxes.filter { $0 == mac }.count, 2,
                                     "each launch prepares the inbox in the current account")
     }

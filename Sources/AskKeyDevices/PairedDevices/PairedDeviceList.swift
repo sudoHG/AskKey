@@ -104,6 +104,8 @@ public struct PairedDeviceList: Hashable, Sendable {
     public static let maximumCount = 8
 
     public private(set) var devices: [PairedDevice]
+    /// The CloudKit user record name that owns these pairings.
+    public var listAccount: String?
 
     public init() {
         devices = []

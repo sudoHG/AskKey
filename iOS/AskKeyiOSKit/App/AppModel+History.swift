@@ -13,9 +13,6 @@ extension AppModel {
         EncryptedHistory(files: environment.historyFiles, keys: environment.historyKeys)
     }
 
-    /// The file is bound to the iCloud account's user record name.
-    private var historyAccount: String? { environment.localState.inboxPosition?.userRecordName }
-
     // MARK: Capturing and completing
 
     /// The app verified and stored a request: its open entry, which History
@@ -248,7 +245,7 @@ extension AppModel {
             historyReadable = true
         }
         if historyReadable { return true }
-        guard let account = historyAccount, let stored = historyStorage.load(account: account) else { return false }
+        guard let account = listAccount, let stored = historyStorage.load(account: account) else { return false }
         var merged = stored
         for entry in historyState.entries {
             if let index = merged.index(of: entry.id) {
@@ -270,7 +267,7 @@ extension AppModel {
     /// Writes the history when a change is pending. A failed write keeps
     /// the change in memory for the next save.
     func saveHistory() {
-        guard historyNeedsSave, historyIsWritable(), let account = historyAccount else { return }
+        guard historyNeedsSave, historyIsWritable(), let account = listAccount else { return }
         var state = historyState
         state.prune(now: environment.clock.now())
         do {

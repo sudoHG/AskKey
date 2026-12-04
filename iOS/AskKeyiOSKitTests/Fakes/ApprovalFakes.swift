@@ -111,14 +111,17 @@ extension TestWorld {
     func storeWithoutApprovalFlag(_ peer: MacPeer? = nil) async throws {
         let peer = peer ?? primaryMac
         let store = PairedDeviceListKeychainStore(store: keychain)
-        let devices = try store.loadPairedDeviceList().devices.map { device in
+        let list = try store.loadPairedDeviceList()
+        let devices = list.devices.map { device in
             guard device.deviceID == peer.deviceID else { return device }
             return PairedDevice(card: device.card, pairingID: device.pairingID, displayName: device.displayName,
                                 pairedAt: device.pairedAt, lastReachedAt: device.lastReachedAt,
                                 lastDeliveryCheck: device.lastDeliveryCheck)
         }
         let owner = try XCTUnwrap(phone.frozenCard)
-        let data = try PairedDeviceList(devices: devices).serialized(owner: owner)
+        var updated = try PairedDeviceList(devices: devices)
+        updated.listAccount = list.listAccount
+        let data = try updated.serialized(owner: owner)
         try keychain.setData(data, for: DeviceKeychainAccount.pairedDevices)
         await model.refreshList()
     }

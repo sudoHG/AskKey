@@ -12,6 +12,7 @@ extension PairedDeviceList {
     private struct Document: Codable {
         let version: Int
         var owner: Data?
+        var listAccount: String?
         let devices: [Entry]
     }
 
@@ -36,7 +37,9 @@ extension PairedDeviceList {
     }
 
     public func serialized(owner: DeviceCard? = nil) throws -> Data {
-        guard owner != nil || devices.allSatisfy({ $0.phase == .legacy && !$0.card.isHybrid && $0.legacyPublication == nil }) else {
+        guard owner != nil || (listAccount == nil && devices.allSatisfy({
+            $0.phase == .legacy && !$0.card.isHybrid && $0.legacyPublication == nil
+        })) else {
             throw PairedDeviceListError.malformed
         }
         let entries = devices.map { device in
@@ -48,13 +51,15 @@ extension PairedDeviceList {
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(Document(version: owner == nil ? 2 : 3, owner: owner.map { UpgradeProof.hash($0.bytes) }, devices: entries))
+        return try encoder.encode(Document(version: owner == nil ? 2 : 3, owner: owner.map { UpgradeProof.hash($0.bytes) },
+                                           listAccount: listAccount, devices: entries))
     }
 
     public init(serialized data: Data, owner: DeviceCard? = nil) throws {
         guard data.count <= 1_048_576, let document = try? JSONDecoder().decode(Document.self, from: data),
               owner == nil ? [1, 2].contains(document.version) : document.version == 3,
               document.owner == owner.map({ UpgradeProof.hash($0.bytes) }),
+              (owner != nil || document.listAccount == nil), document.listAccount?.isEmpty != true,
               document.devices.count <= Self.maximumCount else {
             throw PairedDeviceListError.malformed
         }
@@ -90,6 +95,7 @@ extension PairedDeviceList {
         }
         do {
             try self.init(devices: devices)
+            listAccount = document.listAccount
             if let owner {
                 guard try serialized(owner: owner) == data,
                       devices.allSatisfy({ entry in

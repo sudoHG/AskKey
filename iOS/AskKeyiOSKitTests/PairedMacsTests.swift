@@ -18,6 +18,70 @@ final class PairedMacsTests: XCTestCase {
 
     private var macRowID: String { world.macIdentity.deviceID.text }
 
+    func testReinstallOnOriginalAccountAcceptsRequestFromPairedMac() async throws {
+        world.localState.removeAll()
+        let reinstalled = AppModel(environment: world.environment)
+        await reinstalled.start()
+        XCTAssertEqual(reinstalled.stage, .ready)
+        XCTAssertEqual(world.localState.inboxPosition, InboxPosition(userRecordName: "_user-a", token: nil))
+        let request = try await world.sendRequest()
+        await reinstalled.processInbox()
+        XCTAssertNil(reinstalled.accountNotice)
+        XCTAssertEqual(reinstalled.requests.map(\.id), [request.sealed.messageID.text])
+        await reinstalled.decide(.allowOnce, requestID: request.sealed.messageID.text)
+        let decisions = try await world.decisions()
+        XCTAssertEqual(decisions.map { $0.decision.code }, [.allowOnce])
+        XCTAssertEqual(world.identities.createdCount, 1)
+    }
+
+    func testReinstallOnAnotherAccountPausesUntilOriginalAccountReturns() async throws {
+        world.localState.removeAll()
+        world.cloud.accountState = .available(userRecordName: "_user-b")
+        let reinstalled = AppModel(environment: world.environment)
+        await reinstalled.start()
+        let request = try await world.sendRequest()
+        await reinstalled.processInbox()
+        XCTAssertEqual(reinstalled.accountNotice, .previousAccount)
+        XCTAssertTrue(reinstalled.requests.isEmpty)
+        XCTAssertEqual(try reinstalled.listStore.loadPairedDeviceList().listAccount, "_user-a")
+        world.cloud.accountState = .available(userRecordName: "_user-a")
+        await reinstalled.processInbox()
+        XCTAssertEqual(reinstalled.requests.map(\.id), [request.sealed.messageID.text])
+    }
+
+    private func removeBindingFromStoredList() throws {
+        var list = try world.model.listStore.loadPairedDeviceList()
+        list.listAccount = nil
+        let owner = try XCTUnwrap(world.phone.frozenCard)
+        try world.keychain.setData(list.serialized(owner: owner), for: DeviceKeychainAccount.pairedDevices)
+    }
+
+    func testOlderInstalledListBackfillsSavedAccountBeforeCheckingCurrentAccount() async throws {
+        try removeBindingFromStoredList()
+        world.localState.inboxPosition = InboxPosition(userRecordName: "_user-a", token: Data([1]))
+        world.cloud.accountState = .available(userRecordName: "_user-b")
+        let relaunched = AppModel(environment: world.environment)
+        await relaunched.start()
+        await relaunched.processInbox()
+        XCTAssertEqual(relaunched.accountNotice, .previousAccount)
+        XCTAssertEqual(try relaunched.listStore.loadPairedDeviceList().listAccount, "_user-a")
+        XCTAssertEqual(world.localState.inboxPosition, InboxPosition(userRecordName: "_user-a", token: nil))
+    }
+
+    func testUnboundOldListRequiresRemovalBeforeAccountAdoption() async throws {
+        try removeBindingFromStoredList()
+        world.localState.removeAll()
+        let reinstalled = AppModel(environment: world.environment)
+        await reinstalled.start()
+        await reinstalled.processInbox()
+        XCTAssertEqual(reinstalled.accountNotice, .previousAccount)
+        XCTAssertNil(try reinstalled.listStore.loadPairedDeviceList().listAccount)
+        let removed = await reinstalled.removeMac(id: macRowID)
+        XCTAssertTrue(removed)
+        XCTAssertNil(reinstalled.accountNotice)
+        XCTAssertEqual(try reinstalled.listStore.loadPairedDeviceList().listAccount, "_user-a")
+    }
+
     func testRemovalTakesEffectAtOnceAndSendsAnUnpairNotice() async throws {
         let phoneID = try world.phone.deviceID
         await world.model.removeMac(id: macRowID)

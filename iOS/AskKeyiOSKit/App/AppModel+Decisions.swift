@@ -108,7 +108,7 @@ extension AppModel {
     /// sign-out or a restriction goes through the account refresh, which
     /// shows the notice and drops what it drops.
     func accountAllowsSending(_ services: DeviceServices) async -> Bool {
-        let stored = environment.localState.inboxPosition?.userRecordName
+        guard let stored = listAccount else { return false }
         let state = await services.transport.accountState(storedUserRecordName: stored)
         guard self.services === services else { return false }
         switch state {

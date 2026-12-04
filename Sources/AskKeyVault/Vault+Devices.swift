@@ -39,10 +39,8 @@ public enum DeviceStorageError: Error, Equatable, Sendable {
 /// the library directory, so it belongs to this storage namespace and goes
 /// with a local erase. Losing it only causes a full fetch.
 public struct DeviceInboxState: Codable, Equatable, Sendable {
-    /// The iCloud account the paired-device list belongs to: the account
-    /// signed in when the identity was created, or one adopted while the list
-    /// was empty. Another signed-in account is an account change.
-    public var listAccount: String?
+    /// Read once during migration from a build that kept the binding here.
+    var listAccount: String?
     /// The inbox change token after the last fully processed poll.
     public var inboxToken: Data?
     /// The account `inboxToken` belongs to; a token of another account is dropped.
@@ -50,8 +48,7 @@ public struct DeviceInboxState: Codable, Equatable, Sendable {
     /// An unfinished QR publication forces a fresh zone fetch on restart.
     public var pendingPublications: Set<String>?
 
-    public init(listAccount: String? = nil, inboxToken: Data? = nil, tokenAccount: String? = nil) {
-        self.listAccount = listAccount
+    public init(inboxToken: Data? = nil, tokenAccount: String? = nil) {
         self.inboxToken = inboxToken
         self.tokenAccount = tokenAccount
     }
@@ -371,6 +368,7 @@ extension Vault {
         try withDeviceStorage(epoch: epoch) { keys in
             let vaultKey = try requireKey()
             let stored = try storedPairedDevices(keys: keys, vaultKey: vaultKey)
+            guard list.listAccount == stored.listAccount else { throw DeviceStorageError.pairingNotAuthorized }
             // The stored entry is the one with the same pairing ID, and it
             // keeps its card, so no write swaps the approval key that checks
             // every Allow, or the flag, while the Broker's set, keyed by
@@ -414,8 +412,20 @@ extension Vault {
     }
 
     /// The stored list, read under the device lock. Needs no management session.
-    func storedPairedDeviceList() throws -> PairedDeviceList {
+    package func storedPairedDeviceList() throws -> PairedDeviceList {
         try withDeviceStorage { keys in try storedPairedDevices(keys: keys, vaultKey: requireKey()) }
+    }
+
+    package func adoptDeviceListAccount(_ name: String) throws -> Bool {
+        try withDeviceStorage { keys in
+            let key = try requireKey()
+            var list = try storedPairedDevices(keys: keys, vaultKey: key)
+            if list.listAccount == name { return true }
+            guard list.devices.isEmpty else { return false }
+            list.listAccount = name
+            try replaceDeviceList(list, keys: keys, key: key)
+            return true
+        }
     }
 
     func storedPairedDevices(keys: AppKeyStore, vaultKey: SymmetricKey) throws -> PairedDeviceList {
@@ -428,24 +438,22 @@ extension Vault {
     // MARK: Inbox state
 
     public func loadDeviceInboxState() throws -> DeviceInboxState {
-        try withDeviceStorage { _ in
-            let url = deviceInboxStateURL
-            guard FileManager.default.fileExists(atPath: url.path) else { return DeviceInboxState() }
-            // A damaged file only causes a full fetch and a new account check.
-            return (try? JSONDecoder().decode(DeviceInboxState.self, from: Data(contentsOf: url))) ?? DeviceInboxState()
-        }
+        try withDeviceStorage { _ in readDeviceInboxState() }
+    }
+
+    func readDeviceInboxState() -> DeviceInboxState {
+        (try? JSONDecoder().decode(DeviceInboxState.self, from: Data(contentsOf: deviceInboxStateURL))) ?? DeviceInboxState()
     }
 
     public func saveDeviceInboxState(_ state: DeviceInboxState) throws {
         try withDeviceStorage { _ in try writeDeviceInboxState(state) }
     }
 
-    /// Called under the device writer before migration marks the identity installed.
-    func discardLegacyInboxToken() throws {
-        let url = deviceInboxStateURL
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        var state = try JSONDecoder().decode(DeviceInboxState.self, from: Data(contentsOf: url))
-        guard state.inboxToken != nil || state.tokenAccount != nil else { return }
+    /// A legacy binding is retired only after its authenticated replacement is durable.
+    func discardLegacyInboxMetadata(_ cache: DeviceInboxState, installing: Bool) throws {
+        guard cache.listAccount != nil || (installing && (cache.inboxToken != nil || cache.tokenAccount != nil)) else { return }
+        var state = cache
+        state.listAccount = nil
         state.inboxToken = nil
         state.tokenAccount = nil
         try writeDeviceInboxState(state)

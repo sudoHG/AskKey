@@ -156,13 +156,13 @@ struct IdentityKeychain {
         return DeviceIdentityKeyBlobs(message: message, agreement: agreement, approval: approval)
     }
 
-    func install(_ blobs: DeviceIdentityKeyBlobs, verify: (DeviceIdentityKeyBlobs) throws -> Void,
+    func install(_ blobs: DeviceIdentityKeyBlobs, legacyAccount: String? = nil, verify: (DeviceIdentityKeyBlobs) throws -> Void,
                  discardOldMessages: () throws -> Void) throws -> DeviceIdentityKeyBlobs {
         let account = DeviceKeychainAccount.identity
-        let listAccount = DeviceKeychainAccount.pairedDevices
+        let listItem = DeviceKeychainAccount.pairedDevices
         var saved = try installedItem()
         if saved == nil {
-            let source = try store.data(for: listAccount)
+            let source = try store.data(for: listItem)
             if let source { _ = try PairedDeviceList(serialized: source) }
             let old = try legacyBlobs()
             guard source == nil || old != nil else { throw StoredIdentityError.incomplete }
@@ -182,28 +182,35 @@ struct IdentityKeychain {
         }
         guard let saved, let owner = saved.blobs.hybrid?.card else { throw StoredIdentityError.incomplete }
         try verify(saved.blobs)
+        try installList(for: saved, owner: owner, legacyAccount: legacyAccount)
         if !saved.installed {
-            let raw = try store.data(for: listAccount)
-            if let raw, (try? PairedDeviceList(serialized: raw, owner: owner)) != nil {
-                // Resuming after the list write.
-            } else {
-                guard (raw.map { Data(SHA256.hash(data: $0)) } ?? Data(count: 32)) == saved.importSource
-                else { throw StoredIdentityError.incomplete }
-                let list = try raw.map { try PairedDeviceList(serialized: $0) } ?? PairedDeviceList()
-                let bytes = try list.serialized(owner: owner)
-                _ = try PairedDeviceList(serialized: bytes, owner: owner)
-                try store.setData(bytes, for: listAccount)
-            }
             try discardOldMessages()
             let active = try DeviceIdentityItem(blobs: saved.blobs, installed: true, importSource: Data(count: 32))
             try store.setData(active.bytes, for: account)
         }
         guard let active = try installedItem(), active.installed, active.blobs == saved.blobs,
-              let list = try store.data(for: listAccount) else { throw StoredIdentityError.incomplete }
+              let list = try store.data(for: listItem) else { throw StoredIdentityError.incomplete }
         _ = try PairedDeviceList(serialized: list, owner: owner)
         for name in [DeviceKeychainAccount.messageKey, DeviceKeychainAccount.agreementKey, DeviceKeychainAccount.approvalKey]
         where try store.data(for: name) != nil { try store.deleteData(for: name) }
         return saved.blobs
+    }
+
+    private func installList(for item: DeviceIdentityItem, owner: DeviceCard, legacyAccount: String?) throws {
+        let raw = try store.data(for: DeviceKeychainAccount.pairedDevices)
+        var list: PairedDeviceList
+        if let raw, let current = try? PairedDeviceList(serialized: raw, owner: owner) {
+            guard current.listAccount == nil, let legacyAccount, !legacyAccount.isEmpty else { return }
+            list = current
+        } else {
+            guard !item.installed, (raw.map { Data(SHA256.hash(data: $0)) } ?? Data(count: 32)) == item.importSource
+            else { throw StoredIdentityError.incomplete }
+            list = try raw.map { try PairedDeviceList(serialized: $0) } ?? PairedDeviceList()
+        }
+        if let legacyAccount, !legacyAccount.isEmpty { list.listAccount = legacyAccount }
+        let bytes = try list.serialized(owner: owner)
+        _ = try PairedDeviceList(serialized: bytes, owner: owner)
+        try store.setData(bytes, for: DeviceKeychainAccount.pairedDevices)
     }
 
     /// Deletes the keys, the paired-device list and the notification
@@ -237,8 +244,10 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
     }
 
     func loadPairedDeviceList() throws -> PairedDeviceList {
-        lock.lock()
-        defer { lock.unlock() }
+        try lock.withLock { try read() }
+    }
+
+    private func read() throws -> PairedDeviceList {
         guard !stopped else { throw StoredIdentityError.incomplete }
         guard let item = try IdentityKeychain(store: store).installedItem(), item.installed, let owner = item.blobs.hybrid?.card,
               let data = try store.data(for: DeviceKeychainAccount.pairedDevices) else { throw StoredIdentityError.incomplete }
@@ -246,7 +255,10 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
     }
 
     func savePairedDeviceList(_ list: PairedDeviceList) throws {
-        let current = try loadPairedDeviceList()
+        lock.lock()
+        defer { lock.unlock() }
+        let current = try read()
+        guard list.listAccount == current.listAccount else { throw PairedDeviceListError.malformed }
         for next in list.devices {
             let samePair = current.devices.filter { $0.pairingID == next.pairingID }
             if samePair.isEmpty {
@@ -261,13 +273,21 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
     }
 
     func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws {
-        try change.commit(to: loadPairedDeviceList(), save: write)
+        try lock.withLock { try change.commit(to: read(), save: write) }
+    }
+
+    func adoptAccount(_ name: String) throws -> Bool {
+        try lock.withLock {
+            var list = try read()
+            if list.listAccount == name { return true }
+            guard list.devices.isEmpty else { return false }
+            list.listAccount = name
+            try write(list)
+            return true
+        }
     }
 
     private func write(_ list: PairedDeviceList) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !stopped else { throw StoredIdentityError.incomplete }
         guard let item = try IdentityKeychain(store: store).installedItem(), item.installed, let owner = item.blobs.hybrid?.card
         else { throw StoredIdentityError.incomplete }
         let bytes = try list.serialized(owner: owner)

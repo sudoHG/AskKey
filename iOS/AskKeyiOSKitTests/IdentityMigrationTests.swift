@@ -9,7 +9,7 @@ final class IdentityMigrationTests: XCTestCase {
         let made = try w.identities.create()
         let phone = try XCTUnwrap(made.identity as? SoftwareIdentity)
         let blobs = made.blobs
-        w.localState.inboxPosition = InboxPosition(userRecordName: "_user-a", token: nil)
+        w.localState.inboxPosition = InboxPosition(userRecordName: "_user-a", token: Data([99]))
         let pair = PairingID(rawValue: Data(repeating: 4, count: 16))!
         func oldEntry(_ identity: SoftwareIdentity, _ role: DevicePlatform) throws -> PairedDevice {
             let card = try DeviceCard(bytes: identity.oldCard(platform: role), legacy: true)
@@ -28,6 +28,8 @@ final class IdentityMigrationTests: XCTestCase {
         let messenger = DeviceMessenger(identity: mac, platform: .macOS, registry: PairedDeviceRegistry(store: store),
                                         transport: w.cloud.transport(for: mac.deviceID), clock: w.clock)
         await w.model.start()
+        XCTAssertEqual(try w.model.listStore.loadPairedDeviceList().listAccount, "_user-a")
+        XCTAssertEqual(w.localState.inboxPosition, InboxPosition(userRecordName: "_user-a", token: nil))
         await w.model.processInbox()
         _ = try await messenger.poll()
         await w.model.processInbox()
@@ -84,14 +86,17 @@ final class IdentityMigrationTests: XCTestCase {
                 if step == boundary { throw Stop.powerLoss }
             }
             do {
-                _ = try keys.install(blobs, verify: { XCTAssertEqual($0, blobs) }, discardOldMessages: {})
+                _ = try keys.install(blobs, legacyAccount: "_user-a", verify: { XCTAssertEqual($0, blobs) }, discardOldMessages: {})
                 break
             } catch Stop.powerLoss {}
             store.afterMutation = nil
             let reopened = IdentityKeychain(store: store)
-            XCTAssertEqual(try reopened.install(blobs, verify: { XCTAssertEqual($0, blobs) }, discardOldMessages: {}), blobs)
+            XCTAssertEqual(try reopened.install(blobs, legacyAccount: "_user-a",
+                                                verify: { XCTAssertEqual($0, blobs) }, discardOldMessages: {}), blobs)
             XCTAssertEqual(try reopened.installedItem()?.installed, true)
-            XCTAssertTrue(try PairedDeviceListKeychainStore(store: store).loadPairedDeviceList().devices.isEmpty)
+            let list = try PairedDeviceListKeychainStore(store: store).loadPairedDeviceList()
+            XCTAssertTrue(list.devices.isEmpty)
+            XCTAssertEqual(list.listAccount, "_user-a")
             XCTAssertEqual(store.accounts, [DeviceKeychainAccount.identity, DeviceKeychainAccount.pairedDevices])
             boundary += 1
         }

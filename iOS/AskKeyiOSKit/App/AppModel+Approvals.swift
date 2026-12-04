@@ -253,7 +253,7 @@ extension AppModel {
     func persist(_ state: StoredApprovals) throws {
         guard approvalsReadable else { throw CocoaError(.fileReadUnknown) }
         var state = state
-        state.account = environment.localState.inboxPosition?.userRecordName
+        state.account = listAccount
         try environment.approvals.save(state)
     }
 
@@ -278,7 +278,7 @@ extension AppModel {
             return
         }
         approvalsReadable = true
-        if !state.isEmpty, state.account != environment.localState.inboxPosition?.userRecordName {
+        if !state.isEmpty, state.account != listAccount || listAccount == nil {
             do {
                 try environment.approvals.removeApprovals()
             } catch {

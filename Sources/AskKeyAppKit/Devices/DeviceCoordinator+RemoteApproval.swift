@@ -24,10 +24,9 @@ extension DeviceCoordinator {
     // MARK: Messenger
 
     func makeMessenger(identity: PairingAuthorizingIdentity, registry: PairedDeviceRegistry, inbox: any DeviceInbox,
-                       clock: any DeviceClock, inboxToken: InboxChangeToken? = nil, account: String? = nil) -> DeviceMessenger {
+                       clock: any DeviceClock, account: String? = nil) -> DeviceMessenger {
         DeviceMessenger(
             identity: identity, platform: .macOS, registry: registry, transport: inbox, clock: clock,
-            inboxToken: inboxToken,
             approvalHandler: { [weak self] message in
                 guard let self else { return .failed }
                 return await self.handleApprovalMessage(message)

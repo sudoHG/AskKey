@@ -103,14 +103,16 @@ extension DeviceCoordinator {
             await refreshAccount()
             return account == .available
         }
-        let state = DeviceInboxState(listAccount: name)
-        try environment.inboxState.save(state)
+        guard try vault.adoptDeviceListAccount(name) else {
+            failPairing(.accountUnavailable(.accountChanged))
+            return false
+        }
         guard openServices(identity: created.identity, inbox: inbox) else {
             failPairing(.storageUnavailable)
             return false
         }
         account = .available
-        await use(account: name, state: state)
+        await use(account: name, state: DeviceInboxState())
         activateApproversIfNeeded()
         return true
     }

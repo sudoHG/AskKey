@@ -64,6 +64,7 @@ public final class AppModel {
     /// The iCloud account was checked since the identity was restored or
     /// created; observed, so This iPhone says nothing about iCloud before.
     var accountChecked = false
+    @ObservationIgnored private(set) var listAccount: String?
     @ObservationIgnored var pushHints: [String: PushHint] = [:]
     /// Pushes that arrived before the identity was restored at launch.
     @ObservationIgnored var earlyPushes: [EarlyPush] = []
@@ -151,13 +152,10 @@ public final class AppModel {
     var keychain: IdentityKeychain { IdentityKeychain(store: environment.keychain) }
     var listStore: PairedDeviceListKeychainStore { PairedDeviceListKeychainStore(store: environment.keychain) }
 
-    private func installIdentity(_ blobs: DeviceIdentityKeyBlobs) throws -> DeviceIdentityKeyBlobs {
-        try keychain.install(blobs, verify: { _ = try environment.identities.restore($0) }, discardOldMessages: {
+    private func installIdentity(_ blobs: DeviceIdentityKeyBlobs, legacyAccount: String? = nil) throws -> DeviceIdentityKeyBlobs {
+        try keychain.install(blobs, legacyAccount: legacyAccount, verify: { _ = try environment.identities.restore($0) }, discardOldMessages: {
             try environment.approvals.removeApprovals()
             try environment.keychain.deleteData(for: DeviceKeychainAccount.notificationServiceState)
-            if let position = environment.localState.inboxPosition {
-                environment.localState.inboxPosition = InboxPosition(userRecordName: position.userRecordName, token: nil)
-            }
         })
     }
 
@@ -176,6 +174,7 @@ public final class AppModel {
                 return
             }
         } catch {
+            stage = .welcome
             welcomeStep = .failed(.keychainFailed)
             return
         }
@@ -196,9 +195,13 @@ public final class AppModel {
         let identity: any DeviceIdentity
         do {
             let upgraded = try blobs.hybrid == nil ? environment.identities.upgrade(blobs) : blobs
-            identity = try environment.identities.restore(installIdentity(upgraded))
+            let legacyAccount = environment.localState.inboxPosition?.userRecordName
+            identity = try environment.identities.restore(installIdentity(upgraded, legacyAccount: legacyAccount))
             // Also names the Macs of history entries completed at launch.
-            knownList = try listStore.loadPairedDeviceList()
+            let list = try listStore.loadPairedDeviceList()
+            knownList = list
+            restoreAccount(list.listAccount)
+            if listAccount == nil, !list.devices.isEmpty { accountNotice = .previousAccount }
         } catch DeviceIdentityError.authenticationUnavailable, DeviceIdentityError.authenticationFailed,
                 DeviceIdentityError.authenticationCancelled {
             stage = .welcome
@@ -222,8 +225,7 @@ public final class AppModel {
             return
         }
         environment.localState.deviceID = deviceID.text
-        let token = environment.localState.inboxPosition?.token.map(InboxChangeToken.init(data:))
-        await activate(makeServices(identity: identity, transport: transport, inboxToken: token))
+        await activate(makeServices(identity: identity, transport: transport))
         await environment.notifications.registerAtLaunch()
         await refreshNotificationAuthorization()
     }
@@ -231,11 +233,10 @@ public final class AppModel {
     /// The services with this model as the approver: the handler of
     /// verified approval messages and the hook that runs before a Mac's
     /// removal commits.
-    func makeServices(identity: any DeviceIdentity, transport: any InboxTransport,
-                      inboxToken: InboxChangeToken?) -> DeviceServices {
+    func makeServices(identity: any DeviceIdentity, transport: any InboxTransport) -> DeviceServices {
         let store = listStore
         return DeviceServices(identity: identity, transport: transport, listStore: store, clock: environment.clock,
-                              inboxToken: inboxToken,
+                              inboxToken: nil,
                               approvalHandler: { [weak self] message, generation in
                                   guard let self else { return .failed }
                                   return await self.handleApproval(message, generation: generation)
@@ -370,7 +371,10 @@ public final class AppModel {
             pendingSetup = setup
             environment.localState.deviceID = deviceID.text
         }
-        environment.localState.inboxPosition = InboxPosition(userRecordName: userRecordName, token: nil)
+        do {
+            guard try listStore.adoptAccount(userRecordName) else { return .keychainFailed }
+            restoreAccount(userRecordName)
+        } catch { return .keychainFailed }
         do {
             guard try await setup.transport.prepareInbox().isComplete else { return .iCloudFailed }
         } catch DeviceTransportError.networkUnavailable, DeviceTransportError.connectionLost {
@@ -381,11 +385,16 @@ public final class AppModel {
         }
         pendingSetup = nil
         accountChecked = true
-        await activate(makeServices(identity: setup.identity, transport: setup.transport, inboxToken: nil))
+        await activate(makeServices(identity: setup.identity, transport: setup.transport))
         return nil
     }
 
     // MARK: Account
+
+    func restoreAccount(_ name: String?) {
+        listAccount = name
+        environment.localState.inboxPosition = name.map { InboxPosition(userRecordName: $0, token: nil) }
+    }
 
     private func watchAccount() {
         accountWatch?.cancel()
@@ -417,37 +426,32 @@ public final class AppModel {
     func checkAccount(_ services: DeviceServices) async -> Bool {
         accountCheckGeneration += 1
         let check = accountCheckGeneration
-        let stored = environment.localState.inboxPosition?.userRecordName
-        let state = await services.transport.accountState(storedUserRecordName: stored)
+        let state = await services.transport.accountState(storedUserRecordName: listAccount)
         guard self.services === services, check == accountCheckGeneration else { return false }
         accountChecked = true
         defer { services.messenger.upgradeAccess.setAvailable(accountNotice == nil) }
         switch state {
-        case .available(let name):
-            if stored == nil {
-                guard (try? listStore.loadPairedDeviceList().devices.isEmpty) == true else {
+        case .available(let name), .accountChanged(let name):
+            if listAccount != name {
+                if listAccount != nil {
+                    dropAllApprovals()
+                    deleteHistory()
+                    pairing?.abandonForAccountChange()
+                    pairing = nil
+                    services.restartMessenger()
+                }
+                do {
+                    guard try services.listStore.adoptAccount(name) else {
+                        accountNotice = .previousAccount
+                        return false
+                    }
+                    restoreAccount(name)
+                } catch {
                     accountNotice = .unavailable
                     return false
                 }
-                environment.localState.inboxPosition = InboxPosition(userRecordName: name, token: nil)
             }
             accountNotice = nil
-        case .accountChanged(let name):
-            dropAllApprovals()
-            deleteHistory()
-            pairing?.abandonForAccountChange()
-            pairing = nil
-            services.restartMessenger()
-            guard let list = try? listStore.loadPairedDeviceList() else {
-                accountNotice = .unavailable
-                return false
-            }
-            guard list.devices.isEmpty else {
-                accountNotice = .previousAccount
-                return false
-            }
-            accountNotice = nil
-            environment.localState.inboxPosition = InboxPosition(userRecordName: name, token: nil)
         case .noAccount:
             accountNotice = .signedOut
             dropAllApprovals()

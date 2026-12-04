@@ -118,11 +118,22 @@ final class ApprovalRaceTests: XCTestCase {
         _ = try await receive()
         XCTAssertNotNil(world.approvalStore.storedData)
         // The account changed, and deleting the stored state failed.
-        world.localState.inboxPosition = InboxPosition(userRecordName: "_user-b", token: nil)
+        var old = world.approvalStore.stored
+        old.account = "_user-b"
+        try world.approvalStore.save(old)
         let relaunched = AppModel(environment: world.environment)
         await relaunched.start()
         XCTAssertTrue(relaunched.requests.isEmpty)
         XCTAssertNil(world.approvalStore.storedData)
+    }
+
+    func testConflictingCachedAccountCannotDiscardAPairedMacsStoredRequest() async throws {
+        let id = try await receive()
+        world.localState.inboxPosition = InboxPosition(userRecordName: "_user-b", token: Data([1]))
+        let relaunched = AppModel(environment: world.environment)
+        await relaunched.start()
+        XCTAssertEqual(relaunched.requests.map(\.id), [id])
+        XCTAssertEqual(world.localState.inboxPosition, InboxPosition(userRecordName: "_user-a", token: nil))
     }
 
     func testAStoreThatCannotBeReadIsNeverOverwritten() async throws {

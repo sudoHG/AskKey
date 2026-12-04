@@ -94,17 +94,18 @@ final class DeviceServices {
     let inbox: any DeviceInbox
     let registry: PairedDeviceRegistry
     var messenger: DeviceMessenger
-    /// The account whose inbox token `messenger` started from; nil until the
-    /// first account check.
+    var listAccount: String?
+    /// The account the messenger polls after the first account check.
     var messengerAccount: String?
 
     init(identity: PairingAuthorizingIdentity, inbox: any DeviceInbox, registry: PairedDeviceRegistry,
-         messenger: DeviceMessenger) {
+         messenger: DeviceMessenger, listAccount: String?) {
         deviceID = identity.deviceID
         self.identity = identity
         self.inbox = inbox
         self.registry = registry
         self.messenger = messenger
+        self.listAccount = listAccount
     }
 }
 
@@ -354,8 +355,10 @@ package final class DeviceCoordinator {
     func openServices(identity base: any DeviceIdentity, inbox: any DeviceInbox) -> Bool {
         guard let backend = environment.backend else { return false }
         let registry: PairedDeviceRegistry
+        let listAccount: String?
         do {
             registry = try vault.pairedDeviceRegistry()
+            listAccount = try vault.storedPairedDeviceList().listAccount
         } catch {
             storageUnavailable(error)
             return false
@@ -370,7 +373,7 @@ package final class DeviceCoordinator {
         }
         let messenger = makeMessenger(identity: identity, registry: registry, inbox: inbox, clock: backend.clock)
         messenger.upgradeAccess.setAvailable(false)
-        services = DeviceServices(identity: identity, inbox: inbox, registry: registry, messenger: messenger)
+        services = DeviceServices(identity: identity, inbox: inbox, registry: registry, messenger: messenger, listAccount: listAccount)
         lifecycle += 1
         hasIdentity = true
         availability = .ready
@@ -424,44 +427,35 @@ package final class DeviceCoordinator {
             storageUnavailable(error)
             return
         }
-        let answer = await services.inbox.accountState(storedUserRecordName: stored.listAccount)
+        let answer = await services.inbox.accountState(storedUserRecordName: services.listAccount)
         // A check that started earlier and answered later describes an older account.
         guard lifecycle == self.lifecycle, check == accountCheck else { return }
         await apply(answer, stored: stored, check: check)
     }
 
     func apply(_ answer: CloudKitAccountState, stored: DeviceInboxState, check: Int) async {
-        var state = stored
+        guard let services else { return }
         let previous = account
         switch answer {
         case .available(let name), .accountChanged(let name):
-            var isListAccount = true
-            if case .accountChanged = answer {
-                isListAccount = false
-                // Every approver's authority ends, and nothing can restore it
-                // or seal for it, before anything awaits.
+            if services.listAccount != name {
                 account = .accountChanged
                 suspendRemoteApproval()
-            }
-            if state.listAccount == nil || !isListAccount {
-                // No account recorded, or another one: this account becomes the
-                // list's only while nothing is paired.
-                let lifecycle = self.lifecycle
-                let list = try? await services?.registry.list()
-                guard check == accountCheck, lifecycle == self.lifecycle else { return }
-                isListAccount = list?.devices.isEmpty == true
-                if isListAccount {
-                    state.listAccount = name
-                    try? environment.inboxState.save(state)
+                do {
+                    if try vault.adoptDeviceListAccount(name) { services.listAccount = name }
+                } catch {
+                    stopServices()
+                    storageUnavailable(error)
+                    return
                 }
             }
-            if isListAccount {
+            if services.listAccount == name {
                 account = .available
             } else {
                 if previous != .accountChanged { environment.log(.accountChanged) }
                 account = .accountChanged
             }
-            await use(account: name, state: state, check: check)
+            await use(account: name, state: stored, check: check)
         case .noAccount:
             account = .noAccount
         case .restricted:
@@ -478,8 +472,7 @@ package final class DeviceCoordinator {
         accountCheckApplied()
     }
 
-    /// Points the messenger at `name`'s inbox with that account's stored
-    /// token, and prepares the inbox there. A pairing session started under
+    /// Starts a fresh fetch in `name`'s inbox. A pairing session started under
     /// another account ends: its messages are in the other account.
     func use(account name: String, state: DeviceInboxState, check: Int? = nil) async {
         guard let services, services.messengerAccount != name, let backend = environment.backend else { return }
@@ -491,10 +484,8 @@ package final class DeviceCoordinator {
             guard lifecycle == self.lifecycle, check.map({ $0 == accountCheck }) ?? true,
                   self.services === services, services.messengerAccount != name else { return }
         }
-        var token = state.tokenAccount == name ? state.inboxToken.map(InboxChangeToken.init(data:)) : nil
-        if state.pendingPublications != nil, state.listAccount == name {
+        if state.pendingPublications != nil, services.listAccount == name {
             // QR secrets died with the old session. Rediscover its records through normal inbox validation.
-            token = nil
             var rewind = state
             rewind.pendingPublications = nil
             rewind.inboxToken = nil
@@ -502,7 +493,7 @@ package final class DeviceCoordinator {
         }
         services.messenger.upgradeAccess.setAvailable(false)
         services.messenger = makeMessenger(identity: services.identity, registry: services.registry, inbox: services.inbox,
-                                           clock: backend.clock, inboxToken: token, account: name)
+                                           clock: backend.clock, account: name)
         services.messenger.upgradeAccess.setAvailable(account == .available)
         services.messengerAccount = name
         let lifecycle = self.lifecycle
