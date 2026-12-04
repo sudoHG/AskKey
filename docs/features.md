@@ -108,6 +108,8 @@ Agent-access policy changes take effect across processes at the next agent reque
 
 MCP `run` requires `cwd` to be an existing absolute working directory. Missing, relative or malformed values are rejected before contacting the Broker, with `invalid_working_directory` and a `next_step` explaining how to supply the intended directory. The approval shows that directory, and the same request field is bound into the approval digest and used for execution; approval retries must keep it unchanged. CLI `run` continues to capture its own current directory. The helper-to-Broker protocol version is unchanged.
 
+The App resolves a run's first word as a shell would, from the request's `PATH` and working directory, before any approval; the program must be a Mach-O binary or a script whose `#!` line names an executable Mach-O interpreter by absolute path. The approval binds the absolute path and the file's identity, the card shows that path, and the Broker starts it directly, refusing the run if the path now names a different file. A word that matches nothing, or a file that cannot start (no `#!` line, CRLF line ending, missing or unusable interpreter), is returned to the helper with its reason and without an approval: the CLI prints one line and exits 127 or 126, and MCP returns `executable_not_found` or `executable_not_runnable`. CLI and MCP refuse a first word that is empty, starts with `-` or contains `=` before contacting the Broker (MCP status `invalid_command`), and the Broker refuses it too ([ADR 0008](adr/0008-approval-shows-target.md#amendment-the-resolved-executable)).
+
 ## Agent writes and access records
 
 | Feature | One-line description | Decision | Legacy source files | Legacy test files |

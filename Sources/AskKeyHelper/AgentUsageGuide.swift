@@ -95,6 +95,10 @@ enum AgentUsageGuide {
                 + "Do not rerun just to recover output without checking the operation's effects. For future operations needing output, " + cli
         case .outcomeUnknown:
             return "Execution outcome is unknown. Do not automatically retry or create a new operation ID; first verify whether the target started or changed anything."
+        case .executableNotFound:
+            return RunProgramProblem.notFoundNextStep
+        case .executableNotRunnable(let reason):
+            return RunProgramProblem.nextStep(reason)
         }
     }
 

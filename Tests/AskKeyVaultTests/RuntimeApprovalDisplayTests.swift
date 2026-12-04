@@ -20,7 +20,9 @@ final class RuntimeApprovalDisplayTests: XCTestCase {
         encoder.outputFormatting = [.sortedKeys]
         let encoded = try encoder.encode(request)
         let decoded = try JSONDecoder().decode(BrokerTextRunRequest.self, from: encoded)
-        _ = try pendingTickets(decoded, in: harness)
+        XCTAssertNil(decoded.resolvedExecutable, "the resolved executable never crosses the wire")
+        let executable = Self.syntheticExecutable("/opt/synthetic/deploy.sh")
+        _ = try pendingTickets(decoded.resolving(executable), in: harness)
         let approval = try XCTUnwrap(harness.approvals.pendingRequests().first?.request)
         let display = try XCTUnwrap(approval.display)
         XCTAssertEqual(display.commandLine, "/opt/synthetic/deploy.sh 'two words' 'it'\\''s' ''")
@@ -31,7 +33,7 @@ final class RuntimeApprovalDisplayTests: XCTestCase {
         XCTAssertEqual(display.temporaryFileVariables, [])
         let record = try XCTUnwrap(harness.store.fetchCredential(id: created.id))
         let metadata = try CredentialComponentMetadata.read(from: record, using: try harness.vault.requireKey())
-        XCTAssertEqual(approval.payloadDigest, try RuntimeReadApprovalBinding(request: decoded,
+        XCTAssertEqual(approval.payloadDigest, try RuntimeReadApprovalBinding(request: decoded, executable: executable,
             credentialID: record.id, metadata: metadata).payloadDigest())
         XCTAssertNotEqual(approval.payloadDigest, SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined())
         for privateText in ["synthetic-inherited-secret", "synthetic-untrusted-home", "synthetic-value"] {
@@ -314,8 +316,16 @@ final class RuntimeApprovalDisplayTests: XCTestCase {
         operationID: String = UUID().uuidString, command: [String] = ["/opt/synthetic/deploy.sh"],
         names: [String] = ["Synthetic"], directory: String? = nil, environment: [String: String] = [:]
     ) -> BrokerTextRunRequest {
-        .init(operationID: operationID, command: command, credentialNames: names,
-              workingDirectory: directory, inheritedEnvironment: environment)
+        let run = BrokerTextRunRequest(operationID: operationID, command: command, credentialNames: names,
+                                       workingDirectory: directory, inheritedEnvironment: environment)
+        // These paths don't exist; the runtime would attach what it resolved.
+        guard let program = command.first, program.hasPrefix("/opt/synthetic/") else { return run }
+        return run.resolving(Self.syntheticExecutable(program))
+    }
+
+    static func syntheticExecutable(_ path: String) -> BrokerRunExecutable {
+        .init(path: path, identity: .init(device: 1, inode: 2, size: 3, modificationSeconds: 4, modificationNanoseconds: 5,
+                                          statusChangeSeconds: 6, statusChangeNanoseconds: 7))
     }
 
     private func pendingTickets(_ request: BrokerTextRunRequest, in harness: Harness) throws -> [BrokerApprovalTicket] {

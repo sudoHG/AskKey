@@ -213,7 +213,7 @@ final class ComponentMetadataTests: AgentTextWriteTestSupport {
     }
 
     private func runRequest() -> BrokerTextRunRequest {
-        .init(operationID: UUID().uuidString, command: ["/synthetic/deploy"], credentialNames: ["Bundle"])
+        .init(operationID: UUID().uuidString, command: ["/usr/bin/true"], credentialNames: ["Bundle"])
     }
 
     private func createMaterials(in harness: Harness) throws {
