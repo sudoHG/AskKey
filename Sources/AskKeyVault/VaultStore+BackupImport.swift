@@ -12,9 +12,7 @@ extension VaultStore {
     func commitBackupImport(_ records: [CredentialRecord], storedGroups addedGroups: [String],
                             libraryDigest: Data, key: SymmetricKey) throws {
         try db.write { db in
-            let configKey = Vault.credentialGroupsConfigKey
-            let storedGroups = try AgentOrganizationSnapshot.storedGroups(
-                ConfigRecord.fetchOne(db, key: configKey)?.value, key: key)
+            let storedGroups = try CredentialGroupsConfig.read(db, vaultKey: key)
             let current = AgentOrganizationSnapshot(
                 records: try CredentialRecord.fetchAll(db).map(authenticatedCredential), storedGroups: storedGroups)
             guard try BackupImportLibraryState.digest(current, key: key) == libraryDigest else {
@@ -22,11 +20,7 @@ extension VaultStore {
             }
             for record in records { try credentialForPersistence(record).insert(db) }
             let groups = Set(storedGroups).union(addedGroups)
-            if groups != Set(storedGroups) {
-                let value = try VaultCrypto.encrypt(JSONEncoder().encode(groups.sorted()), using: key).base64EncodedString()
-                try db.execute(sql: "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)",
-                               arguments: [configKey, value])
-            }
+            if groups != Set(storedGroups) { try CredentialGroupsConfig.write(groups, db, vaultKey: key) }
         }
     }
 }

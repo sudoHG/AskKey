@@ -481,6 +481,8 @@ public final class Vault {
         }
         do {
             try opened.store.prepareComponentMetadata(using: opened.key)
+            // Best effort: on a storage failure the legacy row stays unread until the next open.
+            try? opened.store.migrateLegacyCredentialGroups(key: opened.key)
             let loaded = try loadAgentAccessPolicy(key: opened.key, keyStore: keyStore, created: opened.created)
             let state = resolveAgentAccessPolicyLatches(loaded, key: opened.key, keyStore: keyStore)
             applyAgentAccessPolicy(state.policy, needsRecovery: state.needsRecovery,
