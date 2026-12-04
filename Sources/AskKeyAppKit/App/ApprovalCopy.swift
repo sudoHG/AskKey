@@ -1,15 +1,43 @@
 import Foundation
 import AskKeyBroker
+import AskKeyDevices
 
 /// Shared wording for approval cards and the pending list. Names are quoted
 /// with “ ” in both languages, as on the v0.2 card.
 enum ApprovalCopy {
+    /// A requester's name is shortened to this many bytes, so the title's
+    /// App-provided action and credential name stay in view.
+    static let requesterByteCap = 64
+
     static func requester(_ request: BrokerApprovalOperationRequest) -> String {
-        request.callerName.flatMap { $0.isEmpty ? nil : $0 } ?? appLocalized("Local Agent")
+        requester(declared: request.callerName) ?? appLocalized("Local Agent")
+    }
+
+    /// A self-declared caller name as every Mac surface shows it; nil when absent.
+    static func requester(declared name: String?) -> String? {
+        declared(name, cap: requesterByteCap)
+    }
+
+    /// A self-declared purpose as Details shows it; nil when absent.
+    static func purpose(_ request: BrokerApprovalOperationRequest) -> String? {
+        declared(request.callerPurpose, cap: ApprovalRequest.Cap.purpose)
+    }
+
+    /// Request-declared text is trimmed, escaped and shortened exactly as a
+    /// paired iPhone's card does it (ADR 0014), so control, format and
+    /// line-break characters can't reorder or hide the text around them.
+    static func declared(_ text: String?, cap: Int) -> String? {
+        BrokerDeclaration.sanitized(text).map { ApprovalText.fitted($0, cap: cap).text }
+    }
+
+    /// A credential, item or group name in card text: escaped like declared
+    /// text but never shortened, since it names what is approved.
+    static func escapedName(_ name: String) -> String {
+        ApprovalText.escaped(name)
     }
 
     static func quoted(_ name: String) -> String {
-        "“" + name + "”"
+        "“" + escapedName(name) + "”"
     }
 
     static func group(_ name: String?) -> String {
@@ -26,6 +54,22 @@ enum ApprovalCopy {
         case .none:
             return ApprovalLine(appLocalized("stored only, not delivered to programs"))
         }
+    }
+
+    /// The short form for a delivery's before → after line.
+    static func deliveryTarget(_ delivery: BrokerComponentDelivery) -> ApprovalLine {
+        switch delivery {
+        case .environmentVariable(let variable):
+            return ApprovalLine(format: appLocalized("environment variable %@"), code: [variable])
+        case .temporaryFile(let variable):
+            return ApprovalLine(format: appLocalized("temporary file %@"), code: [variable])
+        case .none:
+            return ApprovalLine(appLocalized("not delivered"))
+        }
+    }
+
+    static func masking(_ masked: Bool) -> String {
+        masked ? appLocalized("on") : appLocalized("off")
     }
 
     /// Keep names and short phrases together without changing semantic copy.

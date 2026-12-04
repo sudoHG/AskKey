@@ -10,6 +10,9 @@ struct ApprovalDetailsContent: Equatable {
         /// A second line in the secondary color, such as a step's result.
         var note: String? = nil
         var wrapsVariables: Bool = false
+        /// Lines under the first one that belong to it, such as an item's
+        /// delivery before and after.
+        var changes: [ApprovalLine] = []
     }
 
     enum Value: Equatable {
@@ -37,7 +40,7 @@ struct ApprovalDetailsContent: Equatable {
          remote: RemoteApprovalStatus? = nil, now: Date = Date()) {
         var rows = [Row(label: appLocalized("Requested by"),
                         value: .text(appLocalizedFormat("%@ (not verified)", ApprovalCopy.requester(request))))]
-        if let purpose = request.callerPurpose, !purpose.isEmpty {
+        if let purpose = ApprovalCopy.purpose(request) {
             rows.append(Row(label: appLocalized("Purpose"), value: .text(appLocalizedFormat("%@ (not verified)", purpose))))
         }
         switch request.operation {
@@ -136,6 +139,10 @@ struct ApprovalDetailsContent: Equatable {
     }
 
     private static func writeRows(_ write: FrozenWriteSummaryContent, requester: String) -> [Row] {
+        if let file = write.file {
+            return [Row(label: appLocalized("File"), value: .text(file.filename + " · " + String(file.byteCount) + " B")),
+                    Row(label: appLocalized("Value"), value: .revealableValue)]
+        }
         var rows: [Row] = []
         switch write.operation {
         case .create:
@@ -149,14 +156,7 @@ struct ApprovalDetailsContent: Equatable {
         case .modify:
             let changed = write.changedComponents
             if !changed.isEmpty {
-                rows.append(Row(label: appLocalized("Changes"), value: .lines(changed.map {
-                    let consequence = switch $0.tag {
-                    case .replaced: appLocalized(" (old value can’t be recovered)")
-                    case .removed: appLocalized(" (can’t be recovered)")
-                    default: ""
-                    }
-                    return Line(tag: $0.tag, text: ApprovalLine(format: "%@", code: [$0.name]) + ApprovalLine(consequence))
-                })))
+                rows.append(Row(label: appLocalized("Changes"), value: .lines(changed.map(changeLine))))
             }
             if let diff = write.instructionsDiff {
                 rows.append(Row(label: appLocalized("Instructions"), value: .diff(diff)))
@@ -184,11 +184,33 @@ struct ApprovalDetailsContent: Equatable {
         return rows
     }
 
+    /// One changed item with its consequence. A new item says where its value
+    /// goes; a changed delivery or masking follows as before → after.
+    private static func changeLine(_ component: FrozenWriteSummaryContent.Component) -> Line {
+        let consequence = switch component.tag {
+        case .replaced: appLocalized(" (old value can’t be recovered)")
+        case .removed: appLocalized(" (can’t be recovered)")
+        default: ""
+        }
+        var text = ApprovalLine(format: "%@", code: [component.name]) + ApprovalLine(consequence)
+        if component.tag == .new { text = text + ApprovalLine(" · ") + ApprovalCopy.delivery(component.delivery) }
+        var changes: [ApprovalLine] = []
+        if let delivery = component.deliveryChange {
+            changes.append(ApprovalLine(format: appLocalized("Delivery: %1$@ → %2$@"), arguments: [
+                ApprovalCopy.deliveryTarget(delivery.before), ApprovalCopy.deliveryTarget(delivery.after)]))
+        }
+        if let mask = component.maskChange {
+            changes.append(ApprovalLine(format: appLocalized("Masking: %1$@ → %2$@"),
+                plain: [ApprovalCopy.masking(mask.before), ApprovalCopy.masking(mask.after)]))
+        }
+        return Line(tag: component.tag, text: text, changes: changes)
+    }
+
     /// One label column for every card in the current language, wide enough
     /// for the longest label.
     static func labelWidth() -> CGFloat {
         let labels = ["Requested by", "Purpose", "Command", "Runs in", "Hands over", "Contents", "Instructions",
-                      "Changes", "Group", "Value", "Entire group", "Expires", "iPhone"].map { appLocalized($0) }
+                      "Changes", "Group", "Value", "Entire group", "Expires", "iPhone", "File"].map { appLocalized($0) }
             + [appLocalizedFormat("%lld minutes", 999), appLocalizedFormat("Step %lld", 64)]
         let font = NSFont.systemFont(ofSize: 12)
         return ceil(labels.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0) + 1

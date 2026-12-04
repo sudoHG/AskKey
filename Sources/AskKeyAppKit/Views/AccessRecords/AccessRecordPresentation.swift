@@ -79,7 +79,7 @@ struct AccessRecordPresentation: Equatable {
         formatter.timeZone = calendar.timeZone
         formatter.locale = locale
         formatter.dateFormat = "HH:mm"
-        let caller = event.callerHint ?? appLocalized("Local Caller")
+        let caller = ApprovalCopy.requester(declared: event.callerHint) ?? appLocalized("Local Caller")
         let name = credentialName(event.credentialID)
         let sentence: EmphasizedSentence
         // Denied or failed requests did not happen; describe them as requests.

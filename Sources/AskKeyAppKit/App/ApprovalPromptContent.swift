@@ -14,9 +14,10 @@ struct ApprovalPromptContent: Equatable {
     let fullCommand: String?
     let warning: String?
 
-    init(request: BrokerApprovalOperationRequest, credentialName: String,
+    init(request: BrokerApprovalOperationRequest, credentialName rawCredentialName: String,
          write: FrozenWriteSummaryContent? = nil, organization: FrozenOrganizationSummaryContent? = nil) {
         let requester = ApprovalCopy.requester(request)
+        let credentialName = ApprovalCopy.escapedName(rawCredentialName)
         switch request.operation {
         case .read, .create, .delete:
             title = Self.sentence(Self.titleFormat(request.operation), requester, credentialName)
@@ -55,6 +56,9 @@ struct ApprovalPromptContent: Equatable {
                                     write: FrozenWriteSummaryContent?) -> String {
         guard let write, write.valueOnlyChange else {
             return sentence(titleFormat(.modify), requester, credentialName)
+        }
+        if write.file != nil {
+            return sentence(appLocalized("“%1$@” wants to replace the value of “%2$@”"), requester, credentialName)
         }
         let replaced = write.components.filter { $0.tag == .replaced }.map(\.name)
         if replaced.count < write.components.count {

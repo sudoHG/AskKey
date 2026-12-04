@@ -82,15 +82,11 @@ public struct BrokerTextRunRequest: Codable, Equatable, Sendable {
     }
 
     static func sanitizedDeclaration(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        BrokerDeclaration.sanitized(raw)
     }
 
     static func validDeclaration(_ raw: String?) -> Bool {
-        guard let value = sanitizedDeclaration(raw) else { return true }
-        return value.utf8.count <= BrokerLimits.maximumFieldBytes
-            && value.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
+        BrokerDeclaration.isValid(raw)
     }
 
     public static func filteredInheritedEnvironment(
