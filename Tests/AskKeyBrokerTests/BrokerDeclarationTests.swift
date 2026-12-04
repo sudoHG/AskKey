@@ -21,7 +21,7 @@ final class BrokerDeclarationTests: XCTestCase {
         for (label, text) in Self.rejected {
             XCTAssertFalse(BrokerDeclaration.isValid(text), label)
         }
-        for valid in [nil, "", "   ", "Codex", "  Claude Code  ", "Claude Code（中文）", "deploy the nightly build",
+        for valid in [nil, "", "   ", "Codex", "  Claude Code  ", "Café Agent — naïve “quoted”", "deploy the nightly build",
                       String(repeating: "x", count: BrokerLimits.maximumFieldBytes)] {
             XCTAssertTrue(BrokerDeclaration.isValid(valid), String(describing: valid))
         }
