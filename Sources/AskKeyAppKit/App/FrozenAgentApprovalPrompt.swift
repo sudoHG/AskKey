@@ -202,7 +202,10 @@ struct FrozenAgentApprovalPrompt: View {
                     + Text(verbatim: command).font(Theme.Fonts.mono))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    // The line starts with the program's absolute path; when
+                    // it doesn't fit, arguments give way first. Details and
+                    // the tooltip show the whole command.
+                    .truncationMode(.tail)
                     .help(Text(verbatim: content.fullCommand ?? command))
                     .padding(.top, Theme.Spacing.sm)
                     .accessibilityIdentifier("approval-subtitle")
