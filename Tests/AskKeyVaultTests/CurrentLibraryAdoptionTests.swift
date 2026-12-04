@@ -511,9 +511,14 @@ final class CurrentLibraryAdoptionTests: XCTestCase {
                           expiry: $0.expiresAt.map { ISO8601DateFormatter().string(from: $0) })
         }.sorted { $0.name < $1.name }
         XCTAssertEqual(credentials, manifest.credentials)
-        XCTAssertEqual(try vault.listCredentialGroups(), manifest.groups)
+        // Opening deletes the legacy stored-group row unread, so only groups
+        // with members remain.
+        XCTAssertEqual(try vault.listCredentialGroups(),
+                       manifest.groups.filter { group in manifest.credentials.contains { $0.group == group } })
         XCTAssertEqual(try vault.listCredentialAccessRecords().sorted { $0.result.rawValue < $1.result.rawValue },
                        manifest.accessRecords)
+        XCTAssertNil(try store.configValue(key: CredentialGroupsConfig.legacyKey))
+        // The config table gains the completion marker and loses the legacy group row.
         try store.db.read { db in
             for (table, count) in manifest.rowCounts {
                 if CurrentLibrarySchema.legacyTables.contains(table) {
@@ -522,7 +527,7 @@ final class CurrentLibraryAdoptionTests: XCTestCase {
                     continue
                 }
                 XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \"\(table)\""),
-                               table == "grdb_migrations" ? Self.currentIdentifiers.count : table == "config" ? count + 1 : count, table)
+                               table == "grdb_migrations" ? Self.currentIdentifiers.count : count, table)
             }
             let writes = try Row.fetchAll(db, sql: "SELECT * FROM agent_write_operations ORDER BY operation_id").map { row in
                 V15Write(operationID: row["operation_id"], credentialID: row["credential_id"],

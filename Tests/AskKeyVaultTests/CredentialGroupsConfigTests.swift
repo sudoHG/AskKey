@@ -5,8 +5,8 @@ import AskKeyBroker
 @testable import AskKeyVault
 
 /// The stored group list opens only under its own derived key, so another
-/// field's ciphertext never reads as group names, and a legacy row moves to
-/// that key once, when the App opens the library.
+/// field's ciphertext never reads as group names, and a legacy row is deleted
+/// unread when the App opens the library.
 final class CredentialGroupsConfigTests: AgentOrganizationTestSupport {
     private let listValue = #"["synthetic-alpha","synthetic-bravo"]"#
     private let listNotes = #"["synthetic-charlie"]"#
@@ -103,63 +103,72 @@ final class CredentialGroupsConfigTests: AgentOrganizationTestSupport {
         }
     }
 
-    func testLegacyRowMovesToItsOwnKeyOnceWhenTheAppOpensTheLibrary() throws {
+    func testLegacyRowIsDeletedUnreadWhenTheAppOpensTheLibrary() throws {
         let library = try makeLibrary()
         _ = try library.vault.createTextCredential(.init(name: "Member", value: "synthetic-member",
             groupName: "Members"), using: .allow)
         try library.store.setConfigValue(key: CredentialGroupsConfig.legacyKey,
                                          value: legacyValue(["Empty One", "Empty Two"], key: library.key))
-        // Running code never reads the legacy row.
         XCTAssertEqual(try library.vault.brokerCredentialGroups(), ["Members"])
-        library.vault.endManagementSession()
-
+        library.vault.lock()
         try library.reopen()
         try library.vault.beginManagementSession(using: .allow)
-        XCTAssertEqual(try library.vault.listCredentialGroups(), ["Empty One", "Empty Two", "Members"])
-        XCTAssertEqual(try library.vault.brokerCredentialGroups(), ["Empty One", "Empty Two", "Members"])
-        try assertNoLegacyRowAndOpaqueCurrentRow(library.store, key: library.key)
-        let current = try library.store.configValue(key: CredentialGroupsConfig.key)
+        XCTAssertEqual(try library.vault.listCredentialGroups(), ["Members"])
+        XCTAssertEqual(try library.vault.brokerCredentialGroups(), ["Members"])
+        XCTAssertNil(try library.store.configValue(key: CredentialGroupsConfig.legacyKey))
+        XCTAssertNil(try library.store.configValue(key: CredentialGroupsConfig.key))
 
-        // A legacy row next to a current one is deleted unread.
+        // Next to a current row, the legacy row changes nothing either.
+        try library.vault.createCredentialGroup("Empty", using: .allow)
+        let current = try library.store.configValue(key: CredentialGroupsConfig.key)
         try library.store.setConfigValue(key: CredentialGroupsConfig.legacyKey,
                                          value: legacyValue(["Planted"], key: library.key))
+        library.vault.lock()
         try library.reopen()
-        XCTAssertEqual(try library.vault.brokerCredentialGroups(), ["Empty One", "Empty Two", "Members"])
+        XCTAssertEqual(try library.vault.brokerCredentialGroups(), ["Empty", "Members"])
         XCTAssertNil(try library.store.configValue(key: CredentialGroupsConfig.legacyKey))
         XCTAssertEqual(try library.store.configValue(key: CredentialGroupsConfig.key), current)
     }
 
-    func testLegacyRowCopiedFromAnotherFieldAdoptsNoGroups() throws {
-        for field in ["value", "notes", "name"] {
+    /// The source row is removed before the next unlock, so its ciphertext is
+    /// nowhere else in the library, and restored afterwards with its valid tag.
+    func testLegacyRowFromARemovedCredentialsCiphertextNeverYieldsGroups() throws {
+        for field in ["value", "notes"] {
             let library = try makeLibrary()
             _ = try library.vault.createTextCredential(.init(name: "Member", value: "synthetic-member",
                 groupName: "Members"), using: .allow)
+            try library.vault.createCredentialGroup("Empty", using: .allow)
             let row = try listCredential(library.vault, store: library.store)
-            let blob = switch field {
-            case "value": row.encryptedPayload
-            case "notes": row.encryptedPrivateNotes
-            default: row.encryptedDisplayName
+            let blob = field == "value" ? row.encryptedPayload : row.encryptedPrivateNotes
+            try library.store.db.write { db in
+                try db.execute(sql: "DELETE FROM credentials WHERE id = ?", arguments: [row.id])
+                try db.execute(sql: "DELETE FROM config WHERE key = ?", arguments: [CredentialGroupsConfig.key])
+                try db.execute(sql: "INSERT INTO config (key, value) VALUES (?, ?)",
+                               arguments: [CredentialGroupsConfig.legacyKey, blob.base64EncodedString()])
             }
-            try library.store.setConfigValue(key: CredentialGroupsConfig.legacyKey, value: blob.base64EncodedString())
+            library.vault.lock()
             try library.reopen()
-            try library.vault.beginManagementSession(using: .allow)
+            XCTAssertNil(try library.store.configValue(key: CredentialGroupsConfig.legacyKey), field)
+            XCTAssertNil(try library.store.configValue(key: CredentialGroupsConfig.key), field)
             XCTAssertEqual(try library.vault.brokerCredentialGroups(), ["Members"], field)
+
+            try library.store.db.write { try row.insert($0) }
+            try library.vault.beginManagementSession(using: .allow)
+            XCTAssertEqual(try library.vault.listTextCredentials().map(\.name).sorted(), ["Member", "Recovery Codes"], field)
             XCTAssertEqual(try library.vault.listCredentialGroups(), ["Members"], field)
-            try assertNoLegacyRowAndOpaqueCurrentRow(library.store, key: library.key)
+            XCTAssertEqual(try library.vault.brokerCredentialGroups(), ["Members"], field)
         }
     }
 
-    func testInvalidLegacyRowsAdoptNoGroupsAndOpenNormally() throws {
+    func testAnyLegacyRowIsDeletedAndTheLibraryOpensNormally() throws {
         let otherKey = VaultCrypto.generateKey()
         let variants: [(String, (SymmetricKey) throws -> String)] = [
+            ("group-list", { try self.legacyValue(["Planted"], key: $0) }),
+            ("empty-list", { try self.legacyValue([String](), key: $0) }),
             ("not-base64", { _ in "%%%" }),
             ("short", { _ in Data(repeating: 7, count: 20).base64EncodedString() }),
             ("other-key", { _ in try self.legacyValue(["Planted"], key: otherKey) }),
             ("not-a-list", { try self.legacyValue(Data(#"{"name":"Planted"}"#.utf8), key: $0) }),
-            ("duplicate", { try self.legacyValue(["Planted", "Planted"], key: $0) }),
-            ("untrimmed", { try self.legacyValue([" Planted"], key: $0) }),
-            ("control", { try self.legacyValue(["Planted\u{7}"], key: $0) }),
-            ("empty-name", { try self.legacyValue([""], key: $0) }),
         ]
         for (variant, value) in variants {
             let harness = try makeHarness { _ in true }
@@ -168,7 +177,8 @@ final class CredentialGroupsConfigTests: AgentOrganizationTestSupport {
             let vault = try reopen(harness)
             XCTAssertEqual(try vault.listCredentialGroups(), ["Members"], variant)
             XCTAssertEqual(try vault.brokerCredentialGroups(), ["Members"], variant)
-            try assertNoLegacyRowAndOpaqueCurrentRow(harness.store, key: harness.key)
+            XCTAssertNil(try harness.store.configValue(key: CredentialGroupsConfig.legacyKey), variant)
+            XCTAssertNil(try harness.store.configValue(key: CredentialGroupsConfig.key), variant)
         }
     }
 }
