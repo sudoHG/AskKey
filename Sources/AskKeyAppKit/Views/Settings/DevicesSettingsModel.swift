@@ -26,8 +26,6 @@ final class DevicesSettingsModel {
     /// stays open meanwhile.
     private(set) var isRestarting = false
 
-    @ObservationIgnored private var qrCache: (text: String, image: NSImage)?
-
     init(coordinator: DeviceCoordinator) {
         self.coordinator = coordinator
     }
@@ -123,7 +121,6 @@ final class DevicesSettingsModel {
     /// not added the device ends with nothing stored; an added one stays.
     func closeSheet() async {
         codeEntry = ""
-        qrCache = nil
         await coordinator.cancelPairing()
     }
 
@@ -137,7 +134,6 @@ final class DevicesSettingsModel {
         isRestarting = true
         defer { isRestarting = false }
         codeEntry = ""
-        qrCache = nil
         if coordinator.pairing?.isActive == true { await coordinator.cancelPairing() }
         guard DevicesPresentation.canPair(availability: availability, account: coordinator.account,
                                           deviceCount: coordinator.devices.count, isPairing: false) else {
@@ -145,14 +141,6 @@ final class DevicesSettingsModel {
             return
         }
         await coordinator.startPairing()
-    }
-
-    /// The QR code image, drawn once per session with Core Image.
-    func qrImage(for text: String) -> NSImage? {
-        if let qrCache, qrCache.text == text { return qrCache.image }
-        guard let image = Self.makeQRImage(text) else { return nil }
-        qrCache = (text, image)
-        return image
     }
 
     /// `blurSigma` blurs the bitmap itself, in pixels of the 8× image.

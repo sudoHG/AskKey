@@ -247,11 +247,17 @@ public protocol PairedDeviceListStore: Sendable {
     func savePairedDeviceList(_ list: PairedDeviceList) throws
     /// Publish removal to a separate notification process before an asynchronous list change.
     func latchRemoval(_ id: PairingID) throws
+    func latchPairingUndo(_ peer: PairedDevice, owner: DeviceCard, account: String, record: String) throws
+    func resumePairingUndos(owner: DeviceCard, account: String) throws -> [String: PairedDevice]
     func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws
 }
 
 public extension PairedDeviceListStore {
     func latchRemoval(_ id: PairingID) throws {}
+    func latchPairingUndo(_ peer: PairedDevice, owner: DeviceCard, account: String, record: String) throws {
+        try latchRemoval(peer.pairingID)
+    }
+    func resumePairingUndos(owner: DeviceCard, account: String) throws -> [String: PairedDevice] { [:] }
     func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws {
         try change.commit(to: loadPairedDeviceList(), save: savePairedDeviceList)
     }
@@ -270,12 +276,23 @@ public actor PairedDeviceRegistry {
     nonisolated func latchRemoval(_ id: PairingID) throws { try store.latchRemoval(id) }
 
     /// A delayed peer notice may revoke only the entry it still identifies.
-    func revokeStored(_ id: DeviceID, pairingID: PairingID, permit: DeviceSendPermit) throws -> Bool {
+    func revokeStored(_ id: DeviceID, pairingID: PairingID, permit: DeviceSendPermit,
+                      undo: (owner: DeviceCard, record: String)? = nil) throws -> Bool {
         try permit.checked {
-            guard try store.loadPairedDeviceList().device(id)?.pairingID == pairingID else { return false }
-            try latchRemoval(pairingID)
+            guard let peer = try store.loadPairedDeviceList().device(id), peer.pairingID == pairingID else { return false }
+            if let undo {
+                guard let account = permit.access.verifiedAccount else { throw DeviceMessageRefusal.bindingMismatch }
+                try store.latchPairingUndo(peer, owner: undo.owner, account: account, record: undo.record)
+            } else { try latchRemoval(pairingID) }
             permit.access.revoke(pairingID)
             return true
+        }
+    }
+
+    func resumePairingUndos(owner: DeviceCard, permit: DeviceSendPermit) throws -> [String: PairedDevice] {
+        try permit.checked {
+            guard let account = permit.access.verifiedAccount else { throw DeviceMessageRefusal.bindingMismatch }
+            return try store.resumePairingUndos(owner: owner, account: account)
         }
     }
 
@@ -298,7 +315,7 @@ public actor PairedDeviceRegistry {
             try list.apply(.add(entry))
             try validateSession()
             if let commit {
-                try commit.write { try store.savePairedDeviceList(list) }
+                try commit.write({ try store.savePairedDeviceList(list) }, published: { try store.loadPairedDeviceList() == list })
             } else {
                 try store.savePairedDeviceList(list)
             }

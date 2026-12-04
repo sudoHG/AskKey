@@ -105,6 +105,8 @@ public actor DeviceMessenger {
     var ownPublications: [String: (envelope: DeviceEnvelope, epoch: UInt64)] = [:]
     private var publishing = Set<String>()
     var session: PairingSession?
+    var expiredPhase: PairingPhase?
+    var recoveredUndoRecords: (epoch: UInt64, names: Set<String>)?
     /// Changes whenever `session` is replaced, so work that awaited can tell.
     var sessionGeneration = 0
     nonisolated let undoWindows: PairingUndoWindows
@@ -125,10 +127,11 @@ public actor DeviceMessenger {
     /// `approvalHandler` receives every verified kind 10–13 message (ADR
     /// 0014); without one they are refused as `unexpectedKind`.
     /// The hook runs before a removal write or immediately after an atomic replacement.
+    /// Messengers using the same access gate share account- and identity-bound undo windows.
     public init(identity: any DeviceIdentity, platform: DevicePlatform, registry: PairedDeviceRegistry,
                 transport: any DeviceTransport, clock: any DeviceClock, upgradeAccess: DeviceUpgradeAccess, inboxToken: InboxChangeToken? = nil,
                 approvalHandler: ApprovalMessageHandler? = nil, removalHook: PairedDeviceRemovalHook? = nil,
-                retainingUndoFrom previous: DeviceMessenger? = nil,
+                retainingUndoFrom _: DeviceMessenger? = nil,
                 journalPublication: (@Sendable (String, Bool, DeviceSendPermit) async throws -> Void)? = nil) {
         self.identity = identity
         self.platform = platform
@@ -136,7 +139,7 @@ public actor DeviceMessenger {
         self.transport = transport
         self.clock = clock
         self.upgradeAccess = upgradeAccess
-        undoWindows = previous?.undoWindows ?? PairingUndoWindows()
+        undoWindows = upgradeAccess.pairingUndoWindows
         self.inboxToken = inboxToken
         self.approvalHandler = approvalHandler
         self.removalHook = removalHook
@@ -154,7 +157,7 @@ public actor DeviceMessenger {
     /// The current or last session's phase, or nil before any session.
     public var pairingPhase: PairingPhase? {
         if let sessionSendPermit, !sessionSendPermit.isValid { abandonPairingForAccountChange() }
-        return session?.phase
+        return session?.phase ?? expiredPhase
     }
 
     /// Initiator, step 1: ends any open session that has not added its peer,
@@ -399,9 +402,26 @@ public actor DeviceMessenger {
 
     func replaceSession(with new: PairingSession, permit: DeviceSendPermit) {
         session = new
+        expiredPhase = nil
+        let id = new.qr.sessionID, deadline = new.expiry
+        Task { [weak self, weak undoWindows, clock] in
+            do {
+                while clock.now() < deadline { try await clock.sleep(until: deadline) }
+            } catch { return }
+            undoWindows?.remove { $0.qr.sessionID == id }
+            await self?.expireSession(id)
+        }
         sessionSendPermit?.invalidate()
         sessionSendPermit = permit
         sessionGeneration += 1
+    }
+
+    private func expireSession(_ id: PairingSessionID) {
+        guard session?.qr.sessionID == id else { return }
+        if session?.added != true, session?.endReason == nil { session?.close(.expired) }
+        if case .showingCode(_, let peer, _)? = session?.phase { expiredPhase = .waitingForPeer(peer: peer) }
+        else { expiredPhase = session?.phase }
+        session = nil
     }
 
     /// Ends every session with a peer the person removed or that removed
@@ -433,6 +453,7 @@ public actor DeviceMessenger {
         await cleanPublications()
         if let permit = try? upgradeAccess.permit() { await reconcileDeliveryChecks(permit: permit) }
         undoWindows.remove { !$0.isOpen(at: now) }
+        if let current = session, now >= current.expiry { expireSession(current.qr.sessionID) }
         await perform(session?.tick(now: now) ?? [])
     }
 
@@ -460,29 +481,26 @@ public actor DeviceMessenger {
     /// Vault accepts that flag only in this add.
     private func addSessionPeer(generation: Int) async {
         let now = clock.now()
-        guard var current = session, current.needsAdd, current.isOpen(at: now),
-              let entry = current.entry(pairedAt: now) else { return }
         do {
-            guard entry.card.compressedPublicKeys.isDisjoint(with: identity.compressedPublicKeys) else {
-                throw PairedDeviceListError.keyConflict
-            }
-            guard let sessionSendPermit else { return }
-            let commit = try PairingCommit(permit: sessionSendPermit)
-            session?.commit = commit
-            current.commit = commit
-            // Publish the snapshot before yielding. It admits undo only after the write.
-            undoWindows.remember(current)
+            guard let sessionSendPermit, let (entry, expiry, commit) = try preparePairingWrite(at: now, permit: sessionSendPermit)
+            else { return }
             defer {
-                if !commit.isWritten {
+                if !commit.needsUndoSnapshot {
                     undoWindows.remove { $0.commit === commit }
                     if session?.commit === commit { session?.commit = nil }
                 }
             }
-            let previous = try await registry.add(entry, permit: sessionSendPermit, commit: commit) { [clock, expiry = current.expiry] in
+            let previous = try await registry.add(entry, permit: sessionSendPermit, commit: commit) { [clock] in
                 guard clock.now() < expiry else { throw DeviceMessengerError.sessionEnded }
             }
             if let previous { await removalHook?(previous) }
-            if generation == sessionGeneration { session?.cleanupFinished = true }
+            if generation == sessionGeneration {
+                if session != nil { session?.cleanupFinished = true }
+                else if case .waitingForPeer = expiredPhase, commit.isWritten {
+                    expiredPhase = .paired(peer: PairingPeer(deviceID: entry.deviceID, platform: entry.platform,
+                                                            displayName: entry.displayName), pairingID: entry.pairingID)
+                }
+            }
         } catch let error as PairedDeviceListError {
             guard generation == sessionGeneration else { return }
             let reason: PairingEndReason = error == .limitReached ? .deviceLimitReached : .keyConflict
@@ -492,6 +510,18 @@ public actor DeviceMessenger {
         } catch {
             // The store failed; `advanceTimers()` tries again while the session is open.
         }
+    }
+
+    /// Publish the undo snapshot before yielding. The writer and its cleanup need no QR secret.
+    private func preparePairingWrite(at now: Date, permit: DeviceSendPermit) throws -> (PairedDevice, Date, PairingCommit)? {
+        guard var current = session, current.needsAdd, current.isOpen(at: now), let entry = current.entry(pairedAt: now)
+        else { return nil }
+        guard entry.card.compressedPublicKeys.isDisjoint(with: identity.compressedPublicKeys) else { throw PairedDeviceListError.keyConflict }
+        let commit = try PairingCommit(permit: permit)
+        session?.commit = commit
+        current.commit = commit
+        undoWindows.remember(current)
+        return (entry, current.expiry, commit)
     }
 
     /// Sends each queued session message once. A message that fails stays
@@ -533,14 +563,15 @@ public actor DeviceMessenger {
     /// Commits a list change, calling the removal hook first for every
     /// entry the change removes.
     @discardableResult
-    func commit(_ change: PairedDeviceChange, permit: DeviceSendPermit? = nil) async throws -> PairedDeviceChangeOutcome {
+    func commit(_ change: PairedDeviceChange, permit: DeviceSendPermit? = nil,
+                undo: (owner: DeviceCard, record: String)? = nil) async throws -> PairedDeviceChangeOutcome {
         switch change {
         case .add:
             guard let permit else { throw DeviceMessageRefusal.bindingMismatch }
             return try await registry.apply(change, permit: permit) { [removalHook] entry in await removalHook?(entry) }
         case .remove(let id, let pairingID):
             if let permit {
-                guard try await registry.revokeStored(id, pairingID: pairingID, permit: permit) else { return .dropped }
+                guard try await registry.revokeStored(id, pairingID: pairingID, permit: permit, undo: undo) else { return .dropped }
             } else {
                 try upgradeAccess.serialized {
                     try registry.latchRemoval(pairingID)

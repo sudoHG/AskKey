@@ -93,7 +93,7 @@ final class PairedMacsTests: XCTestCase {
         XCTAssertTrue(macList.isEmpty, "the Mac removes this iPhone when it processes the notice")
     }
 
-    func testReplacementLatchesOldPairUntilItsWriteSucceeds() throws {
+    func testReplacementChangesAuthorizationOnlyWhenTheListWriteSucceeds() throws {
         let store = world.model.listStore
         let original = try store.loadPairedDeviceList()
         let old = try XCTUnwrap(original.devices.first)
@@ -101,16 +101,46 @@ final class PairedMacsTests: XCTestCase {
                                        displayName: old.displayName, pairedAt: world.clock.now())
         var next = original
         _ = try next.apply(.add(replacement))
-        // Interrupt immediately after the latch write, while the old list remains durable.
-        world.keychain.afterMutation = { throw CancellationError() }
+        world.keychain.rejectWrite = { account, _ in account == DeviceKeychainAccount.pairedDevices }
         XCTAssertThrowsError(try store.savePairedDeviceList(next))
-        world.keychain.afterMutation = nil
+        world.keychain.rejectWrite = nil
         let reopened = PairedDeviceListKeychainStore(store: world.keychain)
         XCTAssertEqual(try reopened.loadPairedDeviceList(), original)
-        XCTAssertTrue(reopened.access.isRevoked(old.pairingID))
+        XCTAssertFalse(reopened.access.isRevoked(old.pairingID))
+        XCTAssertTrue(try reopened.stillPaired(old, account: "_user-a"))
         try reopened.savePairedDeviceList(next)
         XCTAssertEqual(try reopened.loadPairedDeviceList().device(old.deviceID)?.pairingID, replacement.pairingID)
         XCTAssertTrue(try reopened.revokedPairings().isEmpty)
+        XCTAssertFalse(try reopened.stillPaired(old, account: "_user-a"))
+        XCTAssertTrue(try reopened.stillPaired(replacement, account: "_user-a"))
+    }
+
+    func testVerifiedPeerUndoFinishesAfterKeychainReopensEvenAfterSessionExpiry() async throws {
+        let (flow, display) = try await world.reachCode()
+        _ = try await world.mac.poll()
+        try await world.mac.enterPairingCode(display.digits)
+        try await world.mac.confirmPairing(approvalReason: "Pair")
+        await flow.confirm()
+        await flow.refresh()
+        XCTAssertEqual(flow.stage, .paired(macName: TestWorld.macName))
+        let pin = try XCTUnwrap(world.model.listStore.loadPairedDeviceList().devices.first)
+        await world.mac.cancelPairing()
+        world.keychain.rejectWrite = { account, _ in account == DeviceKeychainAccount.pairedDevices }
+        await world.model.processInbox()
+        XCTAssertTrue(try world.model.listStore.revokedPairings().contains(pin.pairingID))
+        XCTAssertEqual(try world.model.listStore.loadPairedDeviceList().devices.first?.pairingID, pin.pairingID)
+        world.keychain.rejectWrite = nil
+        world.clock.advance(by: 601)
+        let recovered = AppModel(environment: world.environment)
+        world.cloud.accountState = .available(userRecordName: "_other")
+        await recovered.start()
+        await recovered.processInbox()
+        XCTAssertEqual(try recovered.listStore.loadPairedDeviceList().devices.first?.pairingID, pin.pairingID)
+        world.cloud.accountState = .available(userRecordName: "_user-a")
+        await recovered.processInbox()
+        XCTAssertTrue(try recovered.listStore.loadPairedDeviceList().devices.isEmpty)
+        XCTAssertTrue(try recovered.listStore.revokedPairings().isEmpty)
+        XCTAssertNil(try world.keychain.data(for: DeviceKeychainAccount.pairingUndos))
     }
 
     func testInvalidReplacementLeavesTheOriginalPinAndLatchIntact() throws {

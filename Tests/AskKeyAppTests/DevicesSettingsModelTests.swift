@@ -132,7 +132,7 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
     func testTheCodeFieldAppearsOnlyAfterTheVerifiedReveal() async throws {
         await model.pairDevice()
         guard case .qrCode(let text, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("the QR code") }
-        XCTAssertNotNil(model.qrImage(for: text), "Core Image draws the QR code")
+        XCTAssertNotNil(DevicesSettingsModel.makeQRImage(text), "Core Image draws the QR code")
         XCTAssertFalse(try XCTUnwrap(model.sheet).shownText.contains { $0.contains(text) }, "the payload is drawn, never written")
 
         try await harness.phone.scan(text)

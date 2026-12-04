@@ -86,6 +86,31 @@ final class DeviceStorageTests: XCTestCase {
         XCTAssertGreaterThan(boundary, 10)
     }
 
+    func testPairingRecoversThePredecessorUntilPublicationAndKeepsThePublishedPinAfterwards() async throws {
+        for boundary in 1...4 {
+            let library = try makeLibrary()
+            try library.vault.saveDeviceIdentityKeyBlobs(syntheticBlobs())
+            let old = try syntheticDevice()
+            try await add(old, to: library)
+            let replacement = PairedDevice(card: old.card, pairingID: try syntheticDevice().pairingID,
+                                          displayName: old.displayName, pairedAt: old.pairedAt)
+            var step = 0
+            if boundary == 4 { library.keys.refusedDeviceDeletion = .writeIntent }
+            library.keys.afterDeviceMutation = { _ in
+                step += 1
+                if step == boundary { throw CancellationError() }
+            }
+            do { try await add(replacement, to: library); XCTAssertGreaterThanOrEqual(boundary, 3) }
+            catch is CancellationError { XCTAssertLessThan(boundary, 3) }
+            if boundary == 4 { XCTAssertNotNil(library.keys.deviceItems[.writeIntent]) }
+            library.keys.refusedDeviceDeletion = nil
+            library.keys.afterDeviceMutation = nil
+            try library.reopen()
+            XCTAssertEqual(try library.vault.storedPairedDeviceList().devices, [boundary < 3 ? old : replacement])
+            XCTAssertNil(library.keys.deviceItems[.writeIntent])
+        }
+    }
+
     func testUnreadableLegacyCacheLeavesImportPendingUntilItsAccountCanBeRead() throws {
         let library = try makeLibrary()
         let blobs = try syntheticBlobs()

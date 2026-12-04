@@ -13,6 +13,7 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
     private var pairings: [DeviceID: PairingID] = [:]
     private var removed = Set<PairingID>()
     private var pairingRevision: UInt64 = 0
+    let pairingUndoWindows = PairingUndoWindows()
     private let revokeApprovers: @Sendable (PairingID?) -> Void
     private var authenticationFailureHandler: (@Sendable (UInt64) -> Void)?
 
@@ -28,8 +29,9 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
     public func isRevoked(_ id: PairingID) -> Bool { serialized { removed.contains(id) } }
 
     /// Called under the storage writer's lock after verifying the stored list.
-    public func observed(_ list: PairedDeviceList) {
+    public func observed(_ list: PairedDeviceList, owner: DeviceCard? = nil) {
         serialized {
+            if let owner { pairingUndoWindows.observed(list, owner: owner) }
             pairings.removeAll(keepingCapacity: true)
             for entry in list.devices { pairings[entry.deviceID] = entry.pairingID }
         }
@@ -89,8 +91,9 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
         }
     }
 
-    public func invalidateStorage() {
+    public func invalidateStorage(discardPairingSessions: Bool = false) {
         serialized {
+            if discardPairingSessions { pairingUndoWindows.remove { _ in true } }
             storage &+= 1
             invalidateAccount()
         }

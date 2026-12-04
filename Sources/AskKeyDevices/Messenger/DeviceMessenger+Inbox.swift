@@ -126,6 +126,7 @@ extension DeviceMessenger {
 
     private func processCurrentBatch(_ envelopes: [DeviceEnvelope], malformed: [String], failed: [String], carrying carried: [DeviceEnvelope],
                                      permit: DeviceSendPermit, into report: inout InboxReport) async throws -> (settled: Bool, held: [DeviceEnvelope]) {
+        try await resumePairingUndos(permit: permit)
         let fetchedAt = clock.now()
         for envelope in envelopes where firstFetched[envelope.recordName] == nil {
             firstFetched[envelope.recordName] = fetchedAt
@@ -153,7 +154,9 @@ extension DeviceMessenger {
                 }
                 var outcome: Outcome
                 do {
-                    outcome = try await processOne(envelope, upgradeEpoch: permit.epoch)
+                    if recoveredUndoRecords?.epoch == permit.epoch, recoveredUndoRecords?.names.contains(envelope.recordName) == true {
+                        outcome = .processed
+                    } else { outcome = try await processOne(envelope, upgradeEpoch: permit.epoch) }
                 } catch let error as DeviceIdentityError {
                     throw error
                 } catch {
@@ -290,7 +293,7 @@ extension DeviceMessenger {
         var candidates = [session].compactMap { $0 }.filter { !$0.added }
         if routing.kind == .pairingWithdrawal || routing.kind == .pairingCancellation {
             let permit = try upgradeAccess.permit()
-            candidates += undoWindows.live(at: now, permit: permit)
+            candidates += undoWindows.live(at: now, permit: permit, owner: identity.frozenCard)
         }
         candidates = candidates.filter { candidate in
             guard candidate.isOpen(at: now) else { return false }

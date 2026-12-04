@@ -106,16 +106,16 @@ final class VaultDeviceState: @unchecked Sendable {
     /// Closes the current epoch: its store refuses every later operation and
     /// the authorization is dropped. Returns the stop handler to call.
     @discardableResult
-    func endEpoch() -> (@Sendable () -> Void)? {
+    func endEpoch(discardPairingSessions: Bool = false) -> (@Sendable () -> Void)? {
         withLock {
-            access.invalidateStorage()
+            access.invalidateStorage(discardPairingSessions: discardPairingSessions)
             registry = nil
             dropAuthorizations()
             return stopHandler
         }
     }
 
-    func finishLocalErase() { endEpoch() }
+    func finishLocalErase() { endEpoch(discardPairingSessions: true) }
 }
 
 /// The keychain-backed list store of one storage epoch. Every load and save
@@ -242,7 +242,7 @@ extension Vault {
     /// again, the pairing authorization is dropped, and the App stops its
     /// sessions, polling, delivery checks and pending callbacks.
     func stopDeviceServicesForLocalErase() {
-        deviceState.endEpoch()?()
+        deviceState.endEpoch(discardPairingSessions: true)?()
     }
 
     /// Discard the write journal and list before their identity. The reset
@@ -264,7 +264,7 @@ extension Vault {
     public func resetDeviceIdentity() throws -> DeviceID? {
         try deviceState.withLock {
             try requireManagementSession()
-            revokeDeviceIdentity()
+            deviceState.endEpoch(discardPairingSessions: true)
             let keys = try policyKeyStore()
             let key = try requireKey()
             let existing = try keys.loadDeviceItem(.resetIntent)
@@ -368,10 +368,8 @@ extension Vault {
     /// is refused as `approverNotAuthorized`, and storing another card under
     /// its pairing ID as `pairingNotAuthorized`, because pairing again
     /// derives a new pairing ID; when one write breaks the rule twice, the
-    /// first such entry decides the error. A device whose flagged entry the
-    /// write removes or replaces leaves the Broker's active-approver set
-    /// before the write commits, so its authority ends first (ADR 0014 →
-    /// Revocation).
+    /// first such entry decides the error. Removal revokes the old approver
+    /// first. Replacement revokes it at publication under the same lock.
     func savePairedDevices(_ list: PairedDeviceList, epoch: UInt64) throws {
         try withDeviceStorage(epoch: epoch) { keys in
             let vaultKey = try requireKey()
@@ -409,10 +407,13 @@ extension Vault {
             // with the same pairing ID, card and flag. The checks above
             // already refuse another card under a kept pairing ID; comparing
             // the card here too keeps the set right if they ever change.
-            try replaceDeviceList(list, keys: keys, key: vaultKey) {
-                for device in stored.devices where list.device(device.deviceID)?.pairingID != device.pairingID {
+            try replaceDeviceList(list, keys: keys, key: vaultKey, pairing: !added.isEmpty) {
+                for device in stored.devices where list.device(device.deviceID) == nil {
                     deviceAccess.revoke(device.pairingID)
                 }
+            }
+            for addedPeer in added {
+                if let old = stored.device(addedPeer.deviceID) { deviceAccess.revoke(old.pairingID) }
             }
             deviceAccess.observed(list)
             if !added.isEmpty { deviceState.authorize(nil) }
@@ -441,7 +442,7 @@ extension Vault {
               let owner = identity.blobs.hybrid?.card, let item = try keys.loadDeviceItem(.pairedDevices)
         else { throw DeviceStorageError.listRefused }
         let list = try PairedDeviceListAuthentication.open(item, owner: owner, using: vaultKey)
-        deviceAccess.observed(list)
+        deviceAccess.observed(list, owner: owner)
         return list
     }
 

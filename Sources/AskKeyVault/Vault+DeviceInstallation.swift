@@ -158,12 +158,35 @@ extension Vault {
         try replaceDeviceList(list, keys: keys, key: key)
     }
 
-    func replaceDeviceList(_ list: PairedDeviceList, keys: AppKeyStore, key: SymmetricKey, beforeWrite: () -> Void = {}) throws {
+    func replaceDeviceList(_ list: PairedDeviceList, keys: AppKeyStore, key: SymmetricKey, pairing: Bool = false,
+                           beforeWrite: () -> Void = {}) throws {
         guard let owner = try identityItem(keys: keys, key: key)?.blobs.hybrid?.card else { throw DeviceStorageError.identityRefused }
         let raw = try PairedDeviceListAuthentication.seal(list, owner: owner, using: key)
         _ = try PairedDeviceListAuthentication.open(raw, owner: owner, using: key)
         beforeWrite()
-        try replaceDeviceItem(raw, account: .pairedDevices, keys: keys, key: key)
+        if pairing {
+            guard let old = try keys.loadDeviceItem(.pairedDevices) else { throw DeviceStorageError.listRefused }
+            _ = try PairedDeviceListAuthentication.open(old, owner: owner, using: key)
+            let intent = writeIntent(header: Data([2, 3, 1]) + SHA256.hash(data: raw), item: old, key: key)
+            try keys.addDeviceItem(intent, account: .writeIntent)
+            guard try keys.loadDeviceItem(.writeIntent) == intent else { throw DeviceStorageError.listRefused }
+            do { try keys.saveDeviceItem(raw, account: .pairedDevices) }
+            catch {
+                // The add may have succeeded before its verification failed.
+                guard try keys.loadDeviceItem(.pairedDevices) == raw else { throw error }
+            }
+            // Publication succeeded. A later read can finish journal cleanup.
+            try? keys.deleteDeviceItem(.writeIntent)
+        } else {
+            try replaceDeviceItem(raw, account: .pairedDevices, keys: keys, key: key)
+        }
+    }
+
+    private func writeIntent(header: Data, item: Data, key: SymmetricKey) -> Data {
+        var bytes = header
+        withUnsafeBytes(of: UInt32(item.count).bigEndian) { bytes.append(contentsOf: $0) }
+        bytes += item
+        return DeviceKeyBlobAuthentication.seal(bytes, account: .writeIntent, using: key)
     }
 
     private func replaceDeviceItem(_ raw: Data, account: DeviceKeychainAccount, keys: AppKeyStore, key: SymmetricKey) throws {
@@ -171,9 +194,7 @@ extension Vault {
         guard raw.count <= account.maximumItemSize else { throw DeviceStorageError.identityRefused }
         var intent = Data([2, account == .identityV2 ? 1 : 2, old == nil ? 0 : 1])
         intent += old.map { Data(SHA256.hash(data: $0)) } ?? Data(count: 32)
-        withUnsafeBytes(of: UInt32(raw.count).bigEndian) { intent.append(contentsOf: $0) }
-        intent += raw
-        let sealed = DeviceKeyBlobAuthentication.seal(intent, account: .writeIntent, using: key)
+        let sealed = writeIntent(header: intent, item: raw, key: key)
         try keys.addDeviceItem(sealed, account: .writeIntent)
         guard try keys.loadDeviceItem(.writeIntent) == sealed else { throw DeviceStorageError.identityRefused }
         try recoverDeviceIntent(sealed, keys: keys, key: key)
@@ -181,7 +202,7 @@ extension Vault {
 
     func recoverDeviceIntent(_ intent: Data, keys: AppKeyStore, key: SymmetricKey) throws {
         let body = try DeviceKeyBlobAuthentication.open(intent, account: .writeIntent, using: key)
-        guard body.count >= 39, body[0] == 2, (1...2).contains(body[1]), body[2] <= 1 else {
+        guard body.count >= 39, body[0] == 2, (1...3).contains(body[1]), body[2] <= 1 else {
             throw DeviceStorageError.identityRefused
         }
         let target: DeviceKeychainAccount = body[1] == 1 ? .identityV2 : .pairedDevices
@@ -191,6 +212,20 @@ extension Vault {
         else { throw DeviceStorageError.identityRefused }
         let raw = Data(body.dropFirst(39))
         let current = try keys.loadDeviceItem(target)
+        if body[1] == 3 {
+            guard body[2] == 1, let owner = try identityItem(keys: keys, key: key)?.blobs.hybrid?.card
+            else { throw DeviceStorageError.identityRefused }
+            _ = try PairedDeviceListAuthentication.open(raw, owner: owner, using: key)
+            if let current {
+                guard current == raw || Data(SHA256.hash(data: current)) == hash else { throw DeviceStorageError.listRefused }
+                _ = try PairedDeviceListAuthentication.open(current, owner: owner, using: key)
+            } else {
+                try keys.addDeviceItem(raw, account: target)
+                guard try keys.loadDeviceItem(target) == raw else { throw DeviceStorageError.listRefused }
+            }
+            try? keys.deleteDeviceItem(.writeIntent)
+            return
+        }
         if target == .identityV2 {
             let item = try DeviceIdentityItem(bytes: DeviceKeyBlobAuthentication.open(raw, account: target, using: key))
             guard item.installed, let owner = item.blobs.hybrid?.card, owner.platform == .macOS,

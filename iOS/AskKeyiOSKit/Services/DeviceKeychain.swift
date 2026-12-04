@@ -108,6 +108,7 @@ enum DeviceKeychainAccount {
         case identity: maximum = 262144
         case pairedDevices: maximum = 1048576
         case revokedPairings: maximum = 16 + PairingID.byteCount * PairedDeviceList.maximumCount
+        case pairingUndos: maximum = 64 * 1024
         default: return
         }
         guard data.count <= maximum else { throw StoredIdentityError.incomplete }
@@ -117,10 +118,11 @@ enum DeviceKeychainAccount {
     static let approvalKey = "device-approval-key"
     static let pairedDevices = "paired-devices"
     static let revokedPairings = "revoked-pairings"
+    static let pairingUndos = "verified-pairing-undos"
     /// Written only by the notification extension; deleted by an identity reset.
     static let notificationServiceState = "notification-service-state"
     /// Everything an identity reset deletes.
-    static let all = [identity, messageKey, agreementKey, approvalKey, pairedDevices, revokedPairings, notificationServiceState]
+    static let all = [identity, messageKey, agreementKey, approvalKey, pairedDevices, revokedPairings, pairingUndos, notificationServiceState]
 }
 
 enum StoredIdentityError: Error, Equatable {
@@ -244,6 +246,16 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
     private let store: any SecureItemStore
     let access: DeviceUpgradeAccess
     private var stopped = false
+    private var checkedUndoEpoch: UInt64?
+
+    private struct VerifiedUndo: Codable {
+        let record: String
+        let account: String
+        let ownerHash: Data
+        let peerID: Data
+        let peerHash: Data
+        let pairingID: Data
+    }
 
     func invalidate() { access.serialized { stopped = true; access.invalidateStorage() } }
 
@@ -271,9 +283,12 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
     func stillPaired(_ sender: PairedDevice, account: String) throws -> Bool {
         let before = try revocationSnapshot()
         guard !before.ids.contains(sender.pairingID) else { return false }
-        let list = try readInstalledList()
+        guard try readInstalledList().device(sender.deviceID) == sender else { return false }
         let after = try revocationSnapshot()
-        return before == after && list.listAccount == account && list.device(sender.deviceID) == sender
+        guard before == after else { return false }
+        // A replacement can commit without a latch write. Check the installed pin last.
+        let list = try readInstalledList()
+        return list.listAccount == account && list.device(sender.deviceID) == sender
     }
 
     private func writeRevocations(_ ids: Set<PairingID>) throws {
@@ -301,6 +316,68 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
         }
     }
 
+    private func pendingUndos() throws -> [VerifiedUndo] {
+        guard let bytes = try store.data(for: DeviceKeychainAccount.pairingUndos) else { return [] }
+        try DeviceKeychainAccount.checkSize(bytes, DeviceKeychainAccount.pairingUndos)
+        let intents = try JSONDecoder().decode([VerifiedUndo].self, from: bytes)
+        guard intents.count <= PairedDeviceList.maximumCount else { throw StoredIdentityError.incomplete }
+        return intents
+    }
+
+    private func saveUndos(_ intents: [VerifiedUndo]) throws {
+        if intents.isEmpty { try store.deleteData(for: DeviceKeychainAccount.pairingUndos) }
+        else { try store.setData(JSONEncoder().encode(intents), for: DeviceKeychainAccount.pairingUndos) }
+    }
+
+    func latchPairingUndo(_ peer: PairedDevice, owner: DeviceCard, account: String, record: String) throws {
+        try access.serialized {
+            do {
+                guard !stopped else { throw StoredIdentityError.incomplete }
+                let list = try readInstalledList(owner: owner)
+                guard list.listAccount == account, list.device(peer.deviceID) == peer else { throw StoredIdentityError.incomplete }
+                let ownerHash = Data(SHA256.hash(data: owner.bytes))
+                var intents = try pendingUndos().filter { intent in
+                    intent.account == account && intent.ownerHash == ownerHash && intent.peerID != peer.deviceID.rawValue
+                        && list.devices.contains { $0.deviceID.rawValue == intent.peerID && $0.pairingID.rawValue == intent.pairingID }
+                }
+                intents.append(VerifiedUndo(record: record, account: account, ownerHash: ownerHash,
+                                            peerID: peer.deviceID.rawValue, peerHash: Data(SHA256.hash(data: peer.card.bytes)),
+                                            pairingID: peer.pairingID.rawValue))
+                try saveUndos(intents)
+                try latchRemoval(peer.pairingID)
+                checkedUndoEpoch = access.generation
+            } catch { access.invalidateStorage(); throw error }
+        }
+    }
+
+    func resumePairingUndos(owner: DeviceCard, account: String) throws -> [String: PairedDevice] {
+        try access.serialized {
+            do {
+                guard !stopped else { throw StoredIdentityError.incomplete }
+                guard checkedUndoEpoch != access.generation else { return [:] }
+                let intents = try pendingUndos()
+                guard !intents.isEmpty else { checkedUndoEpoch = access.generation; return [:] }
+                var list = try readInstalledList(owner: owner)
+                guard list.listAccount == account else { throw StoredIdentityError.incomplete }
+                let ownerHash = Data(SHA256.hash(data: owner.bytes))
+                var completed: [String: PairedDevice] = [:]
+                for intent in intents {
+                    guard intent.account == account, intent.ownerHash == ownerHash,
+                          let id = DeviceID(rawValue: intent.peerID), let peer = list.device(id),
+                          peer.pairingID.rawValue == intent.pairingID, Data(SHA256.hash(data: peer.card.bytes)) == intent.peerHash
+                    else { continue }
+                    try latchRemoval(peer.pairingID)
+                    try list.apply(.remove(peer.deviceID, pairingID: peer.pairingID))
+                    completed[intent.record] = peer
+                }
+                if !completed.isEmpty { try write(list) }
+                try? saveUndos([])
+                checkedUndoEpoch = access.generation
+                return completed
+            } catch { access.invalidateStorage(); throw error }
+        }
+    }
+
     func loadPairedDeviceList() throws -> PairedDeviceList {
         try access.serialized { try read() }
     }
@@ -310,15 +387,17 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
         do {
             let list = try readInstalledList()
             for id in try revokedPairings() { access.revoke(id) }
-            access.observed(list)
             return list
         } catch { access.invalidateStorage(); throw error }
     }
 
-    private func readInstalledList() throws -> PairedDeviceList {
+    private func readInstalledList(owner expected: DeviceCard? = nil) throws -> PairedDeviceList {
         guard let item = try IdentityKeychain(store: store).installedItem(), item.installed, let owner = item.blobs.hybrid?.card,
+              expected == nil || expected == owner,
               let data = try store.data(for: DeviceKeychainAccount.pairedDevices) else { throw StoredIdentityError.incomplete }
-        return try PairedDeviceList(serialized: data, owner: owner)
+        let list = try PairedDeviceList(serialized: data, owner: owner)
+        access.observed(list, owner: owner)
+        return list
     }
 
     func savePairedDeviceList(_ list: PairedDeviceList) throws {
@@ -338,7 +417,15 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
                 else { throw PairedDeviceListError.malformed }
             }
         }
-        try write(list, removing: current.devices.filter { list.device($0.deviceID)?.pairingID != $0.pairingID })
+        try write(list, removing: current.devices.filter { list.device($0.deviceID) == nil })
+        let removed = current.devices.filter { list.device($0.deviceID)?.pairingID != $0.pairingID }
+        for old in removed { access.revoke(old.pairingID) }
+        if !removed.isEmpty, let intents = try? pendingUndos() {
+            let retained = intents.filter { intent in
+                !removed.contains { $0.deviceID.rawValue == intent.peerID && $0.pairingID.rawValue == intent.pairingID }
+            }
+            if retained.count < intents.count { try? saveUndos(retained) }
+        }
     }
 
     func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws {

@@ -287,7 +287,7 @@ extension AppModel {
     /// answers in time, and returns to the welcome screen.
     public func resetIdentity() async {
         guard stage == .unusableIdentity, !isResetting else { return }
-        deviceAccess.invalidateStorage()
+        deviceAccess.invalidateStorage(discardPairingSessions: true)
         isResetting = true
         resetFailed = false
         defer { isResetting = false }

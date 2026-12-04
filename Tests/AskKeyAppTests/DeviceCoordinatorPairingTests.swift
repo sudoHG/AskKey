@@ -98,6 +98,33 @@ final class DeviceCoordinatorPairingTests: AskKeyAppTestCase {
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
     }
 
+    func testUndoFindsThePublishedReplacementAfterAnUnreadableWriteOutcome() async throws {
+        try await harness.pairPhone()
+        let coordinator = harness.coordinator
+        let old = try XCTUnwrap(coordinator.devices.first?.pairingID)
+        let code = try await harness.reachCodeEntry()
+        await coordinator.enterPairingCode(code)
+        await coordinator.confirmPairing()
+        try await harness.phone.confirm()
+        let keys = harness.library.keys
+        keys.afterDeviceSave = { account in
+            if account == .pairedDevices {
+                keys.deviceLoadFailure = CancellationError()
+                throw CancellationError()
+            }
+        }
+        await coordinator.refresh()
+        XCTAssertNil(coordinator.services)
+        XCTAssertNotNil(keys.deviceItems[.writeIntent])
+        keys.afterDeviceSave = nil
+        keys.deviceLoadFailure = nil
+        await coordinator.devicesOpened()
+        XCTAssertNotEqual(try XCTUnwrap(coordinator.devices.first?.pairingID), old)
+        await harness.phone.cancel()
+        await coordinator.refresh()
+        XCTAssertTrue(try harness.library.vault.storedPairedDeviceList().devices.isEmpty)
+    }
+
     func testAnExpiryDuringALoopTurnsPollEndsPollingAndTheHold() async throws {
         try await harness.pairPhoneLeavingSheetOpen()
         XCTAssertTrue(SessionPolicy.isIdleExpiryHeld)

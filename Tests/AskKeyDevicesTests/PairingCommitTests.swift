@@ -3,6 +3,61 @@ import AskKeyDevicesTestSupport
 import XCTest
 
 final class PairingCommitTests: XCTestCase {
+    func testConfirmationCanBeRetriedAfterMessageSigningFailsOnEitherDevice() async throws {
+        for platform in [DevicePlatform.macOS, .iOS] {
+            let harness = DeviceHarness()
+            let mac = try harness.makeDevice(.macOS), phone = try harness.makeDevice(.iOS)
+            let last = platform == .macOS ? mac : phone
+            let other = platform == .macOS ? phone : mac
+            let old = try await replacement(harness, mac: mac, phone: phone, last: last)
+            let sent = harness.transport.sentEnvelopes.count
+            last.identity.messageSigningError = .authenticationUnavailable
+            do { try await last.confirm(); XCTFail("sealing should fail") }
+            catch DeviceIdentityError.authenticationUnavailable {}
+            XCTAssertEqual(harness.transport.sentEnvelopes.count, sent)
+            await XCTAssertEqualAsync(try await last.entry(for: other)?.pairingID, old)
+            last.identity.messageSigningError = nil
+            try await last.messenger.confirmPairing(approvalReason: "Retry")
+            let new = try await XCTUnwrapAsync(await last.pairingID())
+            XCTAssertNotEqual(new, old)
+            try await other.poll()
+            await XCTAssertEqualAsync(try await other.entry(for: last)?.pairingID, new)
+        }
+    }
+
+    func testIdleDeadlineReleasesCurrentAndRetiredSessionsAndKeepsThePairedPhase() async throws {
+        let harness = DeviceHarness()
+        let mac = try harness.makeDevice(.macOS), phone = try harness.makeDevice(.iOS)
+        try await harness.pair(mac, phone)
+        harness.clock.advance(by: 60)
+        try await harness.pair(mac, phone)
+        let latest = await mac.phase()
+        let phonePhase = await phone.phase()
+        let permit = try mac.messenger.upgradeAccess.permit()
+        let windows = mac.messenger.undoWindows
+        let before = harness.clock.now()
+        XCTAssertEqual(windows.live(at: before, permit: permit, owner: mac.card).count, 2)
+        harness.clock.advance(by: 540)
+        let firstDeadline = ContinuousClock.now + .seconds(3)
+        while windows.live(at: before, permit: permit, owner: mac.card).count != 1 {
+            guard ContinuousClock.now < firstDeadline else { return XCTFail("retired session outlived its deadline") }
+            await Task.yield()
+        }
+        await XCTAssertNotNilAsync(await mac.messenger.session)
+        harness.clock.advance(by: 60)
+        let timeout = ContinuousClock.now + .seconds(3)
+        while await mac.messenger.session != nil || !windows.live(at: before, permit: permit, owner: mac.card).isEmpty {
+            guard ContinuousClock.now < timeout else { return XCTFail("idle expiry did not release the sessions") }
+            await Task.yield()
+        }
+        while await phone.messenger.session != nil {
+            guard ContinuousClock.now < timeout else { return XCTFail("phone retained its session") }
+            await Task.yield()
+        }
+        await XCTAssertEqualAsync(await mac.phase(), latest)
+        await XCTAssertEqualAsync(await phone.phase(), phonePhase)
+    }
+
     /// Pair again with one side holding the other's confirmation before signing its own.
     private func replacement(_ harness: DeviceHarness, mac: SimulatedDevice, phone: SimulatedDevice,
                              last: SimulatedDevice) async throws -> PairingID {

@@ -335,6 +335,30 @@ final class NotificationProcessorTests: XCTestCase {
         try await assertGeneric(world, push, .listUnavailable)
     }
 
+    func testReplacementDuringFinalPinReadSuppressesReceiptWithoutALatch() async throws {
+        let world = try NotificationWorld()
+        let push = PushInfo(userInfo: try world.sendRequest().push)
+        let gate = Gate()
+        world.cloud.sendGate = gate
+        let processor = try NotificationProcessor(environment: world.environment())
+        let running = Task { await processor.process(push) }
+        let deadline = Date().addingTimeInterval(3)
+        while gate.arrived == 0, Date() < deadline { await Task.yield() }
+        let writer = PairedDeviceListKeychainStore(store: world.keychain)
+        var next = try writer.loadPairedDeviceList()
+        let old = try XCTUnwrap(next.devices.first)
+        let newID = try XCTUnwrap(PairingID(rawValue: Data(repeating: 23, count: 16)))
+        let replacement = PairedDevice(card: old.card, pairingID: newID, displayName: old.displayName, pairedAt: old.pairedAt)
+        try next.apply(.add(replacement))
+        world.keychain.afterNextListRead { try writer.savePairedDeviceList(next) }
+        gate.open()
+        let result = await running.value
+        XCTAssertEqual(result, .generic(.listUnavailable))
+        XCTAssertTrue(world.sent.isEmpty)
+        XCTAssertTrue(try writer.revokedPairings().isEmpty)
+        XCTAssertEqual(try writer.loadPairedDeviceList().device(old.deviceID)?.pairingID, replacement.pairingID)
+    }
+
     func testAnUnreadableListStaysGeneric() async throws {
         let world = try NotificationWorld()
         let push = try world.sendRequest().push

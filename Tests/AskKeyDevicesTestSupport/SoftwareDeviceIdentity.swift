@@ -17,6 +17,7 @@ public final class SoftwareDeviceIdentity: DeviceIdentity, @unchecked Sendable {
     private let approvalKey: P256.Signing.PrivateKey
     private let lock = NSLock()
     private var unusable = false
+    public var messageSigningError: DeviceIdentityError?
     public var beforePublicationKey: (@Sendable () -> Void)?
     private var behavior = ApprovalBehavior.sign
     private var reasons: [String] = []
@@ -121,6 +122,7 @@ public final class SoftwareDeviceIdentity: DeviceIdentity, @unchecked Sendable {
     public var approvalReasons: [String] { lock.withLock { reasons } }
 
     public func signWithMessageKey(_ data: Data) throws -> Data {
+        if let messageSigningError { throw messageSigningError }
         guard !isUnusable else { throw DeviceIdentityError.unusable }
         return try messageKey.signature(for: data).rawRepresentation + latticeSignature(data, seed: messageSeed)
     }

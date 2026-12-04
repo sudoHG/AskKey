@@ -166,9 +166,15 @@ public enum DeviceTransportError: Error, Equatable, Sendable {
 public protocol DeviceClock: Sendable {
     func now() -> Date
     func sleep(for interval: TimeInterval) async throws
+    /// Passive local deadlines, independent of network retry sleeps.
+    func sleep(until deadline: Date) async throws
 }
 
 public extension DeviceClock {
+    func sleep(until deadline: Date) async throws {
+        try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSince(now()))))
+    }
+
     func sleep(for interval: TimeInterval) async throws {
         try await Task.sleep(for: .seconds(interval))
     }

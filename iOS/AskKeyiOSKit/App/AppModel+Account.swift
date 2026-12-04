@@ -44,10 +44,18 @@ extension AppModel {
         accountChecked = false
         let check = deviceAccess.beginRecheck()
         let state = await services.transport.accountState(storedUserRecordName: listAccount, onAuthenticationFailure: deviceAccess.accountProbeFailure(for: check))
-        return deviceAccess.serialized {
+        let permit: DeviceSendPermit? = deviceAccess.serialized {
             guard stage == .ready, self.services === services, deviceAccess.isCurrentCheck(check),
                   applyAccount(state, services: services, check: check) else { return nil }
             return try? deviceAccess.permit()
+        }
+        guard let permit else { return nil }
+        do {
+            try await services.messenger.resumePairingUndos(permit: permit)
+            return self.services === services && permit.isValid ? permit : nil
+        } catch {
+            if deviceAccess.isCurrentCheck(check) { accountNotice = .unavailable }
+            return nil
         }
     }
 

@@ -433,15 +433,13 @@ struct PairingSession {
             throw DeviceMessengerError.notAwaitingConfirmation
         }
         guard isOpen(at: now) else { throw DeviceMessengerError.sessionEnded }
-        localConfirmed = true
-        confirmationPending = false
         let payload = PairingConfirmationPayload.encode(role: role, signer: ownCard.deviceID,
                                                         transcriptHash: transcriptHash, signature: approvalSignature)
-        var effects: [PairingEffect] = []
-        if let sealed = try seal(.pairingConfirmation, payload, to: peer.card, now: now) {
-            effects.append(.send(sealed.envelope))
-        }
-        return effects
+        guard let sealed = try seal(.pairingConfirmation, payload, to: peer.card, now: now)
+        else { throw DeviceMessengerError.sessionEnded }
+        localConfirmed = true
+        confirmationPending = false
+        return [.send(sealed.envelope)]
     }
 
     /// Local cancellation ends only an uncommitted attempt.

@@ -482,6 +482,7 @@ final class MemoryAppKeyStore: AppKeyStore {
     func deleteAgentAccessPolicy() throws { policyDeletes += 1; policy = nil }
     var deviceItems: [DeviceKeychainAccount: Data] = [:]
     var afterDeviceMutation: ((DeviceKeychainAccount) throws -> Void)?
+    var refusedDeviceDeletion: DeviceKeychainAccount?
     var deviceItemFailure: Error?
     func loadDeviceItem(_ account: DeviceKeychainAccount) throws -> Data? {
         if let deviceItemFailure { throw deviceItemFailure }
@@ -496,6 +497,7 @@ final class MemoryAppKeyStore: AppKeyStore {
         try afterDeviceMutation?(account)
     }
     func deleteDeviceItem(_ account: DeviceKeychainAccount) throws {
+        if account == refusedDeviceDeletion { throw CancellationError() }
         deviceItems[account] = nil
         try afterDeviceMutation?(account)
     }

@@ -1,6 +1,21 @@
 import Foundation
 
 extension DeviceMessenger {
+    /// Finish previously authorized local removals before fetching through a reopened account.
+    public func resumePairingUndos(permit: DeviceSendPermit) async throws {
+        guard platform == .iOS, let owner = identity.frozenCard else { return }
+        guard permit.belongs(to: upgradeAccess) else { throw DeviceMessageRefusal.bindingMismatch }
+        let completed = try await registry.resumePairingUndos(owner: owner, permit: permit)
+        guard !completed.isEmpty else { return }
+        recoveredUndoRecords = (permit.epoch, Set(completed.keys))
+        for peer in completed.values {
+            undoWindows.remove { $0.pairingID == peer.pairingID && $0.peerID == peer.deviceID }
+            if session?.pairingID == peer.pairingID { session?.close(.undoneByPeer) }
+            if case .paired(_, peer.pairingID)? = expiredPhase { expiredPhase = .ended(.undoneByPeer) }
+            await removalHook?(peer)
+        }
+    }
+
     /// Kinds 1–5 and 9 belong to a session, which verifies the sender.
     /// Requests, challenges, reveals and confirmations go to the current
     /// session; cancellations and withdrawals go to the session they name,
@@ -13,11 +28,11 @@ extension DeviceMessenger {
         if sessionSendPermit?.isValid == false { abandonPairingForAccountChange() }
         let undo = inner.kind == .pairingWithdrawal || inner.kind == .pairingCancellation
         if undo, let pskSession,
-           var committed = undoWindows.live(at: clock.now(), permit: permit).first(where: { $0.qr.sessionID == pskSession }) {
+           var committed = undoWindows.live(at: clock.now(), permit: permit, owner: identity.frozenCard).first(where: { $0.qr.sessionID == pskSession }) {
             let outcome = inner.kind == .pairingWithdrawal
                 ? committed.handleWithdrawal(inner, now: now)
                 : try committed.handlePeerMessage(inner, now: now, list: list)
-            return await finish(outcome, sessionID: pskSession, permit: permit)
+            return await finish(outcome, sessionID: pskSession, record: recordName, permit: permit)
         }
         guard let current = session, undo || !current.added, current.isOpen(at: clock.now()),
               pskSession == current.qr.sessionID else {
@@ -39,13 +54,13 @@ extension DeviceMessenger {
             session?.close(.identityUnusable)
             throw DeviceIdentityError.unusable
         }
-        return await finish(outcome, sessionID: current.qr.sessionID, permit: permit)
+        return await finish(outcome, sessionID: current.qr.sessionID, record: recordName, permit: permit)
     }
 
     /// Commits an undo before the session that asked for it closes, so a
     /// failed removal leaves the message to be retried and the session able
     /// to undo again; then performs the remaining effects.
-    private func finish(_ outcome: PairingOutcome, sessionID: PairingSessionID, permit: DeviceSendPermit) async -> Outcome {
+    private func finish(_ outcome: PairingOutcome, sessionID: PairingSessionID, record: String, permit: DeviceSendPermit) async -> Outcome {
         switch outcome {
         case .accepted(let effects):
             var remaining: [PairingEffect] = []
@@ -54,14 +69,18 @@ extension DeviceMessenger {
                     remaining.append(effect)
                     continue
                 }
+                let currentGeneration = session?.qr.sessionID == sessionID ? sessionGeneration : nil
                 do {
-                    if try await commit(.remove(id, pairingID: pairingID), permit: permit) == .applied {
+                    guard let owner = identity.frozenCard else { return .busy }
+                    if try await commit(.remove(id, pairingID: pairingID), permit: permit, undo: (owner, record)) == .applied {
                         pendingChecks = pendingChecks.filter { $0.value.pairingID != pairingID || $0.value.peer != id }
                     }
                 } catch { return .busy }
                 undoWindows.remove { $0.qr.sessionID == sessionID }
                 if session?.qr.sessionID == sessionID {
                     session?.close(.undoneByPeer)
+                } else if session == nil, currentGeneration == sessionGeneration {
+                    expiredPhase = .ended(.undoneByPeer)
                 }
             }
             if session?.qr.sessionID == sessionID, session?.endReason == nil || !remaining.isEmpty {
