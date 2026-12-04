@@ -286,17 +286,17 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
     func latchRemoval(_ id: PairingID) throws {
         try access.serialized {
             guard !stopped else { throw StoredIdentityError.incomplete }
-            access.revoke(id)
             do {
                 var ids = try revokedPairings()
-                guard !ids.contains(id) else { return }
-                if ids.count == PairedDeviceList.maximumCount {
-                    // A crash can leave pruning unfinished after a durable list write.
-                    let current = try readInstalledList()
-                    ids.formIntersection(current.devices.map(\.pairingID))
+                if !ids.contains(id) {
+                    if ids.count == PairedDeviceList.maximumCount {
+                        let current = try readInstalledList()
+                        ids.formIntersection(current.devices.map(\.pairingID))
+                    }
+                    ids.insert(id)
+                    try writeRevocations(ids)
                 }
-                ids.insert(id)
-                try writeRevocations(ids)
+                access.revoke(id)
             } catch { access.invalidateStorage(); throw error }
         }
     }
@@ -338,14 +338,11 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
                 else { throw PairedDeviceListError.malformed }
             }
         }
-        for entry in current.devices where list.device(entry.deviceID)?.pairingID != entry.pairingID {
-            try latchRemoval(entry.pairingID)
-        }
-        try write(list)
+        try write(list, removing: current.devices.filter { list.device($0.deviceID)?.pairingID != $0.pairingID })
     }
 
     func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws {
-        try access.serialized { try change.commit(to: read(), save: write) }
+        try access.serialized { try change.commit(to: read(), save: { try write($0) }) }
     }
 
     func adoptAccount(_ name: String) throws -> Bool {
@@ -359,20 +356,22 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
         }
     }
 
-    private func write(_ list: PairedDeviceList) throws {
-        do { try writeInstalledList(list) }
+    private func write(_ list: PairedDeviceList, removing: [PairedDevice] = []) throws {
+        do { try writeInstalledList(list, removing: removing) }
         catch { access.invalidateStorage(); throw error }
     }
 
-    private func writeInstalledList(_ list: PairedDeviceList) throws {
+    private func writeInstalledList(_ list: PairedDeviceList, removing: [PairedDevice]) throws {
         guard let item = try IdentityKeychain(store: store).installedItem(), item.installed, let owner = item.blobs.hybrid?.card
         else { throw StoredIdentityError.incomplete }
         let bytes = try list.serialized(owner: owner)
         _ = try PairedDeviceList(serialized: bytes, owner: owner)
+        for entry in removing { try latchRemoval(entry.pairingID) }
         let revoked = try revokedPairings()
         try store.setData(bytes, for: DeviceKeychainAccount.pairedDevices)
         access.observed(list)
         let retained = revoked.intersection(list.devices.map(\.pairingID))
-        if retained != revoked { try writeRevocations(retained) }
+        // An extra latch for an absent pairing is safe. Retry on the next list write.
+        if retained != revoked { try? writeRevocations(retained) }
     }
 }

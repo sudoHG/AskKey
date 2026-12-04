@@ -184,8 +184,7 @@ extension AppModel {
 
     // MARK: Revocation
 
-    /// Runs before any removal of a Mac commits: an unpair notice, a
-    /// removal here, or pairing again. Its requests are refused from now on.
+    /// Drops the revoked pairing's requests, including after an atomic replacement.
     func macWillBeRemoved(_ entry: PairedDevice, from store: PairedDeviceListKeychainStore) {
         guard services?.listStore === store else { return }
         revoke(entry)
@@ -195,20 +194,25 @@ extension AppModel {
     /// requests, without suspending. Running it again changes nothing.
     func revoke(_ entry: PairedDevice) {
         deviceAccess.revoke(entry.pairingID)
-        dropApprovals(forMac: entry.deviceID.text)
+        dropRevokedApprovals()
     }
 
     /// Drops a Mac's requests, stored decisions, markers, unsent receipts
     /// and their notifications; requests that had already ended get their
     /// history entries first.
-    func dropApprovals(forMac mac: String) {
+    func dropRevokedApprovals() {
+        let revoked = revokedPairings
+        guard !revoked.isEmpty else { return }
+        func isRevoked(_ bytes: Data) -> Bool { PairingID(rawValue: bytes).map(revoked.contains) == true }
         var state = approvals
-        let dropped = state.requests.filter { $0.macID == mac }.map(\.recordName)
-        historyWillDrop(state.requests.filter { $0.macID == mac })
+        let requests = state.requests.filter { isRevoked($0.pairingID) }
+        state.markers.removeAll { isRevoked($0.pairingID) }
+        guard !requests.isEmpty || state != approvals else { return }
+        let dropped = requests.map(\.recordName)
+        historyWillDrop(requests)
         closePage(of: dropped)
-        state.requests.removeAll { $0.macID == mac }
-        state.markers.removeAll { $0.macID == mac }
-        if state != approvals { commitApprovals(state) }
+        state.requests.removeAll { dropped.contains($0.recordName) }
+        commitApprovals(state)
         forget(dropped)
         outbox = outbox.filter { _, message in !dropped.contains(message.request) }
         rebuildRequests()

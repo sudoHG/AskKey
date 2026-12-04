@@ -287,7 +287,37 @@ final class CloudKitTransportTests: XCTestCase {
 
     // MARK: Errors
 
-    func testCloudKitErrorsMapToTransportErrors() {
+    func testPreparationSendAndBatchedDeletionInvalidateAuthenticationAtTheirOwnEpoch() async throws {
+        let access = DeviceUpgradeAccess(enabled: true)
+        let signalled = expectation(description: "one recheck per failed current epoch")
+        signalled.expectedFulfillmentCount = 3
+        access.onAuthenticationFailure { _ in
+            XCTAssertNil(try? access.token())
+            signalled.fulfill()
+        }
+        let inbox = transport(phone, .iOS)
+        let permit = try access.permit()
+        service.subscriptionAnswers = ["inbox_\(phone.text)_quiet": CKError(.notAuthenticated)]
+        await XCTAssertThrowsErrorAsync(try await inbox.fetchInboxChanges(of: phone, since: nil, permit: permit))
+        XCTAssertFalse(permit.isValid)
+        access.finishRecheck(access.beginRecheck(), account: "synthetic-account") { true }
+        let sender = try access.permit()
+        _ = CloudKitErrorMapping.transportError(for: CKError(.notAuthenticated), permit: permit)
+        XCTAssertTrue(sender.isValid, "a late answer cannot suspend the recovered account")
+        service.nextCreateErrors = [CKError(.accountTemporarilyUnavailable)]
+        await XCTAssertThrowsErrorAsync(try await inbox.send(envelope(), permit: sender))
+        XCTAssertFalse(sender.isValid)
+        access.finishRecheck(access.beginRecheck(), account: "synthetic-account") { true }
+        let deletion = try access.permit()
+        service.recordDeleteErrors = ["0": CKError(.quotaExceeded), "1": CKError(.notAuthenticated)]
+        await XCTAssertThrowsErrorAsync(try await inbox.deleteMessages((0...400).map(String.init), from: phone, permit: deletion)) {
+            XCTAssertEqual($0 as? DeviceTransportError, .notAuthenticated)
+        }
+        XCTAssertEqual(service.deleteBatchSizes, [400])
+        await fulfillment(of: [signalled], timeout: 1)
+    }
+
+    func testCloudKitErrorsMapToTransportErrors() throws {
         let cases: [(Error, DeviceTransportError)] = [
             (CKError(.networkUnavailable), .networkUnavailable),
             (CKError(.networkFailure), .networkUnavailable),
@@ -318,11 +348,26 @@ final class CloudKitTransportTests: XCTestCase {
             (CocoaError(.fileNoSuchFile), .serviceUnavailable),
         ]
         for (error, expected) in cases {
-            XCTAssertEqual(CloudKitErrorMapping.transportError(for: error) as? DeviceTransportError, expected, "\(error)")
+            let permit = try DeviceUpgradeAccess(enabled: true).permit()
+            XCTAssertEqual(CloudKitErrorMapping.transportError(for: error, permit: permit) as? DeviceTransportError, expected, "\(error)")
+            XCTAssertEqual(permit.isValid, expected != .notAuthenticated)
         }
     }
 
     // MARK: Account
+
+    func testOnlyTheCurrentAccountProbeCanSuspendTrafficAtAuthenticationFailure() async throws {
+        let access = DeviceUpgradeAccess(enabled: true), inbox = transport(phone, .iOS)
+        let old = access.accountProbeFailure(for: access.beginRecheck())
+        let current = access.beginRecheck()
+        let permit = try access.permit()
+        service.statusError = CKError(.notAuthenticated)
+        _ = await inbox.accountState(storedUserRecordName: nil, onAuthenticationFailure: old)
+        XCTAssertTrue(permit.isValid)
+        _ = await inbox.accountState(storedUserRecordName: nil, onAuthenticationFailure: access.accountProbeFailure(for: current))
+        XCTAssertFalse(permit.isValid)
+        XCTAssertTrue(access.isCurrentCheck(current), "the platform can still apply this probe's account answer")
+    }
 
     func testAccountStates() async {
         let inbox = transport(phone, .iOS)

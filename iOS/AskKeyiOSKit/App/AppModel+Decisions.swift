@@ -253,6 +253,9 @@ extension AppModel {
             try permit.checked {}
             nextAttempts[retryKey] = nil
             return true
+        } catch DeviceTransportError.notAuthenticated {
+            if invalidateUnauthenticatedAccount(permit, services: services) { await refreshAccount() }
+            return false
         } catch {
             guard permit.isValid else { return false }
             var wait = Self.sendRetryInterval

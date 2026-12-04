@@ -7,7 +7,7 @@ import os
 /// Mac's existing inbox. It has no way to delete a record, and it never
 /// creates or repairs a zone.
 protocol NotificationInbox: Sendable {
-    func accountState(storedUserRecordName: String?) async -> CloudKitAccountState
+    func accountState(storedUserRecordName: String?, onAuthenticationFailure: @escaping @Sendable () -> Void) async -> CloudKitAccountState
     /// Nil when there is no record with that name.
     func fetchMessage(named recordName: String, permit: DeviceSendPermit) async throws -> DeviceEnvelope?
     func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws
@@ -20,8 +20,8 @@ struct CloudKitNotificationInbox: NotificationInbox {
 
     let transport: CloudKitDeviceTransport
 
-    func accountState(storedUserRecordName: String?) async -> CloudKitAccountState {
-        await transport.accountState(storedUserRecordName: storedUserRecordName)
+    func accountState(storedUserRecordName: String?, onAuthenticationFailure: @escaping @Sendable () -> Void) async -> CloudKitAccountState {
+        await transport.accountState(storedUserRecordName: storedUserRecordName, onAuthenticationFailure: onAuthenticationFailure)
     }
 
     func fetchMessage(named recordName: String, permit: DeviceSendPermit) async throws -> DeviceEnvelope? {
@@ -145,7 +145,7 @@ struct NotificationProcessor: Sendable {
         let ticket = access.beginRecheck()
         guard !Task.isCancelled else { return .generic(.timedOut) }
         guard let binding = try? environment.keychain.pairedDeviceList().listAccount,
-              await inbox.accountState(storedUserRecordName: binding) == .available(userRecordName: binding),
+              await inbox.accountState(storedUserRecordName: binding, onAuthenticationFailure: access.accountProbeFailure(for: ticket)) == .available(userRecordName: binding),
               (try? access.finishRecheck(ticket, account: binding) { try environment.keychain.pairedDeviceList().listAccount == binding }) == true,
               let fetchPermit = try? access.permit()
         else { return .generic(.listUnavailable) }
@@ -161,7 +161,7 @@ struct NotificationProcessor: Sendable {
         // already gone from the list the checks use.
         let list: PairedDeviceList
         do {
-            guard await inbox.accountState(storedUserRecordName: binding) == .available(userRecordName: binding)
+            guard await inbox.accountState(storedUserRecordName: binding, onAuthenticationFailure: access.accountProbeFailure(for: ticket)) == .available(userRecordName: binding)
             else { return .generic(.listUnavailable) }
             list = try environment.keychain.pairedDeviceList()
             guard access.finishRecheck(ticket, account: binding, verify: { list.listAccount == binding }) else { return .generic(.listUnavailable) }
@@ -208,7 +208,7 @@ struct NotificationProcessor: Sendable {
                await send(receipt.envelope, to: inbox, permit: authority) == .cancelled {
                 return .generic(.timedOut)
             }
-            guard await inbox.accountState(storedUserRecordName: binding) == .available(userRecordName: binding),
+            guard await inbox.accountState(storedUserRecordName: binding, onAuthenticationFailure: access.accountProbeFailure(for: ticket)) == .available(userRecordName: binding),
                   let current = try? environment.keychain.pairedDeviceList(), current.listAccount == binding,
                   current.device(message.senderID) == message.sender else { return .generic(.listUnavailable) }
             guard !Task.isCancelled else { return .generic(.timedOut) }

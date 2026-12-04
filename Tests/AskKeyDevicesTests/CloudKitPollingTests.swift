@@ -56,6 +56,23 @@ final class CloudKitPollingTests: XCTestCase {
         XCTAssertTrue(service.savedZoneNames.isEmpty)
     }
 
+    func testRevocationInsideTheReadServicePreventsEvenTheFirstSubmission() async throws {
+        let mac = try harness.makeDevice(.macOS), access = mac.messenger.upgradeAccess
+        let service = FakeCloudKitService(beforeReadSubmission: { access.invalidateAccount() })
+        let transport = CloudKitDeviceTransport(service: service, deviceID: mac.id, platform: .macOS)
+        let permit = try access.permit()
+        await XCTAssertThrowsErrorAsync(try await transport.fetchMessages(named: [MessageID.random().text], from: mac.id, permit: permit))
+        XCTAssertTrue(service.recordFetchBatches.isEmpty)
+        access.finishRecheck(access.beginRecheck(), account: "a") { true }
+        let zonePermit = try access.permit()
+        await XCTAssertThrowsErrorAsync(try await transport.fetchInboxChanges(of: SoftwareDeviceIdentity().deviceID,
+                                                                              since: nil, permit: zonePermit)) {
+            XCTAssertEqual($0 as? DeviceMessageRefusal, .bindingMismatch)
+        }
+        XCTAssertFalse(zonePermit.mayHaveSubmitted)
+        XCTAssertTrue(service.savedZoneNames.isEmpty)
+    }
+
     func testPairingAndADeliveryCheckLeaveEveryInboxEmpty() async throws {
         let mac = try await makeDevice(.macOS)
         let phone = try await makeDevice(.iOS)

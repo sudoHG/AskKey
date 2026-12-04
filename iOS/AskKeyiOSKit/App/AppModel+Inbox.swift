@@ -327,7 +327,7 @@ extension AppModel {
                 let check = deviceAccess.beginRecheck()
                 let access = deviceAccess, store = environment.keychain
                 await transport.removeInboxBestEffort {
-                    guard case .available = await probe.accountState(storedUserRecordName: nil) else { return nil }
+                    guard case .available = await probe.accountState(storedUserRecordName: nil, onAuthenticationFailure: access.accountProbeFailure(for: check)) else { return nil }
                     return try? access.removalPermit(for: id, check: check) {
                         try DeviceKeychainAccount.all.allSatisfy { try store.data(for: $0) == nil }
                     }

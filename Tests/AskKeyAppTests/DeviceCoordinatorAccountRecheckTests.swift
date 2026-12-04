@@ -77,6 +77,7 @@ final class DeviceCoordinatorAccountRecheckTests: AskKeyAppTestCase {
         backend.beforeFetch = nil
         await gate.open()
         await poll.value
+        try await harness.waitUntil { self.activeGeneration != nil }
         XCTAssertNotNil(activeGeneration)
         XCTAssertFalse(permit.invalidateFailingAccount())
     }

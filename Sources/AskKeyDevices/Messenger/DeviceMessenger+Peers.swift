@@ -24,9 +24,10 @@ extension DeviceMessenger {
         do {
             try await transport.send(sealed.envelope, permit: permit)
         } catch {
-            pendingChecks[messageID] = nil
-            _ = try? await registry.apply(.recordDeliveryCheck(id, pairingID: entry.pairingID,
-                                                               result: .noReply(sentAt: check.sentAt)), permit: permit)
+            if (try? await registry.apply(.recordDeliveryCheck(id, pairingID: entry.pairingID,
+                                                               result: .noReply(sentAt: check.sentAt)), permit: permit)) != nil {
+                pendingChecks[messageID] = nil
+            }
             throw error
         }
         return messageID

@@ -45,6 +45,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     private var inboxReady = false
     private var nextPreparation: Date?
     private var runningPreparation: Task<InboxPreparation, Error>?
+    private var preparingEpoch: UInt64?
     private nonisolated let retired = OSAllocatedUnfairLock(initialState: false)
     /// Saves already submitted may finish even if the calling task is cancelled.
     private var inboxSaves: [UUID: (task: Task<Void, Error>, record: CloudKitRecordSubmission)] = [:]
@@ -114,6 +115,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
         do {
             let submission = CloudKitRecordSubmission(retirement: retired, permit: permit, removing: deviceID)
             let results = try await service.deleteSubscriptions(ids, submission: submission)
+            try checkAuthentication(results, permit: permit)
             for id in ids {
                 guard let result = results[id] else { throw CKError(.internalError) }
                 if case .failure(let error) = result, !CloudKitErrorMapping.isUnknownItem(error) { throw error }
@@ -123,7 +125,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
         } catch let error where CloudKitErrorMapping.isZoneMissing(error) {
             return
         } catch {
-            throw CloudKitErrorMapping.transportError(for: error)
+            throw CloudKitErrorMapping.transportError(for: error, permit: permit)
         }
     }
 
@@ -132,6 +134,11 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     private func prepare(_ permit: DeviceSendPermit) async throws -> InboxPreparation {
         try requireActive()
         if let runningPreparation {
+            if preparingEpoch != permit.epoch {
+                _ = await runningPreparation.result
+                try permit.checked {}
+                return try await prepare(permit)
+            }
             let result = try await runningPreparation.value
             return try permit.checked { result }
         }
@@ -140,6 +147,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
             return try await runPreparation(permit)
         }
         runningPreparation = task
+        preparingEpoch = permit.epoch
         return try await task.value
     }
 
@@ -148,20 +156,21 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
         try permit.checked {}
         nextPreparation = clock.now().addingTimeInterval(Self.preparationRetryInterval)
         do {
-            if try await !service.zoneExists(ownZoneID) {
+            if try await !service.zoneExists(ownZoneID, submission: submission(permit)) {
                 try await saveInboxResource(permit: permit) { try await self.service.saveZone(self.ownZoneID, submission: $0) }
             }
         } catch {
-            throw failure(error)
+            throw failure(error, permit: permit)
         }
         try requireActive()
         try permit.checked {}
         let expected = CloudKitInboxLayout.subscriptions(for: deviceID, platform: platform)
         let fetched: [CKSubscription.ID: Result<CKSubscription, Error>]
         do {
-            fetched = try await service.fetchSubscriptions(expected.map(\.subscriptionID))
+            fetched = try await service.fetchSubscriptions(expected.map(\.subscriptionID), submission: submission(permit))
+            try checkAuthentication(fetched, permit: permit)
         } catch {
-            throw failure(error)
+            throw failure(error, permit: permit)
         }
         var report = InboxPreparation()
         for subscription in expected {
@@ -175,7 +184,8 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
             case .failure(let error) where CloudKitErrorMapping.isUnknownItem(error):
                 replaced = false
             case .failure(let error):
-                _ = failure(error)
+                let mapped = failure(error, permit: permit)
+                if (mapped as? DeviceTransportError) == .notAuthenticated { throw mapped }
                 report.pending.append(id)
                 continue
             case nil:
@@ -185,7 +195,8 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
             do {
                 try await saveInboxResource(permit: permit) { try await self.service.saveSubscription(subscription, submission: $0) }
             } catch {
-                _ = failure(error)
+                let mapped = failure(error, permit: permit)
+                if (mapped as? DeviceTransportError) == .notAuthenticated { throw mapped }
                 report.pending.append(id)
                 continue
             }
@@ -201,8 +212,8 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     /// Maps a preparation error and, when CloudKit asks to wait, keeps the
     /// next automatic attempt at least that long after the answer; the
     /// latest of the usual interval and every requested time wins.
-    private func failure(_ error: Error) -> Error {
-        let mapped = CloudKitErrorMapping.transportError(for: error)
+    private func failure(_ error: Error, permit: DeviceSendPermit) -> Error {
+        let mapped = CloudKitErrorMapping.transportError(for: error, permit: permit)
         if case DeviceTransportError.rateLimited(let retryAfter?) = mapped {
             let requested = clock.now().addingTimeInterval(retryAfter)
             nextPreparation = max(nextPreparation ?? requested, requested)
@@ -221,10 +232,26 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     }
 
     /// Finishes a preparation that an earlier attempt left undone, if one is due.
-    private func prepareIfDue(_ permit: DeviceSendPermit) async {
+    private func prepareIfDue(_ permit: DeviceSendPermit) async throws {
         guard !inboxReady else { return }
         if let nextPreparation, clock.now() < nextPreparation { return }
-        _ = try? await prepare(permit)
+        try await attemptPreparation(permit)
+    }
+
+    private func attemptPreparation(_ permit: DeviceSendPermit) async throws {
+        do { _ = try await prepare(permit) }
+        catch DeviceTransportError.notAuthenticated { throw DeviceTransportError.notAuthenticated }
+        catch { try permit.checked {} }
+    }
+
+    func submission(_ permit: DeviceSendPermit) -> CloudKitRecordSubmission {
+        CloudKitRecordSubmission(retirement: retired, permit: permit)
+    }
+
+    func checkAuthentication<Key, Value>(_ answers: [Key: Result<Value, Error>], permit: DeviceSendPermit) throws {
+        for case .failure(let error) in answers.values where CloudKitErrorMapping.isAuthenticationFailure(error) {
+            throw CloudKitErrorMapping.transportError(for: error, permit: permit)
+        }
     }
 
     // MARK: DeviceTransport
@@ -254,7 +281,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
             if envelope.kind == 15 && envelope.sender == envelope.recipient { throw CardPublicationError.collision }
             return
         } catch {
-            throw CloudKitErrorMapping.transportError(for: error)
+            throw CloudKitErrorMapping.transportError(for: error, permit: permit)
         }
     }
 
@@ -268,24 +295,24 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
         try requireActive()
         try permit.checked {}
         let isOwnInbox = device == deviceID
-        if isOwnInbox { await prepareIfDue(permit) }
+        if isOwnInbox { try await prepareIfDue(permit) }
         try requireActive()
         let zoneID = CloudKitInboxLayout.zoneID(for: device)
         try permit.checked {}
         let changes: CloudKitZoneChanges
         do {
-            changes = try await service.fetchChanges(in: zoneID, since: token?.data)
+            changes = try await service.fetchChanges(in: zoneID, since: token?.data, submission: submission(permit))
         } catch let error where isOwnInbox && CloudKitErrorMapping.isZoneMissing(error) {
             try await recreateOwnZone(permit)
             try requireActive()
             try permit.checked {}
             do {
-                changes = try await service.fetchChanges(in: zoneID, since: nil)
+                changes = try await service.fetchChanges(in: zoneID, since: nil, submission: submission(permit))
             } catch {
-                throw CloudKitErrorMapping.transportError(for: error)
+                throw CloudKitErrorMapping.transportError(for: error, permit: permit)
             }
         } catch {
-            throw CloudKitErrorMapping.transportError(for: error)
+            throw CloudKitErrorMapping.transportError(for: error, permit: permit)
         }
         try requireActive()
         var envelopes: [DeviceEnvelope] = []
@@ -317,6 +344,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
             do {
                 let submission = CloudKitRecordSubmission(retirement: retired, permit: permit)
                 let results = try await service.deleteRecords(batch, submission: submission)
+                try checkAuthentication(results, permit: permit)
                 try requireActive()
                 try permit.checked {}
                 for id in batch {
@@ -339,10 +367,12 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
             } catch let error where CloudKitErrorMapping.isZoneMissing(error) {
                 continue
             } catch {
-                firstFailure = firstFailure ?? error
+                let mapped = CloudKitErrorMapping.transportError(for: error, permit: permit)
+                if (mapped as? DeviceTransportError) == .notAuthenticated { throw mapped }
+                firstFailure = firstFailure ?? mapped
             }
         }
-        if let firstFailure { throw CloudKitErrorMapping.transportError(for: firstFailure) }
+        if let firstFailure { throw CloudKitErrorMapping.transportError(for: firstFailure, permit: permit) }
     }
 
     /// Someone deleted this device's inbox zone: create it again, log it,
@@ -354,11 +384,11 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
         do {
             try await saveInboxResource(permit: permit) { try await self.service.saveZone(self.ownZoneID, submission: $0) }
         } catch {
-            throw CloudKitErrorMapping.transportError(for: error)
+            throw CloudKitErrorMapping.transportError(for: error, permit: permit)
         }
         try requireActive()
         log(.inboxZoneRecreated(at: clock.now()))
-        _ = try? await prepare(permit)
+        try await attemptPreparation(permit)
     }
 
     func requireActive() throws {

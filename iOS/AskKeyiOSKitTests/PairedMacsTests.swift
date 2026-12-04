@@ -113,6 +113,21 @@ final class PairedMacsTests: XCTestCase {
         XCTAssertTrue(try reopened.revokedPairings().isEmpty)
     }
 
+    func testInvalidReplacementLeavesTheOriginalPinAndLatchIntact() throws {
+        let store = world.model.listStore
+        let list = try store.loadPairedDeviceList()
+        let old = try XCTUnwrap(list.devices.first)
+        let wrongPlatform = try DeviceCard.make(identity: world.macIdentity, platform: .iOS, createdAt: world.clock.now())
+        let newID = try XCTUnwrap(PairingID(rawValue: Data(repeating: 4, count: 16)))
+        let invalid = PairedDevice(card: wrongPlatform, pairingID: newID, displayName: old.displayName, pairedAt: world.clock.now())
+        var next = list
+        try next.apply(.add(invalid))
+        XCTAssertThrowsError(try store.savePairedDeviceList(next))
+        XCTAssertEqual(try store.loadPairedDeviceList(), list)
+        XCTAssertFalse(store.access.isRevoked(old.pairingID))
+        XCTAssertTrue(try store.revokedPairings().isEmpty)
+    }
+
     func testRemovalWhenTheNoticeCannotBeSentSaysSo() async throws {
         world.cloud.failSends { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }
         await world.model.removeMac(id: macRowID)

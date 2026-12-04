@@ -67,8 +67,8 @@ final class KindRecordingTransport: InboxTransport, NamedInboxFetching, @uncheck
         return fetch
     }
 
-    func accountState(storedUserRecordName: String?) async -> CloudKitAccountState {
-        await base.accountState(storedUserRecordName: storedUserRecordName)
+    func accountState(storedUserRecordName: String?, onAuthenticationFailure: @escaping @Sendable () -> Void) async -> CloudKitAccountState {
+        await base.accountState(storedUserRecordName: storedUserRecordName, onAuthenticationFailure: onAuthenticationFailure)
     }
 
     func prepareInbox(permit: DeviceSendPermit) async throws -> InboxPreparation {
@@ -104,8 +104,7 @@ final class DeviceServices {
     typealias Handler = @Sendable (VerifiedApprovalMessage, DeviceSendPermit, _ generation: Int) async -> ApprovalMessageHandling
 
     /// `approvalHandler` receives verified approval messages (kinds 10–13)
-    /// with the messenger's generation, and `removalHook` runs before any
-    /// removal of a Mac commits.
+    /// with the messenger's generation. The removal hook cleans up a revoked Mac.
     init(identity: any DeviceIdentity, transport: any InboxTransport, listStore: PairedDeviceListKeychainStore,
          clock: any DeviceClock, inboxToken: InboxChangeToken?, approvalHandler: Handler? = nil,
          removalHook: PairedDeviceRemovalHook? = nil) {

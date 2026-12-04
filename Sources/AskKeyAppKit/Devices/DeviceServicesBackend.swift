@@ -33,7 +33,7 @@ package protocol DeviceServicesBackend: AnyObject, Sendable {
 /// calls `CloudKitDeviceTransport` makes.
 package protocol DeviceInbox: DeviceTransport, DeviceInboxRemoval {
     func prepareInbox(permit: DeviceSendPermit) async throws -> InboxPreparation
-    func accountState(storedUserRecordName: String?) async -> CloudKitAccountState
+    func accountState(storedUserRecordName: String?, onAuthenticationFailure: @escaping @Sendable () -> Void) async -> CloudKitAccountState
 }
 
 extension CloudKitDeviceTransport: DeviceInbox {}

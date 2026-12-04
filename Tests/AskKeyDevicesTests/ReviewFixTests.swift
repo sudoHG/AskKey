@@ -199,6 +199,24 @@ final class ReviewFixTests: XCTestCase {
         }
     }
 
+    func testCheckExpiringDuringSuspensionBecomesUnansweredAfterSameAccountRecovery() async throws {
+        let harness = DeviceHarness()
+        let mac = try harness.makeDevice(.macOS), phone = try harness.makeDevice(.iOS)
+        try await harness.pair(mac, phone)
+        try await mac.messenger.sendDeliveryCheck(to: phone.id)
+        guard case .pending(let sentAt) = try await mac.entry(for: phone)?.lastDeliveryCheck else {
+            return XCTFail("expected a durable pending check")
+        }
+        let access = mac.messenger.upgradeAccess
+        access.invalidateAccount()
+        harness.clock.advance(by: 600)
+        await mac.messenger.advanceLocalTimers()
+        await XCTAssertEqualAsync(try await mac.entry(for: phone)?.lastDeliveryCheck, .pending(sentAt: sentAt))
+        access.finishRecheck(access.beginRecheck(), account: "synthetic-account") { true }
+        try await mac.messenger.advanceTimers()
+        await XCTAssertEqualAsync(try await mac.entry(for: phone)?.lastDeliveryCheck, .noReply(sentAt: sentAt))
+    }
+
     func testReplyFromTheReplacedPairingIsRefusedByItsPairingID() async throws {
         let harness = DeviceHarness()
         let mac = try harness.makeDevice(.macOS)

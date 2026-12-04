@@ -50,13 +50,14 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
             let batch = names[start..<end]
             let answers: [CKRecord.ID: Result<CKRecord, Error>]
             do {
-                answers = try await service.fetchRecords(batch.map { CKRecord.ID(recordName: $0, zoneID: zoneID) })
+                answers = try await service.fetchRecords(batch.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }, submission: submission(permit))
+                try checkAuthentication(answers, permit: permit)
             } catch let error where CloudKitErrorMapping.isZoneMissing(error) {
                 zoneMissing = true
                 result.missingRecordNames += batch
                 continue
             } catch {
-                let mapped = CloudKitErrorMapping.transportError(for: error)
+                let mapped = CloudKitErrorMapping.transportError(for: error, permit: permit)
                 guard (mapped as? DeviceTransportError) != .notAuthenticated, start > 0 else { throw mapped }
                 result.failedRecordNames += names[start...]
                 result.keepLongestRetryAfter(from: mapped)
@@ -81,7 +82,7 @@ extension CloudKitDeviceTransport: NamedInboxFetching {
                     zoneMissing = true
                     result.missingRecordNames.append(name)
                 case .failure(let error)?:
-                    let mapped = CloudKitErrorMapping.transportError(for: error)
+                    let mapped = CloudKitErrorMapping.transportError(for: error, permit: permit)
                     if (mapped as? DeviceTransportError) == .notAuthenticated { throw mapped }
                     result.failedRecordNames.append(name)
                     result.keepLongestRetryAfter(from: mapped)

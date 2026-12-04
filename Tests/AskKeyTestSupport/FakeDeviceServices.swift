@@ -222,7 +222,7 @@ final class FakeDeviceInbox: DeviceInbox, @unchecked Sendable {
         return InboxPreparation()
     }
 
-    func accountState(storedUserRecordName: String?) async -> CloudKitAccountState {
+    func accountState(storedUserRecordName: String?, onAuthenticationFailure: @escaping @Sendable () -> Void = {}) async -> CloudKitAccountState {
         let state = backend.recordAccountCheck()
         await backend.accountAnswerGate?()
         if case .available(let current) = state, let storedUserRecordName, storedUserRecordName != current {

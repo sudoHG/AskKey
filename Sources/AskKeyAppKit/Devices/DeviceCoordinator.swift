@@ -200,6 +200,13 @@ package final class DeviceCoordinator {
         self.environment = environment
         availability = environment.backend == nil ? .notConfigured : .loading
         launchTime = environment.launchTime ?? environment.backend?.clock.now() ?? Date()
+        vault.deviceAccess.onAuthenticationFailure { [weak self] epoch in
+            Task { @MainActor in
+                guard let self, self.vault.deviceAccess.generation == epoch else { return }
+                self.accountInvalidated()
+                await self.refreshAccount()
+            }
+        }
     }
 
     var vault: Vault { environment.vault }

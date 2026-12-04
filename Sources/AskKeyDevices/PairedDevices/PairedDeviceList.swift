@@ -264,6 +264,21 @@ public actor PairedDeviceRegistry {
         try store.applyVerifiedUpgrade(upgrade)
     }
 
+    /// Keep confirmation, the store's own validation and revocation, and the
+    /// replacement write in one gate acquisition. An async cleanup hook must
+    /// never split revocation from this write.
+    private func add(_ entry: PairedDevice, permit: DeviceSendPermit) throws -> PairedDevice? {
+        try permit.checked {
+            var list = try store.loadPairedDeviceList()
+            let previous = list.device(entry.deviceID)
+            try list.apply(.add(entry))
+            try store.savePairedDeviceList(list)
+            guard let previous, previous.pairingID != entry.pairingID else { return nil }
+            permit.access.revoke(previous.pairingID)
+            return previous
+        }
+    }
+
     /// Calls no removal hook. A change that may remove an entry and has to
     /// end the device's authority first goes through
     /// `apply(_:beforeRemoving:)` or `DeviceMessenger`.
@@ -277,9 +292,9 @@ public actor PairedDeviceRegistry {
         return outcome
     }
 
-    /// Applies a change that may remove entries, a removal or pairing again,
-    /// and calls `hook` with every entry it would remove before the write
-    /// that removes it. After the hooks it reads the list again; it writes
+    /// A permitted replacement validates and commits before yielding to cleanup.
+    /// For other changes, calls `hook` before removing an entry.
+    /// After the hooks it reads the list again; it writes
     /// only once every entry the write removes has been passed to `hook`,
     /// with no suspension between that read and the write. A hook call does
     /// not prove the removal: the write may still fail or be dropped, and
@@ -287,8 +302,13 @@ public actor PairedDeviceRegistry {
     @discardableResult
     public func apply(_ change: PairedDeviceChange, permit: DeviceSendPermit? = nil,
                       beforeRemoving hook: @Sendable (PairedDevice) async throws -> Void) async throws -> PairedDeviceChangeOutcome {
+        if case .add(let entry) = change, let permit {
+            if let previous = try add(entry, permit: permit) { try await hook(previous) }
+            return .applied
+        }
         var announced: Set<RemovedEntry> = []
         while true {
+            try permit?.checked {}
             let stored = try store.loadPairedDeviceList()
             var list = stored
             let outcome = try list.apply(change)
@@ -324,12 +344,7 @@ public actor PairedDeviceRegistry {
     }
 }
 
-/// Called with an entry before any change that removes it commits: a
-/// removal on this device, an unpair notice, an undone or rolled-back
-/// pairing, or pairing again, which replaces the entry (ADR 0014 →
-/// Revocation). The App uses it to end the device's authority first. It
-/// cannot fail the removal and must be idempotent: it may run for a write
-/// that then fails or is dropped, and more than once for one entry. The
-/// entry stays stored, and trusted by other paths, until the hook returns
-/// and the write commits.
+/// Idempotent platform cleanup for the exact revoked pairing. Explicit removal
+/// and unpair call it before their list write. Replacement validates, revokes
+/// and writes under the gate lock, then calls it for the superseded pairing.
 public typealias PairedDeviceRemovalHook = @Sendable (PairedDevice) async -> Void

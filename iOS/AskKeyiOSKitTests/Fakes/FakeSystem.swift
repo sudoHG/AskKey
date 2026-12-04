@@ -9,6 +9,7 @@ final class InMemoryKeychain: SecureItemStore, @unchecked Sendable {
     private var failReads: Set<String> = []
 
     var afterMutation: (() throws -> Void)?
+    var rejectWrite: ((String, Data) -> Bool)?
 
     var accounts: Set<String> { lock.withLock { Set(items.keys) } }
 
@@ -32,7 +33,7 @@ final class InMemoryKeychain: SecureItemStore, @unchecked Sendable {
 
     func setData(_ data: Data, for account: String) throws {
         try lock.withLock {
-            if failWrites { throw KeychainError(status: errSecIO) }
+            if failWrites || rejectWrite?(account, data) == true { throw KeychainError(status: errSecIO) }
             items[account] = data
             try afterMutation?()
         }

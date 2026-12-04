@@ -22,7 +22,9 @@ final class FakeCloud: @unchecked Sendable {
     private var sequence = 0
     private var sent: [DeviceEnvelope] = []
     private var sendFilter: (@Sendable (DeviceEnvelope) -> Bool)?
+    private var sendFailure = DeviceTransportError.networkUnavailable
     private var hook: (@Sendable (DeviceEnvelope) async -> Void)?
+    var afterSubmission: (@Sendable (DeviceEnvelope) async -> Void)?
     private var fetchFailure: DeviceTransportError?
     private var namedError: DeviceTransportError?
     private var namedRetryAfter: TimeInterval?
@@ -99,8 +101,11 @@ final class FakeCloud: @unchecked Sendable {
     }
 
     /// Sends for which `filter` returns true fail as if the network were down.
-    func failSends(where filter: (@Sendable (DeviceEnvelope) -> Bool)?) {
-        lock.withLock { sendFilter = filter }
+    func failSends(with error: DeviceTransportError = .networkUnavailable, where filter: (@Sendable (DeviceEnvelope) -> Bool)?) {
+        lock.withLock {
+            sendFilter = filter
+            sendFailure = error
+        }
     }
 
     /// Runs before every send, while the sender waits for it.
@@ -155,7 +160,7 @@ final class FakeCloud: @unchecked Sendable {
     fileprivate func send(_ envelope: DeviceEnvelope) throws {
         try lock.withLock {
             sent.append(envelope)
-            if sendFilter?(envelope) == true { throw DeviceTransportError.networkUnavailable }
+            if sendFilter?(envelope) == true { throw sendFailure }
             sequence += 1
             inboxes[envelope.recipient, default: [:]][envelope.recordName] = Record(envelope: envelope, sequence: sequence)
         }
@@ -220,6 +225,7 @@ final class FakeInboxTransport: InboxTransport, NamedInboxFetching, @unchecked S
         await cloud.record(.send(envelope.kind), by: device)
         await cloud.sendHook?(envelope)
         try DeviceSendPermit.submit(with: permit) { try cloud.send(envelope) }
+        await cloud.afterSubmission?(envelope)
     }
 
     func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
@@ -237,7 +243,7 @@ final class FakeInboxTransport: InboxTransport, NamedInboxFetching, @unchecked S
         return try cloud.fetch(named: recordNames, from: device)
     }
 
-    func accountState(storedUserRecordName: String?) async -> CloudKitAccountState {
+    func accountState(storedUserRecordName: String?, onAuthenticationFailure: @escaping @Sendable () -> Void = {}) async -> CloudKitAccountState {
         await cloud.record(.accountState, by: device)
         let state = cloud.accountState
         if case .available(let name) = state, let storedUserRecordName, storedUserRecordName != name {

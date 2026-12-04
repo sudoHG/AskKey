@@ -294,8 +294,8 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
         return lock.withLock { user }
     }
 
-    func zoneExists(_ zoneID: CKRecordZone.ID) async throws -> Bool {
-        note("zoneExists", zoneID.zoneName)
+    func zoneExists(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws -> Bool {
+        try submission.submit { note("zoneExists", zoneID.zoneName) }
         return true
     }
 
@@ -303,8 +303,8 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
 
     func deleteZone(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws { note("deleteZone", zoneID.zoneName) }
 
-    func fetchSubscriptions(_ ids: [CKSubscription.ID]) async throws -> [CKSubscription.ID: Result<CKSubscription, Error>] {
-        note("fetchSubscriptions")
+    func fetchSubscriptions(_ ids: [CKSubscription.ID], submission: CloudKitRecordSubmission) async throws -> [CKSubscription.ID: Result<CKSubscription, Error>] {
+        try submission.submit { note("fetchSubscriptions") }
         return [:]
     }
 
@@ -343,9 +343,10 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
         }
     }
 
-    func fetchRecords(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
+    func fetchRecords(_ ids: [CKRecord.ID], submission: CloudKitRecordSubmission) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
         note("fetchRecords", ids.first?.zoneID.zoneName ?? "")
         await fetchGate?.wait()
+        try submission.submit {}
         return try lock.withLock {
             if missingZone { throw CKError(.zoneNotFound) }
             if failingFetches { throw CKError(.networkUnavailable) }
@@ -361,8 +362,8 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
         }
     }
 
-    func fetchChanges(in zoneID: CKRecordZone.ID, since token: Data?) async throws -> CloudKitZoneChanges {
-        note("fetchChanges", zoneID.zoneName)
+    func fetchChanges(in zoneID: CKRecordZone.ID, since token: Data?, submission: CloudKitRecordSubmission) async throws -> CloudKitZoneChanges {
+        try submission.submit { note("fetchChanges", zoneID.zoneName) }
         let found = lock.withLock { records.values.filter { $0.recordID.zoneID == zoneID } }
         return CloudKitZoneChanges(records: found.sorted { $0.recordID.recordName < $1.recordID.recordName },
                                    token: Data([1]))

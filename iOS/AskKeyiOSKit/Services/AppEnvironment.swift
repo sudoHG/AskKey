@@ -75,7 +75,7 @@ public protocol DeviceIdentityFactory: Sendable {
 
 /// The inbox transport with the account and inbox calls of the CloudKit transport.
 public protocol InboxTransport: DeviceTransport, DeviceInboxRemoval {
-    func accountState(storedUserRecordName: String?) async -> CloudKitAccountState
+    func accountState(storedUserRecordName: String?, onAuthenticationFailure: @escaping @Sendable () -> Void) async -> CloudKitAccountState
     func prepareInbox(permit: DeviceSendPermit) async throws -> InboxPreparation
 }
 

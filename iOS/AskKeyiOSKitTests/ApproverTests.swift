@@ -80,7 +80,7 @@ final class ApproverTests: XCTestCase {
                                                   notificationIdentifier: "request")]
         await world.model.becameActive()
         XCTAssertEqual(world.model.requests.count, 1)
-        world.keychain.writesFail = true
+        world.keychain.rejectWrite = { account, _ in account == "paired-devices" }
         let removed = await world.model.removeMac(id: macID)
         XCTAssertFalse(removed)
         XCTAssertEqual(world.model.listNotice, .removalFailed)
@@ -89,13 +89,62 @@ final class ApproverTests: XCTestCase {
         XCTAssertTrue(world.model.requests.isEmpty)
         XCTAssertTrue(world.approvalStore.stored.requests.isEmpty)
         XCTAssertTrue(world.notifications.removedIdentifiers.contains("request"))
-        world.keychain.writesFail = false
+        world.keychain.rejectWrite = nil
         try await world.sendRequest()
         await world.model.processInbox()
         XCTAssertTrue(world.model.requests.isEmpty, "this process refuses the Mac's requests anyway")
         let retried = await world.model.removeMac(id: macID)
         XCTAssertTrue(retried)
         XCTAssertTrue(world.model.pairedMacs.isEmpty)
+    }
+
+    func testFailedLatchSuspendsTrafficUntilTheDurablePairIsVerifiedAgain() async throws {
+        _ = try await world.sendRequest()
+        await world.model.processInbox()
+        let store = world.model.listStore
+        let entry = try XCTUnwrap(store.loadPairedDeviceList().devices.first)
+        let original = try store.access.permit(for: entry.pairingID)
+        world.keychain.rejectWrite = { account, _ in account == "revoked-pairings" }
+        let removed = await world.model.removeMac(id: macID)
+        XCTAssertFalse(removed)
+        XCTAssertFalse(original.isValid)
+        XCTAssertThrowsError(try store.access.permit())
+        XCTAssertFalse(store.access.isRevoked(entry.pairingID))
+        XCTAssertEqual(world.approvalStore.stored.requests.count, 1)
+        let extensionStore = PairedDeviceListKeychainStore(store: world.keychain)
+        XCTAssertTrue(try extensionStore.stillPaired(entry, account: "_user-a"))
+        await world.model.refreshAccount()
+        XCTAssertTrue(try store.access.permit(for: entry.pairingID).isValid)
+        XCTAssertEqual(world.model.requests.count, 1)
+    }
+
+    func testFailedLatchPrunePreservesRemovalAndSendsTheUnpairNotice() async throws {
+        let store = world.model.listStore
+        let entry = try XCTUnwrap(store.loadPairedDeviceList().devices.first)
+        world.keychain.rejectWrite = { account, data in account == "revoked-pairings" && data.count == 16 }
+        let removed = await world.model.removeMac(id: macID)
+        XCTAssertTrue(removed)
+        XCTAssertEqual(world.model.listNotice, .removed(name: TestWorld.macName, macWasTold: true))
+        XCTAssertTrue(try store.loadPairedDeviceList().devices.isEmpty)
+        XCTAssertEqual(try store.revokedPairings(), [entry.pairingID])
+        XCTAssertEqual(world.cloud.sent(.unpairNotice, from: try world.phone.deviceID).count, 1)
+        world.keychain.rejectWrite = nil
+        try store.savePairedDeviceList(store.loadPairedDeviceList())
+        XCTAssertTrue(try store.revokedPairings().isEmpty)
+    }
+
+    func testRecoveryDropsRequestsWhenTheLatchWasWrittenBeforeTheError() async throws {
+        _ = try await world.sendRequest()
+        await world.model.processInbox()
+        let entry = try XCTUnwrap(world.model.knownList?.devices.first)
+        world.keychain.afterMutation = { throw CancellationError() }
+        let removed = await world.model.removeMac(id: macID)
+        XCTAssertFalse(removed)
+        world.keychain.afterMutation = nil
+        await world.model.refreshAccount()
+        XCTAssertThrowsError(try world.model.deviceAccess.permit(for: entry.pairingID))
+        XCTAssertTrue(try world.model.listStore.revokedPairings().contains(entry.pairingID))
+        XCTAssertTrue(world.approvalStore.stored.requests.isEmpty)
     }
 
     func testRemovingAMacOrItsUnpairNoticeDropsItsCards() async throws {

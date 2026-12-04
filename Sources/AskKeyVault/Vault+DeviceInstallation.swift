@@ -158,10 +158,11 @@ extension Vault {
         try replaceDeviceList(list, keys: keys, key: key)
     }
 
-    func replaceDeviceList(_ list: PairedDeviceList, keys: AppKeyStore, key: SymmetricKey) throws {
+    func replaceDeviceList(_ list: PairedDeviceList, keys: AppKeyStore, key: SymmetricKey, beforeWrite: () -> Void = {}) throws {
         guard let owner = try identityItem(keys: keys, key: key)?.blobs.hybrid?.card else { throw DeviceStorageError.identityRefused }
         let raw = try PairedDeviceListAuthentication.seal(list, owner: owner, using: key)
         _ = try PairedDeviceListAuthentication.open(raw, owner: owner, using: key)
+        beforeWrite()
         try replaceDeviceItem(raw, account: .pairedDevices, keys: keys, key: key)
     }
 

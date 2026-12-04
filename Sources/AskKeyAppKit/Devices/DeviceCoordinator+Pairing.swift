@@ -89,7 +89,7 @@ extension DeviceCoordinator {
         let inbox = backend.makeInbox(for: DeviceID(messagePublicKey: created.identity.messagePublicKey))
         let access = vault.deviceAccess
         let check = access.beginRecheck()
-        let answer = await inbox.accountState(storedUserRecordName: nil)
+        let answer = await inbox.accountState(storedUserRecordName: nil, onAuthenticationFailure: access.accountProbeFailure(for: check))
         guard generation == pairingGeneration else { return false }
         guard case .available(let name) = answer else {
             account = Self.status(of: answer)

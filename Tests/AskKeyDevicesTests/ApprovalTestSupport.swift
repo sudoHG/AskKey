@@ -293,6 +293,7 @@ final class RemovalLog: @unchecked Sendable {
 
     var entries: [PairedDevice] { lock.withLock { calls.map(\.entry) } }
     var allBeforeCommit: Bool { lock.withLock { calls.allSatisfy(\.storedAtCall) } }
+    var storedAtCall: [Bool] { lock.withLock { calls.map(\.storedAtCall) } }
 
     func hook(store: InMemoryPairedDeviceListStore) -> PairedDeviceRemovalHook {
         { [self] entry in

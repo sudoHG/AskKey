@@ -409,12 +409,11 @@ extension Vault {
             // with the same pairing ID, card and flag. The checks above
             // already refuse another card under a kept pairing ID; comparing
             // the card here too keeps the set right if they ever change.
-            for device in stored.devices where !list.devices.contains(where: {
-                $0.pairingID == device.pairingID && $0.deviceID == device.deviceID
-            }) {
-                deviceAccess.revoke(device.pairingID)
+            try replaceDeviceList(list, keys: keys, key: vaultKey) {
+                for device in stored.devices where list.device(device.deviceID)?.pairingID != device.pairingID {
+                    deviceAccess.revoke(device.pairingID)
+                }
             }
-            try replaceDeviceList(list, keys: keys, key: vaultKey)
             deviceAccess.observed(list)
             if !added.isEmpty { deviceState.authorize(nil) }
         }

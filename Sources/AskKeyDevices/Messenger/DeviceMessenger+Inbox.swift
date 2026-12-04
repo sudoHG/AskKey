@@ -71,6 +71,9 @@ extension DeviceMessenger {
                 committable = true
                 held = []
                 continue
+            } catch DeviceTransportError.notAuthenticated {
+                permit.access.reportAuthenticationFailure(in: permit.epoch)
+                throw DeviceTransportError.notAuthenticated
             } catch {
                 try await retryPreparation
                 throw error

@@ -129,15 +129,13 @@ public actor DeviceMessenger {
     var firstFetched: [String: Date] = [:]
     var failureCounts: [String: Int] = [:]
     var isPolling = false
-    /// Whether the delivery checks an earlier run left pending were adopted.
-    var adoptedStoredChecks = false
+    private var adoptedChecksEpoch: UInt64?
     /// The inbox change token after the last fully processed fetch.
     public internal(set) var inboxToken: InboxChangeToken?
 
     /// `approvalHandler` receives every verified kind 10–13 message (ADR
     /// 0014); without one they are refused as `unexpectedKind`.
-    /// `removalHook` is called with each entry before any removal of it
-    /// commits, including one caused by an unpair notice or by pairing again.
+    /// The hook runs before a removal write or immediately after an atomic replacement.
     public init(identity: any DeviceIdentity, platform: DevicePlatform, registry: PairedDeviceRegistry,
                 transport: any DeviceTransport, clock: any DeviceClock, upgradeAccess: DeviceUpgradeAccess, inboxToken: InboxChangeToken? = nil,
                 approvalHandler: ApprovalMessageHandler? = nil, removalHook: PairedDeviceRemovalHook? = nil,
@@ -450,24 +448,31 @@ public actor DeviceMessenger {
         await perform(session?.tick(now: now) ?? [])
         if session?.needsAdd == true { await perform([.addPeer]) }
         for (id, check) in pendingChecks where check.expiresAt <= now {
-            pendingChecks[id] = nil
-            _ = try? await registry.apply(.recordDeliveryCheck(check.peer, pairingID: check.pairingID,
-                                                               result: .noReply(sentAt: check.sentAt)), permit: check.permit)
+            let written = try? await registry.apply(.recordDeliveryCheck(check.peer, pairingID: check.pairingID,
+                                                                          result: .noReply(sentAt: check.sentAt)), permit: check.permit)
+            if written != nil || !check.permit.isValid, pendingChecks[id]?.permit === check.permit {
+                pendingChecks[id] = nil
+            }
         }
     }
 
     /// A check recorded as pending by an earlier run cannot be answered in
     /// this one; it becomes unanswered when its lifetime ends.
     private func adoptStoredChecks() async {
-        guard !adoptedStoredChecks, let epoch = try? upgradeAccess.token(), let list = try? await registry.list(),
+        guard let epoch = try? upgradeAccess.token(), adoptedChecksEpoch != epoch, let list = try? await registry.list(),
               (try? upgradeAccess.token()) == epoch else { return }
-        adoptedStoredChecks = true
+        adoptedChecksEpoch = epoch
+        let earlier = pendingChecks
+        pendingChecks = earlier.filter { $0.value.permit.isValid }
         for device in list.devices {
-            guard case .pending(let sentAt) = device.lastDeliveryCheck,
-                  !pendingChecks.values.contains(where: { $0.peer == device.deviceID && $0.sentAt == sentAt }) else { continue }
+            guard case .pending(let sentAt) = device.lastDeliveryCheck, !upgradeAccess.isRevoked(device.pairingID) else { continue }
+            let id = earlier.first { _, check in
+                check.peer == device.deviceID && check.pairingID == device.pairingID && check.sentAt == sentAt
+            }?.key ?? .random()
+            guard pendingChecks[id] == nil else { continue }
             let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch, pairing: device.pairingID)
-            pendingChecks[.random()] = PendingCheck(permit: permit, peer: device.deviceID, pairingID: device.pairingID, sentAt: sentAt,
-                                                    expiresAt: sentAt.addingTimeInterval(MessageKind.deliveryCheckLifetime))
+            pendingChecks[id] = PendingCheck(permit: permit, peer: device.deviceID, pairingID: device.pairingID, sentAt: sentAt,
+                                             expiresAt: sentAt.addingTimeInterval(MessageKind.deliveryCheckLifetime))
         }
     }
 
@@ -565,26 +570,21 @@ public actor DeviceMessenger {
     /// entry the change removes.
     @discardableResult
     func commit(_ change: PairedDeviceChange, permit: DeviceSendPermit? = nil) async throws -> PairedDeviceChangeOutcome {
-        let peer: DeviceID
         switch change {
-        case .add(let entry):
-            peer = entry.deviceID
-            try upgradeAccess.revokePeer(peer, keeping: entry.pairingID, latch: registry.latchRemoval)
+        case .add:
+            guard let permit else { throw DeviceMessageRefusal.bindingMismatch }
+            return try await registry.apply(change, permit: permit) { [removalHook] entry in await removalHook?(entry) }
         case .remove(let id, let pairingID):
-            upgradeAccess.revoke(pairingID)
-            try registry.latchRemoval(pairingID)
-            peer = id
+            try upgradeAccess.serialized {
+                try permit?.checked {}
+                try registry.latchRemoval(pairingID)
+                upgradeAccess.revoke(pairingID)
+            }
+            beginChangingPeer(id)
+            defer { endChangingPeer(id) }
+            return try await registry.apply(change, permit: permit) { [removalHook] entry in await removalHook?(entry) }
         default: return try await registry.apply(change, permit: permit)
         }
-        beginChangingPeer(peer)
-        defer { endChangingPeer(peer) }
-        return try await registry.apply(change, permit: permit) { entry in try await self.willRemove(entry) }
-    }
-
-    private func willRemove(_ entry: PairedDevice) async throws {
-        upgradeAccess.revoke(entry.pairingID)
-        try registry.latchRemoval(entry.pairingID)
-        await removalHook?(entry)
     }
 
     func dropChecks(for peer: DeviceID) {

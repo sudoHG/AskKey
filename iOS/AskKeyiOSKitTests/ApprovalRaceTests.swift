@@ -19,7 +19,7 @@ final class ApprovalRaceTests: XCTestCase {
     }
 
     private var macID: String { world.macIdentity.deviceID.text }
-    private static let decisionKind = Int64(MessageKind.approvalDecision.rawValue)
+    private nonisolated static let decisionKind = Int64(MessageKind.approvalDecision.rawValue)
 
     private func receive() async throws -> String {
         let sealed = try await world.sendRequest()
@@ -28,6 +28,14 @@ final class ApprovalRaceTests: XCTestCase {
     }
 
     func testRemovingTheMacDuringASendKeepsTheNextStoredDecisionFromLeaving() async throws {
+        try await removeDuringDecisionRetry(afterSubmission: false)
+    }
+
+    func testRemovalAfterSubmissionLeavesOnlyTheAlreadySubmittedDecisionInTheInbox() async throws {
+        try await removeDuringDecisionRetry(afterSubmission: true)
+    }
+
+    private func removeDuringDecisionRetry(afterSubmission: Bool) async throws {
         let first = try await receive()
         let second = try await receive()
         world.cloud.failSends { $0.kind == Self.decisionKind }
@@ -36,15 +44,19 @@ final class ApprovalRaceTests: XCTestCase {
         XCTAssertEqual(try world.decisionAttempts().count, 2)
         world.cloud.failSends(where: nil)
         let fired = Box(false)
-        world.cloud.sendHook = { [model = world.model, macID] envelope in
+        let remove: @Sendable (DeviceEnvelope) async -> Void = { [model = world.model, macID] envelope in
             guard envelope.kind == Self.decisionKind, !fired.value else { return }
             fired.value = true
             await model.removeMac(id: macID)
         }
+        if afterSubmission { world.cloud.afterSubmission = remove } else { world.cloud.sendHook = remove }
         world.clock.advance(by: 2)
         await world.model.processInbox()
         XCTAssertTrue(fired.value)
-        XCTAssertEqual(try world.decisionAttempts().count, 2, "removal precedes the queued submission")
+        XCTAssertEqual(try world.decisionAttempts().count, afterSubmission ? 3 : 2,
+                       "only a retry already handed to the database can leave")
+        let delivered = world.cloud.records(in: world.macIdentity.deviceID).filter { $0.kind == Self.decisionKind }
+        XCTAssertEqual(delivered.count, afterSubmission ? 1 : 0)
         XCTAssertTrue(world.model.requests.isEmpty)
     }
 
@@ -114,8 +126,28 @@ final class ApprovalRaceTests: XCTestCase {
         XCTAssertThrowsError(try access.permit())
         release.finish()
         await poll.value
+        await fulfillmentOfAccountRecovery(access)
         XCTAssertTrue(try access.permit().isValid)
         XCTAssertFalse(permit.invalidateFailingAccount())
+    }
+
+    func testUnauthenticatedDecisionRechecksTheAccountAndStopsTheSealedRetry() async throws {
+        let id = try await receive()
+        let original = try world.model.deviceAccess.permit()
+        world.cloud.failSends(with: .notAuthenticated) { $0.kind == Self.decisionKind }
+        await world.model.decide(.deny, requestID: id)
+        XCTAssertFalse(original.isValid)
+        XCTAssertTrue(try world.model.deviceAccess.permit().isValid)
+        XCTAssertEqual(try world.decisionAttempts().count, 1)
+        world.cloud.failSends(where: nil)
+        world.clock.advance(by: 2)
+        await world.model.processInbox()
+        XCTAssertEqual(try world.decisionAttempts().count, 1)
+    }
+
+    private func fulfillmentOfAccountRecovery(_ access: DeviceUpgradeAccess) async {
+        let deadline = Date().addingTimeInterval(2)
+        while (try? access.token()) == nil, Date() < deadline { await Task.yield() }
     }
 
     func testAStaleMessengerCannotStoreARequestAfterAnAccountChange() async throws {

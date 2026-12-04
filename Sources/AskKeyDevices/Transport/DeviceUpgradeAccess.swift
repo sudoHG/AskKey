@@ -14,6 +14,7 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
     private var removed = Set<PairingID>()
     private var pairingRevision: UInt64 = 0
     private let revokeApprovers: @Sendable (PairingID?) -> Void
+    private var authenticationFailureHandler: (@Sendable (UInt64) -> Void)?
 
     public init(revokeApprovers: @escaping @Sendable (PairingID?) -> Void = { _ in }) {
         self.revokeApprovers = revokeApprovers
@@ -33,11 +34,11 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
         }
     }
 
-    func revokePeer(_ device: DeviceID, keeping replacement: PairingID? = nil, latch: (PairingID) throws -> Void) rethrows {
+    func revokePeer(_ device: DeviceID, latch: (PairingID) throws -> Void) rethrows {
         try serialized {
-            if let id = pairings[device], id != replacement {
-                revoke(id)
+            if let id = pairings[device] {
                 try latch(id)
+                revoke(id)
             }
         }
     }
@@ -53,11 +54,37 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
 
     public func invalidateAccount() {
         serialized {
-            revokeApprovers(nil)
-            enabled = false
-            accountName = nil
-            epoch &+= 1
+            suspendTraffic()
             check &+= 1
+        }
+    }
+
+    private func suspendTraffic() {
+        revokeApprovers(nil)
+        enabled = false
+        accountName = nil
+        epoch &+= 1
+    }
+
+    /// The account probe itself will report the answer. Keep its ticket valid
+    /// while closing the traffic it was checking at the first authentication error.
+    public func accountProbeFailure(for ticket: UInt64) -> @Sendable () -> Void {
+        let originalEpoch = generation
+        return { self.serialized {
+            guard self.check == ticket, self.epoch == originalEpoch, self.enabled else { return }
+            self.suspendTraffic()
+        } }
+    }
+
+    public func onAuthenticationFailure(_ handler: @escaping @Sendable (UInt64) -> Void) {
+        serialized { authenticationFailureHandler = handler }
+    }
+
+    func reportAuthenticationFailure(in failedEpoch: UInt64) {
+        serialized {
+            guard epoch == failedEpoch else { return }
+            invalidateAccount()
+            authenticationFailureHandler?(epoch)
         }
     }
 

@@ -361,7 +361,7 @@ final class DeviceUpgradeTests: XCTestCase {
                 if change == .replaceOnMac {
                     let newID = try XCTUnwrap(PairingID(rawValue: Data(repeating: 19, count: 16)))
                     let replacement = PairedDevice(card: phone.card, pairingID: newID, displayName: "New", pairedAt: h.clock.now())
-                    try await mac.messenger.commit(.add(replacement))
+                    try await mac.messenger.commit(.add(replacement), permit: mac.messenger.upgradeAccess.permit())
                 } else {
                     let sent = try await mac.messenger.removeDevice(phone.id)
                     XCTAssertTrue(sent)

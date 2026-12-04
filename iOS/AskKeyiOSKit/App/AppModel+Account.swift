@@ -43,7 +43,7 @@ extension AppModel {
         guard stage == .ready, self.services === services else { return nil }
         accountChecked = false
         let check = deviceAccess.beginRecheck()
-        let state = await services.transport.accountState(storedUserRecordName: listAccount)
+        let state = await services.transport.accountState(storedUserRecordName: listAccount, onAuthenticationFailure: deviceAccess.accountProbeFailure(for: check))
         return deviceAccess.serialized {
             guard stage == .ready, self.services === services, deviceAccess.isCurrentCheck(check),
                   applyAccount(state, services: services, check: check) else { return nil }
@@ -69,6 +69,7 @@ extension AppModel {
                 }
                 if listAccount != name { restoreAccount(name) }
                 accountNotice = nil
+                dropRevokedApprovals()
                 restoreUnsubmittedChoices()
             } catch {
                 accountNotice = .unavailable

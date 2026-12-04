@@ -59,7 +59,7 @@ extension DeviceCoordinator {
             storageUnavailable(error)
             return
         }
-        let answer = await services.inbox.accountState(storedUserRecordName: services.listAccount)
+        let answer = await services.inbox.accountState(storedUserRecordName: services.listAccount, onAuthenticationFailure: vault.deviceAccess.accountProbeFailure(for: check))
         // A check that started earlier and answered later describes an older account.
         guard lifecycle == self.lifecycle, check == accountCheck, deviceStorageIsCurrent() else { return }
         await apply(answer, stored: stored, check: check)
@@ -94,6 +94,7 @@ extension DeviceCoordinator {
         }
         if let (name, permit) = prepare { await use(account: name, state: stored, check: check, permit: permit) }
         guard self.services === services, check == accountCheck else { return }
+        if prepare != nil, !access.isCurrentCheck(check) { return }
         if account == .available {
             activateApproversIfNeeded()
         } else {

@@ -119,6 +119,21 @@ final class ApprovalFlagTests: XCTestCase {
 
     // MARK: The removal hook
 
+    func testExpiredConfirmationCannotRevokeThePairItWouldReplace() async throws {
+        let peer = SoftwareDeviceIdentity()
+        let old = try entry(peer), replacement = try entry(peer, pairing: 2)
+        let list = try PairedDeviceList(devices: [old])
+        let mac = try DeviceHarness().makeDevice(.macOS, list: list, removalHook: { _ in XCTFail("unexpected removal") })
+        let access = mac.messenger.upgradeAccess
+        access.observed(list)
+        let confirmation = try access.permit()
+        access.invalidateAccount()
+        access.finishRecheck(access.beginRecheck(), account: "synthetic-account") { true }
+        await XCTAssertThrowsErrorAsync(try await mac.messenger.commit(.add(replacement), permit: confirmation))
+        XCTAssertEqual(try mac.store.loadPairedDeviceList(), list)
+        XCTAssertTrue(try access.permit(for: old.pairingID).isValid)
+    }
+
     func testTheHookRunsBeforeARemovalOnThisDeviceCommits() async throws {
         let fixture = try await ApprovalFixture.make()
         let entry = try await fixture.macEntryForPhone()
@@ -142,7 +157,7 @@ final class ApprovalFlagTests: XCTestCase {
         await XCTAssertNilAsync(try await fixture.mac.entry(for: fixture.phone))
     }
 
-    func testTheHookRunsBeforePairingAgainReplacesTheEntryAndBeforeAnUndo() async throws {
+    func testTheHookRunsAfterAtomicReplacementAndBeforeAnUndo() async throws {
         let fixture = try await ApprovalFixture.make()
         let (mac, phone, harness) = (fixture.mac!, fixture.phone!, fixture.harness)
         let old = try await fixture.macEntryForPhone()
@@ -162,14 +177,14 @@ final class ApprovalFlagTests: XCTestCase {
         XCTAssertNotEqual(new.pairingID, old.pairingID)
         XCTAssertTrue(new.isApprover, "pairing again flags the new entry (#336)")
         XCTAssertEqual(fixture.removals.entries.map(\.pairingID), [old.pairingID], "the replaced entry was announced")
-        XCTAssertTrue(fixture.removals.allBeforeCommit)
+        XCTAssertEqual(fixture.removals.storedAtCall, [false])
 
         // A QR holder withdraws within the new session, which undoes its result.
         harness.transport.releaseDelayed()
         await onlooker.messenger.cancelPairing()
         try await mac.poll()
         XCTAssertEqual(fixture.removals.entries.map(\.pairingID), [old.pairingID, new.pairingID])
-        XCTAssertTrue(fixture.removals.allBeforeCommit)
+        XCTAssertEqual(fixture.removals.storedAtCall, [false, true])
         await XCTAssertNilAsync(try await mac.entry(for: phone))
     }
 
@@ -203,7 +218,7 @@ final class ApprovalFlagTests: XCTestCase {
         XCTAssertEqual(log.entries.count, 2, "the replaced entry, then the rolled-back new one")
         XCTAssertEqual(log.entries.first?.pairingID, old.pairingID)
         XCTAssertNotEqual(log.entries.last?.pairingID, old.pairingID)
-        XCTAssertTrue(log.allBeforeCommit)
+        XCTAssertEqual(log.storedAtCall, [false, true])
         await XCTAssertNilAsync(try await mac.entry(for: phone), "the ended session stores nothing")
     }
 

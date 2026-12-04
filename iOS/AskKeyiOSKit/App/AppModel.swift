@@ -146,6 +146,14 @@ public final class AppModel {
     public init(environment: AppEnvironment) {
         self.environment = environment
         deliveryRecords = environment.localState.deliveryRecords
+        deviceAccess.onAuthenticationFailure { [weak self] epoch in
+            Task { @MainActor in
+                guard let self, let services = self.services, self.deviceAccess.generation == epoch else { return }
+                self.pairing?.abandonForAccountChange()
+                _ = await self.checkAccount(services)
+                self.rebuildRequests()
+            }
+        }
     }
 
     @ObservationIgnored private(set) var upgradePollTask: Task<Void, Never>?
@@ -239,8 +247,7 @@ public final class AppModel {
     }
 
     /// The services with this model as the approver: the handler of
-    /// verified approval messages and the hook that runs before a Mac's
-    /// removal commits.
+    /// verified approval messages and cleanup for a revoked Mac pairing.
     func makeServices(identity: any DeviceIdentity, transport: any InboxTransport) -> DeviceServices {
         let store = listStore
         return DeviceServices(identity: identity, transport: transport, listStore: store, clock: environment.clock,
@@ -356,7 +363,7 @@ public final class AppModel {
         }
         let check = deviceAccess.beginRecheck()
         let userRecordName: String
-        switch await setup.transport.accountState(storedUserRecordName: nil) {
+        switch await setup.transport.accountState(storedUserRecordName: nil, onAuthenticationFailure: deviceAccess.accountProbeFailure(for: check)) {
         case .available(let name), .accountChanged(let name): userRecordName = name
         case .noAccount: return .iCloudSignedOut
         case .restricted: return .iCloudRestricted
@@ -440,7 +447,7 @@ public final class AppModel {
     /// waits, then the list write removes it and an unpair notice tells the
     /// Mac, which stops trusting this iPhone only when it processes the
     /// notice (ADR 0014 → Revocation). Returns false when the Mac could not
-    /// be removed; this process keeps refusing its requests anyway.
+    /// be removed. A published latch keeps its requests revoked across retries.
     @discardableResult
     public func removeMac(id: String) async -> Bool {
         guard let services, let deviceID = DeviceID(text: id),
@@ -449,10 +456,8 @@ public final class AppModel {
         // The removal hook does the same again before the list write commits.
         var removed = true
         do {
-            do {
-                defer { revoke(entry) }
-                try services.listStore.latchRemoval(entry.pairingID)
-            }
+            try services.listStore.latchRemoval(entry.pairingID)
+            revoke(entry)
             let told = try await services.messenger.removeDevice(deviceID)
             listNotice = .removed(name: row.name, macWasTold: told)
         } catch DeviceMessengerError.unknownDevice {

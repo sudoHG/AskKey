@@ -144,7 +144,7 @@ extension DeviceCoordinator {
         guard let probe = environment.backend?.makeInbox(for: id) else { return }
         let vault = self.vault
         await inbox.removeInboxBestEffort {
-            guard case .available = await probe.accountState(storedUserRecordName: nil) else { return nil }
+            guard case .available = await probe.accountState(storedUserRecordName: nil, onAuthenticationFailure: vault.deviceAccess.accountProbeFailure(for: check)) else { return nil }
             return try? vault.deviceAccess.removalPermit(for: id, check: check) { try vault.deviceItemsWereErased() }
         }
     }
