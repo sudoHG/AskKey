@@ -84,13 +84,6 @@ public actor DeviceMessenger {
         let expiresAt: Date
     }
 
-    /// An entry added for a session that ended during the write, whose
-    /// removal has not committed yet.
-    struct PendingRollback: Hashable {
-        let deviceID: DeviceID
-        let pairingID: PairingID
-    }
-
     public nonisolated let deviceID: DeviceID
     public nonisolated let platform: DevicePlatform
     let identity: any DeviceIdentity
@@ -114,18 +107,13 @@ public actor DeviceMessenger {
     var session: PairingSession?
     /// Changes whenever `session` is replaced, so work that awaited can tell.
     var sessionGeneration = 0
-    /// Sessions that added their peer and were replaced before they expired.
-    /// They take only cancellations and withdrawals, so each can still undo
-    /// its result until its expiry.
-    var retiredSessions: [PairingSession] = []
+    nonisolated let undoWindows: PairingUndoWindows
     var processed = ProcessedMessageIDs()
     /// Message IDs being handled right now, reserved before any suspension,
     /// so a message that the zone poll and a named fetch both found takes
     /// effect once.
     var inFlight: Set<MessageID> = []
     var pendingChecks: [MessageID: PendingCheck] = [:]
-    /// Rollbacks whose removal failed; `advanceTimers()` retries them.
-    var pendingRollbacks: [PendingRollback] = []
     /// When each record was first fetched, for the 30-second freezing rule.
     var firstFetched: [String: Date] = [:]
     var failureCounts: [String: Int] = [:]
@@ -140,6 +128,7 @@ public actor DeviceMessenger {
     public init(identity: any DeviceIdentity, platform: DevicePlatform, registry: PairedDeviceRegistry,
                 transport: any DeviceTransport, clock: any DeviceClock, upgradeAccess: DeviceUpgradeAccess, inboxToken: InboxChangeToken? = nil,
                 approvalHandler: ApprovalMessageHandler? = nil, removalHook: PairedDeviceRemovalHook? = nil,
+                retainingUndoFrom previous: DeviceMessenger? = nil,
                 journalPublication: (@Sendable (String, Bool, DeviceSendPermit) async throws -> Void)? = nil) {
         self.identity = identity
         self.platform = platform
@@ -147,6 +136,7 @@ public actor DeviceMessenger {
         self.transport = transport
         self.clock = clock
         self.upgradeAccess = upgradeAccess
+        undoWindows = previous?.undoWindows ?? PairingUndoWindows()
         self.inboxToken = inboxToken
         self.approvalHandler = approvalHandler
         self.removalHook = removalHook
@@ -340,10 +330,12 @@ public actor DeviceMessenger {
     }
 
     /// Cancel, closing the pairing sheet, or locking management. It changes
-    /// nothing once the add and its replacement cleanup have finished.
+    /// nothing once the pin has committed, including during replacement cleanup.
     public func cancelPairing() async {
         pairingAttempt = nil
-        await perform(session?.cancel(.cancelled, now: clock.now()) ?? [])
+        if session?.added != true {
+            await perform(session?.cancel(.cancelled, now: clock.now()) ?? [])
+        }
         await cleanPublications()
     }
 
@@ -356,7 +348,6 @@ public actor DeviceMessenger {
         sessionSendPermit?.invalidate()
         sessionSendPermit = nil
         session?.close(.cancelled)
-        retiredSessions.removeAll()
     }
 
     public func cancelPairingAttempt(_ attempt: UUID) async {
@@ -402,14 +393,11 @@ public actor DeviceMessenger {
     }
 
     func endOpenSession() async {
-        guard let session, session.isOpen(at: clock.now()) else { return }
+        guard let session, !session.added, session.isOpen(at: clock.now()) else { return }
         await perform(self.session?.cancel(.cancelled, now: clock.now()) ?? [])
     }
 
     func replaceSession(with new: PairingSession, permit: DeviceSendPermit) {
-        if let old = session, old.added, old.isOpen(at: clock.now()) {
-            retiredSessions.append(old)
-        }
         session = new
         sessionSendPermit?.invalidate()
         sessionSendPermit = permit
@@ -420,7 +408,7 @@ public actor DeviceMessenger {
     /// this device, before any suspension, so that no session can add the
     /// peer back afterwards. Returns the effects that still need sending.
     func endSessions(with peer: DeviceID) -> [PairingEffect] {
-        retiredSessions.removeAll { $0.peerID == peer }
+        undoWindows.remove { $0.peerID == peer }
         guard let current = session, current.peerID == peer, current.isOpen(at: clock.now()) else { return [] }
         let effects = session?.cancel(.peerRemoved, now: clock.now()) ?? []
         session?.close(.peerRemoved)
@@ -444,10 +432,8 @@ public actor DeviceMessenger {
         processed.prune(now: now)
         await cleanPublications()
         if let permit = try? upgradeAccess.permit() { await reconcileDeliveryChecks(permit: permit) }
-        for rollback in pendingRollbacks { await roll(back: rollback) }
-        retiredSessions.removeAll { !$0.isOpen(at: now) }
+        undoWindows.remove { !$0.isOpen(at: now) }
         await perform(session?.tick(now: now) ?? [])
-        if session?.needsAdd == true { await perform([.addPeer]) }
     }
 
     // MARK: Effects
@@ -455,19 +441,17 @@ public actor DeviceMessenger {
     /// Performs the current session's effects. An undo is performed by the
     /// inbox, which can report a failed removal.
     func perform(_ effects: [PairingEffect]) async {
-        let generation = sessionGeneration
         for effect in effects {
-            guard generation == sessionGeneration else { return }
             switch effect {
             case .send(let envelope):
                 session?.outbox.append(envelope)
-            case .addPeer:
-                await addSessionPeer(generation: generation)
             case .undo:
                 assertionFailure("undo effects are performed by the inbox")
             }
         }
+        let generation = sessionGeneration
         await flushOutbox()
+        if generation == sessionGeneration, session?.needsAdd == true { await addSessionPeer(generation: generation) }
     }
 
     /// Adds the session's peer with the entry the session built, which
@@ -476,44 +460,37 @@ public actor DeviceMessenger {
     /// Vault accepts that flag only in this add.
     private func addSessionPeer(generation: Int) async {
         let now = clock.now()
-        guard let current = session, current.needsAdd, current.isOpen(at: now),
+        guard var current = session, current.needsAdd, current.isOpen(at: now),
               let entry = current.entry(pairedAt: now) else { return }
         do {
             guard entry.card.compressedPublicKeys.isDisjoint(with: identity.compressedPublicKeys) else {
                 throw PairedDeviceListError.keyConflict
             }
             guard let sessionSendPermit else { return }
-            let addition = PairingSession.PendingAdd()
-            session?.pendingAdd = addition
-            defer { if session?.pendingAdd === addition { session?.pendingAdd = nil } }
-            let previous = try await registry.add(entry, permit: sessionSendPermit) { [clock, expiry = current.expiry] in
+            let commit = try PairingCommit(permit: sessionSendPermit)
+            session?.commit = commit
+            current.commit = commit
+            // Publish the snapshot before yielding. It admits undo only after the write.
+            undoWindows.remember(current)
+            defer {
+                if !commit.isWritten {
+                    undoWindows.remove { $0.commit === commit }
+                    if session?.commit === commit { session?.commit = nil }
+                }
+            }
+            let previous = try await registry.add(entry, permit: sessionSendPermit, commit: commit) { [clock, expiry = current.expiry] in
                 guard clock.now() < expiry else { throw DeviceMessengerError.sessionEnded }
             }
-            if generation == sessionGeneration { session?.peerAdded() }
             if let previous { await removalHook?(previous) }
-            if addition.cancelled {
-                await roll(back: PendingRollback(deviceID: entry.deviceID, pairingID: entry.pairingID))
-            }
+            if generation == sessionGeneration { session?.cleanupFinished = true }
         } catch let error as PairedDeviceListError {
             guard generation == sessionGeneration else { return }
             let reason: PairingEndReason = error == .limitReached ? .deviceLimitReached : .keyConflict
             let effects = session?.addFailed(reason, now: now) ?? []
             for case .send(let envelope) in effects { session?.outbox.append(envelope) }
+            await flushOutbox()
         } catch {
             // The store failed; `advanceTimers()` tries again while the session is open.
-        }
-    }
-
-    /// Removes an entry whose session ended while it was written. A removal
-    /// that fails is kept and retried by `advanceTimers()` until it commits
-    /// or the entry is gone or replaced, because the entry can carry the
-    /// approval flag of a pairing the person cancelled (ADR 0014, #336).
-    func roll(back rollback: PendingRollback) async {
-        do {
-            try await commit(.remove(rollback.deviceID, pairingID: rollback.pairingID))
-            pendingRollbacks.removeAll { $0 == rollback }
-        } catch {
-            if !pendingRollbacks.contains(rollback) { pendingRollbacks.append(rollback) }
         }
     }
 
@@ -532,10 +509,20 @@ public actor DeviceMessenger {
                 continue
             }
             do {
-                try await transport.send(envelope, permit: sessionSendPermit)
+                let permit: DeviceSendPermit
+                if envelope.kind == Int64(MessageKind.pairingConfirmation.rawValue) {
+                    // A queued confirmation can be cancelled independently of the notice that tells the peer.
+                    permit = session?.confirmationPermit ?? DeviceSendPermit(access: upgradeAccess, epoch: sessionSendPermit.epoch) {
+                        sessionSendPermit.isValid
+                    }
+                    session?.confirmationPermit = permit
+                } else {
+                    permit = sessionSendPermit
+                }
+                try await transport.send(envelope, permit: permit)
                 if generation == sessionGeneration, sessionSendPermit.isValid {
                     session?.outbox.removeAll { $0.recordName == envelope.recordName }
-                    session?.messageSent(envelope.recordName)
+                    session?.messageSent(envelope)
                 }
             } catch {
                 continue
@@ -552,10 +539,13 @@ public actor DeviceMessenger {
             guard let permit else { throw DeviceMessageRefusal.bindingMismatch }
             return try await registry.apply(change, permit: permit) { [removalHook] entry in await removalHook?(entry) }
         case .remove(let id, let pairingID):
-            try upgradeAccess.serialized {
-                try permit?.checked {}
-                try registry.latchRemoval(pairingID)
-                upgradeAccess.revoke(pairingID)
+            if let permit {
+                guard try await registry.revokeStored(id, pairingID: pairingID, permit: permit) else { return .dropped }
+            } else {
+                try upgradeAccess.serialized {
+                    try registry.latchRemoval(pairingID)
+                    upgradeAccess.revoke(pairingID)
+                }
             }
             beginChangingPeer(id)
             defer { endChangingPeer(id) }

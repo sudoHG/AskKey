@@ -269,6 +269,16 @@ public actor PairedDeviceRegistry {
 
     nonisolated func latchRemoval(_ id: PairingID) throws { try store.latchRemoval(id) }
 
+    /// A delayed peer notice may revoke only the entry it still identifies.
+    func revokeStored(_ id: DeviceID, pairingID: PairingID, permit: DeviceSendPermit) throws -> Bool {
+        try permit.checked {
+            guard try store.loadPairedDeviceList().device(id)?.pairingID == pairingID else { return false }
+            try latchRemoval(pairingID)
+            permit.access.revoke(pairingID)
+            return true
+        }
+    }
+
     public func list() throws -> PairedDeviceList {
         try store.loadPairedDeviceList()
     }
@@ -280,14 +290,18 @@ public actor PairedDeviceRegistry {
     /// Keep confirmation, the store's own validation and revocation, and the
     /// replacement write in one gate acquisition. An async cleanup hook must
     /// never split revocation from this write.
-    func add(_ entry: PairedDevice, permit: DeviceSendPermit,
+    func add(_ entry: PairedDevice, permit: DeviceSendPermit, commit: PairingCommit? = nil,
              validateSession: @Sendable () throws -> Void = {}) throws -> PairedDevice? {
         try permit.checked {
             var list = try store.loadPairedDeviceList()
             let previous = list.device(entry.deviceID)
             try list.apply(.add(entry))
             try validateSession()
-            try store.savePairedDeviceList(list)
+            if let commit {
+                try commit.write { try store.savePairedDeviceList(list) }
+            } else {
+                try store.savePairedDeviceList(list)
+            }
             guard let previous, previous.pairingID != entry.pairingID else { return nil }
             permit.access.revoke(previous.pairingID)
             return previous

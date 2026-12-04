@@ -211,6 +211,22 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         XCTAssertEqual(harness.coordinator.devices.count, 1)
         await model.closeSheet()
         XCTAssertEqual(harness.coordinator.devices.count, 1, "Done keeps the device")
+        XCTAssertTrue(harness.macSent(.pairingCancellation).isEmpty)
+    }
+
+    func testLockAndStartingAnotherPairingPreserveTheCommittedPin() async throws {
+        try await harness.pairPhoneLeavingSheetOpen()
+        let pin = try XCTUnwrap(harness.coordinator.devices.first?.pairingID)
+        await harness.coordinator.managementSessionEnded()
+        XCTAssertNil(model.sheet)
+        XCTAssertEqual(harness.coordinator.devices.first?.pairingID, pin)
+        try await harness.pairPhoneLeavingSheetOpen()
+        let replacement = try XCTUnwrap(harness.coordinator.devices.first?.pairingID)
+        XCTAssertNotEqual(replacement, pin)
+        await model.pairAgain()
+        guard case .qrCode = model.sheet?.stage else { return XCTFail("expected a fresh QR code") }
+        XCTAssertEqual(harness.coordinator.devices.first?.pairingID, replacement)
+        XCTAssertTrue(harness.macSent(.pairingCancellation).isEmpty)
     }
 
     func testThreeWrongCodesExpiryAndASecondResponderStoreNothing() async throws {

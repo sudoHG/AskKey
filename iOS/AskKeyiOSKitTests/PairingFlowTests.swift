@@ -205,6 +205,30 @@ final class PairingFlowTests: XCTestCase {
         XCTAssertEqual(macList.map(\.deviceID), [phone.deviceID])
     }
 
+    func testCommittedPhoneHonorsMacCancellationAfterOriginalAccountReturns() async throws {
+        let (flow, display) = try await world.reachCode()
+        _ = try await world.mac.poll()
+        try await world.mac.enterPairingCode(display.digits)
+        try await world.mac.confirmPairing(approvalReason: "Pair")
+        await flow.refresh()
+        await flow.confirm()
+        XCTAssertEqual(flow.stage, .paired(macName: TestWorld.macName))
+        await world.model.closePairingAndWait()
+        let services = try XCTUnwrap(world.model.services)
+        let original = services.messenger
+        await world.mac.cancelPairing()
+        world.cloud.accountState = .available(userRecordName: "_user-b")
+        await world.model.refreshAccount()
+        XCTAssertFalse(services.messenger === original)
+        let stored = try await services.registry.list()
+        XCTAssertEqual(stored.devices.count, 1)
+        world.cloud.accountState = .available(userRecordName: "_user-a")
+        await world.model.processInbox()
+        let undone = try await services.registry.list()
+        XCTAssertTrue(undone.devices.isEmpty)
+        XCTAssertTrue(world.cloud.sent(.pairingCancellation, from: try world.phone.deviceID).isEmpty)
+    }
+
     /// The Face ID that confirms pairing is the consent (#336): its reason
     /// names the Mac and approval, and the paired Mac's requests are accepted
     /// with no further step, on both sides.

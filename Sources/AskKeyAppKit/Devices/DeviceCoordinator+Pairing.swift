@@ -170,14 +170,17 @@ extension DeviceCoordinator {
     /// window. Ends a session that has not added the device and tells the
     /// iPhone; a device already added stays.
     package func cancelPairing() async {
-        guard pairing != nil else { return }
+        guard let dismissed = pairing else { return }
         pairingGeneration += 1
         finishPairingSession()
         pairing = nil
         pairingExpiresAt = nil
         pairingFeedback = nil
         guard let services else { return }
-        await services.messenger.cancelPairing()
+        switch dismissed {
+        case .paired: break
+        default: await services.messenger.cancelPairing()
+        }
         await publish()
     }
 

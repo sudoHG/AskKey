@@ -286,8 +286,12 @@ extension DeviceMessenger {
             }
             throw DeviceMessageRefusal.decryptionFailed
         }
-        var candidates = [session].compactMap { $0 }
-        if routing.kind == .pairingWithdrawal || routing.kind == .pairingCancellation { candidates += retiredSessions }
+        if sessionSendPermit?.isValid == false { abandonPairingForAccountChange() }
+        var candidates = [session].compactMap { $0 }.filter { !$0.added }
+        if routing.kind == .pairingWithdrawal || routing.kind == .pairingCancellation {
+            let permit = try upgradeAccess.permit()
+            candidates += undoWindows.live(at: now, permit: permit)
+        }
         candidates = candidates.filter { candidate in
             guard candidate.isOpen(at: now) else { return false }
             switch routing.kind {

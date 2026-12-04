@@ -21,6 +21,7 @@ package struct DeviceCoordinatorEnvironment {
     /// Runs the polling schedules; tests turn it off and poll explicitly.
     package var automaticPolling: Bool
     package var sleep: @Sendable (TimeInterval) async throws -> Void
+    package var deliveryCheckWait: @Sendable (TimeInterval) async throws -> Void
     /// Whether the Mac's screen is unlocked; locked or unknown is false. It
     /// decides when a request goes to the approvers (ADR 0014).
     package var isScreenUnlocked: @MainActor () -> Bool
@@ -48,6 +49,7 @@ package struct DeviceCoordinatorEnvironment {
         log: @escaping @Sendable (DeviceServicesEvent) -> Void = DeviceServicesEvent.systemLog,
         automaticPolling: Bool = true,
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        deliveryCheckWait: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
         isScreenUnlocked: @escaping @MainActor () -> Bool = DeviceCoordinatorEnvironment.screenIsUnlocked,
         launchTime: Date? = nil,
         registerForRemoteNotifications: @escaping @MainActor () -> Void = {},
@@ -68,6 +70,7 @@ package struct DeviceCoordinatorEnvironment {
         self.log = log
         self.automaticPolling = automaticPolling
         self.sleep = sleep
+        self.deliveryCheckWait = deliveryCheckWait
         self.isScreenUnlocked = isScreenUnlocked
         self.launchTime = launchTime
         self.registerForRemoteNotifications = registerForRemoteNotifications
@@ -156,6 +159,8 @@ package final class DeviceCoordinator {
     @ObservationIgnored var upgradePollTask: Task<Void, Never>?
     @ObservationIgnored var deliveryPollTask: Task<Void, Never>?
     @ObservationIgnored var deliveryPollDeadline: Date?
+    @ObservationIgnored var deliveryExpiryTask: Task<Void, Never>?
+    @ObservationIgnored var deliveryExpiry: Date?
     @ObservationIgnored var accountTask: Task<Void, Never>?
     @ObservationIgnored var launchTask: Task<Void, Never>?
     /// Devices whose inbox a send found missing, until they are reached again.
@@ -277,6 +282,9 @@ package final class DeviceCoordinator {
         deliveryPollTask?.cancel()
         deliveryPollTask = nil
         deliveryPollDeadline = nil
+        deliveryExpiryTask?.cancel()
+        deliveryExpiryTask = nil
+        deliveryExpiry = nil
         pairingAuthentication?.cancel()
         pairingAuthentication = nil
         releaseExpiryHold()

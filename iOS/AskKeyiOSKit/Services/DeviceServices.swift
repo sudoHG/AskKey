@@ -122,13 +122,13 @@ final class DeviceServices {
     }
 
     /// After an account change: the old account's token and in-memory
-    /// sessions are dropped; the list is kept. Calls from the old
+    /// session ends; its account-bound undo window and the list survive. Calls from the old
     /// messenger, which may still be fetching, carry the old generation.
     func restartMessenger() {
         generation += 1
         messenger = DeviceMessenger(identity: identity, platform: .iOS, registry: registry, transport: transport,
                                     clock: clock, upgradeAccess: listStore.access, inboxToken: nil, approvalHandler: Self.bind(approvalHandler, to: generation),
-                                    removalHook: removalHook)
+                                    removalHook: removalHook, retainingUndoFrom: messenger)
     }
 
     private static func bind(_ handler: Handler?, to generation: Int) -> ApprovalMessageHandler? {

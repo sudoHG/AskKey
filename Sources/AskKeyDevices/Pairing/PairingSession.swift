@@ -6,8 +6,6 @@ enum PairingEffect {
     /// Queue a sealed session message; it is resent with the same message ID
     /// until it is delivered or expires.
     case send(DeviceEnvelope)
-    /// Both confirmations are held: add `entry(pairedAt:)` to the list.
-    case addPeer
     /// Undo this session's result: remove the entry if it still has this
     /// session's pairing ID, then `close(.undoneByPeer)`. An entry the
     /// pairing replaced is not restored.
@@ -96,13 +94,11 @@ struct PairingSession {
     private(set) var confirmationPending = false
     private(set) var localConfirmed = false
     private(set) var peerConfirmed = false
-    private(set) var added = false
-    /// The messenger retains this through the write and cleanup. An explicit
-    /// cancellation can request rollback even if the session is then replaced.
-    final class PendingAdd {
-        var cancelled = false
-    }
-    var pendingAdd: PendingAdd?
+    private var confirmationSubmitted = false
+    var confirmationPermit: DeviceSendPermit?
+    var commit: PairingCommit?
+    var added: Bool { commit?.isWritten == true }
+    var cleanupFinished = false
     private(set) var endReason: PairingEndReason?
     var outbox: [DeviceEnvelope] = []
 
@@ -173,13 +169,13 @@ struct PairingSession {
     }
 
     /// Both confirmations are held but the peer is not on the list yet.
-    var needsAdd: Bool { endReason == nil && localConfirmed && peerConfirmed && !added && pendingAdd == nil }
+    var needsAdd: Bool { endReason == nil && confirmationSubmitted && peerConfirmed && commit == nil }
 
     var phase: PairingPhase {
         if let endReason { return .ended(endReason) }
         let summary = peer.map { PairingPeer(deviceID: $0.card.deviceID, platform: $0.card.platform,
                                              displayName: $0.displayName) }
-        if added, let summary, let pairingID { return .paired(peer: summary, pairingID: pairingID) }
+        if cleanupFinished, let summary, let pairingID { return .paired(peer: summary, pairingID: pairingID) }
         switch role {
         case .initiator:
             guard let summary else { return .showingQRCode(qr) }
@@ -374,7 +370,7 @@ struct PairingSession {
         }
         guard !peerConfirmed else { return .accepted([]) }
         peerConfirmed = true
-        return .accepted(addEffects())
+        return .accepted([])
     }
 
     // MARK: The person's actions
@@ -445,28 +441,27 @@ struct PairingSession {
         if let sealed = try seal(.pairingConfirmation, payload, to: peer.card, now: now) {
             effects.append(.send(sealed.envelope))
         }
-        return effects + addEffects()
+        return effects
     }
 
-    /// A cancellation while the add or its cleanup is pending rolls back this
-    /// session's pin and tells the peer. After the add finishes it has no effect.
+    /// Local cancellation ends only an uncommitted attempt.
     mutating func cancel(_ reason: PairingEndReason, now: Date) -> [PairingEffect] {
-        guard endReason == nil, !added || pendingAdd != nil else { return [] }
         return end(reason, now: now)
     }
 
     /// Ends the session whatever its state, without telling the peer, for
     /// example when the person removed the peer.
     mutating func close(_ reason: PairingEndReason) {
-        if endReason == nil { endReason = reason }
+        _ = commit?.cancelBeforeWrite()
+        confirmationPermit?.invalidate()
+        if endReason == nil || reason == .undoneByPeer { endReason = reason }
         outbox.removeAll()
     }
 
-    mutating func peerAdded() { added = true }
-
     /// The transport accepted a queued message.
-    mutating func messageSent(_ recordName: String) {
-        if recordName == reveal?.recordName { revealSent = true }
+    mutating func messageSent(_ envelope: DeviceEnvelope) {
+        if envelope.recordName == reveal?.recordName { revealSent = true }
+        if envelope.kind == Int64(MessageKind.pairingConfirmation.rawValue) { confirmationSubmitted = true }
     }
 
     mutating func addFailed(_ reason: PairingEndReason, now: Date) -> [PairingEffect] { end(reason, now: now) }
@@ -477,8 +472,7 @@ struct PairingSession {
         guard endReason == nil, !added else { return [] }
         if now >= expiry {
             // A cancellation now would already be expired; the peer's session ends at the same time.
-            endReason = .expired
-            outbox.removeAll()
+            if commit?.cancelBeforeWrite() != false { close(.expired) }
             return []
         }
         if role == .responder, peer == nil, let requestSentAt,
@@ -500,15 +494,11 @@ struct PairingSession {
         pairingID = PairingDerivation.pairingID(transcriptHash: hash)
     }
 
-    private func addEffects() -> [PairingEffect] {
-        needsAdd ? [.addPeer] : []
-    }
-
     /// A cancellation or withdrawal for this session: before this side added
     /// the peer it ends the session; afterwards it asks its owner to undo the
     /// result, and stays open until the entry is removed.
     private mutating func endByPeer(sender: DeviceID, now: Date) -> [PairingEffect] {
-        if added {
+        if commit?.cancelBeforeWrite() == false {
             guard let peer, let pairingID else { return [] }
             return [.undo(peer.card.deviceID, pairingID)]
         }
@@ -519,8 +509,8 @@ struct PairingSession {
     /// challenge sends a PSK-mode withdrawal; otherwise the side sends a
     /// cancellation to the peer it knows.
     private mutating func end(_ reason: PairingEndReason, now: Date, tellPeer: Bool = true) -> [PairingEffect] {
-        guard endReason == nil else { return [] }
-        pendingAdd?.cancelled = true
+        guard endReason == nil, commit?.cancelBeforeWrite() != false else { return [] }
+        confirmationPermit?.invalidate()
         endReason = reason
         outbox.removeAll()
         guard tellPeer else { return [] }

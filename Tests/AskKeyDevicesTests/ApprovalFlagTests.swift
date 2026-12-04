@@ -147,7 +147,7 @@ final class ApprovalFlagTests: XCTestCase {
         let new = try await XCTUnwrapAsync(try await mac.entry(for: phone))
         let access = mac.messenger.upgradeAccess
         XCTAssertNotEqual(old.pairingID, new.pairingID)
-        await XCTAssertEqualAsync(await mac.pairingID(), new.pairingID, "the add is committed before cleanup returns")
+        await XCTAssertNilAsync(await mac.pairingID(), "the sheet waits for cleanup after the pin commits")
         XCTAssertTrue(access.isRevoked(old.pairingID))
         access.invalidateAccount()
         await mac.messenger.abandonPairingForAccountChange()
@@ -213,7 +213,7 @@ final class ApprovalFlagTests: XCTestCase {
         await XCTAssertNilAsync(try await mac.entry(for: phone))
     }
 
-    func testTheHookRunsBeforeTheRollbackOfAnAddWhoseSessionEndedDuringTheWrite() async throws {
+    func testClosingDuringReplacementCleanupPreservesThePinWithoutCancellingThePeer() async throws {
         let harness = DeviceHarness()
         let store = InMemoryPairedDeviceListStore()
         let log = RemovalLog()
@@ -230,7 +230,7 @@ final class ApprovalFlagTests: XCTestCase {
         let old = try await XCTUnwrapAsync(try await mac.entry(for: phone))
         canceller.arm(mac.messenger, cancellingOn: old.pairingID)
 
-        // Pairing again; Cancel arrives while the replacing write waits for the hook.
+        // The user closes the sheet while cleanup is handling the superseded entry.
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -240,46 +240,49 @@ final class ApprovalFlagTests: XCTestCase {
         try await phone.confirm()
         try await mac.poll()
 
-        XCTAssertEqual(log.entries.count, 2, "the replaced entry, then the rolled-back new one")
-        XCTAssertEqual(log.entries.first?.pairingID, old.pairingID)
-        XCTAssertNotEqual(log.entries.last?.pairingID, old.pairingID)
-        XCTAssertEqual(log.storedAtCall, [false, true])
-        await XCTAssertNilAsync(try await mac.entry(for: phone), "the ended session stores nothing")
+        try await phone.poll()
+        let new = try await XCTUnwrapAsync(await mac.pairingID())
+        XCTAssertNotEqual(new, old.pairingID)
+        XCTAssertEqual(log.entries.map(\.pairingID), [old.pairingID])
+        XCTAssertEqual(log.storedAtCall, [false])
+        await XCTAssertEqualAsync(try await mac.entry(for: phone)?.pairingID, new)
+        await XCTAssertEqualAsync(try await phone.entry(for: mac)?.pairingID, new)
+        XCTAssertNil(harness.transport.lastSent(.pairingCancellation, from: mac.id))
     }
 
-    /// The rollback of an add whose session ended fails to write: the
-    /// flagged entry is removed at the next timer pass, not left behind.
-    func testAFailedRollbackOfAFlaggedAddIsRetriedUntilItCommits() async throws {
+    func testFailedPeerUndoAfterSameAccountRecoveryIsRetriedUntilItCommits() async throws {
         let harness = DeviceHarness()
         let store = InMemoryPairedDeviceListStore()
-        let canceller = Canceller()
         let failer = FailFirstRollback()
         let mac = try SimulatedDevice(identity: SoftwareDeviceIdentity(), store: store, platform: .macOS, harness: harness,
                                   options: .init(removalHook: { entry in
-                                      await canceller.cancel(onRemovalOf: entry)
                                       if failer.shouldFail(entry) { store.failNextSaves(1) }
                                   }))
         let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
         let old = try await XCTUnwrapAsync(try await mac.entry(for: phone))
-        canceller.arm(mac.messenger, cancellingOn: old.pairingID)
         failer.arm(keeping: old.pairingID)
 
-        // Pairing again; Cancel arrives while the replacing write waits for
-        // the hook, and the rollback's own write then fails.
+        // The phone cancels before it receives the Mac's confirmation.
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
         try await mac.poll()
+        harness.transport.delaying(.pairingConfirmation, from: mac.id)
         try await mac.confirm()
         try await phone.confirm()
         try await mac.poll()
-        if try await mac.entry(for: phone) != nil {
-            // The poll's own timer pass had not run yet.
-            try await mac.messenger.advanceTimers()
-        }
+        let new = try await XCTUnwrapAsync(try await mac.entry(for: phone))
+        let access = mac.messenger.upgradeAccess
+        access.invalidateAccount()
+        await phone.messenger.cancelPairing()
+        access.finishRecheck(access.beginRecheck(), account: "synthetic-account") { true }
+        try await mac.poll()
+        await XCTAssertEqualAsync(try await mac.entry(for: phone)?.pairingID, new.pairingID)
+        XCTAssertTrue(access.isRevoked(new.pairingID))
+        try await mac.poll()
         XCTAssertEqual(failer.rollbackAttempts, 2, "the failed rollback, then its retry")
         await XCTAssertNilAsync(try await mac.entry(for: phone), "the retried rollback removed the flagged entry")
     }

@@ -59,6 +59,7 @@ final class DeviceCoordinatorHarness {
             log: { script.record($0) },
             automaticPolling: false,
             sleep: { _ in },
+            deliveryCheckWait: { try await script.deliveryCheckWait.wait($0) },
             isScreenUnlocked: { script.screenUnlocked },
             registerForRemoteNotifications: { script.pushRegistrations += 1 },
             unregisterForRemoteNotifications: { script.pushUnregistrations += 1 },
@@ -179,6 +180,7 @@ final class DeviceTestScript {
     var activityHeld: Bool { activityBegins > activityEnds }
     /// The waits of the account re-check's backoff, which pass only when the test says so.
     let accountRetry = ManualAccountRetryWait()
+    let deliveryCheckWait = ManualAccountRetryWait()
     /// The network path, which becomes satisfied only when the test says so.
     let network = FakeNetworkPath()
     /// Each prompt's answer, in order; afterwards every prompt succeeds.

@@ -64,6 +64,7 @@ extension DeviceCoordinator {
     }
 
     func publishRows() {
+        scheduleDeliveryExpiry()
         let reachable = account == .available
         devices = listedDevices.map { device in
             let reachability: DeviceReachability

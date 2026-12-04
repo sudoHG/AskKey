@@ -121,6 +121,11 @@ final class ReviewFixTests: XCTestCase {
         try await mac.poll()
         await XCTAssertNotNilAsync(try await mac.entry(for: tablet))
         _ = try await mac.startPairing(displayName: "Studio Mac")
+        // Both the already retired window and the new session cross an account interruption.
+        mac.messenger.upgradeAccess.invalidateAccount()
+        await mac.messenger.abandonPairingForAccountChange()
+        mac.messenger.upgradeAccess.finishRecheck(mac.messenger.upgradeAccess.beginRecheck(), account: "synthetic-account") { true }
+        _ = try await mac.startPairing(displayName: "Studio Mac")
         for envelope in delayed { harness.transport.insert(envelope, intoInboxOf: mac.id) }
         let removing = try await mac.poll()
         XCTAssertGreaterThan(removing.failed, 0)

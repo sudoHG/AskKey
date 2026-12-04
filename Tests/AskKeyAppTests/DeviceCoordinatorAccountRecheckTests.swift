@@ -147,6 +147,73 @@ final class DeviceCoordinatorAccountRecheckTests: AskKeyAppTestCase {
         XCTAssertEqual(coordinator.account, .available)
     }
 
+    func testRecoveryBeforeCheckExpiryWakesAtOriginalDeadlineWithoutFetching() async throws {
+        try await harness.pairPhone()
+        let coordinator = harness.coordinator
+        let id = harness.phone.deviceID
+        let other = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        try await harness.pair(other, name: "Other phone")
+        await coordinator.sendDeliveryCheck(to: id)
+        harness.clock.advance(by: 20)
+        await coordinator.sendDeliveryCheck(to: other.deviceID)
+        func result(_ peer: DeviceID) -> DeliveryCheckResult? {
+            coordinator.devices.first { $0.id == peer }?.lastDeliveryCheck
+        }
+        guard case .pending(let sentAt) = result(id), case .pending(let later) = result(other.deviceID) else {
+            return XCTFail("expected a pending delivery check")
+        }
+        let originalWait = coordinator.deliveryExpiryTask
+        harness.backend.accountState = .temporarilyUnavailable
+        await coordinator.refreshAccount()
+        await originalWait?.value
+        harness.clock.advance(by: DeviceCoordinator.deliveryPollDuration + 1)
+        harness.backend.beforeFetch = { XCTFail("deadline reconciliation must stay local") }
+        harness.backend.accountState = .available(userRecordName: "_synthetic-account-1")
+        await coordinator.refreshAccount()
+        XCTAssertNil(coordinator.deliveryPollTask)
+        let deadline = sentAt.addingTimeInterval(MessageKind.deliveryCheckLifetime)
+        XCTAssertEqual(coordinator.deliveryExpiry, deadline)
+        XCTAssertEqual(result(id), .pending(sentAt: sentAt))
+        let wake = try XCTUnwrap(coordinator.deliveryExpiryTask)
+        try await harness.waitUntil { self.harness.script.deliveryCheckWait.isWaiting }
+        harness.clock.advance(by: deadline.timeIntervalSince(harness.clock.now()))
+        harness.script.deliveryCheckWait.pass()
+        await wake.value
+        XCTAssertEqual(result(id), .noReply(sentAt: sentAt))
+        XCTAssertEqual(result(other.deviceID), .pending(sentAt: later))
+        let next = try XCTUnwrap(coordinator.deliveryExpiryTask)
+        let laterDeadline = later.addingTimeInterval(MessageKind.deliveryCheckLifetime)
+        XCTAssertEqual(coordinator.deliveryExpiry, laterDeadline)
+        harness.clock.advance(by: laterDeadline.timeIntervalSince(harness.clock.now()))
+        harness.script.deliveryCheckWait.pass()
+        await next.value
+        XCTAssertEqual(result(other.deviceID), .noReply(sentAt: later))
+        XCTAssertNil(coordinator.deliveryExpiryTask)
+        XCTAssertNil(coordinator.deliveryPollTask)
+    }
+
+    func testReopeningWaitsForListedDevicesBeforeActivatingBrokerApprovers() async throws {
+        try await harness.pairApprover()
+        let coordinator = harness.coordinator
+        let services = try XCTUnwrap(coordinator.services)
+        let store = SuspendedListRead(try await services.registry.list())
+        defer { store.resume() }
+        services.messenger = coordinator.makeMessenger(identity: services.identity, registry: PairedDeviceRegistry(store: store),
+                                                       inbox: services.inbox, clock: harness.clock)
+        harness.vault.deviceAccess.invalidateAccount()
+        coordinator.listedDevices = []
+        let reopening = Task { await coordinator.refreshAccount() }
+        try await harness.waitUntil { store.waiting }
+        XCTAssertNil(activeGeneration)
+        XCTAssertFalse(coordinator.approversLoaded)
+        store.resume()
+        await reopening.value
+        XCTAssertTrue(coordinator.hasActiveApprover)
+        let eligible = try harness.submitRead()
+        try await harness.waitForRequests(1)
+        XCTAssertEqual(coordinator.remoteRequests[eligible.requestID]?.phase, .sent)
+    }
+
     /// A paired Mac whose account check at launch fails for now, as at a
     /// login launch before the network is up.
     private func relaunchWithTemporaryFailure() async throws {
@@ -323,4 +390,31 @@ final class DeviceCoordinatorAccountRecheckTests: AskKeyAppTestCase {
         XCTAssertTrue(retry.elapsed.isEmpty)
         XCTAssertEqual(harness.script.pushRegistrations, 0)
     }
+}
+
+private final class SuspendedListRead: PairedDeviceListStore, @unchecked Sendable {
+    private let list: PairedDeviceList
+    private let condition = NSCondition()
+    private var reading = false
+    private var resumed = false
+
+    init(_ list: PairedDeviceList) { self.list = list }
+    var waiting: Bool { condition.withLock { reading && !resumed } }
+
+    func loadPairedDeviceList() throws -> PairedDeviceList {
+        condition.withLock {
+            reading = true
+            while !resumed { condition.wait() }
+            return list
+        }
+    }
+
+    func resume() {
+        condition.withLock {
+            resumed = true
+            condition.broadcast()
+        }
+    }
+
+    func savePairedDeviceList(_ list: PairedDeviceList) throws { XCTFail("unexpected write during reopening") }
 }

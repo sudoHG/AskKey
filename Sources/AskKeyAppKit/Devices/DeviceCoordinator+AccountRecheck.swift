@@ -100,12 +100,12 @@ extension DeviceCoordinator {
         if let (name, permit) = prepare {
             await use(account: name, state: stored, check: check, permit: permit)
             guard self.services === services, access.isCurrentCheck(check), permit.isValid else { return }
-            activateApproversIfNeeded()
             await services.messenger.reconcileDeliveryChecks(permit: permit)
             do {
                 let devices = try await services.messenger.pairedDevices()
                 guard self.services === services, access.isCurrentCheck(check), permit.isValid else { return }
                 listedDevices = devices
+                activateApproversIfNeeded()
             } catch {
                 guard deviceStorageIsCurrent(error) else { return }
             }

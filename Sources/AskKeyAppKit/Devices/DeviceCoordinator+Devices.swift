@@ -48,6 +48,42 @@ extension DeviceCoordinator {
         }
     }
 
+    /// Wake once for the earliest stored check. Reconcile locally even after
+    /// the one-minute CloudKit polling period ends.
+    func scheduleDeliveryExpiry() {
+        let deadline = account == .available ? listedDevices.compactMap { device -> Date? in
+            guard case .pending(let sentAt) = device.lastDeliveryCheck,
+                  !vault.deviceAccess.isRevoked(device.pairingID) else { return nil }
+            return sentAt.addingTimeInterval(MessageKind.deliveryCheckLifetime)
+        }.min() : nil
+        guard deadline != deliveryExpiry else { return }
+        deliveryExpiryTask?.cancel()
+        deliveryExpiryTask = nil
+        deliveryExpiry = deadline
+        guard let deadline else { return }
+        let wait = environment.deliveryCheckWait
+        // Back off briefly if a previous attempt to persist an overdue result failed.
+        let remaining = deadline.timeIntervalSince(now)
+        let delay = remaining > 0 ? remaining : 1
+        deliveryExpiryTask = Task { [weak self] in
+            do { try await wait(delay) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            deliveryExpiry = nil
+            deliveryExpiryTask = nil
+            guard let services, let permit = try? vault.deviceAccess.permit() else { return }
+            await services.messenger.reconcileDeliveryChecks(permit: permit)
+            do {
+                let devices = try await services.messenger.pairedDevices()
+                guard self.services === services, permit.isValid else { return }
+                listedDevices = devices
+                publishRows()
+            } catch {
+                guard self.services === services, permit.isValid, deviceStorageIsCurrent(error) else { return }
+                scheduleDeliveryExpiry()
+            }
+        }
+    }
+
     /// Renames a device, in the management session. A rename prepared
     /// against a row whose entry was removed or paired again since is dropped.
     @discardableResult
