@@ -97,20 +97,47 @@ final class RunExecutableResolutionTests: XCTestCase {
         XCTAssertEqual(response, .failure(.invalidRequest))
     }
 
-    func testMissingProgramExitsLikeAShellWithoutRequestingCredentials() throws {
+    func testMissingOrShelllessProgramIsReportedWithoutApprovalOrWritingToCallerStreams() throws {
         let root = try makeRoot()
+        let bin = try makeDirectory(root, "bin")
+        let later = try makeDirectory(root, "later")
+        try makeScript(bin.appendingPathComponent("plain"), body: "printf 'no interpreter line'\n")
+        try makeScript(bin.appendingPathComponent("empty"), body: "")
+        try makeScript(later.appendingPathComponent("plain"))
         let runtime = BrokerTextRuntime(resolveCredentials: { _, _ in
-            XCTFail("a missing program must not reach approval")
+            XCTFail("a program that cannot start must not reach approval")
             return .resolved([])
         })
-        let error = Pipe()
-        let result = try runtime.run(.init(command: ["askkey-synthetic-missing", "--flag"], credentialNames: ["TOKEN"],
-                                           workingDirectory: root.path, inheritedEnvironment: ["PATH": root.path]),
-                                     standardErrorFD: error.fileHandleForWriting.fileDescriptor)
-        try error.fileHandleForWriting.close()
-        XCTAssertEqual(result, .exited(127))
-        XCTAssertEqual(String(decoding: error.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self),
-                       "askkey: askkey-synthetic-missing: executable file not found\n")
+        let cases: [(String, BrokerTextRunResult)] = [
+            ("askkey-synthetic-missing", .executableNotFound),
+            ("plain", .executableNotRunnable), ("./bin/plain", .executableNotRunnable), ("empty", .executableNotRunnable),
+        ]
+        for (name, expected) in cases {
+            let output = Pipe()
+            let error = Pipe()
+            let result = try runtime.run(.init(command: [name, "--flag"], credentialNames: ["TOKEN"], workingDirectory: root.path,
+                                               inheritedEnvironment: ["PATH": bin.path + ":" + later.path]),
+                                         standardOutputFD: output.fileHandleForWriting.fileDescriptor,
+                                         standardErrorFD: error.fileHandleForWriting.fileDescriptor)
+            try output.fileHandleForWriting.close()
+            try error.fileHandleForWriting.close()
+            XCTAssertEqual(result, expected, "\(name): the first executable match is the program, as in a shell")
+            XCTAssertTrue(output.fileHandleForReading.readDataToEndOfFile().isEmpty, name)
+            XCTAssertTrue(error.fileHandleForReading.readDataToEndOfFile().isEmpty, "\(name): the App writes nothing")
+        }
+        XCTAssertTrue(BrokerRunExecutableResolver.startsLikeAProgram("/usr/bin/true"), "Mach-O")
+        XCTAssertTrue(BrokerRunExecutableResolver.startsLikeAProgram(later.path + "/plain"), "#! script")
+        XCTAssertFalse(BrokerRunExecutableResolver.startsLikeAProgram(bin.path + "/plain"))
+    }
+
+    func testExecFormatErrorAtSpawnIsReportedAsNotRunnable() throws {
+        let root = try makeRoot()
+        try makeScript(root.appendingPathComponent("tool"), body: "#!\n")
+        let runtime = BrokerTextRuntime(resolveCredentials: { _, _ in
+            .resolved([.init(environmentVariable: "TOKEN", value: "synthetic")])
+        })
+        XCTAssertEqual(try runtime.run(.init(command: ["./tool"], credentialNames: ["TOKEN"], workingDirectory: root.path)),
+                       .executableNotRunnable)
     }
 
     func testRuntimeSpawnsTheResolvedFileAndPassesEveryArgumentThrough() throws {
@@ -137,24 +164,35 @@ final class RunExecutableResolutionTests: XCTestCase {
     }
 
     func testReplacingTheResolvedFileBeforeLaunchIsRefused() throws {
-        for replacement in ["new file", "rewritten in place"] {
+        for replacement in ["new file", "rewritten in place", "same size, modification time restored"] {
             let root = try makeRoot()
             let tool = root.appendingPathComponent("tool")
             let marker = root.appendingPathComponent("started")
             try makeScript(tool, body: "#!/bin/sh\nprintf original > \"$1\"\n")
+            let before = try XCTUnwrap(BrokerRunExecutableResolver.identity(of: tool.path))
+            let after = SeenIdentity()
             let runtime = BrokerTextRuntime(
                 resolveCredentials: { _, _ in .resolved([.init(environmentVariable: "TOKEN", value: "synthetic")]) },
                 beforeSystemSpawn: {
-                    let body = Data("#!/bin/sh\nprintf replacement > \"$1\"\n".utf8)
-                    if replacement == "new file" {
+                    switch replacement {
+                    case "new file":
                         try FileManager.default.removeItem(at: tool)
-                        try self.makeScript(tool, body: String(decoding: body, as: UTF8.self))
-                    } else {
+                        try self.makeScript(tool, body: "#!/bin/sh\nprintf replacement > \"$1\"\n")
+                    case "rewritten in place":
                         let handle = try FileHandle(forWritingTo: tool)
                         try handle.truncate(atOffset: 0)
-                        try handle.write(contentsOf: body)
+                        try handle.write(contentsOf: Data("#!/bin/sh\nprintf replacement > \"$1\"\n".utf8))
                         try handle.close()
+                    default:
+                        var original = stat()
+                        guard stat(tool.path, &original) == 0 else { throw CocoaError(.fileReadUnknown) }
+                        let handle = try FileHandle(forWritingTo: tool)
+                        try handle.write(contentsOf: Data("#!/bin/sh\nprintf replaced > \"$1\"\n".utf8))
+                        try handle.close()
+                        var times = [original.st_atimespec, original.st_mtimespec]
+                        guard utimensat(AT_FDCWD, tool.path, &times, 0) == 0 else { throw CocoaError(.fileWriteUnknown) }
                     }
+                    after.set(BrokerRunExecutableResolver.identity(of: tool.path))
                 }
             )
             XCTAssertThrowsError(try runtime.run(.init(command: ["./tool", marker.path], credentialNames: ["TOKEN"],
@@ -162,10 +200,26 @@ final class RunExecutableResolutionTests: XCTestCase {
                 XCTAssertEqual($0 as? BrokerTextRuntimeError, .programChanged, replacement)
             }
             XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), replacement)
+            if replacement.hasPrefix("same size") {
+                // Only the status-change time tells this rewrite apart.
+                let changed = try XCTUnwrap(after.value)
+                XCTAssertEqual([changed.device, Int64(changed.inode), changed.size, changed.modificationSeconds,
+                                changed.modificationNanoseconds],
+                               [before.device, Int64(before.inode), before.size, before.modificationSeconds,
+                                before.modificationNanoseconds])
+                XCTAssertNotEqual(changed, before)
+            }
         }
     }
 
     // MARK: Fixtures
+
+    private final class SeenIdentity: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: BrokerRunExecutable.Identity?
+        var value: BrokerRunExecutable.Identity? { lock.lock(); defer { lock.unlock() }; return stored }
+        func set(_ identity: BrokerRunExecutable.Identity?) { lock.lock(); stored = identity; lock.unlock() }
+    }
 
     private final class SeenRequests: @unchecked Sendable {
         private let lock = NSLock()

@@ -92,6 +92,12 @@ do {
                 "Ask Key could not determine whether the target started; it was not retried.\n".utf8
             ))
             exit(EXIT_FAILURE)
+        case .executableNotFound, .executableNotRunnable:
+            // Shell exit codes: 127 not found, 126 found but cannot run.
+            let notFound = result == .executableNotFound
+            try FileHandle.standardError.write(contentsOf: Data((AgentUsageGuide.programProblem(
+                target[0], notFound: notFound) + "\n").utf8))
+            exit(notFound ? 127 : 126)
         case .approvalRequired:
             var output = try JSONEncoder().encode(result)
             output.append(0x0A)

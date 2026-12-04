@@ -160,7 +160,7 @@ public struct BrokerRequestHandler: Sendable {
             switch error {
             case .missingCommand, .missingCredentials, .invalidRequest,
                  .invalidWorkingDirectory, .invalidCredentialMapping,
-                 .invalidProgram, .programNotFound:
+                 .invalidProgram, .programNotFound, .programNotRunnable:
                 return .failure(.invalidRequest)
             case .programChanged:
                 return .failure(.requestRejected)

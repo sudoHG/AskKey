@@ -324,7 +324,8 @@ final class RuntimeApprovalDisplayTests: XCTestCase {
     }
 
     static func syntheticExecutable(_ path: String) -> BrokerRunExecutable {
-        .init(path: path, identity: .init(device: 1, inode: 2, size: 3, modificationSeconds: 4, modificationNanoseconds: 5))
+        .init(path: path, identity: .init(device: 1, inode: 2, size: 3, modificationSeconds: 4, modificationNanoseconds: 5,
+                                          statusChangeSeconds: 6, statusChangeNanoseconds: 7))
     }
 
     private func pendingTickets(_ request: BrokerTextRunRequest, in harness: Harness) throws -> [BrokerApprovalTicket] {

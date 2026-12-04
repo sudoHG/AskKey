@@ -229,6 +229,14 @@ func callMCPTool(
             standardOutputFD: nullOutput.fileDescriptor,
             standardErrorFD: nullOutput.fileDescriptor
         )
+        switch result {
+        case .executableNotFound:
+            return try mcpStatusError(id: id, status: "executable_not_found", nextStep: AgentUsageGuide.programNotFoundNextStep)
+        case .executableNotRunnable:
+            return try mcpStatusError(id: id, status: "executable_not_runnable", nextStep: AgentUsageGuide.programNotRunnableNextStep)
+        default:
+            break
+        }
         let encoded = try JSONEncoder().encode(result)
         return mcpToolText(id: id, text: String(decoding: encoded, as: UTF8.self), guidance: AgentUsageGuide.nextStep(for: result))
     default:

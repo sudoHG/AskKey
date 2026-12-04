@@ -202,6 +202,12 @@ public enum BrokerTextRunResult: Codable, Equatable, Sendable {
     case exited(Int32)
     case approvalRequired(operationID: String, tickets: [BrokerApprovalTicket])
     case outcomeUnknown
+    /// No executable file matches `command[0]`; nothing was approved or run.
+    /// The helper reports it, so the App never writes to the caller's streams.
+    case executableNotFound
+    /// The file found has no `#!` line and is not a Mach-O executable, so it
+    /// cannot be started without a shell; nothing ran.
+    case executableNotRunnable
 }
 
 public enum BrokerTextCredentialResolution: Sendable {
@@ -240,6 +246,8 @@ public enum BrokerTextRuntimeError: Error, Equatable {
     case invalidProgram
     /// No executable regular file matches `command[0]`.
     case programNotFound
+    /// The file found starts with neither `#!` nor a Mach-O header.
+    case programNotRunnable
     /// The resolved path no longer names the file that was approved.
     case programChanged
 }
@@ -341,9 +349,9 @@ public final class BrokerTextRuntime: @unchecked Sendable {
         do {
             executable = try BrokerRunExecutableResolver.resolve(request)
         } catch BrokerTextRuntimeError.programNotFound {
-            // As a shell would: no approval, nothing delivered, exit 127.
-            BrokerRunExecutableResolver.reportNotFound(request.command[0], to: standardErrorFD)
-            return .exited(127)
+            return .executableNotFound
+        } catch BrokerTextRuntimeError.programNotRunnable {
+            return .executableNotRunnable
         }
         let request = request.resolving(executable)
         let credentials: [BrokerTextCredential]
@@ -384,14 +392,18 @@ public final class BrokerTextRuntime: @unchecked Sendable {
             )
         }
         let process: BrokerSpawnedProcess
-        if let deliveryLease {
-            process = try deliveryLease.performAuthorizedSpawn(
-                afterAuthorization: afterAuthorization,
-                spawn: spawnProcess
-            )
-        } else {
-            try afterAuthorization()
-            process = try spawnProcess()
+        do {
+            if let deliveryLease {
+                process = try deliveryLease.performAuthorizedSpawn(
+                    afterAuthorization: afterAuthorization,
+                    spawn: spawnProcess
+                )
+            } else {
+                try afterAuthorization()
+                process = try spawnProcess()
+            }
+        } catch BrokerTextRuntimeError.programNotRunnable {
+            return .executableNotRunnable
         }
         deliveryLease?.finish()
         let controlSource = controlFD.map { descriptor in
@@ -498,6 +510,7 @@ public final class BrokerTextRuntime: @unchecked Sendable {
                     deadlineSeconds, deadlineNanoseconds, &pid
                 )
                 if result == ETIMEDOUT { throw BrokerProviderError.requestRejected }
+                if result == ENOEXEC { throw BrokerTextRuntimeError.programNotRunnable }
                 guard result == 0 else { throw BrokerTextRuntimeError.spawnFailed }
                 return BrokerSpawnedProcess(pid: pid)
             }

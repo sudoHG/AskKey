@@ -36,7 +36,8 @@ final class BundleApprovalRenderTests: AskKeyAppTestCase {
                     workingDirectory: staging.path,
                     callerName: "Codex", callerPurpose: "Deploy the synthetic staging service")
                     .resolving(.init(path: staging.appendingPathComponent("deploy.sh").path, identity: .init(
-                        device: 1, inode: 2, size: 3, modificationSeconds: 4, modificationNanoseconds: 5)))
+                        device: 1, inode: 2, size: 3, modificationSeconds: 4, modificationNanoseconds: 5,
+                        statusChangeSeconds: 6, statusChangeNanoseconds: 7)))
                 guard case .approvalRequired = try library.vault.brokerTextCredentials(for: run, cancellation: .init()) else {
                     return XCTFail("Expected a real synthetic-Vault approval")
                 }

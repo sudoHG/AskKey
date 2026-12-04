@@ -2,7 +2,9 @@ import XCTest
 @testable import AskKeyBroker
 
 /// The helper refuses a first word `env` would have consumed with a clear
-/// message and never contacts the Broker; the Broker refuses it as well.
+/// message and never contacts the Broker; the Broker refuses it as well. A
+/// program the App could not start is reported by the helper, never by the
+/// App writing to the caller's streams.
 final class HelperRunProgramNameTests: HelperMCPTestCase {
     private let invalidCommands = [["NODE_ENV=production"], ["-i", "/usr/bin/true"], ["", "/usr/bin/true"]]
 
@@ -50,7 +52,58 @@ final class HelperRunProgramNameTests: HelperMCPTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
-    private func startRecordingBroker() throws -> (String, RuntimeRequestRecorder) {
+    func testCLIReportsAProgramTheAppCouldNotStartLikeAShell() throws {
+        for (result, status, message) in [
+            (BrokerTextRunResult.executableNotFound, Int32(127), "askkey: synthetic-tool: executable file not found\n"),
+            (.executableNotRunnable, 126,
+             "askkey: synthetic-tool: cannot run without a shell; add a #! line or run it through its interpreter\n"),
+        ] {
+            let (socketPath, captured) = try startRecordingBroker(returning: result)
+            let process = Process()
+            process.executableURL = try helperExecutable()
+            process.arguments = ["run", "--credential", "Synthetic", "--", "synthetic-tool", "--flag"]
+            process.environment = helperTestEnvironment(overrides: ["ASKKEY_BROKER_SOCKET": socketPath])
+            process.standardInput = FileHandle.nullDevice
+            let output = Pipe()
+            let error = Pipe()
+            process.standardOutput = output
+            process.standardError = error
+            try process.run()
+            addTeardownBlock { if process.isRunning { process.terminate() } }
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, status, message)
+            XCTAssertTrue(output.fileHandleForReading.readDataToEndOfFile().isEmpty, message)
+            XCTAssertEqual(String(decoding: error.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), message)
+            XCTAssertEqual(captured.request?.command, ["synthetic-tool", "--flag"])
+        }
+    }
+
+    func testMCPReportsAProgramTheAppCouldNotStartWithAClearStatus() throws {
+        for (result, status, hint) in [
+            (BrokerTextRunResult.executableNotFound, "executable_not_found", "No executable file matches"),
+            (.executableNotRunnable, "executable_not_runnable", "Add a #! line"),
+        ] {
+            let (socketPath, _) = try startRecordingBroker(returning: result)
+            let (process, input, output) = try startMCPHelper(socketPath: socketPath)
+            let response = try exchangeMCP(input: input, output: output, object: [
+                "jsonrpc": "2.0", "id": UUID().uuidString, "method": "tools/call", "params": [
+                    "name": "run", "arguments": ["credentials": ["Synthetic"], "command": ["synthetic-tool"],
+                                                 "operation_id": UUID().uuidString, "cwd": "/"],
+                ],
+            ])
+            XCTAssertEqual((response["result"] as? [String: Any])?["isError"] as? Bool, true, status)
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(mcpText(response).utf8)) as? [String: String])
+            XCTAssertEqual(payload["status"], status)
+            XCTAssertTrue(payload["next_step"]?.contains(hint) == true, status)
+            try input.fileHandleForWriting.close()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+        }
+    }
+
+    private func startRecordingBroker(
+        returning result: BrokerTextRunResult = .exited(0)
+    ) throws -> (String, RuntimeRequestRecorder) {
         let directory = try physicalTestDirectory(FileManager.default.temporaryDirectory)
             .appendingPathComponent("ak-name-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -59,7 +112,7 @@ final class HelperRunProgramNameTests: HelperMCPTestCase {
         let captured = RuntimeRequestRecorder()
         let server = BrokerSocketServer(socketPath: socketPath, handler: .init(
             catalog: { _ in [] }, requestStatus: { _, _ in nil },
-            textRun: { request, _, _ in captured.record(request); return .exited(0) }
+            textRun: { request, _, _ in captured.record(request); return result }
         ))
         try server.start()
         addTeardownBlock { server.stop() }
