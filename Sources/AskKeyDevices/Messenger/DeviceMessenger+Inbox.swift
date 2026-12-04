@@ -87,10 +87,9 @@ extension DeviceMessenger {
             progressed = false
             var held: [DeviceEnvelope] = []
             for envelope in pending {
-                if envelope.kind == 15, let session, session.role == .initiator, !session.added, session.endReason == nil,
-                   envelope.recordName == session.qr.sessionID.description, session.qr.qrExpiry > clock.now(),
-                   (try? CardPublication.openQR(envelope, qr: session.qr, now: clock.now())) == session.ownCard {
+                if envelope.expiresAt > clock.now(), ownPublications[envelope.recordName] == envelope {
                     firstFetched[envelope.recordName] = nil
+                    settled = false
                     continue
                 }
                 var outcome: Outcome

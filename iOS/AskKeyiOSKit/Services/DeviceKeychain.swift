@@ -227,12 +227,19 @@ struct IdentityKeychain {
 /// is refused, not repaired.
 final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sendable {
     private let store: any SecureItemStore
+    private let lock = NSLock()
+    private var stopped = false
+
+    func invalidate() { lock.withLock { stopped = true } }
 
     init(store: any SecureItemStore) {
         self.store = store
     }
 
     func loadPairedDeviceList() throws -> PairedDeviceList {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped else { throw StoredIdentityError.incomplete }
         guard let item = try IdentityKeychain(store: store).installedItem(), item.installed, let owner = item.blobs.hybrid?.card,
               let data = try store.data(for: DeviceKeychainAccount.pairedDevices) else { throw StoredIdentityError.incomplete }
         return try PairedDeviceList(serialized: data, owner: owner)
@@ -258,6 +265,9 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
     }
 
     private func write(_ list: PairedDeviceList) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped else { throw StoredIdentityError.incomplete }
         guard let item = try IdentityKeychain(store: store).installedItem(), item.installed, let owner = item.blobs.hybrid?.card
         else { throw StoredIdentityError.incomplete }
         let bytes = try list.serialized(owner: owner)

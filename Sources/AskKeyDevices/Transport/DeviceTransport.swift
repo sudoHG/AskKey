@@ -19,6 +19,28 @@ public protocol DeviceTransport: Sendable {
     func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws
 }
 
+public protocol DeviceInboxRemoval: Sendable {
+    func removeInbox() async throws
+}
+
+public extension DeviceInboxRemoval {
+    /// Bound the caller's wait even when the transport does not cooperate with cancellation.
+    func removeInboxBestEffort(timeout: Duration = .seconds(10)) async {
+        let (completion, signal) = AsyncStream<Void>.makeStream()
+        let removal = Task {
+            try? await removeInbox()
+            signal.finish()
+        }
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            signal.finish()
+        }
+        for await _ in completion {}
+        timer.cancel()
+        removal.cancel()
+    }
+}
+
 /// An opaque position in an inbox's change history. The caller keeps it, per
 /// storage namespace and per iCloud account.
 public struct InboxChangeToken: Hashable, Sendable {

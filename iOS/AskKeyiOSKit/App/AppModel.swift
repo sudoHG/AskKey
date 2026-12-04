@@ -144,7 +144,7 @@ public final class AppModel {
         deliveryRecords = environment.localState.deliveryRecords
     }
 
-    @ObservationIgnored private var upgradePollTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var upgradePollTask: Task<Void, Never>?
     private var accountCheckGeneration = 0
 
     var keychain: IdentityKeychain { IdentityKeychain(store: environment.keychain) }
@@ -232,15 +232,16 @@ public final class AppModel {
     /// removal commits.
     func makeServices(identity: any DeviceIdentity, transport: any InboxTransport,
                       inboxToken: InboxChangeToken?) -> DeviceServices {
-        DeviceServices(identity: identity, transport: transport, listStore: listStore, clock: environment.clock,
-                       inboxToken: inboxToken,
-                       approvalHandler: { [weak self] message, generation in
-                           guard let self else { return .failed }
-                           return await self.handleApproval(message, generation: generation)
-                       },
-                       removalHook: { [weak self] entry in
-                           await self?.macWillBeRemoved(entry)
-                       })
+        let store = listStore
+        return DeviceServices(identity: identity, transport: transport, listStore: store, clock: environment.clock,
+                              inboxToken: inboxToken,
+                              approvalHandler: { [weak self] message, generation in
+                                  guard let self else { return .failed }
+                                  return await self.handleApproval(message, generation: generation)
+                              },
+                              removalHook: { [weak self] entry in
+                                  await self?.macWillBeRemoved(entry, from: store)
+                              })
     }
 
     func activate(_ services: DeviceServices) async {
@@ -528,8 +529,8 @@ public final class AppModel {
         return removed
     }
 
-    private func scheduleUpgradePoll() {
-        guard pairedMacs.contains(where: { $0.phase != .active }) else {
+    private func scheduleUpgradePoll(needed: Bool) {
+        guard needed else {
             upgradePollTask?.cancel()
             upgradePollTask = nil
             return
@@ -560,11 +561,14 @@ public final class AppModel {
             where list.device(device.deviceID) == nil && !locallyRemoved.contains(device.deviceID) {
                 listNotice = .removedByMac(name: device.displayName)
             }
+            let messenger = services.messenger
+            let acknowledgements = await messenger.hasPendingUpgradeAcknowledgements
+            guard self.services === services, services.messenger === messenger else { return }
             pairedMacs = list.devices.map { PairedMacRow($0, revoked: revokedPairings.contains($0.pairingID)) }
-            scheduleUpgradePoll()
+            scheduleUpgradePoll(needed: list.needsUpgradePoll(on: .iOS) || acknowledgements)
             rebuildRequests(list: list)
         } catch PairedDeviceListError.malformed {
-            identityBecameUnusable()
+            if self.services === services { identityBecameUnusable() }
         } catch {
             AppLog.failure("Reading the paired-device list", error)
         }

@@ -533,6 +533,7 @@ public final class Vault {
         }
         for store in stores {
             try deleteDeviceItems(from: store)
+            try store.deleteDeviceItem(.resetIntent)
             try store.deleteAgentAccessPolicy()
             try store.deleteLegacyKey()
             try store.deletePendingKey()

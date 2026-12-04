@@ -125,7 +125,7 @@ extension AppModel {
         let work = Task { [weak self] in
             guard let self else { return }
             await self.runOpeningFetch(name, services: services)
-            self.openingWork[name] = nil
+            if self.services === services { self.openingWork[name] = nil }
         }
         openingWork[name] = work
         await work.value

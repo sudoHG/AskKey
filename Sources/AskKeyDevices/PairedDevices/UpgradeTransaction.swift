@@ -81,6 +81,11 @@ extension PairedDevice {
     func validate(owner: DeviceCard) throws -> Set<Data> {
         guard (phase == .legacy || owner.platform != platform), owner.compressedPublicKeys.isDisjoint(with: card.compressedPublicKeys),
               card.isHybrid == (phase == .active) else { throw PairedDeviceListError.malformed }
+        if let publication = legacyPublication {
+            guard phase == .legacy, platform == .macOS, owner.platform == .iOS,
+                  let route = try? MessageCodec.routing(of: publication, ownID: deviceID, now: publication.sentAt),
+                  route.kind == .cardPublication, route.sender == owner.deviceID else { throw PairedDeviceListError.malformed }
+        }
         guard let transaction else {
             guard phase == .active || phase == .legacy else { throw PairedDeviceListError.malformed }
             if let receipt {

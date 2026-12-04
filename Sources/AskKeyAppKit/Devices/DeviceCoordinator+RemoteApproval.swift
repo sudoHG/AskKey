@@ -24,7 +24,7 @@ extension DeviceCoordinator {
     // MARK: Messenger
 
     func makeMessenger(identity: PairingAuthorizingIdentity, registry: PairedDeviceRegistry, inbox: any DeviceInbox,
-                       clock: any DeviceClock, inboxToken: InboxChangeToken? = nil) -> DeviceMessenger {
+                       clock: any DeviceClock, inboxToken: InboxChangeToken? = nil, account: String? = nil) -> DeviceMessenger {
         DeviceMessenger(
             identity: identity, platform: .macOS, registry: registry, transport: inbox, clock: clock,
             inboxToken: inboxToken,
@@ -34,6 +34,15 @@ extension DeviceCoordinator {
             },
             removalHook: { [weak self] entry in
                 await self?.deviceWillBeRemoved(entry)
+            },
+            journalPublication: { @MainActor [weak self] name, pending in
+                guard let self, let account, self.services?.messengerAccount == account,
+                      self.services?.registry === registry else { throw DeviceStorageError.servicesStopped }
+                var state = try self.environment.inboxState.load()
+                var names = state.pendingPublications ?? []
+                if pending { names.insert(name) } else { names.remove(name) }
+                state.pendingPublications = names.isEmpty ? nil : names
+                try self.environment.inboxState.save(state)
             }
         )
     }

@@ -3,6 +3,15 @@ import AskKeyVault
 import Foundation
 
 extension DeviceCoordinator {
+    /// Keeps the token after a fully processed poll, with its account.
+    func saveToken(_ token: InboxChangeToken, account: String) {
+        guard var state = try? environment.inboxState.load(),
+              state.inboxToken != token.data || state.tokenAccount != account else { return }
+        state.inboxToken = token.data
+        state.tokenAccount = account
+        try? environment.inboxState.save(state)
+    }
+
     // MARK: Publishing
 
     /// Reads the list and the pairing phase from the messenger and publishes them.
@@ -24,7 +33,7 @@ extension DeviceCoordinator {
         guard lifecycle == self.lifecycle else { return }
         if let list {
             listedDevices = list.devices
-            scheduleUpgradePoll()
+            scheduleUpgradePoll(for: list)
             unreachableDevices = unreachableDevices.filter { id in list.device(id) != nil }
             reconcileActiveApprovers(with: list.devices)
             publishRows()
@@ -36,8 +45,8 @@ extension DeviceCoordinator {
         }
     }
 
-    private func scheduleUpgradePoll() {
-        guard environment.automaticPolling, account == .available, listedDevices.contains(where: { $0.phase != .active }) else {
+    private func scheduleUpgradePoll(for list: PairedDeviceList) {
+        guard environment.automaticPolling, account == .available, list.needsUpgradePoll(on: .macOS) else {
             upgradePollTask?.cancel()
             upgradePollTask = nil
             return

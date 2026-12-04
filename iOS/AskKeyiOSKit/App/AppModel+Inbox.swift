@@ -10,8 +10,6 @@ extension AppModel {
     static let earlyPushLimit = 20
     /// The most push hints kept.
     static let pushHintLimit = 100
-    /// How long a reset waits for CloudKit to delete the inbox.
-    static let inboxRemovalTimeout: TimeInterval = 10
 
     /// The app became active: settle the history, collect the pushes still
     /// in Notification Center, process the inbox, then write the history,
@@ -121,19 +119,20 @@ extension AppModel {
     /// zone poll did not settle; then it sends what is due. Calls made while
     /// a fetch runs wait for it and fetch once more afterwards.
     public func processInbox() async {
+        guard stage == .ready, let current = services else { return }
         if let running = inboxWork {
             pollAgain = true
             await running.value
             return
         }
         let work = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.services === current else { return }
             repeat {
                 self.pollAgain = false
                 await self.pollOnce()
-            } while self.pollAgain && self.stage == .ready
+            } while self.pollAgain && self.services === current && self.stage == .ready
             // Cleared in the same step as the last check, so no call is lost.
-            self.inboxWork = nil
+            if self.services === current { self.inboxWork = nil }
         }
         inboxWork = work
         await work.value
@@ -165,9 +164,11 @@ extension AppModel {
             // The zone poll goes before the other pushed names: within one
             // fetch a closed message is handled before its request, so it
             // keeps the request hidden.
-            let report = try await services.messenger.poll()
-            guard self.services === services else { return }
-            if let token = await services.messenger.inboxToken, var position = environment.localState.inboxPosition {
+            let messenger = services.messenger
+            let report = try await messenger.poll()
+            let token = await messenger.inboxToken
+            guard self.services === services, services.messenger === messenger else { return }
+            if let token, var position = environment.localState.inboxPosition {
                 position.token = token.data
                 environment.localState.inboxPosition = position
             }
@@ -185,6 +186,7 @@ extension AppModel {
         guard await fetchPushedRecords(services, skipping: outcomes, into: &outcomes) else { return }
         recordDeliveries(outcomes, kinds: services.transport.takeKinds())
         await refreshList(previous: before)
+        guard self.services === services else { return }
         settleOpening(after: outcomes, failedAttempt: failedAttempt)
         // Sends and local expiry go on even when the inbox could not be read.
         await serviceApprovals()
@@ -205,6 +207,7 @@ extension AppModel {
         namedFetched.formUnion(names)
         do {
             let report = try await services.messenger.fetchNamedMessages(names)
+            guard self.services === services else { return false }
             outcomes.merge(report.outcomes) { polled, _ in polled }
             if let wait = report.retryAfter { postponeNamedFetches(by: wait) }
         } catch DeviceIdentityError.unusable {
@@ -272,10 +275,12 @@ extension AppModel {
         pairing = nil
         let services = self.services
         self.services = nil
-        await inboxWork?.value
-        for work in openingWork.values { await work.value }
-        let transport: (any InboxTransport)? = services?.transport
-            ?? environment.localState.deviceID.flatMap(DeviceID.init(text:)).flatMap(environment.cloud.makeTransport(for:))
+        services?.listStore.invalidate()
+        inboxWork?.cancel()
+        inboxWork = nil
+        for work in openingWork.values { work.cancel() }
+        openingWork.removeAll()
+        let oldDeviceID = environment.localState.deviceID.flatMap(DeviceID.init(text:))
         do {
             try environment.keychain.setData(Data([1]), for: DeviceKeychainAccount.deletion)
             try keychain.deleteEverything()
@@ -318,44 +323,9 @@ extension AppModel {
         accountNotice = nil
         accountChecked = false
         pendingSetup = nil
-        if let transport {
-            await Self.waitAtMost(Self.inboxRemovalTimeout) {
-                do {
-                    try await transport.removeInbox()
-                } catch {
-                    AppLog.failure("Deleting the inbox", error)
-                }
-            }
-        }
         welcomeStep = .intro
         stage = .welcome
-    }
-
-    /// Waits for `operation`, but no longer than `seconds`; the operation
-    /// keeps running in the background after that.
-    static func waitAtMost(_ seconds: TimeInterval, _ operation: @escaping @Sendable () async -> Void) async {
-        let gate = ResumeOnce()
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            Task {
-                await operation()
-                if gate.claim() { continuation.resume() }
-            }
-            Task {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                if gate.claim() { continuation.resume() }
-            }
-        }
-    }
-}
-
-private final class ResumeOnce: @unchecked Sendable {
-    private let lock = NSLock()
-    private var claimed = false
-
-    func claim() -> Bool {
-        lock.withLock {
-            defer { claimed = true }
-            return !claimed
-        }
+        let transport: (any InboxTransport)? = services?.transport ?? oldDeviceID.flatMap(environment.cloud.makeTransport(for:))
+        await transport?.removeInboxBestEffort()
     }
 }

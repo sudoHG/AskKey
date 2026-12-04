@@ -17,6 +17,7 @@ public final class SoftwareDeviceIdentity: DeviceIdentity, @unchecked Sendable {
     private let approvalKey: P256.Signing.PrivateKey
     private let lock = NSLock()
     private var unusable = false
+    public var beforePublicationKey: (@Sendable () -> Void)?
     private var behavior = ApprovalBehavior.sign
     private var reasons: [String] = []
     private var promptHook: (@Sendable () async -> Void)?
@@ -86,7 +87,8 @@ public final class SoftwareDeviceIdentity: DeviceIdentity, @unchecked Sendable {
     }
 
     public func publicationKey(peer: P256.KeyAgreement.PublicKey, salt: Data, info: Data) throws -> SymmetricKey {
-        try agreementKey.sharedSecretFromKeyAgreement(with: peer).hkdfDerivedSymmetricKey(using: SHA256.self, salt: salt,
+        beforePublicationKey?()
+        return try agreementKey.sharedSecretFromKeyAgreement(with: peer).hkdfDerivedSymmetricKey(using: SHA256.self, salt: salt,
                                                                                          sharedInfo: info, outputByteCount: 32)
     }
 

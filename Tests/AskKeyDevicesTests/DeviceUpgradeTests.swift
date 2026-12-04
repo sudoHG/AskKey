@@ -158,6 +158,107 @@ final class DeviceUpgradeTests: XCTestCase {
         XCTAssertTrue(phone.identity.approvalReasons.isEmpty)
     }
 
+    func testLegacyPhoneRetriesTheExactPublicationThroughRestartUntilExpiry() async throws {
+        let h = DeviceHarness(), pair = PairingID(rawValue: Data(repeating: 3, count: 16))!
+        let mac = h.makeDevice(.macOS), phone = h.makeDevice(.iOS)
+        try seed(mac, on: phone, pair: pair, flagged: false)
+        _ = try await phone.poll()
+        let first = try XCTUnwrap(h.transport.sentEnvelopes.last)
+        h.clock.advance(by: 29)
+        _ = try await phone.poll()
+        XCTAssertEqual(h.transport.sentEnvelopes.count, 1)
+        h.clock.advance(by: 1)
+        _ = try await phone.poll()
+        phone.restart()
+        _ = try await phone.poll()
+        XCTAssertEqual(h.transport.sentEnvelopes, [first, first, first])
+        XCTAssertEqual(h.transport.records(in: mac.id), [first])
+        h.clock.advance(by: 570)
+        _ = try await phone.poll()
+        XCTAssertNotEqual(h.transport.sentEnvelopes.last?.recordName, first.recordName)
+    }
+
+    func testSuspendedAndInvalidatedUpgradeRetainsRecordAndFailureBudget() async throws {
+        let h = DeviceHarness(), pair = PairingID(rawValue: Data(repeating: 2, count: 16))!
+        let mac = h.makeDevice(.macOS), phone = h.makeDevice(.iOS)
+        try seed(mac, on: phone, pair: pair, flagged: false)
+        try seed(phone, on: mac, pair: pair, flagged: true)
+        _ = try await phone.poll()
+        let publication = try XCTUnwrap(h.transport.records(in: mac.id).first)
+        let access = mac.messenger.upgradeAccess
+        access.setAvailable(false)
+        for _ in 0..<4 {
+            let report = try await mac.poll()
+            XCTAssertEqual(report.outcomes[publication.recordName], .failed)
+            XCTAssertTrue(report.refusals.isEmpty)
+        }
+        access.setAvailable(true)
+        mac.identity.beforePublicationKey = { access.setAvailable(false); access.setAvailable(true) }
+        let invalidated = try await mac.poll()
+        XCTAssertEqual(invalidated.outcomes[publication.recordName], .failed)
+        let token = await mac.messenger.inboxToken
+        XCTAssertNil(token)
+        XCTAssertEqual(h.transport.records(in: mac.id), [publication])
+        XCTAssertEqual(try mac.store.loadPairedDeviceList().device(phone.id)?.phase, .legacy)
+        mac.identity.beforePublicationKey = nil
+        let recovered = try await mac.poll()
+        XCTAssertEqual(recovered.outcomes[publication.recordName], .processed)
+    }
+
+    func testWrongPublicationSizeIsRefusedBeforeKeyAgreement() async throws {
+        let h = DeviceHarness(), pair = PairingID(rawValue: Data(repeating: 6, count: 16))!
+        let mac = h.makeDevice(.macOS), phone = h.makeDevice(.iOS)
+        try seed(mac, on: phone, pair: pair, flagged: false)
+        try seed(phone, on: mac, pair: pair, flagged: true)
+        _ = try await phone.poll()
+        let original = try XCTUnwrap(h.transport.records(in: mac.id).first)
+        mac.identity.beforePublicationKey = { XCTFail("invalid routing reached key agreement") }
+        for size in [8598, 8600] {
+            var malformed = original
+            malformed.body = Data([2]) + Data(count: size - 1)
+            h.transport.insert(malformed, intoInboxOf: mac.id)
+            let report = try await mac.poll()
+            XCTAssertEqual(report.refusals, [.malformed])
+        }
+    }
+
+    func testLastActivePhoneRetriesAcknowledgementAfterTheCloudDeadlineWithoutAnotherCommit() async throws {
+        let h = DeviceHarness(), pair = PairingID(rawValue: Data(repeating: 7, count: 16))!
+        let mac = h.makeDevice(.macOS), phone = h.makeDevice(.iOS)
+        try seed(mac, on: phone, pair: pair, flagged: true)
+        try seed(phone, on: mac, pair: pair, flagged: true)
+        _ = try await phone.poll()
+        _ = try await mac.poll()
+        _ = try await phone.poll()
+        try await phone.messenger.consentToUpgrade(peer: mac.id, pairingID: pair, reason: "Upgrade")
+        h.clock.advance(by: 30)
+        _ = try await phone.poll()
+        _ = try await mac.poll()
+        try await mac.messenger.consentToUpgrade(peer: phone.id, pairingID: pair, reason: "Upgrade")
+        h.clock.advance(by: 30)
+        _ = try await mac.poll()
+        _ = try await phone.poll()
+        XCTAssertEqual(try phone.store.loadPairedDeviceList().device(mac.id)?.phase, .active)
+        XCTAssertTrue(h.transport.records(in: phone.id).isEmpty)
+        let pending = await phone.messenger.hasPendingUpgradeAcknowledgements
+        XCTAssertTrue(pending)
+        h.clock.advance(by: 30)
+        h.transport.failNextSends(with: [.rateLimited(retryAfter: 80)])
+        _ = try await phone.poll()
+        let attempts = h.transport.sentEnvelopes.count
+        h.clock.advance(by: 79)
+        _ = try await phone.poll()
+        XCTAssertEqual(h.transport.sentEnvelopes.count, attempts)
+        h.clock.advance(by: 1)
+        _ = try await phone.poll()
+        XCTAssertEqual(h.transport.sentEnvelopes.count, attempts + 1)
+        XCTAssertEqual(h.transport.sentEnvelopes.last?.kind, Int64(MessageKind.upgradeAcknowledgement.rawValue))
+        let stillPending = await phone.messenger.hasPendingUpgradeAcknowledgements
+        XCTAssertFalse(stillPending)
+        _ = try await mac.poll()
+        XCTAssertEqual(try mac.store.loadPairedDeviceList().device(phone.id)?.phase, .active)
+    }
+
     func testSamePlatformLegacyPeerRemainsRemovableWithoutTraffic() async throws {
         let h = DeviceHarness()
         let phone = h.makeDevice(.iOS), oldPhone = h.makeDevice(.iOS)
@@ -167,6 +268,8 @@ final class DeviceUpgradeTests: XCTestCase {
         _ = try await phone.poll()
         let entry = try XCTUnwrap(phone.store.loadPairedDeviceList().device(oldPhone.id))
         XCTAssertEqual(entry.phase, .legacy)
+        XCTAssertFalse(try phone.store.loadPairedDeviceList().needsUpgradePoll(on: .iOS))
+        XCTAssertTrue(try phone.store.loadPairedDeviceList().needsUpgradePoll(on: .macOS))
         XCTAssertFalse(entry.activeApprover)
         _ = try await phone.messenger.removeDevice(oldPhone.id)
         XCTAssertTrue(try phone.store.loadPairedDeviceList().devices.isEmpty)

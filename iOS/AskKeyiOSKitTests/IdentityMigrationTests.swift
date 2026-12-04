@@ -43,13 +43,24 @@ final class IdentityMigrationTests: XCTestCase {
         await w.model.processInbox()
         _ = try await messenger.poll()
         try await messenger.consentToUpgrade(peer: phone.deviceID, pairingID: pair, reason: "Upgrade")
-        for _ in 0..<2 {
-            w.clock.advance(by: 31)
-            _ = try await messenger.poll()
-            await w.model.processInbox()
-        }
+        w.cloud.failSends { $0.kind == Int64(MessageKind.upgradeAcknowledgement.rawValue) }
+        w.clock.advance(by: 31)
         _ = try await messenger.poll()
+        await w.model.processInbox()
         XCTAssertEqual(w.model.pairedMacs.first?.phase, .active)
+        XCTAssertNotNil(w.model.upgradePollTask, "the last active peer still owes an acknowledgement")
+        // No duplicate Commit or creation push arrives to drive the retry.
+        let commits = w.cloud.records(in: phone.deviceID).filter { $0.kind == Int64(MessageKind.upgradeCommit.rawValue) }
+        try await w.cloud.transport(for: phone.deviceID).deleteMessages(commits.map(\.recordName), from: phone.deviceID)
+        w.clock.advance(by: 31)
+        await w.model.processInbox()
+        XCTAssertNotNil(w.model.upgradePollTask, "a failed acknowledgement keeps its scheduled retry")
+        XCTAssertFalse(w.cloud.sent(.upgradeAcknowledgement, from: phone.deviceID).isEmpty)
+        w.cloud.failSends(where: nil)
+        w.clock.advance(by: 31)
+        await w.model.processInbox()
+        XCTAssertNil(w.model.upgradePollTask)
+        _ = try await messenger.poll()
         XCTAssertTrue(try XCTUnwrap(w.model.pairedMacs.first).isApprover)
         XCTAssertEqual(try store.loadPairedDeviceList().device(phone.deviceID)?.phase, .active)
     }

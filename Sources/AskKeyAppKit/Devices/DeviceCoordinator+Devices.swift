@@ -107,8 +107,8 @@ extension DeviceCoordinator {
     }
 
     /// The one action an unusable identity or a refused list offers: deletes
-    /// this Mac's inbox when CloudKit is reachable, then the keys, the list
-    /// and the inbox state, and unregisters from pushes, so the person can
+    /// the keys, list and inbox state locally, unregisters from pushes, then
+    /// attempts to remove the old inbox within a bounded wait, so the person can
     /// pair again. Needs the management session.
     @discardableResult
     package func resetIdentity() async -> Bool {
@@ -121,9 +121,6 @@ extension DeviceCoordinator {
         // No approver keeps authority once the reset begins (ADR 0014).
         vault.approvalRequests.removeAllActiveApprovers()
         stopServices()
-        let lifecycle = self.lifecycle
-        if let inbox { try? await inbox.removeInbox() }
-        guard lifecycle == self.lifecycle else { return false }
         do {
             try vault.resetDeviceIdentity()
         } catch {
@@ -134,6 +131,7 @@ extension DeviceCoordinator {
         lastIssue = nil
         storageFailureMessage = nil
         availability = .ready
+        await inbox?.removeInboxBestEffort()
         return true
     }
 }

@@ -88,6 +88,7 @@ final class DeviceServices {
     let deviceID: DeviceID
     let transport: KindRecordingTransport
     let registry: PairedDeviceRegistry
+    let listStore: PairedDeviceListKeychainStore
     private(set) var messenger: DeviceMessenger
     /// Grows whenever the messenger is replaced; a handler call carries the
     /// generation of the messenger that made it.
@@ -101,7 +102,7 @@ final class DeviceServices {
     /// `approvalHandler` receives verified approval messages (kinds 10–13)
     /// with the messenger's generation, and `removalHook` runs before any
     /// removal of a Mac commits.
-    init(identity: any DeviceIdentity, transport: any InboxTransport, listStore: any PairedDeviceListStore,
+    init(identity: any DeviceIdentity, transport: any InboxTransport, listStore: PairedDeviceListKeychainStore,
          clock: any DeviceClock, inboxToken: InboxChangeToken?, approvalHandler: Handler? = nil,
          removalHook: PairedDeviceRemovalHook? = nil) {
         self.identity = identity
@@ -110,6 +111,7 @@ final class DeviceServices {
         self.removalHook = removalHook
         deviceID = DeviceID(messagePublicKey: identity.messagePublicKey)
         self.transport = KindRecordingTransport(base: transport)
+        self.listStore = listStore
         registry = PairedDeviceRegistry(store: listStore)
         messenger = DeviceMessenger(identity: identity, platform: .iOS, registry: registry,
                                     transport: self.transport, clock: clock, inboxToken: inboxToken,

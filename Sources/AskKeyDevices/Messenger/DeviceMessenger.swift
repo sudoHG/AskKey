@@ -103,7 +103,9 @@ public actor DeviceMessenger {
     var upgradeInFlight: Set<PairingID> = []
     var pendingUpgradeAcknowledgements = Set<PairingID>()
     var pairingAttempt: UUID?
-    var ownPublications = Set<String>()
+    private let journalPublication: (@Sendable (String, Bool) async throws -> Void)?
+    var ownPublications: [String: DeviceEnvelope] = [:]
+    private var publishing = Set<String>()
     var session: PairingSession?
     /// Changes whenever `session` is replaced, so work that awaited can tell.
     var sessionGeneration = 0
@@ -134,7 +136,8 @@ public actor DeviceMessenger {
     /// commits, including one caused by an unpair notice or by pairing again.
     public init(identity: any DeviceIdentity, platform: DevicePlatform, registry: PairedDeviceRegistry,
                 transport: any DeviceTransport, clock: any DeviceClock, inboxToken: InboxChangeToken? = nil,
-                approvalHandler: ApprovalMessageHandler? = nil, removalHook: PairedDeviceRemovalHook? = nil) {
+                approvalHandler: ApprovalMessageHandler? = nil, removalHook: PairedDeviceRemovalHook? = nil,
+                journalPublication: (@Sendable (String, Bool) async throws -> Void)? = nil) {
         self.identity = identity
         self.platform = platform
         self.registry = registry
@@ -143,6 +146,7 @@ public actor DeviceMessenger {
         self.inboxToken = inboxToken
         self.approvalHandler = approvalHandler
         self.removalHook = removalHook
+        self.journalPublication = journalPublication
         deviceID = DeviceID(messagePublicKey: identity.messagePublicKey)
     }
 
@@ -171,11 +175,33 @@ public actor DeviceMessenger {
             let publication = try CardPublication.seal(card: card, to: deviceID, id: MessageID(rawValue: qr.sessionID.rawValue)!,
                                                        scope: qr.sessionID.rawValue, purpose: 1, key: CardPublication.qrKey(qr),
                                                        sentAt: UnixTime.seconds(clock.now()), expiresAt: UnixTime.seconds(qr.qrExpiry))
-            do { try await transport.send(publication) } catch CardPublicationError.collision { continue }
-            ownPublications.insert(qr.sessionID.description)
-            guard pairingAttempt == attempt else { break }
+            let name = publication.recordName
+            try await journalPublication?(name, true)
+            guard pairingAttempt == attempt else {
+                try await journalPublication?(name, false)
+                break
+            }
+            publishing.insert(name)
+            ownPublications[name] = publication
+            do {
+                try await transport.send(publication)
+            } catch CardPublicationError.collision {
+                publishing.remove(name)
+                ownPublications[name] = nil
+                try await journalPublication?(name, false)
+                continue
+            } catch {
+                publishing.remove(name)
+                // An ambiguous save can still appear in the zone.
+                await cleanPublications()
+                throw error
+            }
+            publishing.remove(name)
+            guard pairingAttempt == attempt, qr.qrExpiry > clock.now() else { break }
             replaceSession(with: new)
             await cleanPublications()
+            guard pairingAttempt == attempt, session?.endReason == nil, qr.qrExpiry > clock.now()
+            else { throw DeviceMessengerError.sessionEnded }
             return qr
         }
         await cleanPublications()
@@ -331,11 +357,14 @@ public actor DeviceMessenger {
     func cleanPublications() async {
         let live = session.flatMap { $0.role == .initiator && !$0.added && $0.endReason == nil && $0.qr.qrExpiry > clock.now()
             ? $0.qr.sessionID.description : nil }
-        let obsolete = ownPublications.filter { $0 != live }
+        let obsolete = ownPublications.keys.filter { $0 != live && !publishing.contains($0) }
         guard !obsolete.isEmpty else { return }
         do {
-            try await transport.deleteMessages(Array(obsolete), from: deviceID)
-            ownPublications.subtract(obsolete)
+            try await transport.deleteMessages(obsolete, from: deviceID)
+            for name in obsolete {
+                try await journalPublication?(name, false)
+                ownPublications[name] = nil
+            }
         } catch { /* Retry at the next poll. */ }
     }
 

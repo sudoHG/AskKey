@@ -31,10 +31,9 @@ package protocol DeviceServicesBackend: AnyObject, Sendable {
 
 /// One device's inbox: the message transport plus the account and inbox
 /// calls `CloudKitDeviceTransport` makes.
-package protocol DeviceInbox: DeviceTransport {
+package protocol DeviceInbox: DeviceTransport, DeviceInboxRemoval {
     func prepareInbox() async throws -> InboxPreparation
     func accountState(storedUserRecordName: String?) async -> CloudKitAccountState
-    func removeInbox() async throws
 }
 
 extension CloudKitDeviceTransport: DeviceInbox {}

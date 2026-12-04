@@ -13,7 +13,8 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
         XCTAssertTrue(ManagementAuthenticationSubprocess.accepts(reasonKey: key, argumentCount: 1))
         XCTAssertFalse(ManagementAuthenticationSubprocess.accepts(reasonKey: key, argumentCount: 0))
         XCTAssertFalse(ManagementAuthenticationSubprocess.accepts(reasonKey: name, argumentCount: 0))
-        for (language, expected) in [("en", "Upgrade pairing with Pocket %@."), ("zh-Hans", "升级与Pocket %@的配对。")] {
+        let chinese = "升级与Pocket %@的配对。" // i18n-literal: Verify the translated prompt preserves the device name.
+        for (language, expected) in [("en", "Upgrade pairing with Pocket %@."), ("zh-Hans", chinese)] {
             let prompt = ManagementAuthenticationPresentation(reasonKey: key, reasonArguments: [name], language: language)
             XCTAssertEqual(prompt.reason, expected)
         }
@@ -69,5 +70,37 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
         await h.coordinator.refresh()
         XCTAssertEqual(h.coordinator.devices.first?.phase, .active)
         XCTAssertNotNil(h.library.vault.approvalRequests.activeApproverGeneration(pairingID: pair.rawValue))
+    }
+
+    func testStartupOffersResetForAnOlderListOrARefusedMigrationSource() async throws {
+        for phase in ["installed", "importing", "legacy"] {
+            let h = try DeviceCoordinatorHarness()
+            defer { try? h.close() }
+            let keys = h.library.keys
+            let key = try SymmetricKey(data: keys.loadAppKey())
+            let blobs = try SoftwareDeviceIdentity().storedBlobs(platform: .macOS)
+            let old = try PairedDeviceListAuthentication.seal(PairedDeviceList(), using: key)
+            switch phase {
+            case "installed":
+                try h.library.vault.saveDeviceIdentityKeyBlobs(blobs)
+                keys.deviceItems[.pairedDevices] = old
+            case "importing":
+                let item = try DeviceIdentityItem(blobs: blobs, installed: false, importSource: Data(repeating: 7, count: 32))
+                keys.deviceItems[.identityV2] = DeviceKeyBlobAuthentication.seal(item.bytes, account: .identityV2, using: key)
+                keys.deviceItems[.pairedDevices] = old
+            default:
+                for (account, data) in zip(Vault.deviceKeyAccounts, [blobs.message, blobs.agreement, blobs.approval]) {
+                    keys.deviceItems[account] = DeviceKeyBlobAuthentication.seal(data, account: account, using: key)
+                }
+                keys.deviceItems[.pairedDevices] = Data([0])
+            }
+            await h.coordinator.launch()
+            XCTAssertEqual(h.coordinator.availability, .listRefused, phase)
+            XCTAssertNil(h.coordinator.services)
+            XCTAssertEqual(h.backend.accountChecks, 0)
+            let reset = await h.coordinator.resetIdentity()
+            XCTAssertTrue(reset)
+            XCTAssertTrue(keys.deviceItems.isEmpty)
+        }
     }
 }

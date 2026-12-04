@@ -53,7 +53,7 @@ final class AppKeyStoreOtherBuildNativeTests: XCTestCase {
         try fixture.withInteractionNotAllowed {
             // The deletes of the identity reset.
             for account in accounts { _ = try fixture.addItem(Data("synthetic".utf8), account: account, trusting: otherBuild) }
-            try vault.deleteDeviceItems(from: keys)
+            try vault.finishDeviceReset(keys: keys)
             for account in accounts { XCTAssertNil(try fixture.itemData(account: account), account) }
 
             // Local erase: the device items, the policy and the vault keys.

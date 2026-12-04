@@ -38,9 +38,11 @@ public struct PairedDevice: Hashable, Sendable {
     public var activeApprover: Bool { phase == .active && card.isHybrid && isApprover }
     var transaction: UpgradeTransaction?
     var receipt: Data?
+    var legacyPublication: DeviceEnvelope?
 
     public func sameProtocolState(as other: PairedDevice) -> Bool {
         card == other.card && phase == other.phase && transaction == other.transaction && receipt == other.receipt
+            && legacyPublication == other.legacyPublication
     }
 
     public init(card: DeviceCard, pairingID: PairingID, displayName: String, pairedAt: Date,
@@ -118,6 +120,13 @@ public struct PairedDeviceList: Hashable, Sendable {
 
     public func device(_ id: DeviceID) -> PairedDevice? {
         devices.first { $0.deviceID == id }
+    }
+
+    public func needsUpgradePoll(on platform: DevicePlatform) -> Bool {
+        devices.contains { entry in
+            entry.platform != platform && entry.phase != .active
+                && devices.filter { $0.pairingID == entry.pairingID }.count == 1
+        }
     }
 
     /// Applies one change to this value.

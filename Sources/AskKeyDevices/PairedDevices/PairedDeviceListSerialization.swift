@@ -27,6 +27,7 @@ extension PairedDeviceList {
         var phase: UpgradePhase?
         var transaction: UpgradeTransaction?
         var receipt: Data?
+        var legacyPublication: DeviceEnvelope?
     }
 
     private struct Check: Codable {
@@ -35,14 +36,15 @@ extension PairedDeviceList {
     }
 
     public func serialized(owner: DeviceCard? = nil) throws -> Data {
-        guard owner != nil || devices.allSatisfy({ $0.phase == .legacy && !$0.card.isHybrid }) else {
+        guard owner != nil || devices.allSatisfy({ $0.phase == .legacy && !$0.card.isHybrid && $0.legacyPublication == nil }) else {
             throw PairedDeviceListError.malformed
         }
         let entries = devices.map { device in
             Entry(card: device.card.bytes, pairingID: device.pairingID.rawValue, displayName: device.displayName,
                   pairedAt: UnixTime.seconds(device.pairedAt), lastReachedAt: device.lastReachedAt.map(UnixTime.seconds),
                   lastDeliveryCheck: device.lastDeliveryCheck.map(Self.encode), approver: device.isApprover,
-                  phase: owner == nil ? nil : device.phase, transaction: device.transaction, receipt: device.receipt)
+                  phase: owner == nil ? nil : device.phase, transaction: device.transaction, receipt: device.receipt,
+                  legacyPublication: device.legacyPublication)
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -77,10 +79,11 @@ extension PairedDeviceList {
                 device.phase = phase
                 device.transaction = entry.transaction
                 device.receipt = entry.receipt
+                device.legacyPublication = entry.legacyPublication
                 let keys = try device.validate(owner: owner)
                 guard seenKeys.isDisjoint(with: keys) else { throw PairedDeviceListError.keyConflict }
                 seenKeys.formUnion(keys)
-            } else if entry.phase != nil || entry.transaction != nil || entry.receipt != nil {
+            } else if entry.phase != nil || entry.transaction != nil || entry.receipt != nil || entry.legacyPublication != nil {
                 throw PairedDeviceListError.malformed
             }
             devices.append(device)

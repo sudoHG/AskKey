@@ -103,7 +103,13 @@ final class ApprovalRaceTests: XCTestCase {
         XCTAssertEqual(services.generation, 1)
         let stale = await world.model.handleApproval(message, generation: 0)
         XCTAssertEqual(stale, .failed)
+        let foreign = await world.model.handleApproval(message, generation: 1)
+        XCTAssertEqual(foreign, .failed)
         XCTAssertTrue(world.model.requests.isEmpty)
+        world.cloud.accountState = .available(userRecordName: "_user-a")
+        await world.model.refreshAccount()
+        let replaced = await world.model.handleApproval(message, generation: 0)
+        XCTAssertEqual(replaced, .failed)
         let current = await world.model.handleApproval(message, generation: 1)
         XCTAssertEqual(current, .processed)
     }

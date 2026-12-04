@@ -21,6 +21,8 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
     private var answerGate: (@Sendable () async -> Void)?
     private var fetchHook: (@Sendable () async -> Void)?
     private var sendHook: (@Sendable () async -> Void)?
+    package var afterSend: (@Sendable () async -> Void)?
+    package var afterInboxRemoval: (@Sendable () async -> Void)?
     private var preparationError: DeviceTransportError?
     private var namedFetchFailures: [DeviceTransportError] = []
     private var namedFetchWaits: [TimeInterval] = []
@@ -196,6 +198,7 @@ final class FakeDeviceInbox: DeviceInbox, @unchecked Sendable {
     func send(_ envelope: DeviceEnvelope) async throws {
         await backend.beforeSend?()
         try await backend.transport.send(envelope)
+        await backend.afterSend?()
     }
 
     func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {
@@ -223,6 +226,7 @@ final class FakeDeviceInbox: DeviceInbox, @unchecked Sendable {
 
     func removeInbox() async throws {
         backend.recordRemoval(device)
+        await backend.afterInboxRemoval?()
     }
 }
 

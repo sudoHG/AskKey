@@ -15,7 +15,8 @@
             "state": "translated",
             "value": "升级与%@的配对。"
           }
-        }
+        },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Upgrade pairing with %@.!!]" } }
       }
     },
     "Confirm Upgrade": {
@@ -32,7 +33,8 @@
             "state": "translated",
             "value": "确认升级"
           }
-        }
+        },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Confirm Upgrade!!]" } }
       }
     },
     "Confirm this pairing upgrade.": {
@@ -49,7 +51,8 @@
             "state": "translated",
             "value": "请确认升级此配对。"
           }
-        }
+        },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Confirm this pairing upgrade.!!]" } }
       }
     },
     "Waiting for the iPhone app to finish upgrading.": {
@@ -66,7 +69,8 @@
             "state": "translated",
             "value": "正在等待 iPhone App 完成配对升级。"
           }
-        }
+        },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Waiting for the iPhone app to finish upgrading.!!]" } }
       }
     },
     "Approval delivery mapping warning": {

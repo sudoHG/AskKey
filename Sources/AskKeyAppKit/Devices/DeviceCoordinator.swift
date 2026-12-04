@@ -320,6 +320,9 @@ package final class DeviceCoordinator {
         } catch DeviceStorageError.incompleteIdentity, DeviceStorageError.identityRefused, DeviceIdentityError.unusable {
             identityBecameUnusable()
             return false
+        } catch DeviceStorageError.listRefused {
+            availability = .listRefused
+            return false
         } catch {
             storageUnavailable(error)
             return false
@@ -484,10 +487,18 @@ package final class DeviceCoordinator {
             guard lifecycle == self.lifecycle, check.map({ $0 == accountCheck }) ?? true,
                   self.services === services, services.messengerAccount != name else { return }
         }
-        let token = state.tokenAccount == name ? state.inboxToken.map(InboxChangeToken.init(data:)) : nil
+        var token = state.tokenAccount == name ? state.inboxToken.map(InboxChangeToken.init(data:)) : nil
+        if state.pendingPublications != nil, state.listAccount == name {
+            // QR secrets died with the old session. Rediscover its records through normal inbox validation.
+            token = nil
+            var rewind = state
+            rewind.pendingPublications = nil
+            rewind.inboxToken = nil
+            try? environment.inboxState.save(rewind)
+        }
         services.messenger.upgradeAccess.setAvailable(false)
         services.messenger = makeMessenger(identity: services.identity, registry: services.registry, inbox: services.inbox,
-                                           clock: backend.clock, inboxToken: token)
+                                           clock: backend.clock, inboxToken: token, account: name)
         services.messenger.upgradeAccess.setAvailable(account == .available)
         services.messengerAccount = name
         let lifecycle = self.lifecycle
@@ -549,16 +560,6 @@ package final class DeviceCoordinator {
         }
         await publish()
     }
-
-    /// Keeps the token after a fully processed poll, with its account.
-    func saveToken(_ token: InboxChangeToken, account: String) {
-        var state = (try? environment.inboxState.load()) ?? DeviceInboxState()
-        guard state.inboxToken != token.data || state.tokenAccount != account else { return }
-        state.inboxToken = token.data
-        state.tokenAccount = account
-        try? environment.inboxState.save(state)
-    }
-
 
 }
 

@@ -63,8 +63,19 @@ extension DeviceMessenger {
     }
 
     func receiveUpgrade(_ envelope: DeviceEnvelope, routing: MessageCodec.Routing, now: Date) async throws -> Outcome {
-        let epoch = try upgradeAccess.token()
+        guard let epoch = try? upgradeAccess.token() else { return .busy }
+        do {
+            let outcome = try await receiveUpgrade(envelope, routing: routing, now: now, epoch: epoch)
+            return try upgradeAccess.checked(epoch) { outcome }
+        } catch {
+            guard (try? upgradeAccess.token()) == epoch else { return .busy }
+            throw error
+        }
+    }
+
+    private func receiveUpgrade(_ envelope: DeviceEnvelope, routing: MessageCodec.Routing, now: Date, epoch: UInt64) async throws -> Outcome {
         let list = try await registry.list()
+        try upgradeAccess.checked(epoch) {}
         guard let entry = list.device(routing.sender), entry.platform != platform, let owner = identity.frozenCard,
               list.devices.filter({ $0.pairingID == entry.pairingID }).count == 1 else { throw DeviceMessageRefusal.unknownSender }
         guard upgradeInFlight.insert(entry.pairingID).inserted else { return .busy }
@@ -112,6 +123,7 @@ extension DeviceMessenger {
                 guard tx.offer == payload, tx.candidate == candidate.bytes else { throw DeviceMessageRefusal.bindingMismatch }
             } else {
                 next.phase = .answering
+                next.legacyPublication = nil
                 next.transaction = UpgradeTransaction(candidate: candidate.bytes, offer: payload, phoneNonce: RandomBytes.make(32))
             }
         case .upgradeReady:
@@ -187,8 +199,10 @@ extension DeviceMessenger {
     }
 
     func retryUpgrades() async {
+        let pending = pendingUpgradeAcknowledgements
         guard let owner = identity.frozenCard, let epoch = try? upgradeAccess.token(), let list = try? await registry.list() else { return }
-        pendingUpgradeAcknowledgements.formIntersection(list.devices.compactMap { $0.receipt == nil ? nil : $0.pairingID })
+        let activeReceipts = list.devices.compactMap { $0.receipt == nil ? nil : $0.pairingID }
+        pendingUpgradeAcknowledgements.subtract(pending.subtracting(activeReceipts))
         for entry in list.devices where entry.platform != platform {
             let acknowledge = pendingUpgradeAcknowledgements.contains(entry.pairingID)
             guard entry.phase != .active || acknowledge else { continue }
@@ -199,6 +213,8 @@ extension DeviceMessenger {
         }
     }
 
+    public var hasPendingUpgradeAcknowledgements: Bool { !pendingUpgradeAcknowledgements.isEmpty }
+
     private func sendUpgrade(_ entry: PairedDevice, owner: DeviceCard, epoch: UInt64, acknowledge: Bool = false) async throws {
         let now = clock.now()
         guard upgradeRetry[entry.pairingID].map({ $0 > now }) != true else { return }
@@ -206,9 +222,15 @@ extension DeviceMessenger {
         let envelope: DeviceEnvelope
         var expected = entry
         if platform == .iOS, entry.phase == .legacy {
-            let key = try CardPublication.upgradeKey(identity: identity, peer: entry, phone: deviceID, mac: entry.deviceID)
-            envelope = try CardPublication.seal(card: owner, to: entry.deviceID, id: .random(), scope: entry.pairingID.rawValue,
-                                                purpose: 2, key: key, sentAt: sent, expiresAt: sent + 600)
+            if let saved = entry.legacyPublication, saved.expiresAt > now {
+                envelope = saved
+            } else {
+                let key = try CardPublication.upgradeKey(identity: identity, peer: entry, phone: deviceID, mac: entry.deviceID)
+                envelope = try CardPublication.seal(card: owner, to: entry.deviceID, id: .random(), scope: entry.pairingID.rawValue,
+                                                    purpose: 2, key: key, sentAt: sent, expiresAt: sent + 600)
+                expected.legacyPublication = envelope
+                try await persist(expected, after: entry, epoch: epoch)
+            }
         } else if acknowledge, entry.phase == .active, let receipt = entry.receipt {
             envelope = try MessageCodec.seal(kind: .upgradeAcknowledgement, payload: receipt, identity: identity, to: entry.card,
                                              scope: entry.pairingID.rawValue, preSharedKey: nil, sentAt: sent, expiresAt: sent + 600).envelope

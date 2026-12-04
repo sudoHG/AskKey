@@ -323,6 +323,48 @@ final class DeviceStorageTests: XCTestCase {
         XCTAssertFalse(old === (try library.vault.pairedDeviceRegistry()))
     }
 
+    func testOnlyAnAuthenticatedResetResumesAndRevokesTheEpoch() async throws {
+        let library = try makeLibrary()
+        let vault = library.vault
+        let blobs = try syntheticBlobs()
+        try vault.saveDeviceIdentityKeyBlobs(blobs)
+        let old = try vault.pairedDeviceRegistry()
+        let saved = library.keys.deviceItems
+        let state = DeviceInboxState(listAccount: "owned", inboxToken: Data([3]))
+        try vault.saveDeviceInboxState(state)
+        try Data().write(to: library.paths.directory.appendingPathComponent("device-reset-pending"))
+        XCTAssertEqual(try vault.storedDeviceIdentityKeyBlobs(), blobs)
+        library.keys.deviceItems[.resetIntent] = DeviceKeyBlobAuthentication.seal(Data([2]), account: .writeIntent,
+                                                                                 using: try library.key)
+        XCTAssertThrowsError(try vault.storedDeviceIdentityKeyBlobs())
+        XCTAssertEqual(library.keys.deviceItems.filter { $0.key != .resetIntent }, saved)
+        library.keys.deviceItems[.resetIntent] = nil
+        XCTAssertEqual(try vault.loadDeviceInboxState(), state)
+
+        // Stop immediately after the authorized latch reaches storage.
+        library.keys.afterDeviceMutation = { if $0 == .resetIntent { throw CancellationError() } }
+        XCTAssertThrowsError(try vault.resetDeviceIdentity())
+        library.keys.afterDeviceMutation = nil
+        XCTAssertNotNil(library.keys.deviceItems[.resetIntent])
+        library.keys.deviceItems[.writeIntent] = Data([0])
+        let pair = Data(repeating: 8, count: 16)
+        let approvals = vault.approvalRequests
+        try approvals.addActiveApprovers([pair], revocationCount: approvals.activeApproverRevocationCount())
+        vault.endManagementSession()
+        let epoch = vault.deviceState.currentEpoch
+        XCTAssertThrowsError(try vault.loadPairedDevices(epoch: epoch)) {
+            XCTAssertEqual($0 as? DeviceStorageError, .servicesStopped)
+        }
+        do {
+            _ = try await old.list()
+            XCTFail("the registry that resumed deletion must be invalid")
+        } catch DeviceStorageError.servicesStopped {}
+        XCTAssertNil(approvals.activeApproverGeneration(pairingID: pair))
+        XCTAssertTrue(library.keys.deviceItems.isEmpty)
+        XCTAssertEqual(try vault.loadDeviceInboxState(), DeviceInboxState())
+        XCTAssertFalse(old === (try vault.pairedDeviceRegistry()))
+    }
+
     func testNoDeviceOperationReadsWritesOrDeletesTheVaultKeyItem() async throws {
         let library = try makeLibrary()
         let mutations = library.keys.mutations
@@ -404,7 +446,8 @@ final class DeviceStorageTests: XCTestCase {
 
     func testDeviceItemConflictsNameTheirItemAndTheManualRecovery() {
         XCTAssertEqual(Set(DeviceKeychainAccount.allCases.map(\.rawValue)),
-                       ["device-message-key", "device-agreement-key", "device-approval-key", "paired-devices", "device-identity-v2", "device-state-write-v2"])
+                       ["device-message-key", "device-agreement-key", "device-approval-key", "paired-devices",
+                        "device-identity-v2", "device-state-write-v2", "device-reset-v2"])
         for account in DeviceKeychainAccount.allCases {
             let message = account.itemKind.conflictMessage
             XCTAssertEqual(AppKeyStoreError.conflictingItem(account.itemKind).errorDescription, message)

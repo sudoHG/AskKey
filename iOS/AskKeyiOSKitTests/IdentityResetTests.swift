@@ -4,6 +4,36 @@ import XCTest
 
 @MainActor
 final class IdentityResetTests: XCTestCase {
+    func testResetCompletesWhileTheOldInboxFetchIsSuspended() async throws {
+        let world = TestWorld()
+        await world.setUpPhone()
+        let entered = expectation(description: "zone fetch is suspended")
+        let (release, gate) = AsyncStream<Void>.makeStream()
+        world.cloud.callHook = { call in
+            guard call.kind == .zoneFetch else { return }
+            entered.fulfill()
+            await Task.detached { for await _ in release {} }.value
+        }
+        let services = try XCTUnwrap(world.model.services)
+        let oldList = try await services.registry.list()
+        let poll = Task { await world.model.processInbox() }
+        await fulfillment(of: [entered], timeout: 2)
+        world.model.identityBecameUnusable()
+        let reset = Task { await world.model.resetIdentity() }
+        let finished = expectation(description: "reset completed independently")
+        Task { await reset.value; finished.fulfill() }
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertTrue(world.keychain.accounts.isEmpty)
+        XCTAssertEqual(world.model.stage, .welcome)
+        gate.finish()
+        await poll.value
+        await reset.value
+        await world.model.runWelcomeChecks()
+        XCTAssertThrowsError(try services.listStore.loadPairedDeviceList())
+        XCTAssertThrowsError(try services.listStore.savePairedDeviceList(oldList))
+        XCTAssertEqual(world.model.stage, .ready)
+    }
+
     func testKeysThatNoLongerRestoreShowTheResetAndResetDeletesEverything() async throws {
         let world = TestWorld()
         await world.setUpPhone()

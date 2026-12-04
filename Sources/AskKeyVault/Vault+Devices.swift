@@ -47,6 +47,8 @@ public struct DeviceInboxState: Codable, Equatable, Sendable {
     public var inboxToken: Data?
     /// The account `inboxToken` belongs to; a token of another account is dropped.
     public var tokenAccount: String?
+    /// An unfinished QR publication forces a fresh zone fetch on restart.
+    public var pendingPublications: Set<String>?
 
     public init(listAccount: String? = nil, inboxToken: Data? = nil, tokenAccount: String? = nil) {
         self.listAccount = listAccount
@@ -252,19 +254,18 @@ extension Vault {
 
     // MARK: Identity
 
-    /// The stored key blobs, or nil when this Mac has no identity. Needs no
-    /// management session: messages are verified in the background. Each
-    /// item's tag is checked before its blob is returned.
-    /// Resets an unusable identity: closes the storage epoch, then deletes
-    /// the list, the three keys and the inbox state. Requires the management
-    /// session. The caller stops its device services first.
+    /// Latches deletion of both identity generations and inbox state in the
+    /// management session. The caller stops its device services first.
     public func resetDeviceIdentity() throws {
-        try requireManagementSession()
-        approvalRequests.removeAllActiveApprovers()
-        deviceState.endEpoch()
         try deviceState.withLock {
-            try Data().write(to: deviceResetMarker, options: .atomic)
-            try finishDeviceReset(keys: policyKeyStore())
+            try requireManagementSession()
+            revokeDeviceIdentity()
+            let keys = try policyKeyStore()
+            let intent = DeviceKeyBlobAuthentication.seal(Data([2]), account: .resetIntent, using: try requireKey())
+            if try keys.loadDeviceItem(.resetIntent) != intent {
+                try keys.saveDeviceItem(intent, account: .resetIntent)
+            }
+            try finishDeviceReset(keys: keys)
         }
     }
 
@@ -480,7 +481,13 @@ extension Vault {
                 throw DeviceStorageError.eraseInProgress
             }
             let keys = try policyKeyStore()
-            if FileManager.default.fileExists(atPath: deviceResetMarker.path) { try finishDeviceReset(keys: keys) }
+            if let intent = try keys.loadDeviceItem(.resetIntent) {
+                guard try DeviceKeyBlobAuthentication.open(intent, account: .resetIntent, using: requireKey()) == Data([2])
+                else { throw DeviceStorageError.identityRefused }
+                revokeDeviceIdentity()
+                try finishDeviceReset(keys: keys)
+                if epoch != nil { throw DeviceStorageError.servicesStopped }
+            }
             if try keys.loadDeviceItem(.writeIntent) != nil { try recoverDeviceIntent(keys: keys, key: requireKey()) }
             return try body(keys)
         }

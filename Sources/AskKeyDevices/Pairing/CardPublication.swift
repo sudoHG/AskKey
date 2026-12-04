@@ -5,6 +5,7 @@ import Foundation
 enum CardPublicationError: Error { case collision }
 
 enum CardPublication {
+    static let bodySize = 8599
     static func qrKey(_ qr: PairingQRPayload) -> SymmetricKey {
         HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: qr.secret), salt: qr.sessionID.rawValue,
                                info: DomainLabel.v2("QR card publication"), outputByteCount: 32)
@@ -29,7 +30,7 @@ enum CardPublication {
     static func open(_ envelope: DeviceEnvelope, recipient: DeviceID, sender: DeviceID, scope: Data, purpose: UInt8,
                      key: SymmetricKey, now: Date) throws -> DeviceCard {
         let route = try MessageCodec.routing(of: envelope, ownID: recipient, now: now)
-        guard route.kind == .cardPublication, route.sender == sender, envelope.body.count == 8599 else {
+        guard route.kind == .cardPublication, route.sender == sender else {
             throw DeviceMessageRefusal.malformed
         }
         let header = MessageCodec.header(kind: .cardPublication, sender: sender, recipient: recipient, messageID: route.messageID,

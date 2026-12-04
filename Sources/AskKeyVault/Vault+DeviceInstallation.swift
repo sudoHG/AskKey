@@ -3,12 +3,15 @@ import CryptoKit
 import Foundation
 
 extension Vault {
-    var deviceResetMarker: URL { libraryDirectory.appendingPathComponent("device-reset-pending") }
+    func revokeDeviceIdentity() {
+        approvalRequests.removeAllActiveApprovers()
+        deviceState.endEpoch()
+    }
 
     func finishDeviceReset(keys: AppKeyStore) throws {
         try deleteDeviceItems(from: keys)
         try removeDeviceInboxStateFile()
-        try FileManager.default.removeItem(at: deviceResetMarker)
+        try keys.deleteDeviceItem(.resetIntent)
     }
 
     func identityItem(keys: AppKeyStore, key: SymmetricKey) throws -> DeviceIdentityItem? {

@@ -2,7 +2,7 @@ import Foundation
 
 package enum AppKeychainItemKind: Equatable, Sendable {
     case vaultKey, pendingKey, legacyKey, agentAccessPolicy
-    case deviceMessageKey, deviceAgreementKey, deviceApprovalKey, pairedDevices, deviceIdentityV2, deviceWriteIntent
+    case deviceMessageKey, deviceAgreementKey, deviceApprovalKey, pairedDevices, deviceIdentityV2, deviceWriteIntent, deviceResetIntent
 
     package var conflictMessage: String {
         switch self {
@@ -25,6 +25,8 @@ package enum AppKeychainItemKind: Equatable, Sendable {
             return "Ask Key found conflicting \(account) items. Quit Ask Key and inspect login.keychain-db in Keychain Access. Do not remove vault-key items."
         case .pairedDevices:
             return "Ask Key found a paired-devices item outside login.keychain-db or duplicate paired-devices items. Quit Ask Key. In Keychain Access, remove the conflicting Ask Key paired-devices items, then reopen Ask Key and pair your devices again. Do not remove vault-key items."
+        case .deviceResetIntent:
+            return "Ask Key found conflicting device-reset-v2 items. Quit Ask Key and inspect login.keychain-db in Keychain Access. Do not remove vault-key items."
         }
     }
 }
@@ -39,6 +41,7 @@ package enum DeviceKeychainAccount: String, CaseIterable, Sendable {
     case pairedDevices = "paired-devices"
     case identityV2 = "device-identity-v2"
     case writeIntent = "device-state-write-v2"
+    case resetIntent = "device-reset-v2"
 
     package var itemKind: AppKeychainItemKind {
         switch self {
@@ -48,6 +51,7 @@ package enum DeviceKeychainAccount: String, CaseIterable, Sendable {
         case .pairedDevices: return .pairedDevices
         case .identityV2: return .deviceIdentityV2
         case .writeIntent: return .deviceWriteIntent
+        case .resetIntent: return .deviceResetIntent
         }
     }
 

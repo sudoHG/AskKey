@@ -256,7 +256,15 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         XCTAssertEqual(harness.coordinator.availability, .identityUnusable)
         XCTAssertTrue(harness.script.loggedEvents.contains(.identityUnusable))
 
-        let outcome11 = await harness.coordinator.resetIdentity()
+        let gate = AccountGate()
+        harness.backend.afterInboxRemoval = { await gate.wait() }
+        let coordinator = harness.coordinator
+        let reset = Task { await coordinator.resetIdentity() }
+        try await harness.waitUntil { self.harness.backend.removedInboxes == [mac] }
+        XCTAssertTrue(harness.library.keys.deviceItems.isEmpty)
+        XCTAssertEqual(coordinator.availability, .ready)
+        gate.release()
+        let outcome11 = await reset.value
         XCTAssertTrue(outcome11)
         XCTAssertEqual(harness.backend.removedInboxes, [mac])
         XCTAssertTrue(harness.library.keys.deviceItems.isEmpty)
@@ -278,6 +286,32 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         let transport = harness.transport
         try await harness.waitUntil { transport.records(in: mac).isEmpty }
         XCTAssertTrue(harness.transport.records(in: mac).isEmpty, "the hint made the Mac fetch and process")
+    }
+
+    func testPollProtectsQRDuringSendAndRestartCleansItUp() async throws {
+        let gate = AccountGate()
+        let coordinator = harness.coordinator
+        harness.backend.afterSend = { await gate.wait() }
+        let starting = Task { await coordinator.startPairing() }
+        try await harness.waitUntil { !self.harness.macSent(.cardPublication).isEmpty }
+        let publication = try XCTUnwrap(harness.macSent(.cardPublication).first)
+        let vault = harness.library.vault
+        XCTAssertEqual(try vault.loadDeviceInboxState().pendingPublications, [publication.recordName])
+        let mac = try XCTUnwrap(harness.macDeviceID)
+        let token = try vault.loadDeviceInboxState().inboxToken
+        await coordinator.refresh()
+        XCTAssertEqual(harness.transport.records(in: mac), [publication])
+        XCTAssertEqual(try vault.loadDeviceInboxState().inboxToken, token)
+        gate.release()
+        await starting.value
+        guard case .showingQRCode(let text, _) = coordinator.pairing else { return XCTFail("expected a published QR") }
+        XCTAssertEqual(try PairingQRPayload(text: text).sessionID.description, publication.recordName)
+        // Even a saved token beyond the record cannot orphan it after losing the QR secret.
+        let changes = try await harness.transport.fetchInboxChanges(of: mac, since: nil)
+        coordinator.saveToken(changes.newToken, account: "_synthetic-account-1")
+        await harness.relaunch()
+        XCTAssertTrue(harness.transport.records(in: mac).isEmpty)
+        XCTAssertNil(try vault.loadDeviceInboxState().pendingPublications)
     }
 
     func testLaunchProcessesIncomingMessagesAndKeepsTheInboxToken() async throws {

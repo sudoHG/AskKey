@@ -161,6 +161,7 @@ enum MessageCodec {
             throw DeviceMessageRefusal.lifetimeTooLong
         }
         guard envelope.body.first == bodyVersion, envelope.body.count <= maximumBodySize else { throw DeviceMessageRefusal.malformed }
+        if kind == .cardPublication, envelope.body.count != CardPublication.bodySize { throw DeviceMessageRefusal.malformed }
         return Routing(kind: kind, sender: sender, messageID: messageID, sentAt: sentAt, expiresAt: expiresAt)
     }
 
