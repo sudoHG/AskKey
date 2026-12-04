@@ -6,6 +6,42 @@ import XCTest
 /// Two simulated devices with software keys over the in-memory transport:
 /// each kind 10–13 message round-trips (ADR 0014; #310 acceptance 2).
 final class ApprovalFlowTests: XCTestCase {
+    func testStalledLegacyPublicationAllowsSuccessiveApprovalPolls() async throws {
+        let fixture = try await ApprovalFixture.make()
+        let phone = fixture.phone!, h = fixture.harness
+        let peer = try h.makeDevice(.macOS)
+        let old = try DeviceCard(bytes: peer.identity.legacyCardBytes(platform: .macOS, at: 1_800_000_000), legacy: true)
+        let pairing = try XCTUnwrap(PairingID(rawValue: Data(repeating: 3, count: 16)))
+        var list = try phone.store.loadPairedDeviceList()
+        try list.apply(.add(PairedDevice(card: old, pairingID: pairing, displayName: "Old Mac", pairedAt: h.clock.now())))
+        try phone.store.savePairedDeviceList(list)
+        let gate = Gate()
+        defer { gate.open() }
+        h.transport.beforeSubmission = { envelope in
+            if envelope.recipient == peer.id.text { await gate.wait() }
+        }
+        let completed = expectation(description: "both polls completed while CloudKit held the retry")
+        let polls = Task {
+            for _ in 0..<2 {
+                let request = try await fixture.sendRequest()
+                let report = try await phone.messenger.poll()
+                XCTAssertEqual(report.outcomes[request.sealed.envelope.recordName], .processed)
+                h.clock.advance(by: 31)
+            }
+            completed.fulfill()
+        }
+        try await gate.waitForArrivals(1)
+        await fulfillment(of: [completed], timeout: 2)
+        XCTAssertEqual(gate.arrived, 1)
+        let saved = try XCTUnwrap(phone.store.loadPairedDeviceList().device(peer.id)?.legacyPublication)
+        XCTAssertFalse(h.transport.sentEnvelopes.contains(saved))
+        let retries = await phone.messenger.upgradeRetryTasks
+        gate.open()
+        try await polls.value
+        for retry in retries.values { await retry.value }
+        XCTAssertEqual(h.transport.records(in: peer.id), [saved])
+    }
+
     func testKindsUseTheirRecordTypesLifetimesAndBaseMode() {
         let approval: [MessageKind] = [.approvalRequest, .approvalDecision, .approvalClosed, .approvalReceipt]
         XCTAssertEqual(approval.map(\.rawValue), [10, 11, 12, 13])

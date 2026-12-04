@@ -41,6 +41,36 @@ final class NamedFetchTests: XCTestCase {
         await XCTAssertEqualAsync(try await fixture.mac.poll().processed, 0, "the zone poll finds nothing left")
     }
 
+    func testAccountChangeDuringHandlingOrDeleteSubmissionKeepsZoneAndNamedBatches() async throws {
+        for named in [false, true] {
+            for atSubmission in [false, true] {
+                let fixture = try await ApprovalFixture.make()
+                let (_, decision) = try await decisionReady(fixture)
+                let mac = fixture.mac!, transport = fixture.harness.transport
+                var junk = decision.envelope
+                junk.recordName = MessageID.random().text
+                transport.deleteRecord(named: decision.envelope.recordName, from: mac.id)
+                transport.insert(junk, intoInboxOf: mac.id)
+                transport.insert(decision.envelope, intoInboxOf: mac.id)
+                let names = [junk.recordName, decision.envelope.recordName]
+                let token = await mac.messenger.inboxToken
+                let access = mac.messenger.upgradeAccess
+                let change: @Sendable () -> Void = { access.setAvailable(false); access.setAvailable(true) }
+                if atSubmission { transport.beforeDeletion = change }
+                else { fixture.outstanding.beforeHandling = { change() } }
+                let outcomes = try await named ? mac.messenger.fetchNamedMessages(names).outcomes : mac.poll().outcomes
+                XCTAssertEqual(outcomes, [names[0]: .failed, names[1]: .failed])
+                XCTAssertEqual(transport.records(in: mac.id).map(\.recordName), names)
+                await XCTAssertEqualAsync(await mac.messenger.inboxToken, token)
+                transport.beforeDeletion = nil
+                fixture.outstanding.beforeHandling = nil
+                _ = try await mac.poll()
+                XCTAssertTrue(transport.records(in: mac.id).isEmpty)
+                XCTAssertEqual(fixture.outstanding.applied.count, 1)
+            }
+        }
+    }
+
     func testAFoundRecordPassesTheSameRules() async throws {
         let fixture = try await ApprovalFixture.make()
         let (request, decision) = try await decisionReady(fixture)
@@ -347,5 +377,5 @@ private struct PlainTransport: DeviceTransport {
         InboxChanges(envelopes: [], newToken: InboxChangeToken(data: Data()))
     }
 
-    func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {}
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws {}
 }

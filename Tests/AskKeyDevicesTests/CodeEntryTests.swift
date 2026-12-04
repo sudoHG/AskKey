@@ -539,7 +539,7 @@ private final class SuspendingTransport: DeviceTransport, @unchecked Sendable {
         try await inner.fetchInboxChanges(of: device, since: token)
     }
 
-    func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {
-        try await inner.deleteMessages(recordNames, from: device)
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws {
+        try await inner.deleteMessages(recordNames, from: device, permit: permit)
     }
 }

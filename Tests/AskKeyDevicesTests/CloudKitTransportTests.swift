@@ -162,6 +162,19 @@ final class CloudKitTransportTests: XCTestCase {
         XCTAssertEqual(service.deleteBatchSizes, [400, 1])
     }
 
+    func testDeletionChecksTheFetchGenerationAtEachCloudKitSubmission() async throws {
+        let access = DeviceUpgradeAccess()
+        let permit = DeviceInboxDeletionPermit(access: access, generation: access.generation)
+        let service = FakeCloudKitService(afterDeleteBatch: { access.setAvailable(false) })
+        let inbox = CloudKitDeviceTransport(service: service, deviceID: phone, platform: .iOS)
+        _ = try await inbox.prepareInbox()
+        let names = (0..<401).map { _ in MessageID.random().text }
+        await XCTAssertThrowsErrorAsync(try await inbox.deleteMessages(names, from: phone, permit: permit)) {
+            XCTAssertEqual($0 as? DeviceMessageRefusal, .bindingMismatch)
+        }
+        XCTAssertEqual(service.deleteBatchSizes, [400])
+    }
+
     func testRemovingTheInboxDeletesTheZoneAndBothSubscriptions() async throws {
         let inbox = transport(phone, .iOS)
         _ = try await inbox.prepareInbox()

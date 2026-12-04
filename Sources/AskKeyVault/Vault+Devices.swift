@@ -441,14 +441,20 @@ extension Vault {
     // MARK: Inbox state
 
     public func loadDeviceInboxState() throws -> DeviceInboxState {
-        try withDeviceStorage { _ in readDeviceInboxState() }
+        try withDeviceStorage { _ in (try? readDeviceInboxState()) ?? DeviceInboxState() }
     }
 
-    func readDeviceInboxState() -> DeviceInboxState {
-        guard let file = try? FileHandle(forReadingFrom: deviceInboxStateURL) else { return DeviceInboxState() }
+    func readDeviceInboxState() throws -> DeviceInboxState {
+        let fd = Darwin.open(deviceInboxStateURL.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+        guard fd >= 0 else {
+            let code = errno
+            if code == ENOENT { return DeviceInboxState() }
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? file.close() }
         let limit = 64 * 1024
-        guard let data = try? file.read(upToCount: limit + 1), data.count <= limit,
+        guard let data = try file.read(upToCount: limit + 1), data.count <= limit,
               let cache = try? JSONDecoder().decode(DeviceInboxState.self, from: data),
               cache.listAccount.map(PairedDeviceList.validAccount) != false else { return DeviceInboxState() }
         return cache

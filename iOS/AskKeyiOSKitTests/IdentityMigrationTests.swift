@@ -27,12 +27,22 @@ final class IdentityMigrationTests: XCTestCase {
         try store.savePairedDeviceList(PairedDeviceList(devices: [oldEntry(phone, .iOS)]))
         let messenger = DeviceMessenger(identity: mac, platform: .macOS, registry: PairedDeviceRegistry(store: store),
                                         transport: w.cloud.transport(for: mac.deviceID), clock: w.clock)
+        func pollPhone() async {
+            await w.model.processInbox()
+            if let current = w.model.services?.messenger {
+                for task in await current.upgradeRetryTasks.values { await task.value }
+            }
+        }
+        func pollMac() async throws {
+            _ = try await messenger.poll()
+            for task in await messenger.upgradeRetryTasks.values { await task.value }
+        }
         await w.model.start()
         XCTAssertEqual(try w.model.listStore.loadPairedDeviceList().listAccount, "_user-a")
         XCTAssertEqual(w.localState.inboxPosition, InboxPosition(userRecordName: "_user-a", token: nil))
-        await w.model.processInbox()
-        _ = try await messenger.poll()
-        await w.model.processInbox()
+        await pollPhone()
+        try await pollMac()
+        await pollPhone()
         XCTAssertEqual(w.model.pairedMacs.first?.phase, .answering)
         XCTAssertFalse(try XCTUnwrap(w.model.pairedMacs.first).isApprover)
         XCTAssertTrue(phone.approvalReasons.isEmpty)
@@ -52,27 +62,28 @@ final class IdentityMigrationTests: XCTestCase {
         phone.approvalBehavior = .sign
         await w.model.consentToUpgrade(mac: mac.deviceID.text)
         w.clock.advance(by: 31)
-        await w.model.processInbox()
-        _ = try await messenger.poll()
+        await pollPhone()
+        try await pollMac()
         try await messenger.consentToUpgrade(peer: phone.deviceID, pairingID: pair, reason: "Upgrade")
         w.cloud.failSends { $0.kind == Int64(MessageKind.upgradeAcknowledgement.rawValue) }
         w.clock.advance(by: 31)
-        _ = try await messenger.poll()
-        await w.model.processInbox()
+        try await pollMac()
+        await pollPhone()
         XCTAssertEqual(w.model.pairedMacs.first?.phase, .active)
         XCTAssertNotNil(w.model.upgradePollTask, "the last active peer still owes an acknowledgement")
         // No duplicate Commit or creation push arrives to drive the retry.
         let commits = w.cloud.records(in: phone.deviceID).filter { $0.kind == Int64(MessageKind.upgradeCommit.rawValue) }
         try await w.cloud.transport(for: phone.deviceID).deleteMessages(commits.map(\.recordName), from: phone.deviceID)
         w.clock.advance(by: 31)
-        await w.model.processInbox()
+        await pollPhone()
         XCTAssertNotNil(w.model.upgradePollTask, "a failed acknowledgement keeps its scheduled retry")
         XCTAssertFalse(w.cloud.sent(.upgradeAcknowledgement, from: phone.deviceID).isEmpty)
         w.cloud.failSends(where: nil)
         w.clock.advance(by: 31)
-        await w.model.processInbox()
+        await pollPhone()
+        await w.model.refreshList()
         XCTAssertNil(w.model.upgradePollTask)
-        _ = try await messenger.poll()
+        try await pollMac()
         XCTAssertTrue(try XCTUnwrap(w.model.pairedMacs.first).isApprover)
         XCTAssertEqual(try store.loadPairedDeviceList().device(phone.deviceID)?.phase, .active)
     }
@@ -84,6 +95,8 @@ final class IdentityMigrationTests: XCTestCase {
         try addLegacyMac(to: w)
         let phone = try w.phone
         await w.model.processInbox()
+        let messenger = try XCTUnwrap(w.model.services?.messenger)
+        for task in await messenger.upgradeRetryTasks.values { await task.value }
         XCTAssertEqual(w.cloud.sent(.cardPublication, from: phone.deviceID).count, 1)
         XCTAssertEqual(w.model.stage, .ready)
     }

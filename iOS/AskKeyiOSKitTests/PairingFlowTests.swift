@@ -49,6 +49,46 @@ final class PairingFlowTests: XCTestCase {
         XCTAssertEqual(flow.scanProblem, .notAPairingCode)
     }
 
+    func testSupersededScanCannotFetchCardBeforeTheInboxChecksTheAccount() async throws {
+        let phone = try world.phone.deviceID
+        let qr = try await world.mac.startPairing(displayName: TestWorld.macName)
+        world.model.startPairing()
+        let flow = try XCTUnwrap(world.model.pairing)
+        world.model.accountChecked = false
+        let (scanGate, releaseScan) = AsyncStream<Void>.makeStream()
+        let (pollGate, releasePoll) = AsyncStream<Void>.makeStream()
+        defer { releaseScan.finish(); releasePoll.finish() }
+        let scanChecking = expectation(description: "scan checking account")
+        let pollChecking = expectation(description: "inbox checking account")
+        let cloud = world.cloud
+        cloud.clearCalls()
+        cloud.callHook = { call in
+            guard call.kind == .accountState else { return }
+            if cloud.calls(by: phone).filter({ $0 == .accountState }).count == 1 {
+                scanChecking.fulfill()
+                for await _ in scanGate {}
+            } else {
+                pollChecking.fulfill()
+                for await _ in pollGate {}
+            }
+        }
+        let scan = Task { await flow.handleScanned(qr.text) }
+        await fulfillment(of: [scanChecking], timeout: 2)
+        let poll = Task { await world.model.processInbox() }
+        await fulfillment(of: [pollChecking], timeout: 2)
+        releaseScan.finish()
+        await scan.value
+        XCTAssertEqual(flow.stage, .scanning)
+        XCTAssertEqual(cloud.calls(by: phone), [.accountState, .accountState])
+        releasePoll.finish()
+        await poll.value
+        cloud.callHook = nil
+        flow.dismissScanProblem()
+        await flow.handleScanned(qr.text)
+        XCTAssertEqual(flow.stage, .waitingForCode)
+        XCTAssertEqual(cloud.sent(.pairingRequest, from: phone).count, 1)
+    }
+
     func testCameraIsRequestedOnceWhenNotDetermined() async throws {
         world.camera.current = .notDetermined
         world.model.startPairing()

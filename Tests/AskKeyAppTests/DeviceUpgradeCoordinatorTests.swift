@@ -1,6 +1,6 @@
 import AskKeyDevicesTestSupport
 import CryptoKit
-import Security
+import AskKeyTestSupport
 import XCTest
 @testable import AskKeyAppKit
 @testable import AskKeyDevices
@@ -45,15 +45,24 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
         let cache = h.library.vault.libraryDirectory.appendingPathComponent("device-inbox.json")
         try Data(#"{"listAccount":"_synthetic-account-1"}"#.utf8).write(to: cache)
         try phone.store.savePairedDeviceList(PairedDeviceList(devices: [oldPeer(mac, .macOS, name: "Studio Mac")]))
+        func pollPhone() async throws {
+            _ = try await phone.messenger.poll()
+            for task in await phone.messenger.upgradeRetryTasks.values { await task.value }
+        }
+        func pollMac() async throws {
+            await h.coordinator.refresh()
+            let messenger = try XCTUnwrap(h.coordinator.services?.messenger)
+            for task in await messenger.upgradeRetryTasks.values { await task.value }
+        }
         await h.coordinator.launch()
         XCTAssertNil(h.library.vault.approvalRequests.activeApproverGeneration(pairingID: pair.rawValue))
-        _ = try await phone.messenger.poll()
-        await h.coordinator.refresh()
-        _ = try await phone.messenger.poll()
+        try await pollPhone()
+        try await pollMac()
+        try await pollPhone()
         try await phone.messenger.consentToUpgrade(peer: mac.deviceID, pairingID: pair, reason: "Upgrade")
         h.clock.advance(by: 31)
-        _ = try await phone.messenger.poll()
-        await h.coordinator.refresh()
+        try await pollPhone()
+        try await pollMac()
         let row = try XCTUnwrap(h.coordinator.devices.first)
         XCTAssertEqual(row.phase, .authorizing)
         h.script.managementActive = false
@@ -68,13 +77,13 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
         XCTAssertEqual(h.coordinator.devices.first?.phase, .committing)
         XCTAssertNil(h.library.vault.approvalRequests.activeApproverGeneration(pairingID: pair.rawValue))
         h.clock.advance(by: 31)
-        await h.coordinator.refresh()
-        _ = try await phone.messenger.poll()
-        await h.coordinator.refresh()
+        try await pollMac()
+        try await pollPhone()
+        try await pollMac()
         // The previous Ready and its acknowledgement share the per-peer retry budget.
         h.clock.advance(by: 31)
-        _ = try await phone.messenger.poll()
-        await h.coordinator.refresh()
+        try await pollPhone()
+        try await pollMac()
         XCTAssertEqual(h.coordinator.devices.first?.phase, .active)
         XCTAssertNotNil(h.library.vault.approvalRequests.activeApproverGeneration(pairingID: pair.rawValue))
     }
@@ -139,17 +148,44 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
         defer { try? h.close() }
         try await h.pairPhone()
         let old = try XCTUnwrap(h.coordinator.services)
-        h.library.keys.deviceLoadFailure = AppKeyStoreError.securityFailure(errSecInteractionNotAllowed)
+        let active = try XCTUnwrap(h.coordinator.devices.first).pairingID.rawValue
+        let approvals = h.vault.approvalRequests
+        let generation = try XCTUnwrap(approvals.activeApproverGeneration(pairingID: active))
+        let other = try SimulatedPairingPhone(transport: h.transport, clock: h.clock)
+        try await h.pair(other, name: "Other phone")
+        let revoked = try XCTUnwrap(h.coordinator.devices.first { $0.id == other.deviceID }).pairingID.rawValue
+        XCTAssertNotNil(approvals.activeApproverGeneration(pairingID: revoked))
+        let locked = AppKeyStoreError.securityFailure(-25308) // errSecInteractionNotAllowed
+        h.library.keys.deviceSaveFailure = locked
+        let removed = await h.coordinator.removeDevice(other.deviceID)
+        XCTAssertFalse(removed)
+        XCTAssertNil(approvals.activeApproverGeneration(pairingID: revoked))
+        h.library.keys.deviceSaveFailure = nil
+        h.library.keys.deviceLoadFailure = locked
         await h.coordinator.accountMayHaveChanged()
         XCTAssertEqual(h.coordinator.availability, .storageUnavailable)
         XCTAssertNil(h.coordinator.services)
+        XCTAssertNil(approvals.activeApproverGeneration(pairingID: active))
         XCTAssertThrowsError(try old.messenger.upgradeAccess.token())
         h.library.keys.deviceLoadFailure = nil
         await h.coordinator.devicesOpened()
         XCTAssertEqual(h.coordinator.availability, .ready)
         XCTAssertEqual(h.coordinator.account, .available)
         XCTAssertEqual(h.coordinator.services?.deviceID, old.deviceID)
-        XCTAssertEqual(h.coordinator.devices.map(\.id), [h.phone.deviceID])
+        XCTAssertEqual(Set(h.coordinator.devices.map(\.id)), [h.phone.deviceID, other.deviceID])
+        XCTAssertGreaterThan(try XCTUnwrap(approvals.activeApproverGeneration(pairingID: active)), generation)
+        XCTAssertNil(approvals.activeApproverGeneration(pairingID: revoked))
+
+        // Storage can also fail after CloudKit answers, during account adoption.
+        let state = try h.vault.loadDeviceInboxState()
+        h.library.keys.deviceLoadFailure = locked
+        await h.coordinator.apply(.accountChanged(userRecordName: "other"), stored: state, check: h.coordinator.accountCheck)
+        XCTAssertNil(approvals.activeApproverGeneration(pairingID: active))
+        XCTAssertNil(h.coordinator.services)
+        h.library.keys.deviceLoadFailure = nil
+        await h.coordinator.devicesOpened()
+        XCTAssertNotNil(approvals.activeApproverGeneration(pairingID: active))
+        XCTAssertNil(approvals.activeApproverGeneration(pairingID: revoked))
     }
 
     func testStartupOffersResetForAnOlderListOrARefusedMigrationSource() async throws {

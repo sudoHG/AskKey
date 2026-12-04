@@ -215,9 +215,9 @@ final class FakeInboxTransport: InboxTransport, NamedInboxFetching, @unchecked S
         return try cloud.fetch(device, since: token)
     }
 
-    func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws {
         await cloud.record(.delete(recordNames), by: self.device)
-        cloud.delete(recordNames, from: device)
+        try DeviceInboxDeletionPermit.submit(with: permit) { cloud.delete(recordNames, from: device) }
     }
 
     func fetchMessages(named recordNames: [String], from device: DeviceID) async throws -> NamedInboxFetch {

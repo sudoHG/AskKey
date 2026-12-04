@@ -100,6 +100,7 @@ public actor DeviceMessenger {
 
     public nonisolated let upgradeAccess = DeviceUpgradeAccess()
     var upgradeRetry: [PairingID: Date] = [:]
+    var upgradeRetryTasks: [PairingID: Task<Void, Never>] = [:]
     var upgradeInFlight: Set<PairingID> = []
     var sendPermits: [DeviceID: DeviceSendPermit] = [:]
     var changingPeers: [DeviceID: Int] = [:]
@@ -400,9 +401,13 @@ public actor DeviceMessenger {
     /// messages, and forgetting processed IDs whose messages expired.
     /// `poll()` calls it; a pairing sheet can also call it on a timer.
     public func advanceTimers() async throws {
+        try await retryUpgrades()
+        await advanceLocalTimers()
+    }
+
+    func advanceLocalTimers() async {
         let now = clock.now()
         processed.prune(now: now)
-        try await retryUpgrades()
         await cleanPublications()
         await adoptStoredChecks()
         for rollback in pendingRollbacks { await roll(back: rollback) }

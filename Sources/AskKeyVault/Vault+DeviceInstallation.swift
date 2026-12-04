@@ -120,7 +120,7 @@ extension Vault {
 
     private func finishInstallation(_ item: DeviceIdentityItem, keys: AppKeyStore, key: SymmetricKey) throws -> DeviceIdentityKeyBlobs {
         guard let owner = item.blobs.hybrid?.card else { throw DeviceStorageError.identityRefused }
-        let cache = readDeviceInboxState()
+        let cache = item.installed ? (try? readDeviceInboxState()) ?? DeviceInboxState() : try readDeviceInboxState()
         try installDeviceList(for: item, owner: owner, legacyAccount: cache.listAccount, keys: keys, key: key)
         try discardLegacyInboxMetadata(cache, installing: !item.installed)
         if !item.installed {

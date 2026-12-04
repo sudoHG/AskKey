@@ -1,5 +1,6 @@
 import CloudKit
 import Foundation
+import os
 
 /// `CloudKitInboxService` over a real container's private database. It is
 /// created only from an identifier the caller passes in, never from
@@ -76,9 +77,22 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
         }
     }
 
-    func deleteRecords(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<Void, Error>] {
-        try await database.modifyRecords(saving: [], deleting: ids, savePolicy: .ifServerRecordUnchanged,
-                                         atomically: false).deleteResults
+    func deleteRecords(_ ids: [CKRecord.ID], permit: DeviceInboxDeletionPermit?) async throws -> [CKRecord.ID: Result<Void, Error>] {
+        try await withCheckedThrowingContinuation { continuation in
+            let results = OSAllocatedUnfairLock(initialState: [CKRecord.ID: Result<Void, Error>]())
+            let operation = CKModifyRecordsOperation(recordIDsToDelete: ids)
+            operation.isAtomic = false
+            operation.perRecordDeleteBlock = { id, result in results.withLock { $0[id] = result } }
+            operation.modifyRecordsResultBlock = { result in
+                if case .failure(let error) = result, (error as? CKError)?.code != .partialFailure {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: results.withLock { $0 })
+                }
+            }
+            do { try DeviceInboxDeletionPermit.submit(with: permit) { database.add(operation) } }
+            catch { continuation.resume(throwing: error) }
+        }
     }
 
     func fetchRecords(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {

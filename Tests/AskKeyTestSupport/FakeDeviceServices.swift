@@ -213,8 +213,8 @@ final class FakeDeviceInbox: DeviceInbox, @unchecked Sendable {
         return try await backend.transport.fetchInboxChanges(of: device, since: token)
     }
 
-    func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {
-        try await backend.transport.deleteMessages(recordNames, from: device)
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws {
+        try await backend.transport.deleteMessages(recordNames, from: device, permit: permit)
     }
 
     func prepareInbox() async throws -> InboxPreparation {

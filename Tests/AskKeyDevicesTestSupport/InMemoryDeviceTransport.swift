@@ -38,6 +38,12 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
     private var namedFetches: [[String]] = []
     private var namedFetchHook: (@Sendable () -> Void)?
     private var zoneFetchHook: (@Sendable () -> Void)?
+    private var deletionHook: (@Sendable () -> Void)?
+
+    public var beforeDeletion: (@Sendable () -> Void)? {
+        get { lock.withLock { deletionHook } }
+        set { lock.withLock { deletionHook = newValue } }
+    }
 
     private var submissionHook: (@Sendable (DeviceEnvelope) async -> Void)?
     public var beforeSubmission: (@Sendable (DeviceEnvelope) async -> Void)? {
@@ -159,9 +165,10 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
         }
     }
 
-    public func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {
-        lock.withLock {
-            for name in recordNames { inboxes[device.text]?[name] = nil }
+    public func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws {
+        beforeDeletion?()
+        try DeviceInboxDeletionPermit.submit(with: permit) {
+            lock.withLock { for name in recordNames { inboxes[device.text]?[name] = nil } }
         }
     }
 

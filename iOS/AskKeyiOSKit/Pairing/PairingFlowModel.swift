@@ -115,12 +115,11 @@ public final class PairingFlowModel: Identifiable {
         stage = .sending
         scanProblem = nil
         do {
-            if let host {
-                if !host.accountChecked || host.accountNotice != nil { await host.refreshAccount() }
-                guard !finished, self.attempt == attempt else { return }
-                guard host.accountNotice == nil, host.services?.messenger === messenger else {
-                    throw DeviceTransportError.notAuthenticated
-                }
+            guard let host else { throw DeviceTransportError.notAuthenticated }
+            if !host.accountChecked || host.accountNotice != nil { await host.refreshAccount() }
+            guard !finished, self.attempt == attempt else { return }
+            guard host.accountChecked, host.accountNotice == nil, host.services?.messenger === messenger else {
+                throw DeviceTransportError.notAuthenticated
             }
             try await messenger.joinPairing(scannedText: text, displayName: deviceName, attempt: attempt)
             guard self.attempt == attempt, !finished else { return }

@@ -54,8 +54,8 @@ final class KindRecordingTransport: InboxTransport, NamedInboxFetching, @uncheck
         return changes
     }
 
-    func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {
-        try await base.deleteMessages(recordNames, from: device)
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws {
+        try await base.deleteMessages(recordNames, from: device, permit: permit)
     }
 
     /// Throws `DeviceMessengerError.namedFetchUnavailable` when the

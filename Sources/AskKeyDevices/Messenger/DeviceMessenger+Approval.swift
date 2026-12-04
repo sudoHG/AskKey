@@ -66,6 +66,10 @@ extension DeviceMessenger {
         _ = try await process(fetch.envelopes, malformed: fetch.malformedRecordNames, failed: fetch.failedRecordNames,
                               carrying: [], upgradeEpoch: upgradeEpoch, into: &inbox)
         var report = NamedFetchReport()
+        guard upgradeAccess.generation == upgradeEpoch else {
+            for name in recordNames { report.outcomes[name] = .failed }
+            return report
+        }
         report.outcomes = inbox.outcomes
         report.notYet = fetch.missingRecordNames
         report.retryAfter = fetch.retryAfter

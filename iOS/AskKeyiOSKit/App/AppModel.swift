@@ -61,8 +61,8 @@ public final class AppModel {
     }
     @ObservationIgnored var pendingSetup: PendingSetup?
     @ObservationIgnored var resetInbox: (any InboxTransport)?
-    /// The iCloud account was checked since the identity was restored or
-    /// created; observed, so This iPhone says nothing about iCloud before.
+    /// The latest check for this identity has finished. While it is pending,
+    /// a scan cannot use the previous account result.
     var accountChecked = false
     @ObservationIgnored private(set) var listAccount: String?
     @ObservationIgnored var pushHints: [String: PushHint] = [:]
@@ -434,6 +434,7 @@ public final class AppModel {
     /// only after the tapped record's own fetch (#337).
     func checkAccount(_ services: DeviceServices) async -> Bool {
         accountCheckGeneration += 1
+        accountChecked = false
         let check = accountCheckGeneration
         let state = await services.transport.accountState(storedUserRecordName: listAccount)
         guard self.services === services, check == accountCheckGeneration else { return false }

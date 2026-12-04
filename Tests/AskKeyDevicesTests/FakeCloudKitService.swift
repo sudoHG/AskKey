@@ -29,11 +29,14 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
 
     private let beforeMessageFetch: @Sendable () async -> Void
     private let beforeZoneSave: @Sendable () async -> Void
+    private let afterDeleteBatch: @Sendable () -> Void
 
     init(beforeMessageFetch: @escaping @Sendable () async -> Void = {},
-         beforeZoneSave: @escaping @Sendable () async -> Void = {}) {
+         beforeZoneSave: @escaping @Sendable () async -> Void = {},
+         afterDeleteBatch: @escaping @Sendable () -> Void = {}) {
         self.beforeMessageFetch = beforeMessageFetch
         self.beforeZoneSave = beforeZoneSave
+        self.afterDeleteBatch = afterDeleteBatch
     }
 
     // Injected behavior; set before the call it affects.
@@ -217,7 +220,12 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
         }
     }
 
-    func deleteRecords(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<Void, Error>] {
+    func deleteRecords(_ ids: [CKRecord.ID], permit: DeviceInboxDeletionPermit?) async throws -> [CKRecord.ID: Result<Void, Error>] {
+        defer { afterDeleteBatch() }
+        return try DeviceInboxDeletionPermit.submit(with: permit) { deleteRecords(ids) }
+    }
+
+    private func deleteRecords(_ ids: [CKRecord.ID]) -> [CKRecord.ID: Result<Void, Error>] {
         locked {
             deleteBatches.append(ids.count)
             var results: [CKRecord.ID: Result<Void, Error>] = [:]

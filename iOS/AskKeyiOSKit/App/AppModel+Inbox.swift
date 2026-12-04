@@ -141,7 +141,10 @@ extension AppModel {
     private func pollOnce() async {
         guard stage == .ready, let services else { return }
         var preparing = false
-        if !accountChecked || accountNotice != nil { preparing = await checkAccount(services) }
+        if !accountChecked || accountNotice != nil {
+            guard await checkAccount(services) else { return }
+            preparing = true
+        }
         guard accountNotice == nil, self.services === services else { return }
         // The tapped record goes before the inbox preparation and the zone
         // poll: one fetch by name shows its card (#337).

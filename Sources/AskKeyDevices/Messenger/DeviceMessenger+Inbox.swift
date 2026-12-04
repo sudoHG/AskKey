@@ -36,7 +36,10 @@ extension DeviceMessenger {
         guard !isPolling else { return InboxReport() }
         isPolling = true
         defer { isPolling = false }
-        try await advanceTimers()
+        // The inbox can fetch while due retries are being sealed and journaled.
+        // Preparation reports local identity errors. CloudKit saves run independently.
+        async let retryPreparation: Void = retryUpgrades()
+        await advanceLocalTimers()
         var report = InboxReport()
         var cursor = inboxToken
         var restarted = false
@@ -53,14 +56,21 @@ extension DeviceMessenger {
                 committable = true
                 held = []
                 continue
+            } catch {
+                try await retryPreparation
+                throw error
             }
+            // Finish local list writes before applying this page to those peers.
+            // The saves themselves can still be pending when the page is processed.
+            try await retryPreparation
             let page = try await process(changes.envelopes, malformed: changes.malformedRecordNames,
                                          failed: changes.failedRecordNames, carrying: held, upgradeEpoch: upgradeEpoch, into: &report)
             held = page.held
             guard upgradeAccess.generation == upgradeEpoch else { break }
             committable = committable && page.settled
             if committable, held.isEmpty {
-                inboxToken = changes.newToken
+                do { try upgradeAccess.withGeneration(upgradeEpoch) { inboxToken = changes.newToken } }
+                catch { break }
             }
             cursor = changes.newToken
             guard changes.moreComing else { break }
@@ -79,11 +89,25 @@ extension DeviceMessenger {
                  upgradeEpoch: UInt64, into report: inout InboxReport) async throws -> (settled: Bool, held: [DeviceEnvelope]) {
         // Even malformed records and an empty page's token belong to the
         // account that issued the fetch. Leave the whole stale batch for retry.
-        guard upgradeAccess.generation == upgradeEpoch else {
-            let names = Set(envelopes.map(\.recordName) + malformed + failed)
-            for name in names { report.recordBusy(name) }
-            return (false, carried)
+        if upgradeAccess.generation == upgradeEpoch {
+            var updated = report
+            do {
+                let page = try await processCurrentBatch(envelopes, malformed: malformed, failed: failed, carrying: carried,
+                                                         upgradeEpoch: upgradeEpoch, into: &updated)
+                if upgradeAccess.generation == upgradeEpoch {
+                    report = updated
+                    return page
+                }
+            } catch {
+                if upgradeAccess.generation == upgradeEpoch { throw error }
+            }
         }
+        for name in Set((envelopes + carried).map(\.recordName) + malformed + failed) { report.recordBusy(name) }
+        return (false, [])
+    }
+
+    private func processCurrentBatch(_ envelopes: [DeviceEnvelope], malformed: [String], failed: [String], carrying carried: [DeviceEnvelope],
+                                     upgradeEpoch: UInt64, into report: inout InboxReport) async throws -> (settled: Bool, held: [DeviceEnvelope]) {
         let fetchedAt = clock.now()
         for envelope in envelopes where firstFetched[envelope.recordName] == nil {
             firstFetched[envelope.recordName] = fetchedAt
@@ -103,6 +127,7 @@ extension DeviceMessenger {
             progressed = false
             var held: [DeviceEnvelope] = []
             for envelope in pending {
+                guard upgradeAccess.generation == upgradeEpoch else { return (false, []) }
                 if envelope.expiresAt > clock.now(), ownPublications[envelope.recordName] == envelope {
                     firstFetched[envelope.recordName] = nil
                     settled = false
@@ -114,6 +139,7 @@ extension DeviceMessenger {
                 } catch let error as DeviceIdentityError {
                     throw error
                 } catch {
+                    guard upgradeAccess.generation == upgradeEpoch else { return (false, []) }
                     let failures = (failureCounts[envelope.recordName] ?? 0) + 1
                     failureCounts[envelope.recordName] = failures
                     guard failures >= Self.failureLimit else {
@@ -144,12 +170,14 @@ extension DeviceMessenger {
             }
             pending = held
         }
+        if !deletable.isEmpty {
+            guard upgradeAccess.generation == upgradeEpoch else { return (false, []) }
+            let permit = DeviceInboxDeletionPermit(access: upgradeAccess, generation: upgradeEpoch)
+            try await transport.deleteMessages(deletable, from: deviceID, permit: permit)
+        }
         for name in deletable {
             firstFetched[name] = nil
             failureCounts[name] = nil
-        }
-        if !deletable.isEmpty {
-            try await transport.deleteMessages(deletable, from: deviceID)
         }
         return (settled, pending)
     }

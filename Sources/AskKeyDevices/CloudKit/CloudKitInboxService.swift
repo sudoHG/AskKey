@@ -27,7 +27,7 @@ public protocol CloudKitInboxService: Sendable {
     /// fails with `CKError.serverRecordChanged`.
     func createRecord(_ record: CKRecord, permit: DeviceSendPermit?) async throws
     /// Each record's deletion result; an ID without an entry got no answer.
-    func deleteRecords(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<Void, Error>]
+    func deleteRecords(_ ids: [CKRecord.ID], permit: DeviceInboxDeletionPermit?) async throws -> [CKRecord.ID: Result<Void, Error>]
     /// Fetches records by ID in one request with the user-initiated quality
     /// of service: each record, or CloudKit's error for it
     /// (`CKError.unknownItem` when it does not exist). An ID without an entry

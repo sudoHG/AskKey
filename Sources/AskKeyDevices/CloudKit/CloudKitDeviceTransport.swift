@@ -289,7 +289,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     /// already gone counts as deleted; any other failure is thrown after
     /// every batch was tried, so the messenger keeps its token and the next
     /// poll deletes the rest.
-    public func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {
+    public func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws {
         try requireActive()
         let zoneID = CloudKitInboxLayout.zoneID(for: device)
         let ids = recordNames.filter { !$0.isEmpty }.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
@@ -298,7 +298,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
             try requireActive()
             let batch = Array(ids[start..<min(start + Self.deletionBatchSize, ids.count)])
             do {
-                let results = try await service.deleteRecords(batch)
+                let results = try await service.deleteRecords(batch, permit: permit)
                 for id in batch {
                     switch results[id] {
                     case .success?:
@@ -312,6 +312,8 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
                         firstFailure = firstFailure ?? CKError(.internalError)
                     }
                 }
+            } catch DeviceMessageRefusal.bindingMismatch {
+                throw DeviceMessageRefusal.bindingMismatch
             } catch let error where CloudKitErrorMapping.isZoneMissing(error) {
                 continue
             } catch {

@@ -311,9 +311,13 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
         }
     }
 
-    func deleteRecords(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<Void, Error>] {
+    func deleteRecords(_ ids: [CKRecord.ID], permit: DeviceInboxDeletionPermit?) async throws -> [CKRecord.ID: Result<Void, Error>] {
         note("deleteRecords", ids.first?.zoneID.zoneName ?? "")
-        return lock.withLock {
+        return try DeviceInboxDeletionPermit.submit(with: permit) { deleteRecords(ids) }
+    }
+
+    private func deleteRecords(_ ids: [CKRecord.ID]) -> [CKRecord.ID: Result<Void, Error>] {
+        lock.withLock {
             var results: [CKRecord.ID: Result<Void, Error>] = [:]
             for id in ids {
                 records[id] = nil

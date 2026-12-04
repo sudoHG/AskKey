@@ -16,11 +16,26 @@ public protocol DeviceTransport: Sendable {
     func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges
 
     /// Deletes processed or refused messages from `device`'s own inbox.
-    func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceInboxDeletionPermit?) async throws
 }
 
 public extension DeviceTransport {
     func send(_ envelope: DeviceEnvelope) async throws { try await send(envelope, permit: nil) }
+
+    func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {
+        try await deleteMessages(recordNames, from: device, permit: nil)
+    }
+}
+
+/// A fetched batch may delete records only in the account generation that issued the fetch.
+public struct DeviceInboxDeletionPermit: Sendable {
+    let access: DeviceUpgradeAccess
+    let generation: UInt64
+
+    public static func submit<T>(with permit: Self?, _ submit: () throws -> T) throws -> T {
+        guard let permit else { return try submit() }
+        return try permit.access.withGeneration(permit.generation, submit)
+    }
 }
 
 /// A queued upgrade may submit only while its pairing and account still authorize it.

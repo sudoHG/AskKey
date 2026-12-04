@@ -1,4 +1,4 @@
-import AskKeyDevices
+@testable import AskKeyDevices
 import AskKeyDevicesTestSupport
 import CryptoKit
 import Foundation
@@ -84,6 +84,39 @@ final class DeviceStorageTests: XCTestCase {
             boundary += 1
         }
         XCTAssertGreaterThan(boundary, 10)
+    }
+
+    func testUnreadableLegacyCacheLeavesImportPendingUntilItsAccountCanBeRead() throws {
+        let library = try makeLibrary()
+        let blobs = try syntheticBlobs()
+        let key = try library.key
+        for (account, data) in zip(Vault.deviceKeyAccounts, [blobs.message, blobs.agreement, blobs.approval]) {
+            library.keys.deviceItems[account] = DeviceKeyBlobAuthentication.seal(data, account: account, using: key)
+        }
+        let peer = try SoftwareDeviceIdentity().legacyCardBytes(platform: .iOS, at: 1_800_000_000)
+        let pair = try XCTUnwrap(PairingID(rawValue: Data(repeating: 7, count: 16)))
+        let entry = PairedDevice(card: try DeviceCard(bytes: peer, legacy: true), pairingID: pair,
+                                 displayName: "Phone", pairedAt: Date(timeIntervalSince1970: 1_800_000_000))
+        let legacy = try PairedDeviceListAuthentication.seal(PairedDeviceList(devices: [entry]), using: key)
+        library.keys.deviceItems[.pairedDevices] = legacy
+        let cache = library.paths.directory.appendingPathComponent("device-inbox.json")
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try library.vault.storedDeviceIdentityKeyBlobs(upgrade: { _ in blobs }))
+        XCTAssertEqual(library.keys.deviceItems[.pairedDevices], legacy)
+        XCTAssertEqual(try library.vault.identityItem(keys: library.keys, key: key)?.installed, false)
+
+        try FileManager.default.removeItem(at: cache)
+        try Data(#"{"listAccount":"owned"}"#.utf8).write(to: cache)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: cache.path)
+        XCTAssertThrowsError(try library.vault.storedDeviceIdentityKeyBlobs())
+        XCTAssertEqual(library.keys.deviceItems[.pairedDevices], legacy)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cache.path)
+        try library.reopen()
+        XCTAssertEqual(try library.vault.storedDeviceIdentityKeyBlobs(), blobs)
+        let list = try library.vault.storedPairedDeviceList()
+        XCTAssertEqual(list.listAccount, "owned")
+        XCTAssertEqual(list.devices, [entry])
+        XCTAssertNil(try library.vault.loadDeviceInboxState().listAccount)
     }
 
     func testIdentityAndListRoundTripAcrossReopening() async throws {

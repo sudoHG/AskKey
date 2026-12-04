@@ -257,7 +257,7 @@ package final class DeviceCoordinator {
 
     /// Ends the open services: every task, the pairing session's hold and
     /// authorization, and the identity and list in memory.
-    func stopServices() {
+    func stopServices(remoteApprovalSuspended: Bool = false) {
         lifecycle += 1
         pairingGeneration += 1
         launchTask?.cancel()
@@ -274,7 +274,7 @@ package final class DeviceCoordinator {
         pairingAuthentication = nil
         releaseExpiryHold()
         vault.endDevicePairingAuthorization()
-        stopRemoteApproval()
+        if !remoteApprovalSuspended { stopRemoteApproval() }
         stopAccountRecheck()
         services?.messenger.upgradeAccess.setAvailable(false)
         services = nil
@@ -427,7 +427,8 @@ package final class DeviceCoordinator {
         let stored: DeviceInboxState
         do { stored = try environment.inboxState.load() }
         catch {
-            stopServices()
+            suspendRemoteApproval()
+            stopServices(remoteApprovalSuspended: true)
             storageUnavailable(error)
             return
         }
@@ -448,7 +449,7 @@ package final class DeviceCoordinator {
                 do {
                     if try vault.adoptDeviceListAccount(name) { services.listAccount = name }
                 } catch {
-                    stopServices()
+                    stopServices(remoteApprovalSuspended: true)
                     storageUnavailable(error)
                     return
                 }
