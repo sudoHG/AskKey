@@ -7,6 +7,9 @@ struct CredentialEditorView: View {
     let credential: ManagedTextCredential?
     let onClose: (() -> Void)?
     let onChooseAnotherType: (() -> Void)?
+    /// An `.env` import for an existing credential, applied after its
+    /// contents load as choosing the file then would.
+    private let pendingImport: [(name: String, value: String)]
 
     @Environment(VaultViewModel.self) var vault
     @Environment(\.dismiss) var dismiss
@@ -43,6 +46,7 @@ struct CredentialEditorView: View {
         self.credential = credential
         self.onClose = onClose
         self.onChooseAnotherType = onChooseAnotherType
+        pendingImport = credential == nil ? [] : initialImport
         _name = State(initialValue: credential?.name ?? "")
         _value = State(initialValue: "")
         _usageInstructions = State(initialValue: credential?.usageInstructions ?? "")
@@ -133,6 +137,9 @@ struct CredentialEditorView: View {
                     }
                 }
                 CredentialFormField(appLocalized("Contents")) { contents }
+                if let credential, let editImport = editImportPresentation(credential) {
+                    FrozenImportReplacementChanges(presentation: editImport)
+                }
                 if replacement == nil {
                     moreSettings
                 } else {
@@ -167,6 +174,14 @@ struct CredentialEditorView: View {
             )
         )
         .background(Theme.windowBackground)
+        .task { await applyPendingImport() }
+    }
+
+    @MainActor
+    private func applyPendingImport() async {
+        guard credential != nil, !pendingImport.isEmpty, !didLoadSecrets else { return }
+        await loadExistingSecrets()
+        if didLoadSecrets { applyEnvImport(pendingImport) }
     }
 
     @ViewBuilder

@@ -56,18 +56,16 @@ extension Vault {
             guard var existing = try store.fetchCredential(id: id) else {
                 throw VaultError.credentialNotFound(id)
             }
-            // As at delivery, the stored items must match the authenticated
-            // metadata the owner was shown.
-            let current = try credentialComponents(from: existing, key: key)
-            guard try CredentialComponentMetadata.read(from: existing, using: key)
-                    == CredentialComponentMetadata(components: current) else {
-                throw CredentialRecordAuthenticationError.invalidAuthentication
+            // Deliveries come from the authenticated metadata the owner was
+            // shown. The outgoing material is never validated against current
+            // import limits, so historical credentials stay replaceable.
+            let masks = try storedComponentMasks(existing, key: key)
+            let current = try CredentialComponentMetadata.read(from: existing, using: key).components.map {
+                ManagedCredentialComponent(name: $0.name, kind: $0.payloadKind, value: nil,
+                    delivery: $0.delivery, masked: masks[$0.name] ?? true)
             }
             let validated = try CredentialBundleValidator.validatedComponents(
-                CredentialImportReplacement.components(imported, replacing: current.map {
-                    ManagedCredentialComponent(name: $0.name, kind: $0.value.payloadKind,
-                        value: nil, delivery: $0.delivery, masked: $0.masked)
-                })
+                CredentialImportReplacement.components(imported, replacing: current)
             )
             existing.encryptedPayload = try VaultCrypto.encrypt(JSONEncoder().encode(validated), using: key)
             existing.encryptedComponentMetadata = try CredentialComponentMetadata(components: validated).encrypted(using: key)
@@ -82,4 +80,18 @@ extension Vault {
         }
         return try managedCredential(from: prepared, key: key, includeSecrets: false)
     }
+
+    /// Masking by item name. Only bundles store it; single items are masked.
+    private func storedComponentMasks(_ record: CredentialRecord, key: SymmetricKey) throws -> [String: Bool] {
+        guard record.payloadKind == CredentialPayloadKind.bundle.rawValue else { return [:] }
+        let stored = try JSONDecoder().decode([StoredComponentMask].self,
+            from: VaultCrypto.decryptData(record.encryptedPayload, using: key))
+        return Dictionary(stored.map { ($0.name, $0.masked ?? true) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+/// Reads only names and masking from a stored bundle payload.
+private struct StoredComponentMask: Decodable {
+    let name: String
+    let masked: Bool?
 }

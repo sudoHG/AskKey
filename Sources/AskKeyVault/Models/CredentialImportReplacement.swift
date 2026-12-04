@@ -3,19 +3,25 @@ import AskKeyBroker
 
 /// Replacing a credential's contents from an import changes values only.
 /// Each item that already exists keeps its delivery and masking, matched by
-/// name; items new to the credential take the delivery the import gives them.
-/// The management UI lists `changes` before the owner authenticates, and the
-/// Vault stores `components` computed again from the stored record.
+/// name; items new to the credential take the delivery the import gives them,
+/// and items the import lacks are removed. The management UI lists `changes`
+/// before the owner authenticates, and the Vault stores `components` computed
+/// again from the stored record.
 public enum CredentialImportReplacement {
     public struct Change: Equatable, Sendable {
-        public let name: String
-        public let delivery: CredentialComponentDelivery
-        public let isNew: Bool
+        public enum Kind: Equatable, Sendable {
+            case added, changed, removed
+        }
 
-        public init(name: String, delivery: CredentialComponentDelivery, isNew: Bool) {
+        public let name: String
+        /// The delivery after the change; a removed item's last delivery.
+        public let delivery: CredentialComponentDelivery
+        public let kind: Kind
+
+        public init(name: String, delivery: CredentialComponentDelivery, kind: Kind) {
             self.name = name
             self.delivery = delivery
-            self.isNew = isNew
+            self.kind = kind
         }
     }
 
@@ -44,24 +50,39 @@ public enum CredentialImportReplacement {
         }
     }
 
-    /// Items new to the credential and items whose delivery changes, in import order.
+    /// Every difference a replacement of `credential` with `imported` makes.
     public static func changes(
         _ imported: [CredentialComponentInput],
         replacing credential: ManagedTextCredential
     ) -> [Change] {
         let existing = existingComponents(of: credential)
-        let existingByName = index(existing)
-        return components(imported, replacing: existing).compactMap { component in
-            guard let match = existingByName[key(component.name)] else {
-                return Change(name: component.name, delivery: component.delivery, isNew: true)
-            }
-            guard match.delivery != component.delivery else { return nil }
-            return Change(name: component.name, delivery: component.delivery, isNew: false)
-        }
+        return difference(components(imported, replacing: existing), from: existing)
     }
 
-    /// A single text or file credential is replaced as its one projected item.
-    static func existingComponents(of credential: ManagedTextCredential) -> [ManagedCredentialComponent] {
+    /// New items and items delivered differently, in saved order, then
+    /// removed items in stored order.
+    public static func difference(
+        _ saved: [CredentialComponentInput],
+        from existing: [ManagedCredentialComponent]
+    ) -> [Change] {
+        let existingByName = index(existing)
+        let savedNames = Set(saved.map { key($0.name) })
+        let current: [Change] = saved.compactMap { component in
+            guard let match = existingByName[key(component.name)] else {
+                return Change(name: component.name, delivery: component.delivery, kind: .added)
+            }
+            guard match.delivery != component.delivery else { return nil }
+            return Change(name: component.name, delivery: component.delivery, kind: .changed)
+        }
+        let removed = existing.filter { !savedNames.contains(key($0.name)) }.map {
+            Change(name: $0.name, delivery: $0.delivery, kind: .removed)
+        }
+        return current + removed
+    }
+
+    /// The stored items of `credential`; a single text or file credential is
+    /// its one projected item.
+    public static func existingComponents(of credential: ManagedTextCredential) -> [ManagedCredentialComponent] {
         guard credential.payloadKind != .bundle else { return credential.components }
         return CredentialComponentMetadata(singleKind: credential.payloadKind, mapping: credential.environmentVariable)
             .components.map { .init(name: $0.name, kind: $0.payloadKind, value: nil, delivery: $0.delivery) }

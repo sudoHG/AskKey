@@ -227,11 +227,7 @@ extension CredentialEditorView {
                     vault.errorMessage = appLocalized("The .env file contains no key-value pairs.")
                     return
                 }
-                components = Self.importedDrafts(pairs)
-                isEnvImport = true
-                if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    name = Self.importedName
-                }
+                applyEnvImport(pairs)
                 return
             }
             let frozen = try FileImport.freeze(url: url)
@@ -239,6 +235,16 @@ extension CredentialEditorView {
             components[index].file = frozen
         } catch {
             vault.errorMessage = FrozenEnvImport.errorMessage(error)
+        }
+    }
+
+    /// An `.env` replaces every item. Editing an existing credential keeps
+    /// each item's delivery and masking by name.
+    func applyEnvImport(_ pairs: [(name: String, value: String)]) {
+        components = credential == nil ? Self.importedDrafts(pairs) : Self.importedDrafts(pairs, keeping: components)
+        isEnvImport = true
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            name = Self.importedName
         }
     }
 

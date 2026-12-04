@@ -61,6 +61,7 @@ final class ImportReplacementTests: AgentTextWriteTestSupport {
                 .init(name: "ROOT_PASSWORD", value: nil, delivery: .none),
                 .init(name: "FILE", value: nil, delivery: .environmentVariable("FILE_CONTENT")),
                 .init(name: "ALIAS", value: nil, delivery: .environmentVariable("TOKEN")),
+                .init(name: "GONE", value: nil, delivery: .none),
             ]
         )
         let file = CredentialComponentInput(name: "FILE", value: .file(filename: "synthetic.pem", bytes: Data("synthetic".utf8)))
@@ -68,10 +69,12 @@ final class ImportReplacementTests: AgentTextWriteTestSupport {
 
         XCTAssertEqual(CredentialImportReplacement.changes(incoming, replacing: existing), [
             // Its default variable is kept by ALIAS, so the new item stays in the App.
-            .init(name: "TOKEN", delivery: .none, isNew: true),
-            .init(name: "NEW", delivery: .environmentVariable("NEW"), isNew: true),
+            .init(name: "TOKEN", delivery: .none, kind: .added),
+            .init(name: "NEW", delivery: .environmentVariable("NEW"), kind: .added),
             // A file cannot use an environment variable; its path takes that variable.
-            .init(name: "FILE", delivery: .temporaryFile("FILE_CONTENT"), isNew: false),
+            .init(name: "FILE", delivery: .temporaryFile("FILE_CONTENT"), kind: .changed),
+            // Missing from the import, so the replacement removes it.
+            .init(name: "GONE", delivery: .none, kind: .removed),
         ])
         XCTAssertNoThrow(try CredentialBundleValidator.validatedComponents(
             CredentialImportReplacement.components(incoming, replacing: existing.components)))
@@ -83,12 +86,41 @@ final class ImportReplacementTests: AgentTextWriteTestSupport {
             .init(name: "Legacy", value: "synthetic-old", environmentVariable: "API_KEY", permission: .allowed), using: .allow)
         let listed = try XCTUnwrap(harness.vault.listTextCredentials().first { $0.id == created.id })
         XCTAssertEqual(CredentialImportReplacement.changes(imported(["API_KEY", "EXTRA"]), replacing: listed), [
-            .init(name: "EXTRA", delivery: .environmentVariable("EXTRA"), isNew: true),
+            .init(name: "EXTRA", delivery: .environmentVariable("EXTRA"), kind: .added),
         ])
         let unmapped = try harness.vault.createTextCredential(.init(name: "Unmapped", value: "synthetic"), using: .allow)
         _ = try harness.vault.replaceImportedBundleCredential(id: unmapped.id, components: imported(["VALUE"]), using: .allow)
         let replaced = try harness.vault.revealTextCredential(id: unmapped.id, using: .allow)
         XCTAssertEqual(replaced.payloadKind, .bundle)
         XCTAssertEqual(replaced.components.map(\.delivery), [.none], "An unmapped value stays in the App")
+    }
+
+    /// Historical material over today's import limits stays replaceable;
+    /// only the incoming items are checked against them.
+    func testHistoricalOversizedTextAndLongFilenameStayReplaceable() throws {
+        let harness = try makeHarness { _ in true }
+        let text = try harness.vault.createTextCredential(
+            .init(name: "Large", value: "synthetic", environmentVariable: "API_KEY", permission: .allowed), using: .allow)
+        var textRecord = try XCTUnwrap(harness.store.fetchCredential(id: text.id))
+        textRecord.encryptedPayload = try VaultCrypto.encrypt(String(repeating: "X", count: 5 * 1024 * 1024 + 1), using: harness.key)
+        try harness.store.updateCredential(textRecord)
+        let file = try harness.vault.createFileCredential(.init(name: "Long filename",
+            snapshot: try .init(originalFilename: "synthetic.pem", bytes: Data("synthetic-file".utf8)),
+            environmentVariable: "KEY_FILE"), using: .allow)
+        var fileRecord = try XCTUnwrap(harness.store.fetchCredential(id: file.id))
+        fileRecord.encryptedOriginalFilename = try VaultCrypto.encrypt(String(repeating: "F", count: 256), using: harness.key)
+        try harness.store.updateCredential(fileRecord)
+        XCTAssertThrowsError(try harness.vault.credentialComponents(from: textRecord, key: harness.key))
+        XCTAssertThrowsError(try harness.vault.credentialComponents(from: fileRecord, key: harness.key))
+
+        _ = try harness.vault.replaceImportedBundleCredential(id: text.id, components: imported(["API_KEY", "NEW"]), using: .allow)
+        _ = try harness.vault.replaceImportedBundleCredential(id: file.id, components: imported(["KEY_FILE"]), using: .allow)
+
+        let replacedText = try harness.vault.revealTextCredential(id: text.id, using: .allow)
+        XCTAssertEqual(replacedText.permission, .allowed)
+        XCTAssertEqual(replacedText.components.map(\.delivery), [.environmentVariable("API_KEY"), .environmentVariable("NEW")])
+        XCTAssertEqual(replacedText.components.first?.value, .text("synthetic-new-API_KEY"))
+        let replacedFile = try harness.vault.revealTextCredential(id: file.id, using: .allow)
+        XCTAssertEqual(replacedFile.components.map(\.delivery), [.temporaryFile("KEY_FILE")])
     }
 }

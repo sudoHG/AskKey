@@ -5,15 +5,16 @@ import AskKeyBroker
 @testable import AskKeyAppKit
 @testable import AskKeyVault
 
-/// Replacing an existing credential from an import, in English and
+/// Replacing an existing credential's items from an import, in English and
 /// Simplified Chinese, as 2x PNGs of each page at the management window's
 /// content width, made as tall as the page so nothing has to scroll: the
 /// new-credential editor in the name-collision state, the editor with
-/// Replace chosen, and Import from File with Replace chosen. The existing
-/// credential is Allow with an expiry and keeps `ROOT_PASSWORD` in the App;
-/// the import adds `NEW_TOKEN`. Nothing is ordered in. Set
-/// `REMOTE_APPROVAL_RENDER_DIRECTORY` to keep the PNGs; they go to its
-/// `import-replacement` folder.
+/// Replace chosen, Import from File with Replace chosen, and an `.env`
+/// chosen while editing the credential. The existing credential is Allow
+/// with an expiry, keeps `ROOT_PASSWORD` in the App and has `OLD_SECRET`,
+/// which the import lacks; the import adds `NEW_TOKEN`. Nothing is ordered
+/// in. Set `REMOTE_APPROVAL_RENDER_DIRECTORY` to keep the PNGs; they go to
+/// its `import-replacement` folder.
 @MainActor
 final class ImportReplacementRenderTests: AskKeyAppTestCase {
     private static let expiry = Date(timeIntervalSince1970: 1_801_353_600) // 2027-01-31 UTC
@@ -21,6 +22,11 @@ final class ImportReplacementRenderTests: AskKeyAppTestCase {
         ("API_KEY", "synthetic-api-key"),
         ("ROOT_PASSWORD", "synthetic-root-password"),
         ("NEW_TOKEN", "synthetic-new-token"),
+    ]
+    private static let imported = pairs.map { CredentialComponentInput(name: $0.name, value: .text($0.value)) }
+    private static let expectedChanges: [CredentialImportReplacement.Change] = [
+        .init(name: "NEW_TOKEN", delivery: .environmentVariable("NEW_TOKEN"), kind: .added),
+        .init(name: "OLD_SECRET", delivery: .environmentVariable("OLD_SECRET"), kind: .removed),
     ]
 
     private var directory: URL!
@@ -43,34 +49,39 @@ final class ImportReplacementRenderTests: AskKeyAppTestCase {
         if !keepsRenders { try? FileManager.default.removeItem(at: directory) }
     }
 
-    private static func existing(permission: CredentialPermission = .allowed, expiresAt: Date? = expiry) -> ManagedTextCredential {
-        ManagedTextCredential(
+    /// The stored credential; `revealed` adds what an authenticated edit loads.
+    private static func existing(permission: CredentialPermission = .allowed, expiresAt: Date? = expiry,
+                                 revealed: Bool = false) -> ManagedTextCredential {
+        func value(_ name: String) -> CredentialComponentValue? { revealed ? .text("synthetic-old-\(name)") : nil }
+        return ManagedTextCredential(
             id: "synthetic-import-replacement", name: FrozenImportCopy.defaultName, value: nil,
-            usageInstructions: "Synthetic release fixture", privateNotes: nil, groupName: nil,
+            usageInstructions: "Synthetic release fixture", privateNotes: revealed ? "" : nil, groupName: nil,
             environmentVariable: nil, permission: permission, expiresAt: expiresAt, payloadKind: .bundle,
             originalFilename: nil, byteSize: nil, contentDigest: nil, fileBytes: nil,
             components: [
-                .init(name: "API_KEY", value: nil, delivery: .environmentVariable("API_KEY")),
-                .init(name: "ROOT_PASSWORD", value: nil, delivery: .none),
+                .init(name: "API_KEY", value: value("API_KEY"), delivery: .environmentVariable("API_KEY")),
+                .init(name: "ROOT_PASSWORD", value: value("ROOT_PASSWORD"), delivery: .none, masked: !revealed),
+                .init(name: "OLD_SECRET", value: value("OLD_SECRET"), delivery: .environmentVariable("OLD_SECRET")),
             ]
         )
     }
 
-    func testReplacementShowsWhatTakesEffectAndListsTheNewDeliverableItem() {
-        let imported = Self.pairs.map { CredentialComponentInput(name: $0.name, value: .text($0.value)) }
-        let presentation = FrozenImportReplacementPresentation(existing: Self.existing(), imported: imported)
+    func testReplacementShowsWhatTakesEffectAndListsEveryDifference() {
+        let presentation = FrozenImportReplacementPresentation(existing: Self.existing(), imported: Self.imported)
         XCTAssertEqual(presentation.permission, .allowed)
         XCTAssertEqual(presentation.expiryText, "2027-01-31")
-        XCTAssertEqual(presentation.changes, [.init(name: "NEW_TOKEN", delivery: .environmentVariable("NEW_TOKEN"), isNew: true)])
+        XCTAssertEqual(presentation.changes, Self.expectedChanges)
         XCTAssertTrue(presentation.callsOutAllow)
 
         let askPresentation = FrozenImportReplacementPresentation(
-            existing: Self.existing(permission: .ask, expiresAt: nil), imported: imported)
+            existing: Self.existing(permission: .ask, expiresAt: nil), imported: Self.imported)
         XCTAssertNil(askPresentation.expiryText)
         XCTAssertFalse(askPresentation.callsOutAllow, "Only Allow hands new items to agents without asking")
-        let keptOnly = FrozenImportReplacementPresentation(existing: Self.existing(), imported: Array(imported.prefix(2)))
-        XCTAssertEqual(keptOnly.changes, [], "Items that keep their delivery are not listed")
+        let keptOnly = FrozenImportReplacementPresentation(existing: Self.existing(), imported: Array(Self.imported.prefix(2)))
+        XCTAssertEqual(keptOnly.changes, [Self.expectedChanges[1]], "Items that keep their delivery are not listed")
         XCTAssertFalse(keptOnly.callsOutAllow)
+        XCTAssertEqual(FrozenImportReplacementPresentation(existing: Self.existing(), imported: nil).changes, [],
+                       "Incomplete items list nothing rather than every item as removed")
 
         let previous = AppLanguage.current
         defer { AppLanguage.current = previous }
@@ -81,6 +92,23 @@ final class ImportReplacementRenderTests: AskKeyAppTestCase {
                        "Agent 无需询问就能使用新增内容。") // i18n-literal: Expected Simplified Chinese catalog value.
         XCTAssertEqual(FrozenImportReplacementPresentation.line(for: presentation.changes[0]).plainText,
                        "NEW_TOKEN · 使用时作为环境变量 NEW_TOKEN 交给程序") // i18n-literal: Expected Simplified Chinese catalog value.
+        XCTAssertEqual(FrozenImportReplacementPresentation.line(for: presentation.changes[1]).plainText, "OLD_SECRET")
+        XCTAssertEqual(FrozenImportReplacementPresentation.tag(for: presentation.changes[1]).title, "移除") // i18n-literal: Expected Simplified Chinese catalog value.
+    }
+
+    /// Choosing an `.env` while editing keeps each item's delivery and masking,
+    /// and the editor lists what saving changes.
+    func testEditingImportKeepsDeliveryAndMaskingByName() throws {
+        let loaded = try CredentialEditorComponentLoader.load(Self.existing(revealed: true).components)
+        let drafts = CredentialEditorView.importedDrafts(Self.pairs, keeping: loaded)
+        let inputs = try XCTUnwrap(CredentialEditorComponentValidation.inputs(drafts))
+        XCTAssertEqual(inputs.map(\.name), ["API_KEY", "ROOT_PASSWORD", "NEW_TOKEN"])
+        XCTAssertEqual(inputs.map(\.delivery), [.environmentVariable("API_KEY"), .none, .environmentVariable("NEW_TOKEN")])
+        XCTAssertEqual(inputs.map(\.masked), [true, false, true])
+        XCTAssertEqual(inputs.map(\.value), Self.imported.map(\.value))
+        XCTAssertEqual(CredentialImportReplacement.difference(inputs, from: Self.existing().components), Self.expectedChanges)
+        let fresh = try XCTUnwrap(CredentialEditorComponentValidation.inputs(CredentialEditorView.importedDrafts(Self.pairs)))
+        XCTAssertEqual(fresh[1].delivery, .environmentVariable("ROOT_PASSWORD"), "A new credential has nothing to keep")
     }
 
     func testCollisionAndReplacementRenderInBothLanguages() throws {
@@ -88,7 +116,8 @@ final class ImportReplacementRenderTests: AskKeyAppTestCase {
         try ApprovalCardFixtures.withLanguages { language in
             let tag = language == "en" ? "en" : "zh"
             let fixture = try NoticeLayoutFixtures.Model(language: language, state: .management, recovery: false,
-                                                         broker: false, credentials: [Self.existing()])
+                                                         broker: false, credentials: [Self.existing()],
+                                                         revealing: Self.existing(revealed: true))
             defer { fixture.close() }
             XCTAssertTrue(fixture.vault.reloadCredentials())
             let pages: [(String, FrozenImportConflictChoice, Bool)] = [
@@ -104,15 +133,23 @@ final class ImportReplacementRenderTests: AskKeyAppTestCase {
                 try render(page, vault: fixture.vault, as: name)
                 names.append(name)
             }
+            // Editing loads the contents after authentication, then applies the import.
+            let editing = "04-\(tag)-editor-edit-env-import"
+            let credential = try XCTUnwrap(fixture.vault.credentials.first)
+            try render(AnyView(CredentialEditorView(credential: credential, initialImport: Self.pairs)),
+                       vault: fixture.vault, as: editing, readOnlyPolicy: false,
+                       ready: { fixture.vault.revealedCredential != nil })
+            names.append(editing)
         }
         let files = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".png") }
         XCTAssertEqual(Set(files), Set(names.map { $0 + ".png" }))
-        XCTAssertEqual(names.count, 6)
+        XCTAssertEqual(names.count, 8)
     }
 
     // MARK: Rendering
 
-    private func render(_ page: AnyView, vault: VaultViewModel, as name: String) throws {
+    private func render(_ page: AnyView, vault: VaultViewModel, as name: String,
+                        readOnlyPolicy: Bool = true, ready: () -> Bool = { true }) throws {
         let width = WorkspaceVisualContract.windowWidth - WorkspaceVisualContract.sidebarWidth
         let hosting = NSHostingView(rootView: page
             .environment(vault)
@@ -126,13 +163,18 @@ final class ImportReplacementRenderTests: AskKeyAppTestCase {
         window.contentView = hosting
         defer { window.close() }
         settle(window)
+        for _ in 0..<200 where !ready() {
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        XCTAssertTrue(ready(), "\(name) never became ready")
+        settle(window)
         let scroll = try largestScrollView(in: hosting)
         let document = try XCTUnwrap(scroll.documentView)
         let height = ceil(600 - scroll.frame.height + document.frame.height)
         window.setContentSize(NSSize(width: width, height: height))
         settle(window)
         XCTAssertFalse(window.isVisible)
-        try assertReadOnlyPolicy(in: hosting, name: name)
+        if readOnlyPolicy { try assertReadOnlyPolicy(in: hosting, name: name) }
         try export(hosting, as: name)
     }
 

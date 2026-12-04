@@ -3,8 +3,8 @@ import SwiftUI
 import AskKeyBroker
 import AskKeyVault
 
-/// What replacing an existing credential from an import keeps and changes,
-/// shown before the system authentication that confirms it.
+/// What replacing an existing credential's items from an import keeps and
+/// changes, shown before the authentication or save that confirms it.
 struct FrozenImportReplacementPresentation: Equatable {
     static var keepsHelp: String {
         appLocalized("Replacing keeps the current permission, expiry and delivery. You can change them on the credential page.")
@@ -17,20 +17,35 @@ struct FrozenImportReplacementPresentation: Equatable {
     /// A new item an Allow credential hands to agents without asking.
     let callsOutAllow: Bool
 
-    init(existing: ManagedTextCredential, imported: [CredentialComponentInput]) {
-        permission = existing.permission
-        expiryText = existing.expiresAt.map(FrozenEditorMoreSettingsPresentation.expiryText)
-        changes = CredentialImportReplacement.changes(imported, replacing: existing)
-        callsOutAllow = existing.permission == .allowed
-            && changes.contains { $0.isNew && $0.delivery != .none }
+    /// A name collision; `imported` is nil while the items are incomplete.
+    init(existing: ManagedTextCredential, imported: [CredentialComponentInput]?) {
+        self.init(
+            permission: existing.permission,
+            expiresAt: existing.expiresAt,
+            changes: imported.map { CredentialImportReplacement.changes($0, replacing: existing) } ?? []
+        )
+    }
+
+    init(permission: CredentialPermission, expiresAt: Date?, changes: [CredentialImportReplacement.Change]) {
+        self.permission = permission
+        expiryText = expiresAt.map(FrozenEditorMoreSettingsPresentation.expiryText)
+        self.changes = changes
+        callsOutAllow = permission == .allowed
+            && changes.contains { $0.kind == .added && $0.delivery != .none }
     }
 
     static func line(for change: CredentialImportReplacement.Change) -> ApprovalLine {
-        ApprovalLine(format: "%@", code: [change.name]) + ApprovalLine(" · ") + ApprovalCopy.delivery(change.delivery)
+        let name = ApprovalLine(format: "%@", code: [change.name])
+        guard change.kind != .removed else { return name }
+        return name + ApprovalLine(" · ") + ApprovalCopy.delivery(change.delivery)
     }
 
     static func tag(for change: CredentialImportReplacement.Change) -> ApprovalTag {
-        change.isNew ? .new : .changed
+        switch change.kind {
+        case .added: return .new
+        case .changed: return .changed
+        case .removed: return .removed
+        }
     }
 }
 
@@ -61,13 +76,13 @@ struct FrozenImportReplacementPolicy: View {
     }
 }
 
-/// New items and items delivered differently after the replacement.
+/// New items, items delivered differently and removed items.
 struct FrozenImportReplacementChanges: View {
     let presentation: FrozenImportReplacementPresentation
 
     var body: some View {
         if !presentation.changes.isEmpty {
-            CredentialFormField(appLocalized("Delivery")) {
+            CredentialFormField(appLocalized("Changes")) {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(presentation.changes.enumerated()), id: \.offset) { index, change in
                         ApprovalLineText(
