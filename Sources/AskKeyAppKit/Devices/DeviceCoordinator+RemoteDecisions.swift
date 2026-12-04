@@ -73,7 +73,7 @@ extension DeviceCoordinator {
                     return .outcome(try vault.decideRemoteAgentApproval(
                         requestID: pending.requestID, capability: pending.capability, operationRequest: pending.request,
                         approver: entry.approverID, pairingID: entry.pairingID, generation: entry.generation,
-                        deviceName: deviceName, code: code, durationCeiling: TimeInterval(ceiling)))
+                        permit: entry.permit, deviceName: deviceName, code: code, durationCeiling: TimeInterval(ceiling)))
                 } catch is BrokerApprovalError {
                     return .failed
                 } catch {

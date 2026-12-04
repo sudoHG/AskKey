@@ -75,6 +75,23 @@ final class PairingLinkTests: XCTestCase {
         XCTAssertEqual(try requestsSent(), 0)
     }
 
+    func testIdleConfirmationForgetsTheLinkAtItsQRDeadline() async throws {
+        await world.setUpPhone()
+        let url = try await link()
+        world.clock.advance(by: 299)
+        world.model.openPairingLink(url)
+        let flow = try XCTUnwrap(world.model.pairing)
+        await Task.yield()
+        XCTAssertTrue(flow.showsLink(url.absoluteString))
+        world.clock.advance(by: 1)
+        let timeout = ContinuousClock.now + .seconds(2)
+        while flow.stage == .confirmingLink, .now < timeout { await Task.yield() }
+        XCTAssertEqual(flow.stage, .linkProblem(.expired))
+        XCTAssertFalse(flow.showsLink(url.absoluteString))
+        await flow.continueWithLink()
+        XCTAssertEqual(try requestsSent(), 0)
+    }
+
     /// A link that does not decode, or whose code has expired, gets the
     /// scanner's explanation without a confirmation.
     func testALinkThatDoesNotDecodeOrHasExpiredShowsTheScannersExplanation() async throws {

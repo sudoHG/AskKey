@@ -264,7 +264,7 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         XCTAssertNil(harness.vault.approvalRequests.activeApproverGeneration(pairingID: peer.pairingID.rawValue))
         XCTAssertEqual(try harness.vault.decideRemoteAgentApproval(
             requestID: pending.requestID, capability: pending.capability, operationRequest: pending.request,
-            approver: peer.id, pairingID: peer.pairingID, generation: entry.generation, deviceName: peer.displayName,
+            approver: peer.id, pairingID: peer.pairingID, generation: entry.generation, permit: entry.permit, deviceName: peer.displayName,
             code: .deny, durationCeiling: 0), .approverInactive)
         await harness.coordinator.transmitRemoteRequest(pending.requestID, responseID: entry.responseID)
         XCTAssertEqual(harness.macSent(.approvalRequest).count, 1)

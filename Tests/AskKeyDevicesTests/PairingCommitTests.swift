@@ -3,6 +3,41 @@ import AskKeyDevicesTestSupport
 import XCTest
 
 final class PairingCommitTests: XCTestCase {
+    func testPublishedUndoRebindsOnlyToItsOriginalAccountOwnerPeerCardAndPairingID() async throws {
+        let harness = DeviceHarness()
+        let mac = try harness.makeDevice(.macOS), phone = try harness.makeDevice(.iOS)
+        try await harness.pair(mac, phone)
+        for (local, peer) in [(mac, phone), (phone, mac)] {
+            let access = local.messenger.upgradeAccess
+            let commit = try await XCTUnwrapAsync(await local.messenger.session?.commit)
+            access.invalidateStorage()
+            access.setAvailable(true)
+            let permit = try access.permit()
+            let pin = try await XCTUnwrapAsync(try await local.entry(for: peer))
+            var installed = try PairedDeviceList(devices: [pin])
+            installed.listAccount = commit.account
+            var foreign = installed
+            foreign.listAccount = "other-account"
+            access.observed(foreign, owner: local.card)
+            XCTAssertFalse(commit.allowsUndo(with: permit))
+            access.observed(installed, owner: peer.card)
+            XCTAssertFalse(commit.allowsUndo(with: permit))
+
+            let otherCard = try DeviceCard.make(identity: peer.identity, platform: peer.platform,
+                                                createdAt: harness.clock.now().addingTimeInterval(1))
+            let otherPair = try XCTUnwrap(PairingID(rawValue: Data(repeating: 17, count: 16)))
+            for (card, id) in [(otherCard, pin.pairingID), (pin.card, otherPair)] {
+                var replaced = installed
+                try replaced.apply(.add(PairedDevice(card: card, pairingID: id, displayName: pin.displayName, pairedAt: pin.pairedAt)))
+                access.observed(replaced, owner: local.card)
+                XCTAssertFalse(commit.allowsUndo(with: permit))
+                XCTAssertTrue(commit.isWritten)
+            }
+            access.observed(installed, owner: local.card)
+            XCTAssertTrue(commit.allowsUndo(with: permit))
+        }
+    }
+
     func testConfirmationCanBeRetriedAfterMessageSigningFailsOnEitherDevice() async throws {
         for platform in [DevicePlatform.macOS, .iOS] {
             let harness = DeviceHarness()

@@ -26,15 +26,22 @@ extension Vault {
         approver deviceID: DeviceID,
         pairingID: PairingID,
         generation: UInt64,
+        permit: DeviceSendPermit,
         deviceName: String,
         code: BrokerRemoteDecisionCode,
         durationCeiling: TimeInterval
     ) throws -> BrokerRemoteDecisionOutcome {
         let approver = BrokerRemoteApprover(pairingID: pairingID.rawValue, generation: generation, deviceName: deviceName)
+        func withDeviceGate(_ transition: () throws -> BrokerRemoteDecisionOutcome) throws -> BrokerRemoteDecisionOutcome {
+            try deviceState.withLock {
+                guard permit.belongs(to: deviceAccess), permit.isValid else { return .approverInactive }
+                return try transition()
+            }
+        }
         guard code != .deny else {
             return try approvalRequests.decideRemotely(
                 requestID: requestID, capability: capability, operationRequest: operationRequest,
-                approver: approver, code: .deny, durationCeiling: durationCeiling, revalidate: {}
+                approver: approver, code: .deny, durationCeiling: durationCeiling, revalidate: {}, withDeviceGate: withDeviceGate
             )
         }
         guard try pairedDeviceCarriesApprovalFlag(deviceID, pairingID: pairingID) else { return .approverInactive }
@@ -59,7 +66,7 @@ extension Vault {
                 try self.agentAccessGate.beginSpawnAuthorization(validating: self.revalidateAgentAccessPolicy,
                                                                  waitForExclusiveChange: 2)
                 defer { self.agentAccessGate.endSpawnAuthorization() }
-            }
+            }, withDeviceGate: withDeviceGate
         )
     }
 

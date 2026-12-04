@@ -159,7 +159,7 @@ extension Vault {
     }
 
     func replaceDeviceList(_ list: PairedDeviceList, keys: AppKeyStore, key: SymmetricKey, pairing: Bool = false,
-                           beforeWrite: () -> Void = {}) throws {
+                           beforeWrite: () -> Void = {}, onPairingPublication: () -> Void = {}) throws {
         guard let owner = try identityItem(keys: keys, key: key)?.blobs.hybrid?.card else { throw DeviceStorageError.identityRefused }
         let raw = try PairedDeviceListAuthentication.seal(list, owner: owner, using: key)
         _ = try PairedDeviceListAuthentication.open(raw, owner: owner, using: key)
@@ -170,7 +170,7 @@ extension Vault {
             let intent = writeIntent(header: Data([2, 3, 1]) + SHA256.hash(data: raw), item: old, key: key)
             try keys.addDeviceItem(intent, account: .writeIntent)
             guard try keys.loadDeviceItem(.writeIntent) == intent else { throw DeviceStorageError.listRefused }
-            do { try keys.saveDeviceItem(raw, account: .pairedDevices) }
+            do { try keys.saveDeviceItem(raw, account: .pairedDevices, onPublication: onPairingPublication) }
             catch {
                 // The add may have succeeded before its verification failed.
                 guard try keys.loadDeviceItem(.pairedDevices) == raw else { throw error }

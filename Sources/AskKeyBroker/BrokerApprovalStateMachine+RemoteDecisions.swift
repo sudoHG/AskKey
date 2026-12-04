@@ -24,7 +24,8 @@ extension BrokerApprovalStateMachine {
         approver: BrokerRemoteApprover,
         code: BrokerRemoteDecisionCode,
         durationCeiling: TimeInterval,
-        revalidate: () throws -> Void
+        revalidate: () throws -> Void,
+        withDeviceGate: (_ transition: () throws -> BrokerRemoteDecisionOutcome) throws -> BrokerRemoteDecisionOutcome
     ) throws -> BrokerRemoteDecisionOutcome {
         if code != .deny {
             // Skip policy I/O for a decision that cannot apply anyway.
@@ -37,7 +38,17 @@ extension BrokerApprovalStateMachine {
             if let early { return early }
             try revalidate()
         }
-        return try mutate {
+        return try withDeviceGate {
+            try applyRemoteDecision(requestID: requestID, capability: capability, operationRequest: operationRequest,
+                                    approver: approver, code: code, durationCeiling: durationCeiling)
+        }
+    }
+
+    private func applyRemoteDecision(
+        requestID: String, capability: String, operationRequest: BrokerApprovalOperationRequest,
+        approver: BrokerRemoteApprover, code: BrokerRemoteDecisionCode, durationCeiling: TimeInterval
+    ) throws -> BrokerRemoteDecisionOutcome {
+        try mutate {
             // The approver check comes first, so a revoked approver learns
             // nothing about the request, not even whether it still exists.
             guard isActiveApproverLocked(approver) else { return .approverInactive }

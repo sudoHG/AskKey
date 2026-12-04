@@ -125,6 +125,37 @@ final class DeviceCoordinatorPairingTests: AskKeyAppTestCase {
         XCTAssertTrue(try harness.library.vault.storedPairedDeviceList().devices.isEmpty)
     }
 
+    func testCommittedApproverCanBeUndoneAfterALaterReadAndAFailedRemovalWrite() async throws {
+        let coordinator = harness.coordinator
+        let code = try await harness.reachCodeEntry()
+        try await harness.phone.confirm()
+        await coordinator.enterPairingCode(code)
+        await coordinator.confirmPairing()
+        await coordinator.refresh()
+        let vault = harness.library.vault
+        let pin = try XCTUnwrap(vault.storedPairedDeviceList().devices.first)
+        XCTAssertTrue(pin.activeApprover)
+        let keys = harness.library.keys
+        keys.deviceLoadFailure = CancellationError()
+        XCTAssertThrowsError(try vault.storedPairedDeviceList())
+        keys.deviceLoadFailure = nil
+        await coordinator.refresh()
+        await coordinator.devicesOpened()
+        XCTAssertEqual(try vault.storedPairedDeviceList().devices.first?.pairingID, pin.pairingID)
+
+        await harness.phone.cancel()
+        keys.deviceSaveFailure = CancellationError()
+        keys.failingDeviceSaveAccount = .writeIntent
+        await coordinator.refresh()
+        XCTAssertTrue(vault.deviceAccess.isRevoked(pin.pairingID), "the recovered window authenticated the cancellation")
+        XCTAssertNil(keys.deviceItems[.writeIntent])
+        keys.deviceSaveFailure = nil
+        XCTAssertEqual(try vault.storedPairedDeviceList().devices.first?.pairingID, pin.pairingID)
+        await coordinator.devicesOpened()
+        XCTAssertTrue(try vault.storedPairedDeviceList().devices.isEmpty)
+        XCTAssertNil(vault.approvalRequests.activeApproverGeneration(pairingID: pin.pairingID.rawValue))
+    }
+
     func testAnExpiryDuringALoopTurnsPollEndsPollingAndTheHold() async throws {
         try await harness.pairPhoneLeavingSheetOpen()
         XCTAssertTrue(SessionPolicy.isIdleExpiryHeld)

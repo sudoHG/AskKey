@@ -50,6 +50,7 @@ class RemoteApprovalVaultTestCase: XCTestCase {
 
     /// The App adds an approver to the Broker's set: counter, list, addition.
     func activate(_ device: PairedDevice, in vault: Vault) throws -> UInt64 {
+        vault.deviceAccess.finishRecheck(vault.deviceAccess.beginRecheck(), account: "synthetic-account") { true }
         let id = device.pairingID.rawValue
         let generations = try vault.approvalRequests.addActiveApprovers(
             [id], revocationCount: vault.approvalRequests.activeApproverRevocationCount())
@@ -67,12 +68,13 @@ class RemoteApprovalVaultTestCase: XCTestCase {
 
     func decide(
         _ vault: Vault, _ pending: Pending, by device: PairedDevice, generation: UInt64,
-        _ code: BrokerRemoteDecisionCode, ceiling: TimeInterval = 0
+        _ code: BrokerRemoteDecisionCode, ceiling: TimeInterval = 0, permit: DeviceSendPermit? = nil
     ) throws -> BrokerRemoteDecisionOutcome {
         try vault.decideRemoteAgentApproval(
             requestID: pending.approval.requestID, capability: pending.approval.capability,
             operationRequest: pending.approval.request, approver: device.deviceID, pairingID: device.pairingID,
-            generation: generation, deviceName: device.displayName, code: code, durationCeiling: ceiling)
+            generation: generation, permit: permit ?? vault.deviceAccess.permit(for: device.pairingID),
+            deviceName: device.displayName, code: code, durationCeiling: ceiling)
     }
 
     func state(_ vault: Vault, _ pending: Pending) throws -> BrokerRequestState {

@@ -54,7 +54,10 @@ extension AppModel {
             try await services.messenger.resumePairingUndos(permit: permit)
             return self.services === services && permit.isValid ? permit : nil
         } catch {
-            if deviceAccess.isCurrentCheck(check) { accountNotice = .unavailable }
+            if self.services === services, (try? deviceAccess.token()) == nil {
+                accountChecked = false
+                accountNotice = .unavailable
+            }
             return nil
         }
     }

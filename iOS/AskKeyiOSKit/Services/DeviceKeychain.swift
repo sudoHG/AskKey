@@ -286,9 +286,10 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
         guard try readInstalledList().device(sender.deviceID) == sender else { return false }
         let after = try revocationSnapshot()
         guard before == after else { return false }
-        // A replacement can commit without a latch write. Check the installed pin last.
+        // Replacement changes the pin. Explicit removal can change the latch during this read.
         let list = try readInstalledList()
-        return list.listAccount == account && list.device(sender.deviceID) == sender
+        guard list.listAccount == account, list.device(sender.deviceID) == sender else { return false }
+        return try revocationSnapshot() == after
     }
 
     private func writeRevocations(_ ids: Set<PairingID>) throws {

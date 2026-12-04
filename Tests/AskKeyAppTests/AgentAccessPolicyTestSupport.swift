@@ -91,9 +91,10 @@ final class AppPolicyMemoryStore: AppKeyStore {
         if let deviceLoadFailure { throw deviceLoadFailure }
         return deviceItems[account]
     }
-    func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws {
+    func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount, onPublication: () -> Void) throws {
         if let deviceSaveFailure, failingDeviceSaveAccount == nil || failingDeviceSaveAccount == account { throw deviceSaveFailure }
         deviceItems[account] = data
+        onPublication()
         try afterDeviceSave?(account)
     }
     func deleteDeviceItem(_ account: DeviceKeychainAccount) throws { deviceItems[account] = nil }

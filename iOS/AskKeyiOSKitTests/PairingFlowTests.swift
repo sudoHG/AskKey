@@ -67,6 +67,24 @@ final class PairingFlowTests: XCTestCase {
 
     // MARK: Scanner
 
+    func testUndoStorageFailureDuringAccountCheckShowsUnavailableUntilRecovery() async throws {
+        let model = world.model
+        let services = try XCTUnwrap(model.services)
+        model.deviceAccess.invalidateStorage()
+        world.keychain.unreadableAccounts = [DeviceKeychainAccount.pairingUndos]
+        let failed = await model.checkAccount(services)
+        XCTAssertNil(failed)
+        XCTAssertThrowsError(try model.deviceAccess.token())
+        XCTAssertFalse(model.accountChecked)
+        XCTAssertEqual(model.accountNotice, .unavailable)
+
+        world.keychain.unreadableAccounts = []
+        let flow = try await world.scanMacCode()
+        XCTAssertTrue(model.accountChecked)
+        XCTAssertNil(model.accountNotice)
+        XCTAssertEqual(flow.stage, .waitingForCode)
+    }
+
     func testScannerRefusesInvalidForeignAndExpiredCodesWithTheirOwnMessages() async throws {
         world.model.startPairing()
         let flow = try XCTUnwrap(world.model.pairing)
@@ -227,6 +245,32 @@ final class PairingFlowTests: XCTestCase {
         let undone = try await services.registry.list()
         XCTAssertTrue(undone.devices.isEmpty)
         XCTAssertTrue(world.cloud.sent(.pairingCancellation, from: try world.phone.deviceID).isEmpty)
+    }
+
+    func testCommittedPhoneRetriesCancellationAfterReadFailureAndFailedFirstUndoIntent() async throws {
+        let (flow, display) = try await world.reachCode()
+        _ = try await world.mac.poll()
+        try await world.mac.enterPairingCode(display.digits)
+        try await world.mac.confirmPairing(approvalReason: "Pair")
+        await flow.confirm()
+        await flow.refresh()
+        XCTAssertEqual(flow.stage, .paired(macName: TestWorld.macName))
+        let store = world.model.listStore
+        let pin = try XCTUnwrap(store.loadPairedDeviceList().devices.first)
+        world.keychain.unreadableAccounts = [DeviceKeychainAccount.pairedDevices]
+        XCTAssertThrowsError(try store.loadPairedDeviceList())
+        world.keychain.unreadableAccounts = []
+        await world.model.refreshAccount()
+        await world.mac.cancelPairing()
+        world.keychain.rejectWrite = { account, _ in account == DeviceKeychainAccount.pairingUndos }
+        await world.model.processInbox()
+        XCTAssertThrowsError(try world.model.deviceAccess.token())
+        XCTAssertNil(try world.keychain.data(for: DeviceKeychainAccount.pairingUndos))
+        XCTAssertTrue(try store.revokedPairings().isEmpty)
+        XCTAssertEqual(try store.loadPairedDeviceList().devices.first?.pairingID, pin.pairingID)
+        world.keychain.rejectWrite = nil
+        await world.model.processInbox()
+        XCTAssertTrue(try store.loadPairedDeviceList().devices.isEmpty)
     }
 
     /// The Face ID that confirms pairing is the consent (#336): its reason

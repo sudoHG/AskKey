@@ -54,8 +54,9 @@ final class IsolatedAppKeyStore: AppKeyStore {
 
     func loadDeviceItem(_ account: DeviceKeychainAccount) throws -> Data? { try readItem(deviceService(account), limit: account.maximumItemSize) }
 
-    func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws {
+    func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount, onPublication: () -> Void) throws {
         try writeItem(data, service: deviceService(account), limit: account.maximumItemSize)
+        onPublication()
     }
 
     func deleteDeviceItem(_ account: DeviceKeychainAccount) throws { try delete(deviceService(account)) }

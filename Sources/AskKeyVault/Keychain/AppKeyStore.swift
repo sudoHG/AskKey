@@ -141,7 +141,7 @@ final class AppBoundKeyStore: AppKeyStore {
         }
     }
 
-    func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws {
+    func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount, onPublication: () -> Void) throws {
         guard data.count <= account.maximumItemSize else { throw AppKeyStoreError.conflictingKey }
         do {
             try withKeychain { context in
@@ -151,6 +151,7 @@ final class AppBoundKeyStore: AppKeyStore {
                     try context.delete(existing)
                 }
                 try add(data, service: appService, account: account.rawValue, context: context)
+                onPublication()
                 try verify(data, service: appService, account: account.rawValue, context: context)
             }
         } catch {
@@ -240,12 +241,16 @@ package protocol AppKeyStore: AnyObject {
     /// The device item, or nil when none is stored.
     func loadDeviceItem(_ account: DeviceKeychainAccount) throws -> Data?
     func addDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws
-    /// Replaces the device item with a new App-only item holding `data`.
-    func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws
+    /// Calls `onPublication` after installing the new App-only item, before any readback or cleanup.
+    func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount, onPublication: () -> Void) throws
     func deleteDeviceItem(_ account: DeviceKeychainAccount) throws
 }
 
 extension AppKeyStore {
+    package func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws {
+        try saveDeviceItem(data, account: account, onPublication: {})
+    }
+
     package func addDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws {
         guard try loadDeviceItem(account) == nil else { throw AppKeyStoreError.conflictingKey }
         try saveDeviceItem(data, account: account)

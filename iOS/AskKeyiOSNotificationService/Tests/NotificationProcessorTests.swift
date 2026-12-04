@@ -328,6 +328,31 @@ final class NotificationProcessorTests: XCTestCase {
         XCTAssertTrue(world.sent.isEmpty)
     }
 
+    func testRemovalLatchedDuringTheFinalPinReadSuppressesReceiptAndDeliveryReply() async throws {
+        for delivery in [false, true] {
+            let world = try NotificationWorld()
+            let name = delivery ? try await world.sendDeliveryCheck().text : try world.sendRequest().request.sealed.envelope.recordName
+            let push = PushInfo(userInfo: world.push(for: name))
+            let gate = Gate()
+            world.cloud.sendGate = gate
+            let processor = try NotificationProcessor(environment: world.environment())
+            let running = Task { await processor.process(push) }
+            let deadline = Date().addingTimeInterval(3)
+            while gate.arrived == 0, Date() < deadline { await Task.yield() }
+            let writer = PairedDeviceListKeychainStore(store: world.keychain)
+            world.keychain.afterNextListRead {
+                world.keychain.afterNextListRead { try writer.latchRemoval(world.mac.pairingID) }
+            }
+            gate.open()
+            let result = await running.value
+            XCTAssertEqual(gate.arrived, 1)
+            guard case .generic = result else { return XCTFail("revocation must suppress the response") }
+            XCTAssertTrue(try writer.revokedPairings().contains(world.mac.pairingID))
+            XCTAssertNotNil(try writer.loadPairedDeviceList().device(world.mac.identity.id))
+            XCTAssertTrue(world.sent.isEmpty)
+        }
+    }
+
     func testMalformedRevocationLatchFailsClosed() async throws {
         let world = try NotificationWorld()
         let push = try world.sendRequest().push

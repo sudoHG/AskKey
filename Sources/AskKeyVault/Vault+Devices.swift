@@ -407,14 +407,15 @@ extension Vault {
             // with the same pairing ID, card and flag. The checks above
             // already refuse another card under a kept pairing ID; comparing
             // the card here too keeps the set right if they ever change.
-            try replaceDeviceList(list, keys: keys, key: vaultKey, pairing: !added.isEmpty) {
+            try replaceDeviceList(list, keys: keys, key: vaultKey, pairing: !added.isEmpty, beforeWrite: {
                 for device in stored.devices where list.device(device.deviceID) == nil {
                     deviceAccess.revoke(device.pairingID)
                 }
-            }
-            for addedPeer in added {
-                if let old = stored.device(addedPeer.deviceID) { deviceAccess.revoke(old.pairingID) }
-            }
+            }, onPairingPublication: {
+                for addedPeer in added {
+                    if let old = stored.device(addedPeer.deviceID) { deviceAccess.revoke(old.pairingID) }
+                }
+            })
             deviceAccess.observed(list)
             if !added.isEmpty { deviceState.authorize(nil) }
         }
