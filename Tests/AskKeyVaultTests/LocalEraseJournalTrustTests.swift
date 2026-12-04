@@ -79,7 +79,7 @@ final class LocalEraseJournalTrustTests: XCTestCase {
         XCTAssertEqual(try library.vault.brokerCredentialCatalog(cancellation: .init()).count, 1)
     }
 
-    func testConfirmingAnUnverifiedEraseNeedsSystemAuthentication() throws {
+    func testConfirmingAnUnverifiedEraseNeedsSystemAuthenticationAndTheTypedWord() throws {
         let library = try makeLibrary()
         let appKey = try XCTUnwrap(library.keys.appKey)
         try FileLocalVaultEraseJournalStore(url: library.vault.localEraseJournalURL)
@@ -87,12 +87,22 @@ final class LocalEraseJournalTrustTests: XCTestCase {
         XCTAssertThrowsError(try library.vault.unlock())
         library.vault.endManagementSession()
 
-        XCTAssertThrowsError(try library.vault.confirmUnverifiedLocalErase(using: .deny)) {
+        XCTAssertThrowsError(try library.vault.confirmUnverifiedLocalErase(
+            confirmation: "ERASE", language: .english, using: .deny)) {
             XCTAssertEqual($0 as? LocalVaultEraseError, .authenticationRequired)
         }
         assertIntact(library, appKey: appKey, "denied confirmation")
+        XCTAssertThrowsError(try library.vault.confirmUnverifiedLocalErase(
+            confirmation: "", language: .english, using: .allow)) {
+            XCTAssertEqual($0 as? LocalVaultEraseError, .confirmationMismatch)
+        }
+        XCTAssertThrowsError(try library.vault.retryUnfinishedLocalErase(using: .allow),
+                             "authentication alone never erases for an unverified journal") {
+            XCTAssertEqual($0 as? LocalVaultEraseError, .unverifiedJournal)
+        }
+        assertIntact(library, appKey: appKey, "missing confirmation")
 
-        try library.vault.confirmUnverifiedLocalErase(using: .allow)
+        try library.vault.confirmUnverifiedLocalErase(confirmation: "ERASE", language: .english, using: .allow)
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: library.paths.directory.path))
         XCTAssertNil(library.keys.appKey)

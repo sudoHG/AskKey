@@ -52,13 +52,14 @@ final class LocalEraseReviewViewModelTests: AskKeyAppTestCase {
         XCTAssertNil(review.model.errorMessage)
     }
 
-    func testEraseNeedsSystemAuthenticationThenErases() async throws {
+    /// The same bar as Settings' erase: the typed word and system authentication.
+    func testEraseNeedsTheTypedWordAndSystemAuthenticationThenErases() async throws {
         let allow = Counts()
         let review = try await makeReview(authenticate: { allow.brokerRetries > 0 ? .allow : .deny })
         defer { try? review.library.close() }
         let appKey = review.library.keys.appKey
 
-        let denied = await review.model.confirmUnverifiedLocalErase()
+        let denied = await review.model.confirmUnverifiedLocalErase(confirmation: "ERASE")
 
         XCTAssertFalse(denied)
         XCTAssertEqual(review.model.localEraseReviewMode, .unverified, "nothing began, so Keep stays")
@@ -67,7 +68,17 @@ final class LocalEraseReviewViewModelTests: AskKeyAppTestCase {
         review.model.errorMessage = nil
 
         allow.brokerRetries = 1
-        let erased = await review.model.confirmUnverifiedLocalErase()
+        for word in ["", "erase", LocalVaultEraseLanguage.simplifiedChinese.confirmationText] {
+            let mismatched = await review.model.confirmUnverifiedLocalErase(confirmation: word)
+            XCTAssertFalse(mismatched, "erased with \(word.debugDescription)")
+            XCTAssertEqual(review.model.localEraseReviewMode, .unverified)
+            XCTAssertEqual(review.library.keys.appKey, appKey)
+            XCTAssertNotNil(review.model.errorMessage)
+            review.model.errorMessage = nil
+        }
+        XCTAssertFalse(FrozenEraseConfirmationPresentation.accepts(""), "the page keeps Erase disabled without the word")
+
+        let erased = await review.model.confirmUnverifiedLocalErase(confirmation: "ERASE")
 
         XCTAssertTrue(erased)
         XCTAssertNotEqual(review.model.settingsEntryState, .eraseReview)
@@ -85,7 +96,7 @@ final class LocalEraseReviewViewModelTests: AskKeyAppTestCase {
         defer { try? review.library.close() }
         let appKey = review.library.keys.appKey
 
-        let erased = await review.model.confirmUnverifiedLocalErase()
+        let erased = await review.model.confirmUnverifiedLocalErase(confirmation: "ERASE")
 
         XCTAssertFalse(erased)
         XCTAssertNotNil(review.model.errorMessage)
@@ -103,8 +114,9 @@ final class LocalEraseReviewViewModelTests: AskKeyAppTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: review.library.directory.appendingPathComponent("library/credentials-v2.db").path))
         XCTAssertEqual(review.library.keys.appKey, appKey)
 
+        // The owner already typed the word for this erase; continuing needs authentication only.
         review.counts.failingSave = nil
-        let retried = await review.model.confirmUnverifiedLocalErase()
+        let retried = await review.model.retryUnfinishedLocalErase()
 
         XCTAssertTrue(retried)
         XCTAssertNil(review.model.localEraseReviewMode)
@@ -172,9 +184,14 @@ final class LocalEraseReviewViewModelTests: AskKeyAppTestCase {
         )
         let journalURL = library.vault.localEraseJournalURL
         model.localEraseOperations = .init(
-            confirm: { authenticator in
+            confirm: { word, language, authenticator in
                 let journal = StoppingJournal(url: journalURL, counts: counts)
-                try library.vault.makeLocalEraseCoordinator(journal: journal).confirmUnverifiedErase(using: authenticator)
+                try library.vault.makeLocalEraseCoordinator(journal: journal)
+                    .confirmUnverifiedErase(confirmation: word, language: language, using: authenticator)
+            },
+            retryUnfinished: { authenticator in
+                let journal = StoppingJournal(url: journalURL, counts: counts)
+                try library.vault.makeLocalEraseCoordinator(journal: journal).retryUnfinishedErase(using: authenticator)
             },
             discard: { try library.vault.discardUnverifiedLocalErase() },
             hasUnfinishedErase: { library.vault.hasUnfinishedLocalErase() },

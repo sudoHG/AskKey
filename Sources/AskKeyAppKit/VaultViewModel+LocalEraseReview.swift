@@ -11,14 +11,16 @@ enum LocalEraseReviewMode: Equatable {
 
 /// What the owner can do with an erase journal.
 struct LocalEraseReviewOperations {
-    var confirm: (ManagementAuthenticator) throws -> Void
+    var confirm: (String, LocalVaultEraseLanguage, ManagementAuthenticator) throws -> Void
+    var retryUnfinished: (ManagementAuthenticator) throws -> Void
     var discard: () throws -> Void
     var hasUnfinishedErase: () -> Bool = { false }
     var resumeDeviceServices: @MainActor () async -> Void = {}
 
     static var live: Self {
         Self(
-            confirm: { try Vault.shared.confirmUnverifiedLocalErase(using: $0) },
+            confirm: { try Vault.shared.confirmUnverifiedLocalErase(confirmation: $0, language: $1, using: $2) },
+            retryUnfinished: { try Vault.shared.retryUnfinishedLocalErase(using: $0) },
             discard: { try Vault.shared.discardUnverifiedLocalErase() },
             hasUnfinishedErase: { Vault.shared.hasUnfinishedLocalErase() },
             // Launch could not open the device identity while the journal existed.
@@ -35,10 +37,29 @@ extension VaultViewModel {
         refreshAgentAccessPauseState()
     }
 
-    /// Erases after fresh system authentication, as Settings' erase does.
-    /// An erase that fails after it began leaves only erasing again.
+    /// The confirmation word's language, as Settings' erase uses it.
+    var localEraseLanguage: LocalVaultEraseLanguage {
+        AppLanguage.resolve(mode: languageMode) == "zh-Hans" ? .simplifiedChinese : .english
+    }
+
+    /// Erases an unverified journal's library after fresh system
+    /// authentication and the typed confirmation, the same as Settings'
+    /// erase, because any same-user process can bring up this page.
     @discardableResult
-    func confirmUnverifiedLocalErase() async -> Bool {
+    func confirmUnverifiedLocalErase(confirmation: String) async -> Bool {
+        let language = localEraseLanguage
+        return await eraseFromReview { try self.localEraseOperations.confirm(confirmation, language, $0) }
+    }
+
+    /// Continues an erase the owner already confirmed that stopped partway,
+    /// after fresh system authentication.
+    @discardableResult
+    func retryUnfinishedLocalErase() async -> Bool {
+        await eraseFromReview { try self.localEraseOperations.retryUnfinished($0) }
+    }
+
+    /// An erase that fails after it began leaves only erasing again.
+    private func eraseFromReview(_ erase: (ManagementAuthenticator) throws -> Void) async -> Bool {
         let reason = ManagementAuthenticationAction.eraseLibrary.reasonKey
         let authenticator: ManagementAuthenticator
         if let authenticateLocalErase {
@@ -48,7 +69,7 @@ extension VaultViewModel {
             authenticator = confirmed
         }
         do {
-            try localEraseOperations.confirm(authenticator)
+            try erase(authenticator)
         } catch {
             presentError(error)
             if localEraseOperations.hasUnfinishedErase() { localEraseReviewMode = .unfinished }

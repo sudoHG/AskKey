@@ -105,12 +105,19 @@ public final class LocalVaultEraseCoordinator: @unchecked Sendable {
         try startErase()
     }
 
-    /// The owner confirms, with system authentication, the erase an
-    /// unverified journal asked for. Without a journal there is nothing to
-    /// confirm and nothing is deleted.
-    public func confirmUnverifiedErase(using authenticator: ManagementAuthenticator) throws {
+    /// The owner confirms the erase an unverified journal asked for, with
+    /// the same system authentication and typed confirmation as `erase`.
+    /// Without a journal there is nothing to confirm and nothing is deleted.
+    public func confirmUnverifiedErase(
+        confirmation: String,
+        language: LocalVaultEraseLanguage,
+        using authenticator: ManagementAuthenticator
+    ) throws {
         guard authenticator.confirm(reason: Self.authenticationReason) else {
             throw LocalVaultEraseError.authenticationRequired
+        }
+        guard confirmation == language.confirmationText else {
+            throw LocalVaultEraseError.confirmationMismatch
         }
         lock.lock()
         defer { lock.unlock() }
@@ -118,6 +125,18 @@ public final class LocalVaultEraseCoordinator: @unchecked Sendable {
             guard try journal.load() != nil else { return }
         } catch LocalVaultEraseError.unverifiedJournal {}
         try startErase()
+    }
+
+    /// Continues, after system authentication, an erase the owner already
+    /// confirmed that stopped partway. Acts only on a sealed journal, as
+    /// recovery does; any other journal throws `unverifiedJournal`.
+    public func retryUnfinishedErase(using authenticator: ManagementAuthenticator) throws {
+        guard authenticator.confirm(reason: Self.authenticationReason) else {
+            throw LocalVaultEraseError.authenticationRequired
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        try recoverLocked()
     }
 
     /// Discards a journal the App cannot verify and deletes nothing else.
@@ -149,6 +168,10 @@ public final class LocalVaultEraseCoordinator: @unchecked Sendable {
     public func recoverIfNeeded() throws {
         lock.lock()
         defer { lock.unlock() }
+        try recoverLocked()
+    }
+
+    private func recoverLocked() throws {
         guard let record = try journal.load() else { return }
         // Only the journal itself remains after the App key was deleted.
         if record.state == .keyDeleted {

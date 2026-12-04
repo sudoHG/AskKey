@@ -245,20 +245,49 @@ final class LocalVaultLifecycleTests: XCTestCase {
         XCTAssertFalse(sealed.coordinator.hasSealedJournal(), "unknown is not reported as sealed")
     }
 
-    func testConfirmingAnUnverifiedEraseNeedsAuthenticationThenRunsEveryStep() throws {
+    func testConfirmingAnUnverifiedEraseNeedsAuthenticationAndTheTypedWordLikeSettings() throws {
         let harness = LifecycleHarness()
         try harness.journal.save(LocalVaultEraseJournalRecord(unauthenticated: .dataDeleted))
-        XCTAssertThrowsError(try harness.coordinator.confirmUnverifiedErase(using: .deny)) {
+        XCTAssertThrowsError(try harness.coordinator.confirmUnverifiedErase(
+            confirmation: "ERASE", language: .english, using: .deny)) {
             XCTAssertEqual($0 as? LocalVaultEraseError, .authenticationRequired)
         }
+        for (word, language) in [("", LocalVaultEraseLanguage.english), ("erase", .english),
+                                 ("ERASE", .simplifiedChinese)] {
+            XCTAssertThrowsError(try harness.coordinator.confirmUnverifiedErase(
+                confirmation: word, language: language, using: .allow)) {
+                XCTAssertEqual($0 as? LocalVaultEraseError, .confirmationMismatch)
+            }
+        }
         XCTAssertTrue(harness.actions.isEmpty)
-        try harness.coordinator.confirmUnverifiedErase(using: .allow)
+        XCTAssertEqual(try harness.journal.load(), LocalVaultEraseJournalRecord(unauthenticated: .dataDeleted))
+        try harness.coordinator.confirmUnverifiedErase(confirmation: "ERASE", language: .english, using: .allow)
         XCTAssertEqual(harness.actions, [.quiesceOperations, .cleanupDeliveries, .deleteData, .deleteKey])
         XCTAssertNil(try harness.journal.load())
 
         let none = LifecycleHarness()
-        try none.coordinator.confirmUnverifiedErase(using: .allow)
+        try none.coordinator.confirmUnverifiedErase(confirmation: "ERASE", language: .english, using: .allow)
         XCTAssertTrue(none.actions.isEmpty, "no journal, nothing to confirm")
+    }
+
+    func testRetryingAnUnfinishedEraseNeedsAuthenticationAndContinuesOnlyASealedJournal() throws {
+        let sealed = LifecycleHarness()
+        try sealed.journal.save(sealed.sealed(.deliveriesCleared))
+        XCTAssertThrowsError(try sealed.coordinator.retryUnfinishedErase(using: .deny)) {
+            XCTAssertEqual($0 as? LocalVaultEraseError, .authenticationRequired)
+        }
+        XCTAssertTrue(sealed.actions.isEmpty)
+        try sealed.coordinator.retryUnfinishedErase(using: .allow)
+        XCTAssertEqual(sealed.actions, [.deleteData, .deleteKey])
+        XCTAssertNil(try sealed.journal.load())
+
+        // A journal swapped for one the App did not seal needs the typed word again.
+        let forged = LifecycleHarness()
+        try forged.journal.save(LocalVaultEraseJournalRecord(unauthenticated: .confirmed))
+        XCTAssertThrowsError(try forged.coordinator.retryUnfinishedErase(using: .allow)) {
+            XCTAssertEqual($0 as? LocalVaultEraseError, .unverifiedJournal)
+        }
+        XCTAssertTrue(forged.actions.isEmpty)
     }
 
     func testFileJournalReadsTheSealedAndThe07Formats() throws {

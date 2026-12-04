@@ -31,10 +31,23 @@ extension Vault {
     }
 
     /// Erases after the owner confirmed an unverified journal's erase with
-    /// system authentication. Management stays locked while a journal exists,
-    /// so this does not need a management session.
-    public func confirmUnverifiedLocalErase(using authenticator: ManagementAuthenticator) throws {
-        try makeLocalEraseCoordinator().confirmUnverifiedErase(using: authenticator)
+    /// system authentication and the typed confirmation, as Settings' erase
+    /// needs. Management stays locked while a journal exists, so this does
+    /// not need a management session.
+    public func confirmUnverifiedLocalErase(
+        confirmation: String,
+        language: LocalVaultEraseLanguage,
+        using authenticator: ManagementAuthenticator
+    ) throws {
+        try makeLocalEraseCoordinator().confirmUnverifiedErase(
+            confirmation: confirmation, language: language, using: authenticator
+        )
+    }
+
+    /// Continues, after system authentication, an erase the owner already
+    /// confirmed that stopped partway; only a sealed journal is continued.
+    public func retryUnfinishedLocalErase(using authenticator: ManagementAuthenticator) throws {
+        try makeLocalEraseCoordinator().retryUnfinishedErase(using: authenticator)
     }
 
     /// Removes an unverified journal and leaves the library and its keys as

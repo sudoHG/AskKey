@@ -121,8 +121,9 @@ final class LaunchNotificationAndEraseRenderTests: AskKeyAppTestCase {
 
     /// The real management window, built as `ensureManagementWindow` builds
     /// it, while an erase journal waits for the owner: the review replaces
-    /// the locked page and the sidebar stays. An unfinished erase offers
-    /// only erasing again.
+    /// the locked page and the sidebar stays. An unverified journal asks for
+    /// the typed confirmation as Settings' erase does; an unfinished erase
+    /// offers only continuing it.
     private func renderEraseReviewWindow(_ mode: LocalEraseReviewMode, language: String, as name: String) throws {
         let fixture = try NoticeLayoutFixtures.Model(language: language, state: .locked, recovery: false, broker: false)
         defer { fixture.close() }
