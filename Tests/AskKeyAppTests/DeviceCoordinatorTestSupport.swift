@@ -21,12 +21,13 @@ final class DeviceCoordinatorHarness {
     private(set) var coordinator: DeviceCoordinator
 
     init() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         let clock = self.clock
         // The Broker shares the manual clock, so request deadlines and expiry follow it.
         library = try AgentAccessPolicyTestLibrary(approvalRequests: BrokerApprovalStateMachine(clock: { clock.now() }))
         try library.vault.beginManagementSession(using: .allow)
         backend = FakeDeviceServicesBackend(transport: transport, clock: clock)
-        phone = SimulatedPairingPhone(transport: transport, clock: clock)
+        phone = try SimulatedPairingPhone(transport: transport, clock: clock)
         coordinator = Self.makeCoordinator(vault: library.vault, backend: backend, script: script)
     }
 

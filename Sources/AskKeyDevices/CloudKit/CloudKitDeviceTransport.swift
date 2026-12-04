@@ -224,7 +224,7 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     /// recipient is unreachable. A record that already exists under the
     /// message ID counts as sent, because the caller resends a message with
     /// the same ID after a save whose outcome it could not see.
-    public func send(_ envelope: DeviceEnvelope) async throws {
+    public func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit?) async throws {
         try requireActive()
         let record: CKRecord
         do {
@@ -233,7 +233,9 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
             throw DeviceTransportError.recipientUnreachable
         }
         do {
-            try await service.createRecord(record)
+            try await service.createRecord(record, permit: permit)
+        } catch let refusal as DeviceMessageRefusal {
+            throw refusal
         } catch let error where CloudKitErrorMapping.cloudKitError(error)?.code == .serverRecordChanged {
             if envelope.kind == 15 && envelope.sender == envelope.recipient { throw CardPublicationError.collision }
             return

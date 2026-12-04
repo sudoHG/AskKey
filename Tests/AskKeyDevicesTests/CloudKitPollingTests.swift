@@ -19,7 +19,7 @@ final class CloudKitPollingTests: XCTestCase {
 
     /// A device whose inbox and subscriptions exist.
     private func makeDevice(_ platform: DevicePlatform) async throws -> SimulatedDevice {
-        let device = harness.makeDevice(platform)
+        let device = try harness.makeDevice(platform)
         let transport = CloudKitDeviceTransport(service: service, deviceID: device.id, platform: platform,
                                                 clock: harness.clock, log: log.sink)
         let report = try await transport.prepareInbox()

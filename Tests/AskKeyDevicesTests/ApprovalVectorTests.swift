@@ -122,6 +122,7 @@ final class ApprovalVectorTests: XCTestCase {
     }
 
     func testMaximumSizeRequestVectorSealsAndOpens() async throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         let request = try Self.vectorRequest(display: Self.maximumDisplay(), offers: .all, timed: 1_800)
         XCTAssertEqual(request.encoded.count, ApprovalRequest.maximumByteCount)
         XCTAssertEqual(request.encoded.count, 12_917)

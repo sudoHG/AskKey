@@ -36,9 +36,19 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertEqual(w.model.pairedMacs.first?.phase, .answering)
         XCTAssertFalse(try XCTUnwrap(w.model.pairedMacs.first).isApprover)
         XCTAssertTrue(phone.approvalReasons.isEmpty)
+        phone.duringApprovalPrompt = { @MainActor in
+            XCTAssertTrue(w.model.isAuthenticating)
+            w.model.openPairingLink(URL(string: "https://askkey.sudohg.com/pair#pending")!)
+            XCTAssertNil(w.model.pairing)
+            await w.model.consentToUpgrade(mac: mac.deviceID.text)
+            XCTAssertEqual(phone.approvalReasons.count, 1)
+        }
         phone.approvalBehavior = .cancel
         await w.model.consentToUpgrade(mac: mac.deviceID.text)
         XCTAssertEqual(w.model.pairedMacs.first?.phase, .answering)
+        XCTAssertFalse(w.model.isAuthenticating)
+        XCTAssertNotNil(w.model.pairing)
+        phone.duringApprovalPrompt = nil
         phone.approvalBehavior = .sign
         await w.model.consentToUpgrade(mac: mac.deviceID.text)
         w.clock.advance(by: 31)
@@ -65,6 +75,33 @@ final class IdentityMigrationTests: XCTestCase {
         _ = try await messenger.poll()
         XCTAssertTrue(try XCTUnwrap(w.model.pairedMacs.first).isApprover)
         XCTAssertEqual(try store.loadPairedDeviceList().device(phone.deviceID)?.phase, .active)
+    }
+
+    @MainActor
+    func testUnusablePublicationKeyDuringRetryOffersReset() async throws {
+        let w = TestWorld()
+        await w.setUpPhone()
+        let phone = try w.phone
+        let oldMac = try DeviceCard(bytes: SoftwareIdentity().oldCard(platform: .macOS), legacy: true)
+        let pair = try XCTUnwrap(PairingID(rawValue: Data(repeating: 7, count: 16)))
+        var list = try w.model.listStore.loadPairedDeviceList()
+        try list.apply(.add(PairedDevice(card: oldMac, pairingID: pair, displayName: "Mac", pairedAt: w.clock.now())))
+        try w.keychain.setData(list.serialized(owner: phone.frozenCard), for: DeviceKeychainAccount.pairedDevices)
+        phone.isUnusable = true
+        await w.model.processInbox()
+        XCTAssertEqual(w.model.stage, .unusableIdentity)
+    }
+
+    func testInvalidAccountInLegacyCacheDoesNotBlockInstallation() throws {
+        let blobs = try SoftwareIdentity().makeBlobs(platform: .iOS)
+        for account in ["", "bad\nname", String(repeating: "x", count: 257)] {
+            let store = InMemoryKeychain()
+            for (name, handle) in [(DeviceKeychainAccount.messageKey, blobs.message), (DeviceKeychainAccount.agreementKey, blobs.agreement),
+                                   (DeviceKeychainAccount.approvalKey, blobs.approval)] { try store.setData(handle, for: name) }
+            try store.setData(PairedDeviceList().serialized(), for: DeviceKeychainAccount.pairedDevices)
+            _ = try IdentityKeychain(store: store).install(blobs, legacyAccount: account, verify: { _ in }, discardOldMessages: {})
+            XCTAssertNil(try PairedDeviceListKeychainStore(store: store).loadPairedDeviceList().listAccount)
+        }
     }
 
     func testEveryInterruptedInstallationResumesWithTheSameCardAndPins() throws {

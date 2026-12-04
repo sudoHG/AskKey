@@ -153,8 +153,8 @@ final class ApprovalFixture {
     /// Makes both devices, runs `beforePairing` for each and pairs them,
     /// which sets the approval flag in both lists.
     func setUp(beforePairing: ((SimulatedDevice) async throws -> Void)? = nil) async throws {
-        mac = harness.makeDevice(.macOS, approvalHandler: outstanding.handler, removalHook: removals.hook(fixture: self))
-        phone = harness.makeDevice(.iOS, approvalHandler: phoneInbox.handler)
+        mac = try harness.makeDevice(.macOS, approvalHandler: outstanding.handler, removalHook: removals.hook(fixture: self))
+        phone = try harness.makeDevice(.iOS, approvalHandler: phoneInbox.handler)
         for device in [mac!, phone!] { try await beforePairing?(device) }
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60) // Past every pairing message's lifetime.
@@ -165,8 +165,8 @@ final class ApprovalFixture {
     }
 
     /// The same phone, keys and list, restarted with its clock `offset` seconds off.
-    func restartPhone(clockOffset offset: TimeInterval) {
-        phone = SimulatedDevice(identity: phone.identity, store: phone.store, platform: .iOS, harness: harness,
+    func restartPhone(clockOffset offset: TimeInterval) throws {
+        phone = try SimulatedDevice(identity: phone.identity, store: phone.store, platform: .iOS, harness: harness,
                                 options: .init(clockOffset: offset, approvalHandler: phoneInbox.handler))
     }
 

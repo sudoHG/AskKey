@@ -101,7 +101,8 @@ public actor DeviceMessenger {
     public nonisolated let upgradeAccess = DeviceUpgradeAccess()
     var upgradeRetry: [PairingID: Date] = [:]
     var upgradeInFlight: Set<PairingID> = []
-    var pendingUpgradeAcknowledgements = Set<PairingID>()
+    var sendPermits: [DeviceID: DeviceSendPermit] = [:]
+    var changingPeers: [DeviceID: Int] = [:]
     var pairingAttempt: UUID?
     private let journalPublication: (@Sendable (String, Bool) async throws -> Void)?
     var ownPublications: [String: DeviceEnvelope] = [:]
@@ -398,10 +399,10 @@ public actor DeviceMessenger {
     /// checks that expired without a reply, resending queued session
     /// messages, and forgetting processed IDs whose messages expired.
     /// `poll()` calls it; a pairing sheet can also call it on a timer.
-    public func advanceTimers() async {
+    public func advanceTimers() async throws {
         let now = clock.now()
         processed.prune(now: now)
-        await retryUpgrades()
+        try await retryUpgrades()
         await cleanPublications()
         await adoptStoredChecks()
         for rollback in pendingRollbacks { await roll(back: rollback) }
@@ -519,6 +520,14 @@ public actor DeviceMessenger {
     /// entry the change removes.
     @discardableResult
     func commit(_ change: PairedDeviceChange) async throws -> PairedDeviceChangeOutcome {
+        let peer: DeviceID
+        switch change {
+        case .add(let entry): peer = entry.deviceID
+        case .remove(let id, _): peer = id
+        default: return try await registry.apply(change)
+        }
+        beginChangingPeer(peer)
+        defer { endChangingPeer(peer) }
         guard let removalHook else { return try await registry.apply(change) }
         return try await registry.apply(change, beforeRemoving: removalHook)
     }

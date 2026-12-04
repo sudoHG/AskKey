@@ -33,8 +33,7 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
 public struct VerifiedUpgradeChange: Sendable {
     fileprivate let previous: PairedDevice
     fileprivate let next: PairedDevice
-    fileprivate let access: DeviceUpgradeAccess
-    fileprivate let epoch: UInt64
+    fileprivate let permit: DeviceSendPermit
 
     /// The consent that must still belong to the current Mac management session at this write.
     public var macConsentStatement: Data? {
@@ -43,13 +42,14 @@ public struct VerifiedUpgradeChange: Sendable {
     }
 
     public func commit(to current: PairedDeviceList, save: (PairedDeviceList) throws -> Void) throws {
-        try access.checked(epoch) {
+        try DeviceSendPermit.submit(with: permit) {
             guard current.device(previous.deviceID) == previous,
                   current.devices.filter({ $0.pairingID == previous.pairingID }).count == 1 else {
                 throw DeviceMessageRefusal.bindingMismatch
             }
             var updated = current
-            try updated.apply(.add(next))
+            do { try updated.apply(.add(next)) }
+            catch PairedDeviceListError.keyConflict { throw DeviceMessageRefusal.keyConflict }
             try save(updated)
         }
     }
@@ -59,7 +59,20 @@ extension DeviceMessenger {
     private func persist(_ next: PairedDevice, after previous: PairedDevice, epoch: UInt64) async throws {
         guard let owner = identity.frozenCard else { throw DeviceIdentityError.unusable }
         _ = try next.validate(owner: owner)
-        try await registry.apply(VerifiedUpgradeChange(previous: previous, next: next, access: upgradeAccess, epoch: epoch))
+        let permit = try registerUpgradePermit(for: next.deviceID, epoch: epoch)
+        defer { releaseUpgradePermit(permit, for: next.deviceID) }
+        try await registry.apply(VerifiedUpgradeChange(previous: previous, next: next, permit: permit))
+    }
+
+    private func registerUpgradePermit(for peer: DeviceID, epoch: UInt64) throws -> DeviceSendPermit {
+        guard changingPeers[peer] == nil else { throw DeviceMessageRefusal.bindingMismatch }
+        let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch)
+        sendPermits.updateValue(permit, forKey: peer)?.invalidate()
+        return permit
+    }
+
+    private func releaseUpgradePermit(_ permit: DeviceSendPermit, for peer: DeviceID) {
+        if sendPermits[peer] === permit { sendPermits[peer] = nil }
     }
 
     func receiveUpgrade(_ envelope: DeviceEnvelope, routing: MessageCodec.Routing, now: Date) async throws -> Outcome {
@@ -149,6 +162,10 @@ extension DeviceMessenger {
             try proof.checkCommit(payload, receipt: receipt)
             next.card = candidate
             next.receipt = receipt
+            next.acknowledgementPending = true
+            if next.acknowledgement.map({ $0.expiresAt > now }) != true {
+                next.acknowledgement = try sealAcknowledgement(receipt, to: next, now: now)
+            }
             next.phase = .active
             next.transaction = nil
         case .upgradeAcknowledgement:
@@ -165,8 +182,7 @@ extension DeviceMessenger {
         default: throw DeviceMessageRefusal.unexpectedKind
         }
         if next != entry { try await persist(next, after: entry, epoch: epoch) }
-        if kind == .upgradeCommit { pendingUpgradeAcknowledgements.insert(entry.pairingID) }
-        try await sendUpgrade(next, owner: owner, epoch: epoch, acknowledge: kind == .upgradeCommit)
+        try await sendUpgrade(next, owner: owner, epoch: epoch)
         return .processed
     }
 
@@ -198,24 +214,27 @@ extension DeviceMessenger {
         try await sendUpgrade(next, owner: owner, epoch: epoch)
     }
 
-    func retryUpgrades() async {
-        let pending = pendingUpgradeAcknowledgements
+    func retryUpgrades() async throws {
         guard let owner = identity.frozenCard, let epoch = try? upgradeAccess.token(), let list = try? await registry.list() else { return }
-        let activeReceipts = list.devices.compactMap { $0.receipt == nil ? nil : $0.pairingID }
-        pendingUpgradeAcknowledgements.subtract(pending.subtracting(activeReceipts))
+
         for entry in list.devices where entry.platform != platform {
-            let acknowledge = pendingUpgradeAcknowledgements.contains(entry.pairingID)
-            guard entry.phase != .active || acknowledge else { continue }
+            guard entry.phase != .active || entry.owesAcknowledgement(on: platform) else { continue }
             guard list.devices.filter({ $0.pairingID == entry.pairingID }).count == 1,
                   upgradeInFlight.insert(entry.pairingID).inserted else { continue }
             defer { upgradeInFlight.remove(entry.pairingID) }
-            try? await sendUpgrade(entry, owner: owner, epoch: epoch, acknowledge: acknowledge)
+            do { try await sendUpgrade(entry, owner: owner, epoch: epoch) }
+            catch let error as DeviceIdentityError where error == .unusable || error == .secureEnclaveUnavailable { throw error }
+            catch { continue }
         }
     }
 
-    public var hasPendingUpgradeAcknowledgements: Bool { !pendingUpgradeAcknowledgements.isEmpty }
+    private func sealAcknowledgement(_ receipt: Data, to entry: PairedDevice, now: Date) throws -> DeviceEnvelope {
+        let sent = UnixTime.seconds(now)
+        return try MessageCodec.seal(kind: .upgradeAcknowledgement, payload: receipt, identity: identity, to: entry.card,
+                                     scope: entry.pairingID.rawValue, preSharedKey: nil, sentAt: sent, expiresAt: sent + 600).envelope
+    }
 
-    private func sendUpgrade(_ entry: PairedDevice, owner: DeviceCard, epoch: UInt64, acknowledge: Bool = false) async throws {
+    private func sendUpgrade(_ entry: PairedDevice, owner: DeviceCard, epoch: UInt64) async throws {
         let now = clock.now()
         guard upgradeRetry[entry.pairingID].map({ $0 > now }) != true else { return }
         let sent = UnixTime.seconds(now)
@@ -231,9 +250,15 @@ extension DeviceMessenger {
                 expected.legacyPublication = envelope
                 try await persist(expected, after: entry, epoch: epoch)
             }
-        } else if acknowledge, entry.phase == .active, let receipt = entry.receipt {
-            envelope = try MessageCodec.seal(kind: .upgradeAcknowledgement, payload: receipt, identity: identity, to: entry.card,
-                                             scope: entry.pairingID.rawValue, preSharedKey: nil, sentAt: sent, expiresAt: sent + 600).envelope
+        } else if entry.owesAcknowledgement(on: platform), let receipt = entry.receipt {
+            if let saved = entry.acknowledgement, saved.expiresAt > now {
+                envelope = saved
+            } else {
+                envelope = try sealAcknowledgement(receipt, to: entry, now: now)
+                expected.acknowledgementPending = true
+                expected.acknowledgement = envelope
+                try await persist(expected, after: entry, epoch: epoch)
+            }
         } else if var tx = entry.transaction {
             let payload: Data
             let kind: MessageKind
@@ -257,15 +282,22 @@ extension DeviceMessenger {
                 try await persist(expected, after: entry, epoch: epoch)
             }
         } else { return }
-        guard try await registry.list().device(entry.deviceID) == expected, try upgradeAccess.token() == epoch else {
+        let permit = try registerUpgradePermit(for: entry.deviceID, epoch: epoch)
+        defer { releaseUpgradePermit(permit, for: entry.deviceID) }
+        guard try await registry.list().device(entry.deviceID) == expected else {
             throw DeviceMessageRefusal.bindingMismatch
         }
         upgradeRetry[entry.pairingID] = now.addingTimeInterval(30)
         do {
-            try await transport.send(envelope)
-            if acknowledge { pendingUpgradeAcknowledgements.remove(entry.pairingID) }
+            try await transport.send(envelope, permit: permit)
+            if expected.acknowledgement != nil {
+                var delivered = expected
+                delivered.acknowledgementPending = false
+                try await persist(delivered, after: expected, epoch: epoch)
+            }
+            upgradeRetry[entry.pairingID] = clock.now().addingTimeInterval(30)
         } catch DeviceTransportError.rateLimited(let wait) {
-            upgradeRetry[entry.pairingID] = now.addingTimeInterval(max(wait ?? 30, 30))
+            upgradeRetry[entry.pairingID] = clock.now().addingTimeInterval(max(wait ?? 30, 30))
             throw DeviceTransportError.rateLimited(retryAfter: wait)
         }
     }

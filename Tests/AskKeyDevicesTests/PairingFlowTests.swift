@@ -5,8 +5,8 @@ import XCTest
 final class PairingFlowTests: XCTestCase {
     func testFullPairingGivesBothSidesTheSameCodeCardsAndPairingIDAndMessagesRoundTrip() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
 
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         guard case .showingQRCode(let shown) = await mac.phase() else { return XCTFail("the Mac shows the QR code") }
@@ -83,9 +83,9 @@ final class PairingFlowTests: XCTestCase {
 
     func testAttackerWithTheQRCodeAndThePhonesCardCannotMakeTheCodesMatch() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
-        let attacker = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
+        let attacker = try harness.makeDevice(.iOS)
 
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
@@ -115,7 +115,7 @@ final class PairingFlowTests: XCTestCase {
 
         // After 60 seconds the phone withdraws and warns; the Mac's session ends with nothing stored.
         harness.clock.advance(by: 61)
-        await phone.messenger.advanceTimers()
+        try await phone.messenger.advanceTimers()
         await XCTAssertEqualAsync(await phone.phase()?.endReason, .noChallenge)
         try await mac.poll()
         await XCTAssertEqualAsync(await mac.phase()?.endReason, .cancelledByPeer)
@@ -129,8 +129,8 @@ final class PairingFlowTests: XCTestCase {
 
     func testRequestSealedWithoutTheQRSecretLeavesBothListsUnchanged() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         // Same keys and expiry, a different pairing secret.
         let forged = try PairingQRPayload(sessionID: qr.sessionID, secret: Data(repeating: 7, count: 32), qrExpiry: qr.qrExpiry,
@@ -143,9 +143,9 @@ final class PairingFlowTests: XCTestCase {
 
     func testSecondRequestEndsTheSessionWithNothingStored() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
-        let other = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
+        let other = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -160,8 +160,8 @@ final class PairingFlowTests: XCTestCase {
 
     func testExpiredSessionLeavesBothListsUnchanged() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -178,7 +178,7 @@ final class PairingFlowTests: XCTestCase {
         await XCTAssertEqualAsync(await phone.phase()?.endReason, .expired)
         try await assertNoTrust(mac, phone)
 
-        let late = harness.makeDevice(.iOS)
+        let late = try harness.makeDevice(.iOS)
         do {
             try await late.messenger.joinPairing(scannedText: qr.text, displayName: "Late Phone")
             XCTFail("an expired QR code is refused")
@@ -188,8 +188,8 @@ final class PairingFlowTests: XCTestCase {
     func testCancellationOnEitherSideLeavesBothListsUnchanged() async throws {
         for step in ["mac cancels", "phone cancels", "phone cancels before challenge"] {
             let harness = DeviceHarness()
-            let mac = harness.makeDevice(.macOS)
-            let phone = harness.makeDevice(.iOS)
+            let mac = try harness.makeDevice(.macOS)
+            let phone = try harness.makeDevice(.iOS)
             let qr = try await mac.startPairing(displayName: "Studio Mac")
             try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
             if step == "phone cancels before challenge" {
@@ -225,8 +225,8 @@ final class PairingFlowTests: XCTestCase {
 
     func testCancelledFaceIDSendsNothing() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -247,8 +247,8 @@ final class PairingFlowTests: XCTestCase {
 
     func testSideThatConfirmedAloneDoesNotTrustAndBothShowNotReachedYet() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -284,8 +284,8 @@ final class PairingFlowTests: XCTestCase {
 
     func testSideThatAddedThePeerRemovesItOnACancellationForThatSession() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -308,8 +308,8 @@ final class PairingFlowTests: XCTestCase {
 
     func testPhoneThatAddedTheMacRemovesItWhenTheMacCancels() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -330,14 +330,14 @@ final class PairingFlowTests: XCTestCase {
 
     func testAnyoneWithTheQRCodeCanUndoTheResultButNotRestoreAReplacedEntry() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
         // Pairing again replaces the entry; a QR holder then withdraws within the new session.
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
-        let onlooker = harness.makeDevice(.iOS)
+        let onlooker = try harness.makeDevice(.iOS)
         harness.transport.delaying(.pairingRequest, from: onlooker.id)
         try await onlooker.messenger.joinPairing(scannedText: qr.text, displayName: "Onlooker")
         harness.transport.interceptor = nil
@@ -359,8 +359,8 @@ final class PairingFlowTests: XCTestCase {
 
     func testEarlyDeliveryCheckFromTheSessionPeerIsHeldUntilThePeerIsAdded() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()

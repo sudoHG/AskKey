@@ -31,7 +31,8 @@ final class SoftwareIdentity: DeviceIdentity, @unchecked Sendable {
     }
     func decapsulate(_ encapsulation: Data) throws -> SymmetricKey { try latticeRecipient.decapsulate(encapsulation) }
     func publicationKey(peer: P256.KeyAgreement.PublicKey, salt: Data, info: Data) throws -> SymmetricKey {
-        try agreementKey.sharedSecretFromKeyAgreement(with: peer).hkdfDerivedSymmetricKey(using: SHA256.self, salt: salt,
+        guard !isUnusable else { throw DeviceIdentityError.unusable }
+        return try agreementKey.sharedSecretFromKeyAgreement(with: peer).hkdfDerivedSymmetricKey(using: SHA256.self, salt: salt,
                                                                                          sharedInfo: info, outputByteCount: 32)
     }
 

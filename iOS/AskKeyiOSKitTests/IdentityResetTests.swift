@@ -119,13 +119,30 @@ final class IdentityResetTests: XCTestCase {
         XCTAssertTrue(world.keychain.accounts.isEmpty)
     }
 
-    func testAStoredListThatDoesNotDecodeIsUnusable() async throws {
+    func testReinstalledPhoneWithRefusedListRetainsOldIDThroughInterruptedReset() async throws {
         let world = TestWorld()
         await world.setUpPhone()
+        let id = try world.phone.deviceID
+        world.localState.removeAll()
         try world.keychain.setData(Data("not a list".utf8), for: "paired-devices")
         let relaunched = AppModel(environment: world.environment)
         await relaunched.start()
         XCTAssertEqual(relaunched.stage, .unusableIdentity)
+        var writes = 0
+        world.keychain.afterMutation = {
+            writes += 1
+            if writes == 2 { throw CancellationError() }
+        }
+        await relaunched.resetIdentity()
+        XCTAssertTrue(relaunched.resetFailed)
+        XCTAssertNil(try world.keychain.data(for: DeviceKeychainAccount.identity))
+        XCTAssertEqual(try world.keychain.data(for: DeviceKeychainAccount.deletion), Data([1]) + id.rawValue)
+        world.keychain.afterMutation = nil
+        let recovered = AppModel(environment: world.environment)
+        await recovered.start()
+        XCTAssertEqual(world.cloud.removedInboxes, [id])
+        XCTAssertEqual(recovered.stage, .welcome)
+        XCTAssertTrue(world.keychain.accounts.isEmpty)
     }
 
     func testAKeychainThatCannotBeReadIsNotTreatedAsUnusable() async throws {

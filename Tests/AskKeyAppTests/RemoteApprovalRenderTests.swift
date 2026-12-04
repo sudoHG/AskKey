@@ -115,7 +115,7 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
         model.requestRemoval(row)
         try section("03-\(tag)-devices-remove-confirmation")
         model.cancelRemoval()
-        let older = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let older = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.addUnflaggedEntry(for: older, name: "Older iPhone")
         try await drain(harness)
         XCTAssertEqual(harness.coordinator.devices.map(\.isApprover), [true, false])

@@ -142,6 +142,7 @@ package final class DeviceCoordinator {
     @ObservationIgnored var services: DeviceServices?
     // Keep the retired transport across a failed local reset so deletion drains its saves.
     @ObservationIgnored var resetInbox: (any DeviceInbox)?
+    @ObservationIgnored var removingResetInbox = false
     /// Changes whenever the services stop or are replaced, so work that
     /// awaited can tell.
     @ObservationIgnored var lifecycle = 0
@@ -225,7 +226,7 @@ package final class DeviceCoordinator {
     }
 
     func launch() async {
-        guard openStoredServices() else { return }
+        guard await openStoredServices() else { return }
         await refreshAccount()
         await refresh()
     }
@@ -293,7 +294,7 @@ package final class DeviceCoordinator {
     /// opened before, checks the account and processes incoming messages.
     package func devicesOpened() async {
         guard environment.backend != nil else { return }
-        if services == nil, availability != .identityUnusable { _ = openStoredServices() }
+        if services == nil, availability != .identityUnusable { _ = await openStoredServices() }
         guard services != nil else { return }
         await refreshAccount()
         await refresh()
@@ -315,14 +316,17 @@ package final class DeviceCoordinator {
 
     /// Restores the stored identity and opens its services. Returns whether
     /// they are open; otherwise `availability` says why.
-    func openStoredServices() -> Bool {
+    func openStoredServices() async -> Bool {
+        guard !removingResetInbox else { return false }
         if services != nil { return true }
         guard let backend = environment.backend else { return false }
         let blobs: DeviceIdentityKeyBlobs?
         do {
+            if let id = try vault.resumeDeviceReset() { try await removeResetInbox(id: id) }
             blobs = try vault.storedDeviceIdentityKeyBlobs(upgrade: backend.upgradeIdentity,
                                                           verify: { _ = try backend.restoreIdentity(from: $0) })
-        } catch DeviceStorageError.incompleteIdentity, DeviceStorageError.identityRefused, DeviceIdentityError.unusable {
+        } catch DeviceStorageError.incompleteIdentity, DeviceStorageError.identityRefused,
+                DeviceIdentityError.unusable, DeviceIdentityError.secureEnclaveUnavailable {
             identityBecameUnusable()
             return false
         } catch DeviceStorageError.listRefused {

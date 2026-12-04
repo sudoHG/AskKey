@@ -8,8 +8,8 @@ import XCTest
 final class CommitRevealTests: XCTestCase {
     func testRequestCommitsToTheSecretTheRevealDisclosesAndTheTranscriptCoversBoth() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -60,7 +60,7 @@ final class CommitRevealTests: XCTestCase {
     func testRevealsFromAnotherDeviceOrWithTheWrongBindingAreRefused() async throws {
         let (harness, mac, phone, qr) = try await sessionWithTheRevealDropped()
         let digest = try challengeDigest(harness, mac, phone)
-        let onlooker = harness.makeDevice(.iOS)
+        let onlooker = try harness.makeDevice(.iOS)
         let cases: [(SimulatedDevice, PairingRevealPayload, DeviceMessageRefusal)] = [
             (onlooker, PairingRevealPayload(sessionID: qr.sessionID, challengeDigest: digest, secret: RandomBytes.make(32)),
              .noSession),
@@ -85,8 +85,8 @@ final class CommitRevealTests: XCTestCase {
 
     func testCodeEntryBeforeTheRevealIsRefusedWithoutCounting() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         harness.transport.delaying(.pairingReveal)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
@@ -117,8 +117,8 @@ final class CommitRevealTests: XCTestCase {
 
     func testRepeatedRevealIsIgnored() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         harness.transport.interceptor = { $0.kind == Int64(MessageKind.pairingReveal.rawValue) ? .duplicate : .deliver }
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
@@ -148,13 +148,13 @@ final class CommitRevealTests: XCTestCase {
 
     func testResentRequestKeepsItsCommitmentAndMessageID() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         harness.transport.failNextSends(with: [.networkUnavailable])
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         harness.clock.advance(by: 5)
-        await phone.messenger.advanceTimers()
+        try await phone.messenger.advanceTimers()
         let attempts = harness.transport.sentEnvelopes.filter {
             $0.kind == Int64(MessageKind.pairingRequest.rawValue) && $0.sender == phone.id.text
         }
@@ -171,8 +171,8 @@ final class CommitRevealTests: XCTestCase {
 
     func testResponderShowsNoCodeUntilItsRevealIsSent() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -188,7 +188,7 @@ final class CommitRevealTests: XCTestCase {
 
         harness.transport.failNextSends(with: [])
         harness.clock.advance(by: 5)
-        await phone.messenger.advanceTimers()
+        try await phone.messenger.advanceTimers()
         guard case .showingCode = await phone.phase() else { return XCTFail("the code appears once the reveal is sent") }
         let reveals = harness.transport.sentEnvelopes.filter {
             $0.kind == Int64(MessageKind.pairingReveal.rawValue) && $0.sender == phone.id.text
@@ -201,8 +201,8 @@ final class CommitRevealTests: XCTestCase {
 
     func testAVerifiedChallengeWithOtherBytesEndsTheResponderSession() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -225,6 +225,7 @@ final class CommitRevealTests: XCTestCase {
     }
 
     func testTheSameChallengeAgainChangesNothing() async throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let macIdentity = SoftwareDeviceIdentity()
         let phoneIdentity = SoftwareDeviceIdentity()
@@ -251,8 +252,8 @@ final class CommitRevealTests: XCTestCase {
 
         // Through the inbox, the resent challenge has the same message ID and is a replay.
         let harness = DeviceHarness()
-        let macDevice = harness.makeDevice(.macOS)
-        let phoneDevice = harness.makeDevice(.iOS)
+        let macDevice = try harness.makeDevice(.macOS)
+        let phoneDevice = try harness.makeDevice(.iOS)
         let qr = try await macDevice.startPairing(displayName: "Studio Mac")
         try await phoneDevice.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await macDevice.poll()
@@ -271,7 +272,7 @@ final class CommitRevealTests: XCTestCase {
         let (harness, mac, phone, _) = try await sessionWithTheRevealDropped()
         let late = try XCTUnwrap(harness.transport.lastSent(.pairingReveal, from: phone.id))
         let second = try await mac.startPairing(displayName: "Studio Mac")
-        let tablet = harness.makeDevice(.iOS)
+        let tablet = try harness.makeDevice(.iOS)
         try await tablet.messenger.joinPairing(scannedText: second.text, displayName: "Tablet")
         try await mac.poll()
         guard case .waitingForResponder(let peer) = await mac.phase(), peer.deviceID == tablet.id else {
@@ -287,8 +288,8 @@ final class CommitRevealTests: XCTestCase {
 
     func testResponderCancellingBeforeItsRevealIsSentSendsACancellation() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -320,8 +321,8 @@ final class CommitRevealTests: XCTestCase {
     private func sessionWithTheRevealDropped() async throws
         -> (DeviceHarness, SimulatedDevice, SimulatedDevice, PairingQRPayload) {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         harness.transport.dropping(.pairingReveal, from: phone.id)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")

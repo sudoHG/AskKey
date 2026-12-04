@@ -108,8 +108,10 @@ public final class SecureEnclaveDeviceIdentity: DeviceIdentity, @unchecked Senda
     private var canApprove = true
 
     public func publicationKey(peer: P256.KeyAgreement.PublicKey, salt: Data, info: Data) throws -> SymmetricKey {
-        try agreementKey.sharedSecretFromKeyAgreement(with: peer)
-            .hkdfDerivedSymmetricKey(using: SHA256.self, salt: salt, sharedInfo: info, outputByteCount: 32)
+        do {
+            return try agreementKey.sharedSecretFromKeyAgreement(with: peer)
+                .hkdfDerivedSymmetricKey(using: SHA256.self, salt: salt, sharedInfo: info, outputByteCount: 32)
+        } catch { throw Self.classify(error) }
     }
 
     public func decapsulate(_ encapsulation: Data) throws -> SymmetricKey {

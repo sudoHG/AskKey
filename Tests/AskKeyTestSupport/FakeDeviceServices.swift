@@ -14,6 +14,11 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
     private var secureEnclave = true
     private var account: CloudKitAccountState
     private var failRestore = false
+    private var restorationError: DeviceIdentityError?
+    package var restoreError: DeviceIdentityError? {
+        get { lock.withLock { restorationError } }
+        set { lock.withLock { restorationError = newValue } }
+    }
     private var restored: [SoftwareDeviceIdentity] = []
     private var prepared: [DeviceID] = []
     private var removed: [DeviceID] = []
@@ -126,6 +131,8 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
     }
 
     package func restoreIdentity(from blobs: DeviceIdentityKeyBlobs) throws -> any DeviceIdentity {
+        if let restoreError { throw restoreError }
+        guard isSecureEnclaveAvailable else { throw DeviceIdentityError.secureEnclaveUnavailable }
         guard !restoreFails,
               let message = try? P256.Signing.PrivateKey(rawRepresentation: blobs.message),
               let agreement = try? P256.KeyAgreement.PrivateKey(rawRepresentation: blobs.agreement),
@@ -195,9 +202,9 @@ final class FakeDeviceInbox: DeviceInbox, @unchecked Sendable {
         self.device = device
     }
 
-    func send(_ envelope: DeviceEnvelope) async throws {
+    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit?) async throws {
         await backend.beforeSend?()
-        try await backend.transport.send(envelope)
+        try await backend.transport.send(envelope, permit: permit)
         await backend.afterSend?()
     }
 
@@ -254,10 +261,10 @@ package final class SimulatedPairingPhone: @unchecked Sendable {
     package let approvals = SimulatedApproverInbox()
     private let transport: any DeviceTransport
 
-    package init(transport: any DeviceTransport, clock: any DeviceClock) {
+    package init(transport: any DeviceTransport, clock: any DeviceClock) throws {
         self.transport = transport
         let approvals = self.approvals
-        try! identity.freeze(platform: .iOS, date: clock.now())
+        try identity.freeze(platform: .iOS, date: clock.now())
         store.owner = identity.frozenCard
         messenger = DeviceMessenger(identity: identity, platform: .iOS, registry: PairedDeviceRegistry(store: store),
                                     transport: transport, clock: clock,

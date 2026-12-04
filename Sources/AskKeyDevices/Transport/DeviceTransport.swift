@@ -8,7 +8,7 @@ public protocol DeviceTransport: Sendable {
     /// Writes the envelope into the inbox of `envelope.recipient`. A missing
     /// inbox is reported as `DeviceTransportError.recipientUnreachable`; a
     /// failed send is never retried without the caller.
-    func send(_ envelope: DeviceEnvelope) async throws
+    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit?) async throws
 
     /// The changes in `device`'s own inbox since `token`, or all of it when
     /// `token` is nil. An expired token throws
@@ -17,6 +17,33 @@ public protocol DeviceTransport: Sendable {
 
     /// Deletes processed or refused messages from `device`'s own inbox.
     func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws
+}
+
+public extension DeviceTransport {
+    func send(_ envelope: DeviceEnvelope) async throws { try await send(envelope, permit: nil) }
+}
+
+/// A queued upgrade may submit only while its pairing and account still authorize it.
+public final class DeviceSendPermit: @unchecked Sendable {
+    private let lock = NSLock()
+    private var valid = true
+    private let access: DeviceUpgradeAccess
+    private let epoch: UInt64
+
+    init(access: DeviceUpgradeAccess, epoch: UInt64) {
+        self.access = access
+        self.epoch = epoch
+    }
+
+    func invalidate() { lock.withLock { valid = false } }
+
+    public static func submit<T>(with permit: DeviceSendPermit?, _ submit: () throws -> T) throws -> T {
+        guard let permit else { return try submit() }
+        return try permit.lock.withLock {
+            guard permit.valid else { throw DeviceMessageRefusal.bindingMismatch }
+            return try permit.access.checked(permit.epoch, submit)
+        }
+    }
 }
 
 public protocol DeviceInboxRemoval: Sendable {

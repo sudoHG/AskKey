@@ -128,7 +128,7 @@ struct PairingSession {
               qr.cardCommitment == PairingQRPayload.commitment(to: publishedCard.bytes) else { throw DeviceMessageRefusal.bindingMismatch }
         let initiatorKeys = publishedCard.compressedPublicKeys
         guard initiatorKeys.isDisjoint(with: identity.compressedPublicKeys),
-              !list.devices.contains(where: { $0.deviceID != qr.initiatorID && !$0.card.compressedPublicKeys.isDisjoint(with: initiatorKeys) }) else {
+              !list.devices.contains(where: { $0.deviceID != qr.initiatorID && !$0.pinnedKeys.isDisjoint(with: initiatorKeys) }) else {
             throw DeviceMessengerError.keyConflict
         }
         guard list.devices.count < PairedDeviceList.maximumCount || list.device(qr.initiatorID) != nil else {
@@ -534,7 +534,7 @@ struct PairingSession {
     /// Cards whose keys equal this device's own or another entry's are refused.
     private func conflicts(_ card: DeviceCard, list: PairedDeviceList) -> Bool {
         !card.compressedPublicKeys.isDisjoint(with: identity.compressedPublicKeys)
-            || list.devices.contains { $0.deviceID != card.deviceID && !$0.card.compressedPublicKeys.isDisjoint(with: card.compressedPublicKeys) }
+            || list.devices.contains { $0.deviceID != card.deviceID && !$0.pinnedKeys.isDisjoint(with: card.compressedPublicKeys) }
     }
 
     /// Seals a session message that expires with the session, and never

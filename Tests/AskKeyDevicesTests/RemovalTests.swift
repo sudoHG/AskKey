@@ -6,8 +6,8 @@ final class RemovalTests: XCTestCase {
     func testRemovalTakesEffectAtOnceAndOnThePeerAfterItProcessesTheNotice() async throws {
         for removerIsMac in [true, false] {
             let harness = DeviceHarness()
-            let mac = harness.makeDevice(.macOS)
-            let phone = harness.makeDevice(.iOS)
+            let mac = try harness.makeDevice(.macOS)
+            let phone = try harness.makeDevice(.iOS)
             try await harness.pair(mac, phone)
             let (remover, peer) = removerIsMac ? (mac, phone) : (phone, mac)
 
@@ -33,8 +33,8 @@ final class RemovalTests: XCTestCase {
 
     func testListChangePreparedBeforeARemovalDoesNotBringTheDeviceBack() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         try await mac.messenger.sendDeliveryCheck(to: phone.id)
         try await phone.poll()
@@ -63,8 +63,8 @@ final class RemovalTests: XCTestCase {
 
     func testMessagesFromAnEarlierPairingAreRefusedAfterPairingAgain() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
 
         // The first pairing's reply and unpair notice are held back by a writer to the account.
@@ -93,8 +93,8 @@ final class RemovalTests: XCTestCase {
 
     func testReplyToADifferentCheckIsRefused() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         try await mac.messenger.sendDeliveryCheck(to: phone.id)
         try await phone.poll()
@@ -113,12 +113,12 @@ final class RemovalTests: XCTestCase {
 
     func testRenameCleansTheNameAndUnknownDevicesAreReported() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         try await mac.messenger.renameDevice(phone.id, to: "  Work\u{202E} Phone\n ")
         await XCTAssertEqualAsync(try await mac.entry(for: phone)?.displayName, "Work Phone")
-        let stranger = harness.makeDevice(.iOS)
+        let stranger = try harness.makeDevice(.iOS)
         do {
             try await mac.messenger.renameDevice(stranger.id, to: "Nobody")
             XCTFail("renaming an unknown device throws")

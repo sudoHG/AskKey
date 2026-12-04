@@ -9,6 +9,10 @@ extension PairedDeviceList {
     public static let serializationVersion = 3
     static let firstSerializationVersion = 1
 
+    public static func validAccount(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 256 && name.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
     private struct Document: Codable {
         let version: Int
         var owner: Data?
@@ -28,6 +32,8 @@ extension PairedDeviceList {
         var phase: UpgradePhase?
         var transaction: UpgradeTransaction?
         var receipt: Data?
+        var acknowledgement: DeviceEnvelope?
+        var acknowledgementPending: Bool?
         var legacyPublication: DeviceEnvelope?
     }
 
@@ -42,11 +48,13 @@ extension PairedDeviceList {
         })) else {
             throw PairedDeviceListError.malformed
         }
+        guard listAccount.map(Self.validAccount) != false else { throw PairedDeviceListError.malformed }
         let entries = devices.map { device in
             Entry(card: device.card.bytes, pairingID: device.pairingID.rawValue, displayName: device.displayName,
                   pairedAt: UnixTime.seconds(device.pairedAt), lastReachedAt: device.lastReachedAt.map(UnixTime.seconds),
                   lastDeliveryCheck: device.lastDeliveryCheck.map(Self.encode), approver: device.isApprover,
                   phase: owner == nil ? nil : device.phase, transaction: device.transaction, receipt: device.receipt,
+                  acknowledgement: device.acknowledgement, acknowledgementPending: device.acknowledgement.map { _ in device.acknowledgementPending },
                   legacyPublication: device.legacyPublication)
         }
         let encoder = JSONEncoder()
@@ -59,7 +67,7 @@ extension PairedDeviceList {
         guard data.count <= 1_048_576, let document = try? JSONDecoder().decode(Document.self, from: data),
               owner == nil ? [1, 2].contains(document.version) : document.version == 3,
               document.owner == owner.map({ UpgradeProof.hash($0.bytes) }),
-              (owner != nil || document.listAccount == nil), document.listAccount?.isEmpty != true,
+              (owner != nil || document.listAccount == nil), document.listAccount.map(Self.validAccount) != false,
               document.devices.count <= Self.maximumCount else {
             throw PairedDeviceListError.malformed
         }
@@ -84,11 +92,15 @@ extension PairedDeviceList {
                 device.phase = phase
                 device.transaction = entry.transaction
                 device.receipt = entry.receipt
+                guard (entry.acknowledgement != nil) == (entry.acknowledgementPending != nil) else { throw PairedDeviceListError.malformed }
+                device.acknowledgement = entry.acknowledgement
+                device.acknowledgementPending = entry.acknowledgementPending == true
                 device.legacyPublication = entry.legacyPublication
                 let keys = try device.validate(owner: owner)
                 guard seenKeys.isDisjoint(with: keys) else { throw PairedDeviceListError.keyConflict }
                 seenKeys.formUnion(keys)
-            } else if entry.phase != nil || entry.transaction != nil || entry.receipt != nil || entry.legacyPublication != nil {
+            } else if entry.phase != nil || entry.transaction != nil || entry.receipt != nil || entry.legacyPublication != nil
+                        || entry.acknowledgement != nil || entry.acknowledgementPending != nil {
                 throw PairedDeviceListError.malformed
             }
             devices.append(device)

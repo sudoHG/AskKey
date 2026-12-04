@@ -202,16 +202,18 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
         }
     }
 
-    func createRecord(_ record: CKRecord) async throws {
-        try locked {
-            created.append(record)
-            if !_nextCreateErrors.isEmpty { throw _nextCreateErrors.removeFirst() }
-            let zone = record.recordID.zoneID.zoneName
-            guard zones.contains(zone) else { throw CKError(.zoneNotFound) }
-            guard records[zone]?[record.recordID.recordName] == nil else { throw CKError(.serverRecordChanged) }
-            sequence += 1
-            records[zone, default: [:]][record.recordID.recordName] = Stored(record: record.copy() as! CKRecord,
-                                                                             sequence: sequence)
+    func createRecord(_ record: CKRecord, permit: DeviceSendPermit?) async throws {
+        try DeviceSendPermit.submit(with: permit) {
+            try locked {
+                created.append(record)
+                if !_nextCreateErrors.isEmpty { throw _nextCreateErrors.removeFirst() }
+                let zone = record.recordID.zoneID.zoneName
+                guard zones.contains(zone) else { throw CKError(.zoneNotFound) }
+                guard records[zone]?[record.recordID.recordName] == nil else { throw CKError(.serverRecordChanged) }
+                sequence += 1
+                records[zone, default: [:]][record.recordID.recordName] = Stored(record: record.copy() as! CKRecord,
+                                                                                 sequence: sequence)
+            }
         }
     }
 

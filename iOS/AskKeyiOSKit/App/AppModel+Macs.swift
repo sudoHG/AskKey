@@ -7,7 +7,9 @@ import Foundation
 extension AppModel {
     func consentToUpgrade(mac: String) async {
         guard let services, let id = DeviceID(text: mac), let entry = knownList?.device(id),
-              accountChecked, accountNotice == nil, entry.phase == .answering else { return }
+              accountChecked, accountNotice == nil, entry.phase == .answering, !isAuthenticating else { return }
+        isAuthenticating = true
+        defer { isAuthenticating = false }
         do {
             try await services.messenger.consentToUpgrade(peer: id, pairingID: entry.pairingID,
                                                           reason: String(localized: "mac.upgrade.auth \(entry.displayName)", bundle: .kit))

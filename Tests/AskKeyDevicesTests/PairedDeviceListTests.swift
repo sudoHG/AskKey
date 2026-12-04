@@ -4,6 +4,10 @@ import CryptoKit
 import XCTest
 
 final class PairedDeviceListTests: XCTestCase {
+    override func setUpWithError() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
+    }
+
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func entry(_ identity: SoftwareDeviceIdentity = SoftwareDeviceIdentity(), name: String = "Phone",
@@ -62,6 +66,22 @@ final class PairedDeviceListTests: XCTestCase {
         XCTAssertEqual(list.devices[0].displayName, "Desk Phone")
         XCTAssertEqual(try list.apply(.remove(id, pairingID: current)), .applied)
         XCTAssertTrue(list.devices.isEmpty)
+    }
+
+    func testAccountIsBoundedInUTF8OnEncodeAndDecode() throws {
+        let owner = try DeviceCard.make(identity: SoftwareDeviceIdentity(), platform: .macOS, createdAt: now)
+        var list = PairedDeviceList()
+        list.listAccount = String(repeating: "\u{e9}", count: 128)
+        let bytes = try list.serialized(owner: owner)
+        XCTAssertEqual(try PairedDeviceList(serialized: bytes, owner: owner), list)
+        var document = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        for name in ["", "user\nname", list.listAccount! + "x"] {
+            list.listAccount = name
+            XCTAssertThrowsError(try list.serialized(owner: owner))
+            document["listAccount"] = name
+            let invalid = try JSONSerialization.data(withJSONObject: document, options: [.sortedKeys, .withoutEscapingSlashes])
+            XCTAssertThrowsError(try PairedDeviceList(serialized: invalid, owner: owner))
+        }
     }
 
     func testSerializationRoundTripsAndRefusesDamagedLists() throws {

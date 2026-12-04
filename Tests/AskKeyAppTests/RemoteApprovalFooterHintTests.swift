@@ -22,7 +22,7 @@ final class RemoteApprovalFooterHintTests: AskKeyAppTestCase {
     }
 
     override func tearDown() async throws {
-        try harness.close()
+        try harness?.close()
         harness = nil
     }
 
@@ -165,7 +165,7 @@ final class RemoteApprovalFooterHintTests: AskKeyAppTestCase {
 
     func testOnceEveryCopyClosedTheFooterHasNoHint() async throws {
         let (pending, _) = try await waitingRead()
-        let second = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let second = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.pair(second, name: "Synthetic Phone Two")
         try await passTheTwentySecondMark()
         try await harness.waitForRequests(2)

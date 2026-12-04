@@ -38,6 +38,12 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
     private var namedFetches: [[String]] = []
     private var namedFetchHook: (@Sendable () -> Void)?
 
+    private var submissionHook: (@Sendable (DeviceEnvelope) async -> Void)?
+    public var beforeSubmission: (@Sendable (DeviceEnvelope) async -> Void)? {
+        get { lock.withLock { submissionHook } }
+        set { lock.withLock { submissionHook = newValue } }
+    }
+
     public init() {}
 
     public var onNamedFetch: (@Sendable () -> Void)? {
@@ -75,12 +81,21 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
 
     // MARK: DeviceTransport
 
-    public func send(_ envelope: DeviceEnvelope) async throws {
-        let disposition: Disposition = try lock.withLock {
+    public func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit?) async throws {
+        await beforeSubmission?(envelope)
+        let disposition = try DeviceSendPermit.submit(with: permit) { try admission(envelope) }
+        deliver(envelope, disposition)
+    }
+
+    private func admission(_ envelope: DeviceEnvelope) throws -> Disposition {
+        try lock.withLock {
             sent.append(envelope)
             if !sendErrors.isEmpty { throw sendErrors.removeFirst() }
             return rule?(envelope) ?? .deliver
         }
+    }
+
+    private func deliver(_ envelope: DeviceEnvelope, _ disposition: Disposition) {
         switch disposition {
         case .deliver: insert(envelope, intoInboxOf: envelope.recipient)
         case .drop: break

@@ -573,11 +573,9 @@ public final class AppModel {
             where list.device(device.deviceID) == nil && !locallyRemoved.contains(device.deviceID) {
                 listNotice = .removedByMac(name: device.displayName)
             }
-            let messenger = services.messenger
-            let acknowledgements = await messenger.hasPendingUpgradeAcknowledgements
-            guard self.services === services, services.messenger === messenger else { return }
+            guard self.services === services else { return }
             pairedMacs = list.devices.map { PairedMacRow($0, revoked: revokedPairings.contains($0.pairingID)) }
-            scheduleUpgradePoll(needed: list.needsUpgradePoll(on: .iOS) || acknowledgements)
+            scheduleUpgradePoll(needed: list.needsUpgradePoll(on: .iOS))
             rebuildRequests(list: list)
         } catch PairedDeviceListError.malformed {
             if self.services === services { identityBecameUnusable() }

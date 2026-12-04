@@ -14,6 +14,7 @@ class RemoteApprovalVaultTestCase: XCTestCase {
     }
 
     func makeLibrary(now: @escaping () -> Date = Date.init, groupName: String? = nil) throws -> AgentAccessPolicyLibrary {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         let library = try AgentAccessPolicyLibrary(now: now)
         addTeardownBlock { try library.close() }
         try library.vault.beginManagementSession(using: .allow)

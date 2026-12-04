@@ -44,8 +44,8 @@ final class KindRecordingTransport: InboxTransport, NamedInboxFetching, @uncheck
         }
     }
 
-    func send(_ envelope: DeviceEnvelope) async throws {
-        try await base.send(envelope)
+    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit?) async throws {
+        try await base.send(envelope, permit: permit)
     }
 
     func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {

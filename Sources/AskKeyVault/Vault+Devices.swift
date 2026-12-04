@@ -261,12 +261,15 @@ extension Vault {
             revokeDeviceIdentity()
             let keys = try policyKeyStore()
             let key = try requireKey()
-            let oldID = try? identityItem(keys: keys, key: key)?.blobs.hybrid?.card.deviceID
-            let intent = DeviceKeyBlobAuthentication.seal(Data([2]), account: .resetIntent, using: key)
+            let existing = try keys.loadDeviceItem(.resetIntent)
+            let journalID = existing.flatMap { try? resetID(in: $0, key: key) }
+            let oldID = journalID ?? (try? identityItem(keys: keys, key: key)?.blobs.hybrid?.card.deviceID)
+            let intent = DeviceKeyBlobAuthentication.seal(Data([2]) + (oldID?.rawValue ?? Data()), account: .resetIntent, using: key)
             if try keys.loadDeviceItem(.resetIntent) != intent {
                 try keys.saveDeviceItem(intent, account: .resetIntent)
             }
             try finishDeviceReset(keys: keys)
+            if oldID == nil { try keys.deleteDeviceItem(.resetIntent) }
             return oldID
         }
     }
@@ -442,7 +445,13 @@ extension Vault {
     }
 
     func readDeviceInboxState() -> DeviceInboxState {
-        (try? JSONDecoder().decode(DeviceInboxState.self, from: Data(contentsOf: deviceInboxStateURL))) ?? DeviceInboxState()
+        guard let file = try? FileHandle(forReadingFrom: deviceInboxStateURL) else { return DeviceInboxState() }
+        defer { try? file.close() }
+        let limit = 64 * 1024
+        guard let data = try? file.read(upToCount: limit + 1), data.count <= limit,
+              let cache = try? JSONDecoder().decode(DeviceInboxState.self, from: data),
+              cache.listAccount.map(PairedDeviceList.validAccount) != false else { return DeviceInboxState() }
+        return cache
     }
 
     public func saveDeviceInboxState(_ state: DeviceInboxState) throws {
@@ -495,10 +504,11 @@ extension Vault {
             }
             let keys = try policyKeyStore()
             if let intent = try keys.loadDeviceItem(.resetIntent) {
-                guard try DeviceKeyBlobAuthentication.open(intent, account: .resetIntent, using: requireKey()) == Data([2])
-                else { throw DeviceStorageError.identityRefused }
+                let id = try resetID(in: intent, key: requireKey())
                 revokeDeviceIdentity()
                 try finishDeviceReset(keys: keys)
+                if id != nil { throw DeviceStorageError.servicesStopped }
+                try keys.deleteDeviceItem(.resetIntent)
                 if epoch != nil { throw DeviceStorageError.servicesStopped }
             }
             if try keys.loadDeviceItem(.writeIntent) != nil { try recoverDeviceIntent(keys: keys, key: requireKey()) }

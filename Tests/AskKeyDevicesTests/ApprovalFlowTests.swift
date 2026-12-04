@@ -242,8 +242,8 @@ final class ApprovalFlowTests: XCTestCase {
 
     func testWithoutAHandlerApprovalMessagesAreRefused() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
         let entry = try await XCTUnwrapAsync(try await mac.entry(for: phone))

@@ -13,7 +13,7 @@ extension DeviceCoordinator {
     package func startPairing() async {
         guard environment.backend != nil, pairing?.isActive != true else { return }
         if services == nil, availability == .loading || availability == .storageUnavailable {
-            _ = openStoredServices()
+            _ = await openStoredServices()
         }
         switch availability {
         case .ready:
@@ -78,7 +78,7 @@ extension DeviceCoordinator {
     /// available account are the key blobs stored. Returns false when the
     /// session cannot start; `pairing` says why.
     private func openServicesForPairing(generation: Int) async throws -> Bool {
-        if openStoredServices() { return true }
+        if await openStoredServices() { return true }
         guard availability == .ready, let backend = environment.backend else {
             failPairing(availability == .identityUnusable ? .identityUnusable : .storageUnavailable)
             return false
@@ -99,7 +99,7 @@ extension DeviceCoordinator {
         }
         let saved = try vault.saveDeviceIdentityKeyBlobs(created.blobs) { _ = try backend.restoreIdentity(from: $0) }
         if saved != created.blobs {
-            guard openStoredServices() else { throw DeviceStorageError.identityRefused }
+            guard await openStoredServices() else { throw DeviceStorageError.identityRefused }
             await refreshAccount()
             return account == .available
         }
@@ -230,7 +230,9 @@ extension DeviceCoordinator {
     }
 
     func consentToUpgrade(_ row: PairedDeviceRow) async {
-        guard row.phase == .authorizing, let services, account == .available, managementSessionIsOpen() else { return }
+        guard row.phase == .authorizing, let services, account == .available else { return }
+        guard managementSessionIsOpen() else { lastIssue = .managementRequired; return }
+        lastIssue = nil
         do {
             try await services.messenger.consentToUpgrade(peer: row.id, pairingID: row.pairingID,
                                                          reason: row.displayName)

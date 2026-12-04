@@ -19,9 +19,9 @@ final class DeviceHarness {
     func makeDevice(_ platform: DevicePlatform, list: PairedDeviceList = PairedDeviceList(),
                     identity: SoftwareDeviceIdentity = SoftwareDeviceIdentity(), clockOffset: TimeInterval = 0,
                     approvalHandler: ApprovalMessageHandler? = nil,
-                    removalHook: PairedDeviceRemovalHook? = nil) -> SimulatedDevice {
+                    removalHook: PairedDeviceRemovalHook? = nil) throws -> SimulatedDevice {
         let store = InMemoryPairedDeviceListStore(list)
-        return SimulatedDevice(identity: identity, store: store, platform: platform, harness: self,
+        return try SimulatedDevice(identity: identity, store: store, platform: platform, harness: self,
                                options: .init(clockOffset: clockOffset, approvalHandler: approvalHandler,
                                               removalHook: removalHook))
     }
@@ -71,9 +71,10 @@ final class SimulatedDevice {
 
     /// `registryStore` replaces `store` behind the messenger when given.
     init(identity: SoftwareDeviceIdentity, store: InMemoryPairedDeviceListStore, platform: DevicePlatform,
-         harness: DeviceHarness, registryStore: (any PairedDeviceListStore)? = nil, options: Options = Options()) {
+         harness: DeviceHarness, registryStore: (any PairedDeviceListStore)? = nil, options: Options = Options()) throws {
         self.identity = identity
-        try! identity.freeze(platform: platform, date: harness.clock.now())
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
+        try identity.freeze(platform: platform, date: harness.clock.now())
         store.owner = identity.frozenCard
         self.store = store
         self.platform = platform

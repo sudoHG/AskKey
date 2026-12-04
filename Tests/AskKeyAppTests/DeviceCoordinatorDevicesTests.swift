@@ -18,7 +18,7 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
     }
 
     override func tearDown() async throws {
-        try harness.close()
+        try harness?.close()
         harness = nil
     }
 
@@ -204,7 +204,8 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         try vault.saveDeviceInboxState(DeviceInboxState(inboxToken: Data([99]), tokenAccount: account))
         let coordinator = harness.coordinator
         coordinator.stop()
-        XCTAssertTrue(coordinator.openStoredServices())
+        let opened = await coordinator.openStoredServices()
+        XCTAssertTrue(opened)
         await coordinator.refreshAccount()
         let token = await coordinator.services?.messenger.inboxToken
         XCTAssertEqual(coordinator.account, .available)
@@ -292,8 +293,7 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         let coordinator = harness.coordinator
         let reset = Task { await coordinator.resetIdentity() }
         try await harness.waitUntil { self.harness.backend.removedInboxes == [mac] }
-        XCTAssertTrue(harness.library.keys.deviceItems.isEmpty)
-        XCTAssertEqual(coordinator.availability, .ready)
+        XCTAssertEqual(Set(harness.library.keys.deviceItems.keys), [.resetIntent])
         gate.release()
         let outcome11 = await reset.value
         XCTAssertTrue(outcome11)

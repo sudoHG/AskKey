@@ -25,7 +25,7 @@ public protocol CloudKitInboxService: Sendable {
 
     /// Saves a new record without overwriting: a record with the same ID
     /// fails with `CKError.serverRecordChanged`.
-    func createRecord(_ record: CKRecord) async throws
+    func createRecord(_ record: CKRecord, permit: DeviceSendPermit?) async throws
     /// Each record's deletion result; an ID without an entry got no answer.
     func deleteRecords(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<Void, Error>]
     /// Fetches records by ID in one request with the user-initiated quality

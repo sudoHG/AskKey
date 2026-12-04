@@ -254,6 +254,37 @@ final class NotificationProcessorTests: XCTestCase {
         }
     }
 
+    func testOnlyTheAccountBoundToTheListCanGetDetailsOrAReceipt() async throws {
+        for binding in [nil, "previous-user"] as [String?] {
+            let world = try NotificationWorld()
+            let push = try world.sendRequest().push
+            let keys = ExtensionKeychain(store: world.keychain)
+            var list = try keys.pairedDeviceList()
+            list.listAccount = binding
+            world.keychain.seed(try list.serialized(owner: world.phone.frozenCard), for: DeviceKeychainAccount.pairedDevices)
+            try await assertGeneric(world, push, .listUnavailable)
+        }
+    }
+
+    func testAccountChangeDuringFetchOrReceiptKeepsDetailsHidden() async throws {
+        for duringReceipt in [false, true] {
+            let world = try NotificationWorld()
+            let push = PushInfo(userInfo: try world.sendRequest().push)
+            let gate = Gate()
+            if duringReceipt { world.cloud.sendGate = gate } else { world.cloud.fetchGate = gate }
+            let processor = try NotificationProcessor(environment: world.environment())
+            let running = Task { await processor.process(push) }
+            let deadline = Date().addingTimeInterval(3)
+            while gate.arrived == 0, Date() < deadline { await Task.yield() }
+            world.cloud.switchUser(to: "other-user")
+            gate.open()
+            let decision = await running.value
+            XCTAssertGreaterThan(gate.arrived, 0)
+            XCTAssertEqual(decision, .generic(.listUnavailable))
+            XCTAssertEqual(world.sent.count, duringReceipt ? 1 : 0)
+        }
+    }
+
     func testAnUnreadableListStaysGeneric() async throws {
         let world = try NotificationWorld()
         let push = try world.sendRequest().push

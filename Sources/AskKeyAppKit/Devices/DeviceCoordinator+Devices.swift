@@ -112,7 +112,7 @@ extension DeviceCoordinator {
     /// pair again. Needs the management session.
     @discardableResult
     package func resetIdentity() async -> Bool {
-        guard availability == .identityUnusable || availability == .listRefused else { return false }
+        guard !removingResetInbox, availability == .identityUnusable || availability == .listRefused else { return false }
         guard managementSessionIsOpen() else {
             lastIssue = .managementRequired
             return false
@@ -132,10 +132,19 @@ extension DeviceCoordinator {
         unregisterForRemoteNotifications()
         lastIssue = nil
         storageFailureMessage = nil
+        do { try await removeResetInbox(id: oldID) }
+        catch { storageUnavailable(error); return false }
         availability = .ready
-        let oldInbox = resetInbox ?? oldID.flatMap { environment.backend?.makeInbox(for: $0) }
-        resetInbox = nil
-        await oldInbox?.removeInboxBestEffort()
         return true
+    }
+
+    func removeResetInbox(id: DeviceID?) async throws {
+        removingResetInbox = true
+        defer { removingResetInbox = false }
+        let oldInbox = resetInbox ?? id.flatMap { environment.backend?.makeInbox(for: $0) }
+        resetInbox = nil
+        oldInbox?.retireInbox()
+        await oldInbox?.removeInboxBestEffort()
+        if let id { try vault.finishInboxRemoval(for: id) }
     }
 }

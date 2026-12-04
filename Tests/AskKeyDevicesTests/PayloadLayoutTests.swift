@@ -44,6 +44,7 @@ final class PayloadLayoutTests: XCTestCase {
     }
 
     func testCardBearingPayloadLayouts() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         let card = try DeviceCard.make(identity: SoftwareDeviceIdentity(), platform: .iOS,
                                        createdAt: Date(timeIntervalSince1970: 1_800_000_000))
         let commitment = Data(repeating: 0x88, count: 32)

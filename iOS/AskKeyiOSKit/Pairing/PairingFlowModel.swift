@@ -220,7 +220,7 @@ public final class PairingFlowModel: Identifiable {
         }
         // The timers also run when no fetch could, for example while iCloud
         // is unavailable, so a request without a challenge is still withdrawn.
-        await messenger.advanceTimers()
+        try? await messenger.advanceTimers()
         await followPhase()
     }
 

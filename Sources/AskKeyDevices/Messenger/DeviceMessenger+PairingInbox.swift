@@ -46,7 +46,7 @@ extension DeviceMessenger {
             return pskSession
         case .pairingCancellation:
             guard let named = try? PairingCancellationPayload(decoding: inner.payload).sessionID,
-                  named != session?.qr.sessionID else { return nil }
+                  named == pskSession, named != session?.qr.sessionID else { return nil }
             return retiredSessions.first { $0.qr.sessionID == named && $0.peerID == inner.sender && $0.isOpen(at: now) }?
                 .qr.sessionID
         default:

@@ -52,6 +52,7 @@ final class NotificationWorld {
     init(macName: String = "Studio Mac", approver: Bool = true) throws {
         let item = try DeviceIdentityItem(blobs: phone.makeBlobs(platform: .iOS), installed: true, importSource: Data(count: 32))
         keychain.seed(item.bytes, for: DeviceKeychainAccount.identity)
+        phoneList.listAccount = "_synthetic_user"
         try addMac(named: macName, approver: approver)
     }
 

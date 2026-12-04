@@ -56,16 +56,16 @@ final class PairedMacsTests: XCTestCase {
         try world.keychain.setData(list.serialized(owner: owner), for: DeviceKeychainAccount.pairedDevices)
     }
 
-    func testOlderInstalledListBackfillsSavedAccountBeforeCheckingCurrentAccount() async throws {
+    func testInstalledUnboundListIgnoresAMatchingCachedAccount() async throws {
         try removeBindingFromStoredList()
-        world.localState.inboxPosition = InboxPosition(userRecordName: "_user-a", token: Data([1]))
+        world.localState.inboxPosition = InboxPosition(userRecordName: "_user-b", token: Data([1]))
         world.cloud.accountState = .available(userRecordName: "_user-b")
         let relaunched = AppModel(environment: world.environment)
         await relaunched.start()
         await relaunched.processInbox()
         XCTAssertEqual(relaunched.accountNotice, .previousAccount)
-        XCTAssertEqual(try relaunched.listStore.loadPairedDeviceList().listAccount, "_user-a")
-        XCTAssertEqual(world.localState.inboxPosition, InboxPosition(userRecordName: "_user-a", token: nil))
+        XCTAssertNil(try relaunched.listStore.loadPairedDeviceList().listAccount)
+        XCTAssertNil(world.localState.inboxPosition)
     }
 
     func testUnboundOldListRequiresRemovalBeforeAccountAdoption() async throws {

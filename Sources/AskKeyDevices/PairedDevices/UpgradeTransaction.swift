@@ -86,6 +86,12 @@ extension PairedDevice {
                   let route = try? MessageCodec.routing(of: publication, ownID: deviceID, now: publication.sentAt),
                   route.kind == .cardPublication, route.sender == owner.deviceID else { throw PairedDeviceListError.malformed }
         }
+        if let acknowledgement {
+            guard owner.platform == .iOS, phase == .active, receipt != nil,
+                  let route = try? MessageCodec.routing(of: acknowledgement, ownID: deviceID, now: acknowledgement.sentAt),
+                  route.kind == .upgradeAcknowledgement, route.sender == owner.deviceID,
+                  acknowledgement.body.count == 4613 + 146 else { throw PairedDeviceListError.malformed }
+        }
         guard let transaction else {
             guard phase == .active || phase == .legacy else { throw PairedDeviceListError.malformed }
             if let receipt {

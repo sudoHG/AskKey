@@ -10,8 +10,8 @@ final class SealedMessageTests: XCTestCase {
 
     override func setUp() async throws {
         harness = DeviceHarness()
-        mac = harness.makeDevice(.macOS)
-        phone = harness.makeDevice(.iOS)
+        mac = try harness.makeDevice(.macOS)
+        phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
     }
@@ -99,7 +99,7 @@ final class SealedMessageTests: XCTestCase {
     }
 
     func testMessageForOneDeviceIsRefusedByAnother() async throws {
-        let tablet = harness.makeDevice(.iOS)
+        let tablet = try harness.makeDevice(.iOS)
         try await harness.pair(mac, tablet)
         harness.clock.advance(by: 11 * 60)
         harness.transport.dropping(.deliveryCheck)
@@ -127,7 +127,7 @@ final class SealedMessageTests: XCTestCase {
         await XCTAssertEqualAsync(try await phone.poll().refusals, [.replayed])
         harness.transport.interceptor = nil
 
-        let stranger = harness.makeDevice(.iOS)
+        let stranger = try harness.makeDevice(.iOS)
         harness.transport.insert(try PairingRuleTests.seal(.deliveryCheck, PairingIDPayload(pairingID: PairingID(rawValue: Data(count: 16))!).encoded,
                                                            from: stranger, to: phone, harness: harness),
                                  intoInboxOf: phone.id)
@@ -175,7 +175,7 @@ final class SealedMessageTests: XCTestCase {
 
     func testPairingRequestWithoutAnOpenSessionIsRefused() async throws {
         let qr = try await mac.startPairing(displayName: "Studio Mac")
-        let other = harness.makeDevice(.iOS)
+        let other = try harness.makeDevice(.iOS)
         try await other.messenger.joinPairing(scannedText: qr.text, displayName: "Other")
         await mac.messenger.cancelPairing()
         await XCTAssertEqualAsync(try await mac.poll().refusals, [.noSession])

@@ -29,7 +29,7 @@ enum E2EDeviceScenario {
     static func makeBackend() -> any DeviceServicesBackend {
         let backend = FakeDeviceServicesBackend(account: .available(userRecordName: "_synthetic-e2e-account"))
         self.backend = backend
-        phone = SimulatedPairingPhone(transport: backend.transport, clock: backend.clock)
+        phone = try? SimulatedPairingPhone(transport: backend.transport, clock: backend.clock)
         return backend
     }
 

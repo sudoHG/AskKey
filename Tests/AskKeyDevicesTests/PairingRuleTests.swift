@@ -6,8 +6,8 @@ import XCTest
 final class PairingRuleTests: XCTestCase {
     func testResponderGetsSixtySecondsForAChallengeAfterASlowPublicationFetch() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         harness.transport.dropping(.pairingChallenge)
         harness.transport.onNamedFetch = { [clock = harness.clock] in clock.advance(by: 65) }
@@ -16,10 +16,10 @@ final class PairingRuleTests: XCTestCase {
         XCTAssertEqual(request.sentAt, harness.clock.now())
         try await mac.poll()
         harness.clock.advance(by: 59)
-        await phone.messenger.advanceTimers()
+        try await phone.messenger.advanceTimers()
         await XCTAssertEqualAsync(await phone.phase(), .waitingForChallenge)
         harness.clock.advance(by: 1)
-        await phone.messenger.advanceTimers()
+        try await phone.messenger.advanceTimers()
         await XCTAssertEqualAsync(await phone.phase()?.endReason, .noChallenge)
         let withdrawal = try XCTUnwrap(harness.transport.lastSent(.pairingWithdrawal, from: phone.id))
         XCTAssertEqual(withdrawal.recordType, .quiet)
@@ -31,8 +31,8 @@ final class PairingRuleTests: XCTestCase {
 
     func testConfirmationWithTheWrongRoleOrSignerIsRefused() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -82,8 +82,8 @@ final class PairingRuleTests: XCTestCase {
     func testRequestFirstFetchedMoreThanThirtySecondsAfterTheQRExpiryIsNotFrozen() async throws {
         for (delay, frozen) in [(29.0, true), (31.0, false)] {
             let harness = DeviceHarness()
-            let mac = harness.makeDevice(.macOS)
-            let phone = harness.makeDevice(.iOS)
+            let mac = try harness.makeDevice(.macOS)
+            let phone = try harness.makeDevice(.iOS)
             let qr = try await mac.startPairing(displayName: "Studio Mac")
             harness.clock.advance(by: PairingSession.qrLifetime - 10)
             try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
@@ -100,8 +100,8 @@ final class PairingRuleTests: XCTestCase {
 
     func testChallengeThatFailsToSendIsResentWithTheSameMessageID() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         harness.transport.failNextSends(with: [.networkUnavailable, .networkUnavailable])
@@ -121,8 +121,8 @@ final class PairingRuleTests: XCTestCase {
     func testNinthPairingIsRefused() async throws {
         let harness = DeviceHarness()
         let full = try PairedDeviceList(devices: (0..<8).map { _ in try Self.syntheticEntry(harness) })
-        let mac = harness.makeDevice(.macOS, list: full)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS, list: full)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Ninth Phone")
         try await mac.poll()
@@ -134,8 +134,8 @@ final class PairingRuleTests: XCTestCase {
         XCTAssertEqual(macDevices.count, 8)
         XCTAssertTrue(phoneDevices.isEmpty)
 
-        let fullPhone = harness.makeDevice(.iOS, list: full)
-        let other = harness.makeDevice(.macOS)
+        let fullPhone = try harness.makeDevice(.iOS, list: full)
+        let other = try harness.makeDevice(.macOS)
         let otherQR = try await other.messenger.startPairing(displayName: "Other Mac")
         do {
             try await fullPhone.messenger.joinPairing(scannedText: otherQR.text, displayName: "Full Phone")
@@ -145,8 +145,8 @@ final class PairingRuleTests: XCTestCase {
 
     func testPairingAgainReplacesTheEntryAndPairingID() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         let first = try await XCTUnwrapAsync(try await mac.entry(for: phone))
         harness.clock.advance(by: 11 * 60)
@@ -162,17 +162,17 @@ final class PairingRuleTests: XCTestCase {
         let harness = DeviceHarness()
         let macMessageKey = P256.Signing.PrivateKey()
         let macApprovalKey = P256.Signing.PrivateKey()
-        let mac = harness.makeDevice(.macOS, identity: SoftwareDeviceIdentity(
+        let mac = try harness.makeDevice(.macOS, identity: SoftwareDeviceIdentity(
             messageKey: macMessageKey, agreementKey: P256.KeyAgreement.PrivateKey(), approvalKey: macApprovalKey))
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         // The Mac refuses a card that reuses its approval key, which the QR code does not show.
-        let copycat = harness.makeDevice(.iOS, identity: SoftwareDeviceIdentity(
+        let copycat = try harness.makeDevice(.iOS, identity: SoftwareDeviceIdentity(
             messageKey: P256.Signing.PrivateKey(), agreementKey: P256.KeyAgreement.PrivateKey(), approvalKey: macApprovalKey))
         await XCTAssertThrowsErrorAsync(try await copycat.messenger.joinPairing(scannedText: qr.text, displayName: "Copycat"))
         await XCTAssertEqualAsync(try await mac.poll().processed, 0)
         guard case .showingQRCode = await mac.phase() else { return XCTFail("nothing frozen") }
         // A responder refuses a code whose keys are its own.
-        let mirror = harness.makeDevice(.iOS, identity: SoftwareDeviceIdentity(
+        let mirror = try harness.makeDevice(.iOS, identity: SoftwareDeviceIdentity(
             messageKey: P256.Signing.PrivateKey(), agreementKey: P256.KeyAgreement.PrivateKey(), approvalKey: macMessageKey))
         do {
             try await mirror.messenger.joinPairing(scannedText: qr.text, displayName: "Mirror")
@@ -187,8 +187,8 @@ final class PairingRuleTests: XCTestCase {
 
     func testUnusableIdentityEndsTheSession() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()

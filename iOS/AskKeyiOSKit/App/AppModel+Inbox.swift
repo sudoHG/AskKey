@@ -174,7 +174,7 @@ extension AppModel {
             }
             outcomes = report.outcomes
             AppLog.refusals(report.refusals)
-        } catch DeviceIdentityError.unusable {
+        } catch DeviceIdentityError.unusable, DeviceIdentityError.secureEnclaveUnavailable {
             guard self.services === services else { return }
             identityBecameUnusable()
             return
@@ -210,7 +210,7 @@ extension AppModel {
             guard self.services === services else { return false }
             outcomes.merge(report.outcomes) { polled, _ in polled }
             if let wait = report.retryAfter { postponeNamedFetches(by: wait) }
-        } catch DeviceIdentityError.unusable {
+        } catch DeviceIdentityError.unusable, DeviceIdentityError.secureEnclaveUnavailable {
             guard self.services === services else { return false }
             identityBecameUnusable()
             return false
@@ -282,9 +282,9 @@ extension AppModel {
         inboxWork = nil
         for work in openingWork.values { work.cancel() }
         openingWork.removeAll()
-        let oldDeviceID = environment.localState.deviceID.flatMap(DeviceID.init(text:))
+        let oldDeviceID: DeviceID?
         do {
-            try environment.keychain.setData(Data([1]), for: DeviceKeychainAccount.deletion)
+            oldDeviceID = try keychain.latchReset(fallback: environment.localState.deviceID.flatMap(DeviceID.init(text:)))
             try keychain.deleteEverything()
         } catch {
             AppLog.failure("Deleting the keys", error)
@@ -302,6 +302,10 @@ extension AppModel {
         deleteHistory()
         do {
             try environment.approvals.removeApprovals()
+            let transport = resetInbox ?? oldDeviceID.flatMap(environment.cloud.makeTransport(for:))
+            transport?.retireInbox()
+            await transport?.removeInboxBestEffort()
+            resetInbox = nil
             try environment.keychain.deleteData(for: DeviceKeychainAccount.deletion)
         } catch {
             resetFailed = true
@@ -328,8 +332,5 @@ extension AppModel {
         pendingSetup = nil
         welcomeStep = .intro
         stage = .welcome
-        let transport = resetInbox ?? oldDeviceID.flatMap(environment.cloud.makeTransport(for:))
-        resetInbox = nil
-        await transport?.removeInboxBestEffort()
     }
 }

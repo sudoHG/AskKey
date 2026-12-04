@@ -37,6 +37,8 @@ extension DeviceMessenger {
     public func removeDevice(_ id: DeviceID) async throws -> Bool {
         // End the sessions first, so that none can add the device back while
         // the list is being written.
+        beginChangingPeer(id)
+        defer { endChangingPeer(id) }
         let effects = endSessions(with: id)
         dropChecks(for: id)
         var removed: PairedDevice?
@@ -46,13 +48,23 @@ extension DeviceMessenger {
         await perform(effects)
         guard let entry = removed else { throw DeviceMessengerError.unknownDevice }
         do {
-            let sealed = try seal(.unpairNotice, PairingIDPayload(pairingID: entry.pairingID).encoded, to: entry.card,
+            let sealed = try seal(.unpairNotice, PairingIDPayload(pairingID: entry.pairingID).encoded, to: entry.unpairCard(),
                                   lifetime: MessageKind.unpairNoticeLifetime, now: clock.now())
             try await transport.send(sealed.envelope)
             return true
         } catch {
             return false
         }
+    }
+
+    func beginChangingPeer(_ id: DeviceID) {
+        changingPeers[id, default: 0] += 1
+        sendPermits.removeValue(forKey: id)?.invalidate()
+    }
+
+    func endChangingPeer(_ id: DeviceID) {
+        changingPeers[id, default: 1] -= 1
+        if changingPeers[id] == 0 { changingPeers[id] = nil }
     }
 
     public func renameDevice(_ id: DeviceID, to displayName: String) async throws {

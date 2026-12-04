@@ -26,7 +26,7 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
 
     override func tearDown() async throws {
         model = nil
-        try harness.close()
+        try harness?.close()
         harness = nil
         AppLanguage.current = previousLanguage
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld, "no test leaves idle expiry held")
@@ -234,7 +234,7 @@ final class DevicesSettingsModelTests: AskKeyAppTestCase {
         await model.pairAgain()
         guard case .qrCode(let second, _) = try XCTUnwrap(model.sheet).stage else { return XCTFail("a new QR code") }
         XCTAssertNotEqual(second, text)
-        let other = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let other = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.phone.scan(second)
         try await other.scan(second, name: "Synthetic Other Phone")
         await harness.coordinator.refresh()

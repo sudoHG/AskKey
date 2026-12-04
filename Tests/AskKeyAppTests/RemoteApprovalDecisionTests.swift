@@ -20,7 +20,7 @@ final class RemoteApprovalDecisionTests: AskKeyAppTestCase {
     }
 
     override func tearDown() async throws {
-        try harness.close()
+        try harness?.close()
         harness = nil
     }
 
@@ -143,7 +143,7 @@ final class RemoteApprovalDecisionTests: AskKeyAppTestCase {
     // MARK: Closing
 
     func testEveryApproverThatHadTheRequestOpenLearnsHowItEnded() async throws {
-        let second = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let second = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.pair(second, name: "Synthetic Phone Two")
         let pending = try harness.submitRead()
         try await harness.waitForRequests(harness.macSent(.approvalRequest).count + 2)
@@ -287,7 +287,7 @@ final class RemoteApprovalDecisionTests: AskKeyAppTestCase {
     }
 
     func testRequestEndedDuringARevokedApproversDecisionStillClosesForTheOthers() async throws {
-        let second = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let second = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.pair(second, name: "Synthetic Phone Two")
         let pending = try harness.submitRead()
         try await harness.waitForRequests(harness.macSent(.approvalRequest).count + 2)

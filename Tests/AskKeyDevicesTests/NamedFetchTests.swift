@@ -115,8 +115,8 @@ final class NamedFetchTests: XCTestCase {
     func testHandlerFailuresCountTowardTheLimitOnBothPaths() async throws {
         let harness = DeviceHarness()
         let failing = FailingHandler()
-        let mac = harness.makeDevice(.macOS, approvalHandler: failing.handler)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS, approvalHandler: failing.handler)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
         let pairingID = try await XCTUnwrapAsync(try await phone.entry(for: mac)).pairingID
@@ -142,7 +142,7 @@ final class NamedFetchTests: XCTestCase {
     func testATransportWithoutNamedFetchIsReported() async throws {
         let harness = DeviceHarness()
         harness.makeTransport = { _, _ in PlainTransport() }
-        let mac = harness.makeDevice(.macOS)
+        let mac = try harness.makeDevice(.macOS)
         do {
             _ = try await mac.messenger.fetchNamedMessages([MessageID.random().text])
             XCTFail("no named fetch")
@@ -174,8 +174,8 @@ final class NamedFetchTests: XCTestCase {
 
     func testCloudKitResultsArePerRecord() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let transport = cloudTransport(for: mac.id)
         _ = try await transport.prepareInbox()
         let zoneID = CloudKitInboxLayout.zoneID(for: mac.id)
@@ -240,8 +240,8 @@ final class NamedFetchTests: XCTestCase {
 
     func testCloudKitAsksForNothingMoreOnceCloudKitAsksToWait() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let transport = cloudTransport(for: mac.id)
         _ = try await transport.prepareInbox()
         let found = try PairingRuleTests.seal(.approvalReceipt, Data(count: 49), from: phone, to: mac, harness: harness)
@@ -260,8 +260,8 @@ final class NamedFetchTests: XCTestCase {
         for (error, wait) in [(CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 9.0]), TimeInterval?(9)),
                               (CKError(.networkFailure), nil)] {
             let harness = DeviceHarness()
-            let mac = harness.makeDevice(.macOS)
-            let phone = harness.makeDevice(.iOS)
+            let mac = try harness.makeDevice(.macOS)
+            let phone = try harness.makeDevice(.iOS)
             let transport = cloudTransport(for: mac.id)
             _ = try await transport.prepareInbox()
             let found = try PairingRuleTests.seal(.approvalReceipt, Data(count: 49), from: phone, to: mac, harness: harness)
@@ -341,7 +341,7 @@ private final class FailingHandler: @unchecked Sendable {
 
 /// A transport that only has `DeviceTransport`'s requirements.
 private struct PlainTransport: DeviceTransport {
-    func send(_ envelope: DeviceEnvelope) async throws {}
+    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit?) async throws {}
 
     func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {
         InboxChanges(envelopes: [], newToken: InboxChangeToken(data: Data()))

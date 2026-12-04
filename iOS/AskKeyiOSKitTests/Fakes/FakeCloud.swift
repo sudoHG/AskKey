@@ -204,10 +204,10 @@ final class FakeInboxTransport: InboxTransport, NamedInboxFetching, @unchecked S
         self.device = device
     }
 
-    func send(_ envelope: DeviceEnvelope) async throws {
+    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit?) async throws {
         await cloud.record(.send(envelope.kind), by: device)
         await cloud.sendHook?(envelope)
-        try cloud.send(envelope)
+        try DeviceSendPermit.submit(with: permit) { try cloud.send(envelope) }
     }
 
     func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {

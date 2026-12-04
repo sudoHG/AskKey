@@ -55,6 +55,11 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
         await h.coordinator.refresh()
         let row = try XCTUnwrap(h.coordinator.devices.first)
         XCTAssertEqual(row.phase, .authorizing)
+        h.script.managementActive = false
+        await h.coordinator.consentToUpgrade(row)
+        XCTAssertEqual(h.coordinator.lastIssue, .managementRequired)
+        XCTAssertEqual(h.coordinator.devices.first?.phase, .authorizing)
+        h.script.managementActive = true
         h.script.authenticationResults = [.cancelled]
         await h.coordinator.consentToUpgrade(row)
         XCTAssertEqual(h.coordinator.devices.first?.phase, .authorizing)
@@ -103,6 +108,29 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
         await h.coordinator.refreshAccount()
         XCTAssertEqual(h.coordinator.account, .available)
         XCTAssertEqual(try vault.storedPairedDeviceList().listAccount, "_synthetic-account-1")
+    }
+
+    func testStoredIdentityWithoutEnclaveOffersResetAndInterruptedResetCleansItsInbox() async throws {
+        let h = try DeviceCoordinatorHarness()
+        defer { try? h.close() }
+        let vault = h.library.vault
+        let blobs = try SoftwareDeviceIdentity().storedBlobs(platform: .macOS)
+        try vault.saveDeviceIdentityKeyBlobs(blobs)
+        h.backend.restoreError = .authenticationUnavailable
+        await h.coordinator.launch()
+        XCTAssertEqual(h.coordinator.availability, .storageUnavailable)
+        h.backend.restoreError = nil
+        h.backend.isSecureEnclaveAvailable = false
+        await h.coordinator.launch()
+        XCTAssertEqual(h.coordinator.availability, .identityUnusable)
+        let id = try XCTUnwrap(vault.resetDeviceIdentity())
+        XCTAssertNil(h.library.keys.deviceItems[.identityV2])
+        await h.relaunch()
+        XCTAssertEqual(h.backend.removedInboxes, [id])
+        XCTAssertEqual(h.coordinator.availability, .ready)
+        XCTAssertTrue(h.library.keys.deviceItems.isEmpty)
+        await h.relaunch()
+        XCTAssertEqual(h.backend.removedInboxes, [id])
     }
 
     func testStartupOffersResetForAnOlderListOrARefusedMigrationSource() async throws {

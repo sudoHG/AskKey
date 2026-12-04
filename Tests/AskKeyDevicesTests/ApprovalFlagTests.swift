@@ -9,7 +9,8 @@ final class ApprovalFlagTests: XCTestCase {
 
     private func entry(_ identity: SoftwareDeviceIdentity = SoftwareDeviceIdentity(), pairing: UInt8 = 1,
                        name: String = "Phone") throws -> PairedDevice {
-        PairedDevice(card: try DeviceCard.make(identity: identity, platform: .iOS, createdAt: now),
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
+        return PairedDevice(card: try DeviceCard.make(identity: identity, platform: .iOS, createdAt: now),
                      pairingID: PairingID(rawValue: Data(repeating: pairing, count: 16))!, displayName: name, pairedAt: now)
     }
 
@@ -147,7 +148,7 @@ final class ApprovalFlagTests: XCTestCase {
         let old = try await fixture.macEntryForPhone()
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
-        let onlooker = harness.makeDevice(.iOS)
+        let onlooker = try harness.makeDevice(.iOS)
         harness.transport.delaying(.pairingRequest, from: onlooker.id)
         try await onlooker.messenger.joinPairing(scannedText: qr.text, displayName: "Onlooker")
         harness.transport.interceptor = nil
@@ -178,12 +179,12 @@ final class ApprovalFlagTests: XCTestCase {
         let log = RemovalLog()
         let record = log.hook(store: store)
         let canceller = Canceller()
-        let mac = SimulatedDevice(identity: SoftwareDeviceIdentity(), store: store, platform: .macOS, harness: harness,
+        let mac = try SimulatedDevice(identity: SoftwareDeviceIdentity(), store: store, platform: .macOS, harness: harness,
                                   options: .init(removalHook: { entry in
                                       await record(entry)
                                       await canceller.cancel(onRemovalOf: entry)
                                   }))
-        let phone = harness.makeDevice(.iOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
         let old = try await XCTUnwrapAsync(try await mac.entry(for: phone))
@@ -213,12 +214,12 @@ final class ApprovalFlagTests: XCTestCase {
         let store = InMemoryPairedDeviceListStore()
         let canceller = Canceller()
         let failer = FailFirstRollback()
-        let mac = SimulatedDevice(identity: SoftwareDeviceIdentity(), store: store, platform: .macOS, harness: harness,
+        let mac = try SimulatedDevice(identity: SoftwareDeviceIdentity(), store: store, platform: .macOS, harness: harness,
                                   options: .init(removalHook: { entry in
                                       await canceller.cancel(onRemovalOf: entry)
                                       if failer.shouldFail(entry) { store.failNextSaves(1) }
                                   }))
-        let phone = harness.makeDevice(.iOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
         let old = try await XCTUnwrapAsync(try await mac.entry(for: phone))
@@ -237,7 +238,7 @@ final class ApprovalFlagTests: XCTestCase {
         try await mac.poll()
         if try await mac.entry(for: phone) != nil {
             // The poll's own timer pass had not run yet.
-            await mac.messenger.advanceTimers()
+            try await mac.messenger.advanceTimers()
         }
         XCTAssertEqual(failer.rollbackAttempts, 2, "the failed rollback, then its retry")
         await XCTAssertNilAsync(try await mac.entry(for: phone), "the retried rollback removed the flagged entry")

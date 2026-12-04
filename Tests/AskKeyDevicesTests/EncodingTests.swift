@@ -26,6 +26,7 @@ final class EncodingTests: XCTestCase {
     }
 
     func testDeviceCardHasTheVersionTwoLayoutAndIsVerifiedStrictly() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         let identity = SoftwareDeviceIdentity()
         let created = Date(timeIntervalSince1970: 1_800_000_123)
         let card = try DeviceCard.make(identity: identity, platform: .iOS, createdAt: created)
@@ -84,8 +85,8 @@ final class EncodingTests: XCTestCase {
 
     func testNamesTravelOnlyInsideSealedPayloadsAndAreCleanedOnReceipt() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio\u{202E} Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "\tPocket\u{200F} Phone  ")
         let request = try XCTUnwrap(harness.transport.lastSent(.pairingRequest, from: phone.id))

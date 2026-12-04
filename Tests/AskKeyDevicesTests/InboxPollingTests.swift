@@ -5,8 +5,8 @@ import XCTest
 final class InboxPollingTests: XCTestCase {
     func testTokenAdvancesOnlyWhenEveryMessageSettledAndAnExpiredTokenLeadsToAFullFetch() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         let settledToken = try await XCTUnwrapAsync(await phone.messenger.inboxToken)
 
@@ -22,8 +22,8 @@ final class InboxPollingTests: XCTestCase {
 
     func testMessageThatFailsThreeTimesIsRefusedAndDeleted() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         let token = await phone.messenger.inboxToken
         try await mac.messenger.sendDeliveryCheck(to: phone.id)
@@ -45,8 +45,8 @@ final class InboxPollingTests: XCTestCase {
 
     func testHeldMessageKeepsTheToken() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         harness.transport.delaying(.pairingReveal)
@@ -74,8 +74,8 @@ final class InboxPollingTests: XCTestCase {
 
     func testMessageKeptForASessionIsNoFailureAndIsDroppedWhenTheSessionEnds() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         harness.transport.dropping(.pairingReveal, from: phone.id)

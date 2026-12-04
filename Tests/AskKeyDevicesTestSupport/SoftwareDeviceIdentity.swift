@@ -88,6 +88,7 @@ public final class SoftwareDeviceIdentity: DeviceIdentity, @unchecked Sendable {
 
     public func publicationKey(peer: P256.KeyAgreement.PublicKey, salt: Data, info: Data) throws -> SymmetricKey {
         beforePublicationKey?()
+        guard !isUnusable else { throw DeviceIdentityError.unusable }
         return try agreementKey.sharedSecretFromKeyAgreement(with: peer).hkdfDerivedSymmetricKey(using: SHA256.self, salt: salt,
                                                                                          sharedInfo: info, outputByteCount: 32)
     }

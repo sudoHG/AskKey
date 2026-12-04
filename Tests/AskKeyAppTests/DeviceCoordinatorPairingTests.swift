@@ -18,7 +18,7 @@ final class DeviceCoordinatorPairingTests: AskKeyAppTestCase {
     }
 
     override func tearDown() async throws {
-        try harness.close()
+        try harness?.close()
         harness = nil
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld, "no test leaves idle expiry held")
     }
@@ -269,7 +269,7 @@ final class DeviceCoordinatorPairingTests: AskKeyAppTestCase {
         // A second request for the same QR code.
         await coordinator.startPairing()
         guard case .showingQRCode(let text, _) = coordinator.pairing else { return XCTFail("a new QR code") }
-        let other = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let other = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.phone.scan(text)
         try await other.scan(text, name: "Synthetic Other Phone")
         await coordinator.refresh()

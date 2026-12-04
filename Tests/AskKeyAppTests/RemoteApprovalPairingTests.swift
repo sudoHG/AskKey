@@ -21,7 +21,7 @@ final class RemoteApprovalPairingTests: AskKeyAppTestCase {
     }
 
     override func tearDown() async throws {
-        try harness.close()
+        try harness?.close()
         harness = nil
     }
 
@@ -34,7 +34,7 @@ final class RemoteApprovalPairingTests: AskKeyAppTestCase {
         await harness.coordinator.cancelPairing()
 
         // A second iPhone joins alone: the first keeps its generation.
-        let second = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let second = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.pair(second, name: "Synthetic Phone Two")
         let added = try XCTUnwrap(try harness.generation(of: second))
         XCTAssertGreaterThan(added, first)
@@ -61,7 +61,7 @@ final class RemoteApprovalPairingTests: AskKeyAppTestCase {
 
     func testAFlaggedEntryMissingFromTheSetIsAddedAloneAtTheNextListRead() async throws {
         try await harness.pairApprover()
-        let second = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let second = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.pair(second, name: "Synthetic Phone Two")
         let kept = try XCTUnwrap(try harness.generation(of: second))
         let lost = try XCTUnwrap(try harness.generation(of: harness.phone))
@@ -179,7 +179,7 @@ final class RemoteApprovalPairingTests: AskKeyAppTestCase {
         try await harness.pairApprover()
         harness.script.screenUnlocked = true
         let pending = try harness.submitRead()
-        let second = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let second = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.pair(second, name: "Synthetic Phone Two")
         XCTAssertTrue(harness.macSent(.approvalRequest).isEmpty, "it waits for its 20-second mark")
         harness.clock.advance(by: 20)

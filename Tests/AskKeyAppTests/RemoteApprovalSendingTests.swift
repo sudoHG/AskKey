@@ -20,7 +20,7 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
     }
 
     override func tearDown() async throws {
-        try harness.close()
+        try harness?.close()
         harness = nil
     }
 
@@ -201,7 +201,7 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
 
     func testEachApproverGetsItsOwnSealingAndResendsReuseItsBytes() async throws {
         try await harness.pairApprover()
-        let second = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let second = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.pair(second, name: "Synthetic Phone Two")
         harness.transport.failNextSends(with: [.networkUnavailable])
         let pending = try harness.submitRead()

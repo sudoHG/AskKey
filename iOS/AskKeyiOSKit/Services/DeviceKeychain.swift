@@ -198,24 +198,30 @@ struct IdentityKeychain {
 
     private func installList(for item: DeviceIdentityItem, owner: DeviceCard, legacyAccount: String?) throws {
         let raw = try store.data(for: DeviceKeychainAccount.pairedDevices)
-        var list: PairedDeviceList
-        if let raw, let current = try? PairedDeviceList(serialized: raw, owner: owner) {
-            guard current.listAccount == nil, let legacyAccount, !legacyAccount.isEmpty else { return }
-            list = current
-        } else {
-            guard !item.installed, (raw.map { Data(SHA256.hash(data: $0)) } ?? Data(count: 32)) == item.importSource
-            else { throw StoredIdentityError.incomplete }
-            list = try raw.map { try PairedDeviceList(serialized: $0) } ?? PairedDeviceList()
-        }
-        if let legacyAccount, !legacyAccount.isEmpty { list.listAccount = legacyAccount }
+        if let raw, (try? PairedDeviceList(serialized: raw, owner: owner)) != nil { return }
+        guard !item.installed, (raw.map { Data(SHA256.hash(data: $0)) } ?? Data(count: 32)) == item.importSource
+        else { throw StoredIdentityError.incomplete }
+        var list = try raw.map { try PairedDeviceList(serialized: $0) } ?? PairedDeviceList()
+        if raw != nil, let legacyAccount, PairedDeviceList.validAccount(legacyAccount) { list.listAccount = legacyAccount }
         let bytes = try list.serialized(owner: owner)
         _ = try PairedDeviceList(serialized: bytes, owner: owner)
         try store.setData(bytes, for: DeviceKeychainAccount.pairedDevices)
     }
 
-    /// Deletes the keys, the paired-device list and the notification
-    /// extension's state, so nothing of the old identity is left; every
-    /// deletion is tried.
+    /// Keep the public ID with the deletion intent, including across reinstall.
+    func latchReset(fallback: DeviceID?) throws -> DeviceID? {
+        let latch = try store.data(for: DeviceKeychainAccount.deletion)
+        if let latch, latch.first == 1, let saved = DeviceID(rawValue: Data(latch.dropFirst())) { return saved }
+        let raw: Data?
+        do { raw = try store.data(for: DeviceKeychainAccount.identity) }
+        catch StoredIdentityError.incomplete { raw = nil }
+        let card = raw.flatMap { try? DeviceIdentityItem(bytes: $0).blobs.hybrid?.card }
+        let id = card?.platform == .iOS ? card?.deviceID : fallback
+        try store.setData(Data([1]) + (id?.rawValue ?? Data()), for: DeviceKeychainAccount.deletion)
+        return id
+    }
+
+    /// Try every deletion even if one item is temporarily unavailable.
     func deleteEverything() throws {
         var firstError: Error?
         for account in DeviceKeychainAccount.all {

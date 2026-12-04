@@ -212,6 +212,9 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
     private var failingSends = false
     private var gate: Gate?
     private var createGate: Gate?
+    private var user = "_synthetic_user"
+
+    func switchUser(to name: String) { lock.withLock { user = name } }
 
     var calls: [String] { lock.withLock { log } }
 
@@ -272,7 +275,7 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
 
     func userRecordName() async throws -> String {
         note("userRecordName")
-        return "_synthetic_user"
+        return lock.withLock { user }
     }
 
     func zoneExists(_ zoneID: CKRecordZone.ID) async throws -> Bool {
@@ -296,13 +299,15 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
         return [:]
     }
 
-    func createRecord(_ record: CKRecord) async throws {
+    func createRecord(_ record: CKRecord, permit: DeviceSendPermit?) async throws {
         note("createRecord", record.recordID.zoneID.zoneName)
         await sendGate?.wait()
-        try lock.withLock {
-            if failingSends { throw CKError(.networkFailure) }
-            if records[record.recordID] != nil { throw CKError(.serverRecordChanged) }
-            records[record.recordID] = record
+        try DeviceSendPermit.submit(with: permit) {
+            try lock.withLock {
+                if failingSends { throw CKError(.networkFailure) }
+                if records[record.recordID] != nil { throw CKError(.serverRecordChanged) }
+                records[record.recordID] = record
+            }
         }
     }
 

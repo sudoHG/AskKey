@@ -38,11 +38,31 @@ public struct PairedDevice: Hashable, Sendable {
     public var activeApprover: Bool { phase == .active && card.isHybrid && isApprover }
     var transaction: UpgradeTransaction?
     var receipt: Data?
+    var acknowledgement: DeviceEnvelope?
+    var acknowledgementPending = false
+
+    func owesAcknowledgement(on local: DevicePlatform) -> Bool {
+        // An older active iPhone entry can have a receipt and no saved envelope.
+        local == .iOS && phase == .active && receipt != nil && (acknowledgementPending || acknowledgement == nil)
+    }
+
+    var pinnedKeys: Set<Data> {
+        if let transaction, let candidate = try? DeviceCard(bytes: transaction.candidate) {
+            return card.compressedPublicKeys.union(candidate.compressedPublicKeys)
+        }
+        return card.compressedPublicKeys
+    }
+
+    func unpairCard() throws -> DeviceCard {
+        if phase == .committing, let transaction { return try DeviceCard(bytes: transaction.candidate) }
+        return card
+    }
     var legacyPublication: DeviceEnvelope?
 
     public func sameProtocolState(as other: PairedDevice) -> Bool {
         card == other.card && phase == other.phase && transaction == other.transaction && receipt == other.receipt
-            && legacyPublication == other.legacyPublication
+            && legacyPublication == other.legacyPublication && acknowledgement == other.acknowledgement
+            && acknowledgementPending == other.acknowledgementPending
     }
 
     public init(card: DeviceCard, pairingID: PairingID, displayName: String, pairedAt: Date,
@@ -126,7 +146,7 @@ public struct PairedDeviceList: Hashable, Sendable {
 
     public func needsUpgradePoll(on platform: DevicePlatform) -> Bool {
         devices.contains { entry in
-            entry.platform != platform && entry.phase != .active
+            entry.platform != platform && (entry.phase != .active || entry.owesAcknowledgement(on: platform))
                 && devices.filter { $0.pairingID == entry.pairingID }.count == 1
         }
     }
@@ -165,7 +185,8 @@ public struct PairedDeviceList: Hashable, Sendable {
     private mutating func insert(_ device: PairedDevice) throws {
         let others = devices.filter { $0.deviceID != device.deviceID }
         guard others.count < Self.maximumCount else { throw PairedDeviceListError.limitReached }
-        guard others.allSatisfy({ $0.card.compressedPublicKeys.isDisjoint(with: device.card.compressedPublicKeys) }) else {
+        let keys = device.pinnedKeys
+        guard others.allSatisfy({ $0.pinnedKeys.isDisjoint(with: keys) }) else {
             throw PairedDeviceListError.keyConflict
         }
         if let index = devices.firstIndex(where: { $0.deviceID == device.deviceID }) {

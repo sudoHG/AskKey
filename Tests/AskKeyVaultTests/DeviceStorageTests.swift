@@ -8,6 +8,10 @@ import XCTest
 /// The Mac's device identity and paired-device list in the Vault (ADR 0013),
 /// on a real temporary library with an in-memory key store.
 final class DeviceStorageTests: XCTestCase {
+    override func setUpWithError() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
+    }
+
     private var libraries: [AgentAccessPolicyLibrary] = []
 
     override func tearDownWithError() throws {
@@ -100,7 +104,7 @@ final class DeviceStorageTests: XCTestCase {
         XCTAssertEqual(list.devices, [device])
     }
 
-    func testOlderInstalledListBackfillsItsSavedAccountBeforeDiscardingTheCache() async throws {
+    func testInstalledUnboundListDiscardsTheLegacyAccountCache() async throws {
         let library = try makeLibrary()
         let vault = library.vault
         try vault.saveDeviceIdentityKeyBlobs(try syntheticBlobs())
@@ -110,9 +114,12 @@ final class DeviceStorageTests: XCTestCase {
         try Data(#"{"listAccount":"original","inboxToken":"Aw==","tokenAccount":"other"}"#.utf8).write(to: cache)
         _ = try vault.storedDeviceIdentityKeyBlobs()
         XCTAssertEqual(try vault.loadDeviceInboxState(), DeviceInboxState())
-        try FileManager.default.removeItem(at: cache)
-        _ = try vault.storedDeviceIdentityKeyBlobs()
-        XCTAssertEqual(try vault.storedPairedDeviceList().listAccount, "original")
+        for value in ["", "bad\u{0007}", String(repeating: "x", count: 257), String(repeating: "y", count: 65536)] {
+            try JSONEncoder().encode(["listAccount": value, "tokenAccount": "discard"]).write(to: cache)
+            _ = try vault.storedDeviceIdentityKeyBlobs()
+            XCTAssertEqual(try vault.loadDeviceInboxState(), DeviceInboxState())
+        }
+        XCTAssertNil(try vault.storedPairedDeviceList().listAccount)
         XCTAssertEqual(try vault.storedPairedDeviceList().devices, [peer])
         XCTAssertFalse(try vault.adoptDeviceListAccount("other"))
     }
@@ -336,7 +343,9 @@ final class DeviceStorageTests: XCTestCase {
         try library.vault.saveDeviceInboxState(DeviceInboxState(inboxToken: Data([1]), tokenAccount: "_synthetic-account"))
         let old = try library.vault.pairedDeviceRegistry()
 
-        try library.vault.resetDeviceIdentity()
+        let oldID = try XCTUnwrap(library.vault.resetDeviceIdentity())
+        XCTAssertEqual(Set(library.keys.deviceItems.keys), [.resetIntent])
+        try library.vault.finishInboxRemoval(for: oldID)
 
         XCTAssertTrue(library.keys.deviceItems.isEmpty)
         XCTAssertEqual(try library.vault.loadDeviceInboxState(), DeviceInboxState())
@@ -389,6 +398,9 @@ final class DeviceStorageTests: XCTestCase {
             XCTFail("the registry that resumed deletion must be invalid")
         } catch DeviceStorageError.servicesStopped {}
         XCTAssertNil(approvals.activeApproverGeneration(pairingID: pair))
+        let oldID = try XCTUnwrap(vault.resumeDeviceReset())
+        XCTAssertEqual(oldID, blobs.hybrid?.card.deviceID)
+        try vault.finishInboxRemoval(for: oldID)
         XCTAssertTrue(library.keys.deviceItems.isEmpty)
         XCTAssertEqual(try vault.loadDeviceInboxState(), DeviceInboxState())
         XCTAssertFalse(old === (try vault.pairedDeviceRegistry()))

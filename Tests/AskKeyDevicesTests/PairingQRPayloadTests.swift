@@ -56,7 +56,7 @@ final class PairingQRPayloadTests: XCTestCase {
 
     func testPairingQRPayloadHoldsNoNameAndStaysWithinTheStatedSize() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
+        let mac = try harness.makeDevice(.macOS)
         let qr = try await mac.startPairing(displayName: "Hogan's Studio Mac")
         XCTAssertEqual(qr.text.count, PairingQRPayload.textLength)
         XCTAssertLessThanOrEqual(qr.text.count, PairingQRPayload.maximumTextLength)

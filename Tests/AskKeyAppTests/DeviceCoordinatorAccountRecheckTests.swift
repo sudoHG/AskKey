@@ -20,7 +20,7 @@ final class DeviceCoordinatorAccountRecheckTests: AskKeyAppTestCase {
     }
 
     override func tearDown() async throws {
-        try harness.close()
+        try harness?.close()
         harness = nil
     }
 

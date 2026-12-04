@@ -8,8 +8,8 @@ import XCTest
 final class PairingApproverTests: XCTestCase {
     func testPairingAMacWithAnIPhoneFlagsTheEntryOnBothSides() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         let macEntry = try await XCTUnwrapAsync(try await mac.entry(for: phone))
         let phoneEntry = try await XCTUnwrapAsync(try await phone.entry(for: mac))
@@ -21,8 +21,8 @@ final class PairingApproverTests: XCTestCase {
     func testPairingTwoMacsTwoIPhonesOrAnIPhoneInitiatorAddsNoFlag() async throws {
         for (initiator, responder) in [(DevicePlatform.macOS, DevicePlatform.macOS), (.iOS, .iOS), (.iOS, .macOS)] {
             let harness = DeviceHarness()
-            let first = harness.makeDevice(initiator)
-            let second = harness.makeDevice(responder)
+            let first = try harness.makeDevice(initiator)
+            let second = try harness.makeDevice(responder)
             do {
                 let qr = try await first.startPairing(displayName: "Initiator")
                 try await second.messenger.joinPairing(scannedText: qr.text, displayName: "Responder")
@@ -35,8 +35,8 @@ final class PairingApproverTests: XCTestCase {
 
     func testPairingAgainFlagsTheNewEntry() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         let old = try await XCTUnwrapAsync(try await mac.entry(for: phone))
         harness.clock.advance(by: 11 * 60) // The first session has expired.
@@ -55,8 +55,8 @@ final class PairingApproverTests: XCTestCase {
     func testARequestFromTheSessionPeerIsHeldAndProcessedOnceTheMacIsAdded() async throws {
         let harness = DeviceHarness()
         let inbox = ApprovalInbox()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS, approvalHandler: inbox.handler)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS, approvalHandler: inbox.handler)
         let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()

@@ -23,7 +23,7 @@ final class RemoteApprovalRevocationTests: AskKeyAppTestCase {
     }
 
     override func tearDown() async throws {
-        try harness.close()
+        try harness?.close()
         harness = nil
     }
 

@@ -29,7 +29,7 @@ extension DeviceMessenger {
         guard !isPolling else { return InboxReport() }
         isPolling = true
         defer { isPolling = false }
-        await advanceTimers()
+        try await advanceTimers()
         var report = InboxReport()
         var cursor = inboxToken
         var restarted = false
@@ -57,7 +57,7 @@ extension DeviceMessenger {
             guard changes.moreComing else { break }
         }
         report.held = held.count
-        await advanceTimers()
+        try await advanceTimers()
         return report
     }
 
@@ -145,7 +145,7 @@ extension DeviceMessenger {
     /// (ADR 0014), then every other kind.
     static func rank(_ envelope: DeviceEnvelope) -> Int {
         let order: [MessageKind] = [.pairingRequest, .pairingChallenge, .pairingReveal, .pairingConfirmation,
-                                    .pairingCancellation, .pairingWithdrawal, .approvalClosed]
+                                    .pairingCancellation, .pairingWithdrawal, .approvalClosed, .unpairNotice]
         return order.firstIndex { Int64($0.rawValue) == envelope.kind } ?? order.count
     }
 
@@ -204,7 +204,9 @@ extension DeviceMessenger {
             let listed = try await registry.list().device(routing.sender)
             let current = session.flatMap { $0.peerID == routing.sender && $0.isOpen(at: now) && !$0.added ? $0 : nil }
             var scopes: [PairingID] = []
-            if let listed, listed.card.isHybrid { scopes.append(listed.pairingID) }
+            if let listed, listed.card.isHybrid || (routing.kind == .unpairNotice && listed.phase == .committing) {
+                scopes.append(listed.pairingID)
+            }
             if let pending = current?.pairingID, !scopes.contains(pending) { scopes.append(pending) }
             guard !scopes.isEmpty else { throw DeviceMessageRefusal.unknownSender }
             for scope in scopes {
@@ -255,7 +257,8 @@ extension DeviceMessenger {
            inner.payload.prefix(16) == pending.rawValue, let candidate = open?.peerMessageKey {
             return inner.hasValidSignature(from: candidate) ? .held : .refused(.badSignature, authenticated: false)
         }
-        guard inner.hasValidSignature(from: entry.card) else {
+        let signingCard = try inner.kind == .unpairNotice ? entry.unpairCard() : entry.card
+        guard inner.hasValidSignature(from: signingCard) else {
             return .refused(.badSignature, authenticated: false)
         }
         if fromSessionPeer, inner.kind == .unpairNotice { return .held }
