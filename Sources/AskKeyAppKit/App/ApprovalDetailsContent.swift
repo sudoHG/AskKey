@@ -202,6 +202,8 @@ struct ApprovalDetailsContent: Equatable {
         if let mask = component.maskChange {
             changes.append(ApprovalLine(format: appLocalized("Masking: %1$@ → %2$@"),
                 plain: [ApprovalCopy.masking(mask.before), ApprovalCopy.masking(mask.after)]))
+        } else if let masked = component.resultingMasking {
+            changes.append(ApprovalLine(format: appLocalized("Masking: %@"), plain: [ApprovalCopy.masking(masked)]))
         }
         return Line(tag: component.tag, text: text, changes: changes)
     }

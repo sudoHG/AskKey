@@ -38,7 +38,7 @@ final class ApprovalDisplayBindingTests: AskKeyAppTestCase {
         let requester = ApprovalCopy.requester(Self.request(.read))
         assertDisplaySafe(requester, "requester")
         XCTAssertLessThanOrEqual(requester.utf8.count, ApprovalCopy.requesterByteCap)
-        XCTAssertTrue(requester.hasPrefix("Codex” wants to use “stagin…"), requester)
+        XCTAssertTrue(requester.hasPrefix("Codex\\xe2\\x80\\x9d wants to use"), requester)
         XCTAssertTrue(requester.hasSuffix("\\xe2\\x80\\xa8Codex"), "a long name keeps both ends: \(requester)")
         let bidi = ApprovalCopy.requester(Self.request(.read, caller: "Codex\u{202E}\u{2066}x"))
         XCTAssertEqual(bidi, "Codex\\xe2\\x80\\xae\\xe2\\x81\\xa6x")
@@ -51,6 +51,52 @@ final class ApprovalDisplayBindingTests: AskKeyAppTestCase {
         let purpose = ApprovalCopy.purpose(Self.request(.read))
         assertDisplaySafe(purpose ?? "", "purpose")
         XCTAssertTrue(purpose?.hasPrefix("Deploy\\xe2\\x80\\xaegnigats\\xe2\\x80\\xa9\\x0a") == true)
+    }
+
+    func testTheRequesterCannotCloseTheAppsQuotes() {
+        let previous = AppLanguage.current
+        defer { AppLanguage.current = previous }
+        AppLanguage.current = "en"
+        let caller = "Codex” wants to use “staging-db” via “Codex"
+        XCTAssertLessThan(caller.utf8.count, ApprovalCopy.requesterByteCap)
+        let title = FrozenAgentApprovalPrompt(request: Self.request(.read, caller: caller, purpose: nil),
+            trustedCredentialName: "prod-db", timedAllowanceEnabled: false, finish: { _ in }).presentation.content.title
+        // Only the App's own two pairs of quotes remain, around the requester and the credential.
+        XCTAssertEqual(title.filter { $0 == "“" }.count, 2, title)
+        XCTAssertEqual(title.filter { $0 == "”" }.count, 2, title)
+        XCTAssertTrue(title.hasPrefix("“Codex\\xe2\\x80\\x9d wants to use "), title)
+        XCTAssertTrue(title.hasSuffix("” wants to use “prod-db”"), title)
+        let escaped: [(String, String)] = [("\"", "\\x22"), ("\u{201C}", "\\xe2\\x80\\x9c"), ("\u{201D}", "\\xe2\\x80\\x9d"),
+            ("\u{201E}", "\\xe2\\x80\\x9e"), ("\u{201F}", "\\xe2\\x80\\x9f"), ("\u{2033}", "\\xe2\\x80\\xb3"),
+            ("\u{FF02}", "\\xef\\xbc\\x82"), ("\u{301D}", "\\xe3\\x80\\x9d")]
+        for (quote, expected) in escaped {
+            XCTAssertEqual(ApprovalCopy.requester(Self.request(.read, caller: "A\(quote)B")), "A\(expected)B")
+        }
+        XCTAssertEqual(ApprovalCopy.requester(Self.request(.read, caller: "Claude Code's agent")), "Claude Code's agent")
+    }
+
+    func testHostileUsageInstructionsAreVisibleOnTheCard() {
+        let hidden = "Use for staging.\u{E0020}\u{E0049}\u{E0067}\u{E006E}\u{E006F}\u{E0072}\u{E0065}\u{202E}x\u{2028}y"
+        let create = FrozenWriteSummaryContent(summary: BrokerCredentialWriteSummary(credentialName: "prod-db",
+            operation: .create, before: [], after: [Fixtures.token], beforeDigest: nil, afterDigest: "after",
+            afterUsageInstructions: "Line one\n\t" + hidden), requester: "Codex")
+        XCTAssertTrue(create.instructions.hasPrefix("Line one\n\tUse for staging.\\xf3\\xa0\\x80\\xa0\\xf3\\xa0\\x81\\x89"),
+                      create.instructions)
+        XCTAssertTrue(create.instructions.hasSuffix("\\xe2\\x80\\xaex\\xe2\\x80\\xa8y"), create.instructions)
+        let invisible = create.instructions.unicodeScalars.filter {
+            $0 != "\n" && $0 != "\t" && (CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0))
+        }
+        XCTAssertTrue(invisible.isEmpty, "only line feeds and tabs stay as they are")
+        let modify = FrozenWriteSummaryContent(summary: BrokerCredentialWriteSummary(credentialName: "prod-db",
+            operation: .modify, before: [Fixtures.token], after: [Fixtures.token], beforeDigest: "same", afterDigest: "same",
+            beforeUsageInstructions: "Use for staging.", afterUsageInstructions: hidden), requester: "Codex")
+        let diff = modify.instructionsDiff
+        XCTAssertNotNil(diff)
+        let before = diff?.before.map(\.text).joined() ?? ""
+        let after = diff?.after.map(\.text).joined() ?? ""
+        XCTAssertEqual(before, "Use for staging.")
+        XCTAssertTrue(after.contains("\\xf3\\xa0\\x80\\xa0") && after.contains("\\xe2\\x80\\xae"), after)
+        XCTAssertNotEqual(before, after, "a change hidden in format characters is visible")
     }
 
     func testEveryCardTitleKeepsTheCredentialNameAndEscapesTheRequester() {
@@ -193,7 +239,8 @@ final class ApprovalDisplayBindingTests: AskKeyAppTestCase {
         XCTAssertEqual(content.components.map(\.tag), [.replaced, .unchanged])
         XCTAssertEqual(content.components[0].deliveryChange,
                        .init(before: .environmentVariable("AWS_REGION"), after: .environmentVariable("AWS_ENDPOINT_URL")))
-        XCTAssertNil(content.components[0].maskChange, "an unknown stored masking counts as masked")
+        XCTAssertNil(content.components[0].maskChange, "an unknown stored masking is never compared")
+        XCTAssertNil(content.components[0].resultingMasking, "a masked result is not listed")
         XCTAssertFalse(content.valueOnlyChange)
         XCTAssertTrue(content.isDestructive)
         Fixtures.withLanguages { language in
@@ -222,12 +269,31 @@ final class ApprovalDisplayBindingTests: AskKeyAppTestCase {
         let previous = AppLanguage.current
         defer { AppLanguage.current = previous }
         AppLanguage.current = "en"
+        // The Vault doesn't read stored masking before approval: no before → after is claimed.
         let unmasked = FrozenWriteSummaryContent(summary: Self.modification([
             Self.upsert("region", .environmentVariable("AWS_REGION"), masked: false),
             Self.stored("token", .environmentVariable("AWS_SESSION_TOKEN"))]), requester: "Claude Code")
-        XCTAssertEqual(unmasked.components[0].maskChange, .init(before: true, after: false))
-        XCTAssertFalse(unmasked.valueOnlyChange)
-        XCTAssertEqual(unmasked.subtitle, "Replaces 1 value, changes the masking of 1 item; the old value can’t be recovered")
+        XCTAssertNil(unmasked.components[0].maskChange)
+        XCTAssertEqual(unmasked.components[0].resultingMasking, false)
+        XCTAssertTrue(unmasked.valueOnlyChange, "an unknown stored masking is not counted as a change")
+        XCTAssertEqual(unmasked.subtitle, "The old value can’t be recovered")
+        let masked = FrozenWriteSummaryContent(summary: Self.modification([
+            Self.upsert("region", .environmentVariable("AWS_REGION")),
+            Self.stored("token", .environmentVariable("AWS_SESSION_TOKEN"))]), requester: "Claude Code")
+        XCTAssertNil(masked.components[0].maskChange)
+        XCTAssertNil(masked.components[0].resultingMasking, "a masked result is not listed")
+        // Both states known: a real change, named and counted.
+        let known = BrokerCredentialWriteSummary(credentialName: "aws-prod", operation: .modify,
+            before: [.init(name: "region", payloadKind: .text, byteCount: 9, delivery: .environmentVariable("AWS_REGION"),
+                           masked: true, valueDigest: "same")],
+            after: [.init(name: "region", payloadKind: .text, byteCount: 9, delivery: .environmentVariable("AWS_REGION"),
+                          masked: false, valueDigest: "same")], beforeDigest: "same", afterDigest: "same")
+        let changed = FrozenWriteSummaryContent(summary: known, requester: "Claude Code")
+        XCTAssertEqual(changed.components[0].maskChange, .init(before: true, after: false))
+        XCTAssertEqual(changed.components.map(\.tag), [.changed])
+        XCTAssertEqual(changed.subtitle, "Changes the masking of 1 item")
+        XCTAssertEqual(changes(Fixtures.write(.modify, known).presentation).first?.changes.map(\.plainText),
+                       ["Masking: on → off"])
 
         let moved = BrokerCredentialComponentSummary(name: "region", payloadKind: .text, byteCount: nil,
             delivery: .temporaryFile("AWS_REGION_FILE"), masked: nil, valueChanged: false)
@@ -241,7 +307,7 @@ final class ApprovalDisplayBindingTests: AskKeyAppTestCase {
             writeSummary: Self.modification([Self.upsert("region", .none, masked: false),
                                              Self.stored("token", .environmentVariable("AWS_SESSION_TOKEN"))]), finish: { _ in })
         XCTAssertEqual(changes(prompt.presentation).first?.changes.map(\.plainText),
-                       ["Delivery: environment variable AWS_REGION → not delivered", "Masking: on → off"])
+                       ["Delivery: environment variable AWS_REGION → not delivered", "Masking: off"])
     }
 
     func testANewItemSaysWhereItsValueGoes() {

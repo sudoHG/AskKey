@@ -189,9 +189,27 @@ public extension AgentTextWriteRequest {
         [callerName, callerPurpose].allSatisfy(BrokerDeclaration.isValid)
     }
 
-    /// Every field fits its limit and the declarations are valid.
+    /// Usage instructions keep line feeds and tabs, but no format or separator
+    /// character (Unicode Cf, Zl, Zp) that could hide text from the card
+    /// while agents still read it from the catalog.
+    static func instructionsAreDisplayable(_ text: String) -> Bool {
+        !text.unicodeScalars.contains {
+            switch $0.properties.generalCategory {
+            case .format, .lineSeparator, .paragraphSeparator: return true
+            default: return false
+            }
+        }
+    }
+
+    /// Every field fits its limit, and the declarations and usage
+    /// instructions are valid.
     var isBounded: Bool {
         guard declarationsAreValid else { return false }
+        switch action {
+        case .createBundle(_, _, let instructions?, _), .modifyBundle(_, _, let instructions?, _):
+            guard Self.instructionsAreDisplayable(instructions) else { return false }
+        default: break
+        }
         if case .organize(let operations) = action {
             return !operationID.isEmpty && !operations.isEmpty && operations.count <= 64
                 && operations.allSatisfy(\.isBounded)

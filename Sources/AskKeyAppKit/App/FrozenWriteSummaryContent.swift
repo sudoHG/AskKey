@@ -17,8 +17,13 @@ struct FrozenWriteSummaryContent: Equatable {
         let carriesValue: Bool
         /// Modify: where the value goes, when that changes.
         var deliveryChange: Change<BrokerComponentDelivery>? = nil
-        /// Modify: whether the value is masked, when that changes.
+        /// Modify: whether the value is masked, when both states are known
+        /// and differ.
         var maskChange: Change<Bool>? = nil
+        /// Modify: the masking an upsert sets when the stored one is unknown
+        /// or absent. Only an unmasked result is listed, and it is not
+        /// counted as a change.
+        var resultingMasking: Bool? = nil
 
         var changesSettings: Bool { deliveryChange != nil || maskChange != nil }
     }
@@ -70,9 +75,10 @@ struct FrozenWriteSummaryContent: Equatable {
         let afterInstructions = summary.afterUsageInstructions ?? ""
         let instructionsChanged = beforeInstructions != afterInstructions
         let groupChanged = summary.beforeGroup != summary.afterGroup
-        instructions = summary.operation == .create ? afterInstructions : ""
+        instructions = summary.operation == .create ? ApprovalCopy.instructions(afterInstructions) : ""
         instructionsDiff = modify && instructionsChanged
-            ? ApprovalTextDiff(before: beforeInstructions, after: afterInstructions) : nil
+            ? ApprovalTextDiff(before: ApprovalCopy.instructions(beforeInstructions),
+                               after: ApprovalCopy.instructions(afterInstructions)) : nil
         groupChange = modify && groupChanged
             ? GroupChange(before: ApprovalCopy.group(summary.beforeGroup), after: ApprovalCopy.group(summary.afterGroup),
                           createsGroup: summary.createsGroup)
@@ -119,14 +125,16 @@ struct FrozenWriteSummaryContent: Equatable {
 
     /// Frozen upserts replace values even when the old value is unknown.
     /// Value, delivery and masking are compared separately. Stored masking
-    /// is not read before approval, so an unknown one counts as masked.
+    /// is not read before approval (it lives with the values), so when it is
+    /// unknown only an unmasked result is listed, never a before → after.
     private static func modifiedComponents(_ summary: BrokerCredentialWriteSummary) -> [Component] {
         let digestsEqual = summary.beforeDigest != nil && summary.beforeDigest == summary.afterDigest
         let before = Dictionary(summary.before.map { (ApprovalCopy.matchKey($0.name), $0) }, uniquingKeysWith: { first, _ in first })
         let afterNames = Set(summary.after.map { ApprovalCopy.matchKey($0.name) })
         var rows = summary.after.map { after -> Component in
             guard let old = before[ApprovalCopy.matchKey(after.name)] else {
-                return Component(name: ApprovalCopy.escapedName(after.name), tag: .new, delivery: after.delivery, carriesValue: true)
+                return Component(name: ApprovalCopy.escapedName(after.name), tag: .new, delivery: after.delivery, carriesValue: true,
+                                 resultingMasking: after.masked == false ? false : nil)
             }
             let valueChanged: Bool
             if let changed = after.valueChanged {
@@ -138,9 +146,13 @@ struct FrozenWriteSummaryContent: Equatable {
                 valueChanged = old.byteCount != after.byteCount || old.payloadKind != after.payloadKind || !digestsEqual
             }
             let deliveryChange = old.delivery != after.delivery ? Change(before: old.delivery, after: after.delivery) : nil
-            let maskedBefore = old.masked ?? true
-            let maskedAfter = after.masked ?? maskedBefore
-            let maskChange = maskedBefore != maskedAfter ? Change(before: maskedBefore, after: maskedAfter) : nil
+            var maskChange: Change<Bool>?
+            var resultingMasking: Bool?
+            if let maskedBefore = old.masked, let maskedAfter = after.masked {
+                maskChange = maskedBefore != maskedAfter ? Change(before: maskedBefore, after: maskedAfter) : nil
+            } else if old.masked == nil, after.masked == false {
+                resultingMasking = false
+            }
             let tag: ApprovalTag
             if valueChanged {
                 tag = .replaced
@@ -148,7 +160,7 @@ struct FrozenWriteSummaryContent: Equatable {
                 tag = deliveryChange != nil || maskChange != nil || old.name != after.name ? .changed : .unchanged
             }
             return Component(name: ApprovalCopy.escapedName(after.name), tag: tag, delivery: after.delivery, carriesValue: valueChanged,
-                             deliveryChange: deliveryChange, maskChange: maskChange)
+                             deliveryChange: deliveryChange, maskChange: maskChange, resultingMasking: resultingMasking)
         }
         rows += summary.before.filter { !afterNames.contains(ApprovalCopy.matchKey($0.name)) }.map {
             Component(name: ApprovalCopy.escapedName($0.name), tag: .removed, delivery: $0.delivery, carriesValue: false)

@@ -48,6 +48,29 @@ final class BrokerDeclarationTests: XCTestCase {
         }
     }
 
+    func testUsageInstructionsKeepLineFeedsAndTabsButNoInvisibleCharacters() {
+        let component = BrokerCredentialComponentInput(name: "TOKEN", value: .text("synthetic"), delivery: .none)
+        func requests(_ instructions: String) -> [AgentTextWriteRequest] {
+            [AgentTextWriteRequest(operationID: "op", action: .createBundle(name: "Synthetic", components: [component],
+                                                                            usageInstructions: instructions)),
+             AgentTextWriteRequest(operationID: "op", action: .modifyBundle(name: "Synthetic", usageInstructions: instructions))]
+        }
+        let rejected: [(String, String)] = [
+            ("tag characters", "Use for staging.\u{E0020}\u{E0049}\u{E0067}\u{E006E}"),
+            ("right-to-left override", "Use for \u{202E}gnigats"),
+            ("first strong isolate", "Use for \u{2068}staging\u{2069}"),
+            ("zero-width space format", "Use\u{200B}\u{2060}for staging"),
+            ("line separator", "Use for staging\u{2028}and production"),
+            ("paragraph separator", "Use for staging\u{2029}and production"),
+        ]
+        for (label, text) in rejected {
+            for request in requests(text) { XCTAssertFalse(request.isBounded, "\(request.action.operation): \(label)") }
+        }
+        for request in requests("Use for staging only.\n\n\tKeep values out of logs.\nCafé, naïve, “quoted”.") {
+            XCTAssertTrue(request.isBounded, "\(request.action.operation)")
+        }
+    }
+
     func testApprovalQueueRejectsInvalidDeclarations() throws {
         let machine = BrokerApprovalStateMachine()
         for (index, (label, text)) in Self.rejected.enumerated() {

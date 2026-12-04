@@ -13,9 +13,33 @@ enum ApprovalCopy {
         requester(declared: request.callerName) ?? appLocalized("Local Agent")
     }
 
-    /// A self-declared caller name as every Mac surface shows it; nil when absent.
+    /// A self-declared caller name as every Mac surface shows it; nil when
+    /// absent. Its double quotes are escaped too, so it can't close the
+    /// quotes the App puts around it and read as the App's own sentence.
     static func requester(declared name: String?) -> String? {
-        declared(name, cap: requesterByteCap)
+        declared(name.map(escapingQuotes), cap: requesterByteCap)
+    }
+
+    /// Double quotation marks and their look-alikes, in the `\x` form of
+    /// `ApprovalText`.
+    private static func escapingQuotes(_ text: String) -> String {
+        let quotes: Set<Unicode.Scalar> = ["\"", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}", "\u{2033}", "\u{2036}",
+                                           "\u{275D}", "\u{275E}", "\u{301D}", "\u{301E}", "\u{301F}", "\u{FF02}"]
+        guard text.unicodeScalars.contains(where: quotes.contains) else { return text }
+        var result = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            guard quotes.contains(scalar) else { result.append(scalar); continue }
+            for byte in String(scalar).utf8 { result.append(contentsOf: String(format: "\\x%02x", byte).unicodeScalars) }
+        }
+        return String(result)
+    }
+
+    /// Usage instructions as a card shows them: escaped like declared text
+    /// but keeping line feeds and tabs, so nothing in them is invisible.
+    static func instructions(_ text: String) -> String {
+        text.components(separatedBy: "\n").map { line in
+            line.components(separatedBy: "\t").map(ApprovalText.escaped).joined(separator: "\t")
+        }.joined(separator: "\n")
     }
 
     /// A self-declared purpose as Details shows it; nil when absent.

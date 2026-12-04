@@ -41,6 +41,22 @@ final class AgentWriteFrozenLifecycleTests: AgentTextWriteTestSupport {
             requestID: ticket.requestID, capability: ticket.capability), "a committed write is released")
     }
 
+    func testInstructionsWithInvisibleCharactersAreNeverFrozen() throws {
+        let harness = try makeHarness { _ in true }
+        let created = try harness.vault.createBundleCredential(.init(name: "Synthetic", components: [
+            .init(name: "TOKEN", value: .text("synthetic-old"), delivery: .none),
+        ]), using: .allow)
+        let hidden = "Use for staging.\u{E0020}\u{E0049}\u{E0067}\u{E006E}\u{E006F}\u{E0072}\u{E0065}"
+        for action in [AgentTextWriteAction.modifyBundle(name: created.name, usageInstructions: hidden),
+                       .createBundle(name: "Other", components: [.init(name: "TOKEN", value: .text("synthetic"), delivery: .none)],
+                                     usageInstructions: "Line\u{2028}break")] {
+            XCTAssertThrowsError(try harness.vault.requestAgentTextWrite(.init(operationID: UUID().uuidString, action: action))) {
+                XCTAssertEqual($0 as? BrokerApprovalError, .invalidRequest)
+            }
+        }
+        XCTAssertTrue(harness.vault.approvalRequests.pendingRequests().isEmpty)
+    }
+
     func testTheBoundRequestEndingReleasesTheFrozenWrite() throws {
         let harness = try makeHarness { _ in true }
         let created = try harness.vault.createBundleCredential(.init(name: "Synthetic", components: [

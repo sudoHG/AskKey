@@ -1035,6 +1035,14 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Masking: %1$@ → %2$@!!]" } }
       }
     },
+    "Masking: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Masking: %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "遮罩：%@" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Masking: %@!!]" } }
+      }
+    },
     "environment variable %@": {
       "extractionState": "manual",
       "localizations": {
