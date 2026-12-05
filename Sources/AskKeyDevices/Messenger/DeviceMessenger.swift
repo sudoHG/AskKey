@@ -424,12 +424,14 @@ public actor DeviceMessenger {
         session = nil
     }
 
-    /// Ends every session with a peer the person removed or that removed
-    /// this device, before any suspension, so that no session can add the
-    /// peer back afterwards. Returns the effects that still need sending.
-    func endSessions(with peer: DeviceID) -> [PairingEffect] {
-        undoWindows.remove { $0.peerID == peer }
-        guard let current = session, current.peerID == peer, current.isOpen(at: clock.now()) else { return [] }
+    /// Local removal clears the entire peer. An unpair notice clears only sessions and checks for its pairing.
+    func endSessions(with peer: DeviceID, pairingID: PairingID? = nil) -> [PairingEffect] {
+        func matches(_ device: DeviceID?, _ pairing: PairingID?) -> Bool {
+            device == peer && (pairingID == nil || pairing == pairingID)
+        }
+        pendingChecks = pendingChecks.filter { !matches($0.value.peer, $0.value.pairingID) }
+        undoWindows.remove { matches($0.peerID, $0.pairingID) }
+        guard let current = session, matches(current.peerID, current.pairingID), current.isOpen(at: clock.now()) else { return [] }
         let effects = session?.cancel(.peerRemoved, now: clock.now()) ?? []
         session?.close(.peerRemoved)
         return effects
@@ -583,9 +585,5 @@ public actor DeviceMessenger {
             return try await registry.apply(change, permit: permit) { [removalHook] entry in await removalHook?(entry) }
         default: return try await registry.apply(change, permit: permit)
         }
-    }
-
-    func dropChecks(for peer: DeviceID) {
-        pendingChecks = pendingChecks.filter { $0.value.peer != peer }
     }
 }

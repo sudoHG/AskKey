@@ -1,4 +1,4 @@
-import AskKeyDevices
+@testable import AskKeyDevices
 import AskKeyDevicesTestSupport
 import XCTest
 
@@ -51,6 +51,47 @@ final class RemovalTests: XCTestCase {
         _ = try await phone.poll()
         XCTAssertNil(try phone.store.loadPairedDeviceList().device(mac.id))
         XCTAssertThrowsError(try access.permit(for: pair))
+    }
+
+    func testUnpairReadBeforeReplacementPreservesItsSessionAndUndoWindow() async throws {
+        for replacementCommitted in [true, false] {
+            let harness = DeviceHarness()
+            let mac = try harness.makeDevice(.macOS), phone = try harness.makeDevice(.iOS)
+            try await harness.pair(mac, phone)
+            harness.transport.dropping(.unpairNotice)
+            try await phone.messenger.removeDevice(mac.id)
+            let envelope = try XCTUnwrap(harness.transport.lastSent(.unpairNotice, from: phone.id))
+            let notice = try PairingRuleTests.open(envelope, with: mac)
+            let old = try await XCTUnwrapAsync(try await mac.entry(for: phone))
+            let permit = try mac.messenger.upgradeAccess.permit()
+            XCTAssertTrue(notice.hasValidSignature(from: old.card))
+
+            // The handler has read the old pin. Pair again before it applies the notice.
+            harness.transport.delaying(.pairingConfirmation, from: mac.id)
+            let qr = try await mac.startPairing(displayName: "Mac")
+            try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Phone")
+            try await mac.poll()
+            try await phone.poll()
+            try await mac.poll()
+            try await phone.confirm()
+            try await mac.poll()
+            if replacementCommitted { try await mac.confirm() }
+            guard case .processed = await mac.messenger.applyUnpairNotice(notice.payload, from: old, permit: permit)
+            else { return XCTFail("the authenticated old notice should settle") }
+            if !replacementCommitted {
+                await XCTAssertNilAsync(try await mac.entry(for: phone))
+                try await mac.confirm()
+            }
+            let replacement = try await XCTUnwrapAsync(try await mac.entry(for: phone))
+            XCTAssertNotEqual(replacement.pairingID, old.pairingID)
+
+            await phone.messenger.cancelPairing()
+            XCTAssertNotNil(harness.transport.lastSent(.pairingCancellation, from: phone.id))
+            let report = try await mac.poll()
+            XCTAssertFalse(report.refusals.contains(.noSession))
+            XCTAssertTrue(mac.messenger.upgradeAccess.isRevoked(replacement.pairingID))
+            await XCTAssertNilAsync(try await mac.entry(for: phone)?.pairingID)
+        }
     }
 
     func testListChangePreparedBeforeARemovalDoesNotBringTheDeviceBack() async throws {

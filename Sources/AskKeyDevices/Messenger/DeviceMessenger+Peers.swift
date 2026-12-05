@@ -84,7 +84,6 @@ extension DeviceMessenger {
         beginChangingPeer(id)
         defer { endChangingPeer(id) }
         let effects = endSessions(with: id)
-        dropChecks(for: id)
         var removed: PairedDevice?
         while let entry = try await registry.list().device(id) {
             if try await commit(.remove(id, pairingID: entry.pairingID)) == .applied { removed = entry }

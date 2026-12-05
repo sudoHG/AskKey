@@ -65,6 +65,8 @@ public final class AppModel {
     /// The latest check for this identity has finished. While it is pending,
     /// a scan cannot use the previous account result.
     var accountChecked = false
+    /// The latest started probe, even if undo recovery invalidates its traffic permit.
+    @ObservationIgnored var latestAccountCheck: UInt64?
     @ObservationIgnored var listAccount: String?
     @ObservationIgnored var pushHints: [String: PushHint] = [:]
     /// Pushes that arrived before the identity was restored at launch.

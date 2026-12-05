@@ -43,6 +43,7 @@ extension AppModel {
         guard stage == .ready, self.services === services else { return nil }
         accountChecked = false
         let check = deviceAccess.beginRecheck()
+        latestAccountCheck = check
         let state = await services.transport.accountState(storedUserRecordName: listAccount, onAuthenticationFailure: deviceAccess.accountProbeFailure(for: check))
         let permit: DeviceSendPermit? = deviceAccess.serialized {
             guard stage == .ready, self.services === services, deviceAccess.isCurrentCheck(check),
@@ -54,7 +55,7 @@ extension AppModel {
             try await services.messenger.resumePairingUndos(permit: permit)
             return self.services === services && permit.isValid ? permit : nil
         } catch {
-            if self.services === services, (try? deviceAccess.token()) == nil {
+            if self.services === services, latestAccountCheck == check, (try? deviceAccess.token()) == nil {
                 accountChecked = false
                 accountNotice = .unavailable
             }

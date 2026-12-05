@@ -361,16 +361,7 @@ extension DeviceMessenger {
     private func apply(_ inner: InnerMessage, from entry: PairedDevice, now: Date, permit: DeviceSendPermit) async throws -> Outcome {
         switch inner.kind {
         case .unpairNotice:
-            guard let payload = try? PairingIDPayload(decoding: inner.payload) else {
-                return .refused(.malformed, authenticated: true)
-            }
-            guard payload.pairingID == entry.pairingID else { return .refused(.bindingMismatch, authenticated: true) }
-            let effects = endSessions(with: entry.deviceID)
-            dropChecks(for: entry.deviceID)
-            do { try await commit(.remove(entry.deviceID, pairingID: entry.pairingID), permit: permit) }
-            catch { return .busy } // Keep the verified notice until its trust-reducing write succeeds.
-            await perform(effects)
-            return .processed
+            return await applyUnpairNotice(inner.payload, from: entry, permit: permit)
         case .deliveryCheck:
             guard let payload = try? PairingIDPayload(decoding: inner.payload) else {
                 return .refused(.malformed, authenticated: true)
@@ -398,5 +389,17 @@ extension DeviceMessenger {
         default:
             return .refused(.unexpectedKind, authenticated: true)
         }
+    }
+
+    func applyUnpairNotice(_ bytes: Data, from entry: PairedDevice, permit: DeviceSendPermit) async -> Outcome {
+        guard let payload = try? PairingIDPayload(decoding: bytes) else { return .refused(.malformed, authenticated: true) }
+        guard payload.pairingID == entry.pairingID else { return .refused(.bindingMismatch, authenticated: true) }
+        do {
+            guard try await commit(.remove(entry.deviceID, pairingID: entry.pairingID), permit: permit) == .applied
+            else { return .processed }
+        } catch { return .busy } // Keep the verified notice until its trust-reducing write succeeds.
+        let effects = endSessions(with: entry.deviceID, pairingID: entry.pairingID)
+        if !effects.isEmpty { await perform(effects) }
+        return .processed
     }
 }

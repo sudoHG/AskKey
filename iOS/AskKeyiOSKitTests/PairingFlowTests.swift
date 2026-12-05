@@ -85,6 +85,41 @@ final class PairingFlowTests: XCTestCase {
         XCTAssertEqual(flow.stage, .waitingForCode)
     }
 
+    func testOlderUndoRecoveryCannotOverwriteANewerAccountNotice() async throws {
+        try await world.pair()
+        let model = world.model, services = try XCTUnwrap(model.services)
+        let cases: [(CloudKitAccountState, AccountNotice)] = [
+            (.noAccount, .signedOut), (.restricted, .restricted), (.accountChanged(userRecordName: "_user-b"), .previousAccount),
+        ]
+        for (state, notice) in cases {
+            model.deviceAccess.invalidateAccount()
+            world.cloud.accountState = .available(userRecordName: "_user-a")
+            let held = expectation(description: "registry held before undo recovery")
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            let holding = Task { await services.registry.holdForAccountCheck(held, release: release) }
+            await fulfillment(of: [held], timeout: 2)
+            let earlier = Task { await model.checkAccount(services) }
+            let deadline = ContinuousClock.now + .seconds(2)
+            while (try? model.deviceAccess.token()) == nil {
+                guard .now < deadline else { return XCTFail("the earlier check never opened traffic") }
+                await Task.yield()
+            }
+
+            world.cloud.accountState = state
+            let newer = await model.checkAccount(services)
+            XCTAssertNil(newer)
+            XCTAssertEqual(model.accountNotice, notice)
+            release.signal()
+            await holding.value
+            let stale = await earlier.value
+            XCTAssertNil(stale)
+            XCTAssertTrue(model.accountChecked)
+            XCTAssertEqual(model.accountNotice, notice)
+            XCTAssertThrowsError(try model.deviceAccess.token())
+        }
+    }
+
     func testScannerRefusesInvalidForeignAndExpiredCodesWithTheirOwnMessages() async throws {
         world.model.startPairing()
         let flow = try XCTUnwrap(world.model.pairing)
@@ -369,6 +404,13 @@ final class PairingFlowTests: XCTestCase {
         await world.model.closePairingAndWait()
         let (codeFlow, _) = try await world.reachCode()
         XCTAssertTrue(codeFlow.isSessionOpen)
+    }
+}
+
+private extension PairedDeviceRegistry {
+    func holdForAccountCheck(_ held: XCTestExpectation, release: DispatchSemaphore) {
+        held.fulfill()
+        XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
     }
 }
 
