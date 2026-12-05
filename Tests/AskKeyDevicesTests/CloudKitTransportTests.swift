@@ -162,6 +162,35 @@ final class CloudKitTransportTests: XCTestCase {
         XCTAssertEqual(service.deleteBatchSizes, [400, 1])
     }
 
+    func testDeletionChecksTheFetchGenerationAtEachCloudKitSubmission() async throws {
+        let access = DeviceUpgradeAccess(enabled: true)
+        let permit = DeviceSendPermit(access: access, epoch: access.generation)
+        let service = FakeCloudKitService(afterDeleteBatch: { access.setAvailable(false) })
+        let inbox = CloudKitDeviceTransport(service: service, deviceID: phone, platform: .iOS)
+        _ = try await inbox.prepareInbox()
+        let names = (0..<401).map { _ in MessageID.random().text }
+        await XCTAssertThrowsErrorAsync(try await inbox.deleteMessages(names, from: phone, permit: permit)) {
+            XCTAssertEqual($0 as? DeviceMessageRefusal, .bindingMismatch)
+        }
+        XCTAssertEqual(service.deleteBatchSizes, [400])
+    }
+
+    func testRepeatedDisableInvalidatesOutstandingFetchesEvenWhileUnavailable() async throws {
+        let access = DeviceUpgradeAccess(enabled: true)
+        access.setAvailable(false)
+        let generation = access.generation
+        let permit = DeviceSendPermit(access: access, epoch: generation)
+        let inbox = transport(phone, .iOS)
+        _ = try await inbox.prepareInbox()
+        let names = [MessageID.random().text]
+        await XCTAssertThrowsErrorAsync(try await inbox.deleteMessages(names, from: phone, permit: permit))
+        access.setAvailable(false)
+        XCTAssertNotEqual(access.generation, generation)
+        access.setAvailable(true)
+        await XCTAssertThrowsErrorAsync(try await inbox.deleteMessages(names, from: phone, permit: permit))
+        XCTAssertTrue(service.deleteBatchSizes.isEmpty)
+    }
+
     func testRemovingTheInboxDeletesTheZoneAndBothSubscriptions() async throws {
         let inbox = transport(phone, .iOS)
         _ = try await inbox.prepareInbox()
@@ -172,9 +201,123 @@ final class CloudKitTransportTests: XCTestCase {
         try await inbox.removeInbox()
     }
 
+    func testLateMissingZoneAnswersCannotRecreateARemovedInbox() async throws {
+        let gate = Gate()
+        let service = FakeCloudKitService(beforeMessageFetch: { await gate.wait() })
+        let inbox = CloudKitDeviceTransport(service: service, deviceID: phone, platform: .iOS)
+        _ = try await inbox.prepareInbox()
+        let poll = Task { try await inbox.fetchInboxChanges(of: phone, since: nil) }
+        let named = Task { try await inbox.fetchMessages(named: [MessageID.random().text], from: phone) }
+        try await gate.waitForArrivals(2)
+        await inbox.removeInboxBestEffort(timeout: .seconds(2))
+        XCTAssertTrue(service.zoneNames.isEmpty, "deletion finishes while both reads are suspended")
+        gate.open()
+        await XCTAssertThrowsErrorAsync(try await poll.value)
+        await XCTAssertThrowsErrorAsync(try await named.value)
+        await XCTAssertThrowsErrorAsync(try await inbox.prepareInbox())
+        await XCTAssertEqualAsync(await inbox.accountState(storedUserRecordName: nil), .temporarilyUnavailable)
+        XCTAssertTrue(service.zoneNames.isEmpty)
+        XCTAssertEqual(service.savedZoneNames.count, 1)
+        XCTAssertEqual(service.savedSubscriptionIDs.count, 2)
+    }
+
+    func testLatePreparationCannotSaveSubscriptionsAfterRemoval() async throws {
+        let gate = Gate()
+        service.duringSubscriptionFetch = { await gate.wait() }
+        let inbox = transport(mac, .macOS)
+        let preparation = Task { try await inbox.prepareInbox() }
+        try await gate.waitForArrivals(1)
+        await inbox.removeInboxBestEffort(timeout: .seconds(2))
+        XCTAssertTrue(service.zoneNames.isEmpty, "deletion finishes while preparation is suspended")
+        gate.open()
+        await XCTAssertThrowsErrorAsync(try await preparation.value)
+        XCTAssertTrue(service.savedSubscriptionIDs.isEmpty)
+        XCTAssertTrue(service.zoneNames.isEmpty)
+    }
+
+    func testRemovalWaitsForAnAlreadySubmittedZoneSave() async throws {
+        let gate = Gate()
+        let service = FakeCloudKitService(beforeZoneSave: { await gate.wait() })
+        let inbox = CloudKitDeviceTransport(service: service, deviceID: mac, platform: .macOS)
+        let preparation = Task { try await inbox.prepareInbox() }
+        try await gate.waitForArrivals(1)
+        let removal = Task { try await inbox.removeInbox() }
+        // Wait until removal has entered the actor while the save is still outstanding.
+        for _ in 0..<400 where !inbox.isRetired {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(inbox.isRetired)
+        gate.open()
+        try await removal.value
+        await XCTAssertThrowsErrorAsync(try await preparation.value)
+        XCTAssertEqual(service.savedZoneNames.count, 1)
+        XCTAssertTrue(service.zoneNames.isEmpty)
+        XCTAssertTrue(service.savedSubscriptionIDs.isEmpty)
+    }
+
+    func testRetirementRejectsAnUnsubmittedPublicationAndDrainsASubmittedOne() async throws {
+        for alreadySubmitted in [false, true] {
+            let gate = Gate()
+            defer { gate.open() }
+            let service = FakeCloudKitService(beforeRecordSubmission: { if !alreadySubmitted { await gate.wait() } },
+                                              afterRecordSubmission: { if alreadySubmitted { await gate.wait() } })
+            let inbox = CloudKitDeviceTransport(service: service, deviceID: mac, platform: .macOS)
+            _ = try await inbox.prepareInbox()
+            let publication = envelope(.cardPublication, to: mac)
+            let save = Task { try await inbox.send(publication) }
+            try await gate.waitForArrivals(1)
+            let removal = Task { try await inbox.removeInbox() }
+            for _ in 0..<400 where !inbox.isRetired { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertTrue(inbox.isRetired)
+            if alreadySubmitted {
+                XCTAssertFalse(service.zoneNames.isEmpty)
+                gate.open()
+                await XCTAssertThrowsErrorAsync(try await save.value)
+            } else {
+                for _ in 0..<400 where !service.zoneNames.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+                XCTAssertTrue(service.zoneNames.isEmpty)
+                gate.open()
+                await XCTAssertThrowsErrorAsync(try await save.value) { XCTAssertTrue($0 is CancellationError) }
+            }
+            try await removal.value
+            XCTAssertEqual(service.createdRecords.count, alreadySubmitted ? 1 : 0)
+            XCTAssertTrue(service.zoneNames.isEmpty)
+        }
+    }
+
     // MARK: Errors
 
-    func testCloudKitErrorsMapToTransportErrors() {
+    func testPreparationSendAndBatchedDeletionInvalidateAuthenticationAtTheirOwnEpoch() async throws {
+        let access = DeviceUpgradeAccess(enabled: true)
+        let signalled = expectation(description: "one recheck per failed current epoch")
+        signalled.expectedFulfillmentCount = 3
+        access.onAuthenticationFailure { _ in
+            XCTAssertNil(try? access.token())
+            signalled.fulfill()
+        }
+        let inbox = transport(phone, .iOS)
+        let permit = try access.permit()
+        service.subscriptionAnswers = ["inbox_\(phone.text)_quiet": CKError(.notAuthenticated)]
+        await XCTAssertThrowsErrorAsync(try await inbox.fetchInboxChanges(of: phone, since: nil, permit: permit))
+        XCTAssertFalse(permit.isValid)
+        access.finishRecheck(access.beginRecheck(), account: "synthetic-account") { true }
+        let sender = try access.permit()
+        _ = CloudKitErrorMapping.transportError(for: CKError(.notAuthenticated), permit: permit)
+        XCTAssertTrue(sender.isValid, "a late answer cannot suspend the recovered account")
+        service.nextCreateErrors = [CKError(.accountTemporarilyUnavailable)]
+        await XCTAssertThrowsErrorAsync(try await inbox.send(envelope(), permit: sender))
+        XCTAssertFalse(sender.isValid)
+        access.finishRecheck(access.beginRecheck(), account: "synthetic-account") { true }
+        let deletion = try access.permit()
+        service.recordDeleteErrors = ["0": CKError(.quotaExceeded), "1": CKError(.notAuthenticated)]
+        await XCTAssertThrowsErrorAsync(try await inbox.deleteMessages((0...400).map(String.init), from: phone, permit: deletion)) {
+            XCTAssertEqual($0 as? DeviceTransportError, .notAuthenticated)
+        }
+        XCTAssertEqual(service.deleteBatchSizes, [400])
+        await fulfillment(of: [signalled], timeout: 1)
+    }
+
+    func testCloudKitErrorsMapToTransportErrors() throws {
         let cases: [(Error, DeviceTransportError)] = [
             (CKError(.networkUnavailable), .networkUnavailable),
             (CKError(.networkFailure), .networkUnavailable),
@@ -205,11 +348,26 @@ final class CloudKitTransportTests: XCTestCase {
             (CocoaError(.fileNoSuchFile), .serviceUnavailable),
         ]
         for (error, expected) in cases {
-            XCTAssertEqual(CloudKitErrorMapping.transportError(for: error) as? DeviceTransportError, expected, "\(error)")
+            let permit = try DeviceUpgradeAccess(enabled: true).permit()
+            XCTAssertEqual(CloudKitErrorMapping.transportError(for: error, permit: permit) as? DeviceTransportError, expected, "\(error)")
+            XCTAssertEqual(permit.isValid, expected != .notAuthenticated)
         }
     }
 
     // MARK: Account
+
+    func testOnlyTheCurrentAccountProbeCanSuspendTrafficAtAuthenticationFailure() async throws {
+        let access = DeviceUpgradeAccess(enabled: true), inbox = transport(phone, .iOS)
+        let old = access.accountProbeFailure(for: access.beginRecheck())
+        let current = access.beginRecheck()
+        let permit = try access.permit()
+        service.statusError = CKError(.notAuthenticated)
+        _ = await inbox.accountState(storedUserRecordName: nil, onAuthenticationFailure: old)
+        XCTAssertTrue(permit.isValid)
+        _ = await inbox.accountState(storedUserRecordName: nil, onAuthenticationFailure: access.accountProbeFailure(for: current))
+        XCTAssertFalse(permit.isValid)
+        XCTAssertTrue(access.isCurrentCheck(current), "the platform can still apply this probe's account answer")
+    }
 
     func testAccountStates() async {
         let inbox = transport(phone, .iOS)

@@ -26,15 +26,22 @@ extension Vault {
         approver deviceID: DeviceID,
         pairingID: PairingID,
         generation: UInt64,
+        permit: DeviceSendPermit,
         deviceName: String,
         code: BrokerRemoteDecisionCode,
         durationCeiling: TimeInterval
     ) throws -> BrokerRemoteDecisionOutcome {
         let approver = BrokerRemoteApprover(pairingID: pairingID.rawValue, generation: generation, deviceName: deviceName)
+        func withDeviceGate(_ transition: () throws -> BrokerRemoteDecisionOutcome) throws -> BrokerRemoteDecisionOutcome {
+            try deviceState.withLock {
+                guard permit.belongs(to: deviceAccess), permit.isValid else { return .approverInactive }
+                return try transition()
+            }
+        }
         guard code != .deny else {
             return try approvalRequests.decideRemotely(
                 requestID: requestID, capability: capability, operationRequest: operationRequest,
-                approver: approver, code: .deny, durationCeiling: durationCeiling, revalidate: {}
+                approver: approver, code: .deny, durationCeiling: durationCeiling, revalidate: {}, withDeviceGate: withDeviceGate
             )
         }
         guard try pairedDeviceCarriesApprovalFlag(deviceID, pairingID: pairingID) else { return .approverInactive }
@@ -59,7 +66,7 @@ extension Vault {
                 try self.agentAccessGate.beginSpawnAuthorization(validating: self.revalidateAgentAccessPolicy,
                                                                  waitForExclusiveChange: 2)
                 defer { self.agentAccessGate.endSpawnAuthorization() }
-            }
+            }, withDeviceGate: withDeviceGate
         )
     }
 
@@ -70,18 +77,22 @@ extension Vault {
     /// generation. Pass the pairing ID of a flagged entry a pairing just
     /// added, or of one found missing from the set, so other approvers keep
     /// their generations; pass nil when the device services become ready.
-    /// Pairing IDs in `excluded`, whose removal has begun, are never added.
+    /// Pairing IDs revoked by the device gate are excluded.
     /// Returns the generations of the added entries.
     @discardableResult
     package func activateStoredApprovers(only pairingID: PairingID? = nil,
-                                         excluding excluded: Set<PairingID> = []) throws -> [PairingID: UInt64] {
+                                         permit: DeviceSendPermit) throws -> [PairingID: UInt64] {
+        guard permit.belongs(to: deviceAccess) else { throw DeviceMessageRefusal.bindingMismatch }
         for _ in 0..<3 {
             let count = approvalRequests.activeApproverRevocationCount()
             let flagged = try storedPairedDeviceList().devices
-                .filter { $0.isApprover && (pairingID == nil || $0.pairingID == pairingID) && !excluded.contains($0.pairingID) }
+                .filter { $0.activeApprover && (pairingID == nil || $0.pairingID == pairingID) }
                 .map(\.pairingID)
             do {
-                let generations = try approvalRequests.addActiveApprovers(flagged.map(\.rawValue), revocationCount: count)
+                let generations = try permit.checked {
+                    let current = flagged.filter { !deviceAccess.isRevoked($0) }
+                    return try approvalRequests.addActiveApprovers(current.map(\.rawValue), revocationCount: count)
+                }
                 return flagged.reduce(into: [:]) { result, id in result[id] = generations[id.rawValue] }
             } catch BrokerActiveApproverError.revocationRaced {
                 continue
@@ -93,7 +104,7 @@ extension Vault {
     /// Reads the stored list, not a registry snapshot, under the device lock.
     func pairedDeviceCarriesApprovalFlag(_ deviceID: DeviceID, pairingID: PairingID) throws -> Bool {
         try storedPairedDeviceList().devices.contains {
-            $0.deviceID == deviceID && $0.pairingID == pairingID && $0.isApprover
+            $0.deviceID == deviceID && $0.pairingID == pairingID && $0.activeApprover
         }
     }
 }

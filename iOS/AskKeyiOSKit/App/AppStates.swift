@@ -39,6 +39,7 @@ public enum WelcomeFailure: Hashable, Sendable {
 public enum AccountNotice: Hashable, Sendable {
     case signedOut
     case restricted
+    case previousAccount
     case unavailable
 }
 
@@ -61,6 +62,7 @@ public struct PairedMacRow: Identifiable, Hashable, Sendable {
     /// process. Only a Mac paired before #336 without approval lacks the
     /// flag, and has to be removed and paired again; a Mac whose removal
     /// failed is refused until it is removed or the app restarts.
+    public var phase: UpgradePhase = .active
     public let isApprover: Bool
 
     public init(id: String, name: String, pairedAt: Date, lastReachedAt: Date?, isApprover: Bool = false) {
@@ -74,7 +76,8 @@ public struct PairedMacRow: Identifiable, Hashable, Sendable {
     /// `revoked`: this process already refuses the pairing's messages.
     init(_ device: PairedDevice, revoked: Bool = false) {
         self.init(id: device.deviceID.text, name: device.displayName, pairedAt: device.pairedAt,
-                  lastReachedAt: device.lastReachedAt, isApprover: device.isApprover && !revoked)
+                  lastReachedAt: device.lastReachedAt, isApprover: device.activeApprover && !revoked)
+        phase = device.phase
     }
 }
 

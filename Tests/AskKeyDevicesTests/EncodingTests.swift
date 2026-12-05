@@ -25,20 +25,21 @@ final class EncodingTests: XCTestCase {
         XCTAssertNil(DeviceID(rawValue: Data(count: 15)))
     }
 
-    func testDeviceCardHasTheVersionOneLayoutAndIsVerifiedStrictly() throws {
+    func testDeviceCardHasTheVersionTwoLayoutAndIsVerifiedStrictly() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         let identity = SoftwareDeviceIdentity()
         let created = Date(timeIntervalSince1970: 1_800_000_123)
         let card = try DeviceCard.make(identity: identity, platform: .iOS, createdAt: created)
         let bytes = card.bytes
-        XCTAssertEqual(bytes.count, 173)
-        XCTAssertEqual(bytes[0], 1)
+        XCTAssertEqual(bytes.count, 8570)
+        XCTAssertEqual(bytes[0], 2)
         XCTAssertEqual(bytes[1], 2)
         XCTAssertEqual(bytes.subdata(in: 2..<10), Data([0, 0, 0, 0, 0x6B, 0x49, 0xD2, 0x7B]))
         XCTAssertEqual(bytes.subdata(in: 10..<43), identity.messagePublicKey.compressedRepresentation)
         XCTAssertEqual(bytes.subdata(in: 43..<76), identity.agreementPublicKey.compressedRepresentation)
         XCTAssertEqual(bytes.subdata(in: 76..<109), identity.approvalPublicKey.compressedRepresentation)
-        let signature = try P256.Signing.ECDSASignature(rawRepresentation: bytes.suffix(64))
-        XCTAssertTrue(identity.messagePublicKey.isValidSignature(signature, for: Data("AskKey device card v1".utf8) + [0] + bytes.prefix(109)))
+        let signature = try P256.Signing.ECDSASignature(rawRepresentation: bytes[5197..<5261])
+        XCTAssertTrue(identity.messagePublicKey.isValidSignature(signature, for: Data("AskKey device card v2".utf8) + [0] + bytes.prefix(5197)))
         XCTAssertEqual(card.deviceID, identity.deviceID)
         XCTAssertEqual(card.createdAt, created)
         XCTAssertEqual(try DeviceCard(bytes: bytes), card)
@@ -50,7 +51,7 @@ final class EncodingTests: XCTestCase {
         }
         XCTAssertEqual(refusal { $0[5] ^= 1 }, .badSignature)
         XCTAssertEqual(refusal { $0[172] ^= 1 }, .badSignature)
-        XCTAssertEqual(refusal { $0[0] = 2 }, .malformed)
+        XCTAssertEqual(refusal { $0[0] = 1 }, .malformed)
         XCTAssertEqual(refusal { $0[1] = 3 }, .malformed)
         XCTAssertEqual(refusal { $0[10] = 5 }, .malformed)
         XCTAssertEqual(refusal { $0.removeLast() }, .malformed)
@@ -84,9 +85,9 @@ final class EncodingTests: XCTestCase {
 
     func testNamesTravelOnlyInsideSealedPayloadsAndAreCleanedOnReceipt() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio\u{202E} Mac")
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
+        let qr = try await mac.startPairing(displayName: "Studio\u{202E} Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "\tPocket\u{200F} Phone  ")
         let request = try XCTUnwrap(harness.transport.lastSent(.pairingRequest, from: phone.id))
         XCTAssertNil(request.body.range(of: Data("Pocket".utf8)), "no readable name leaves the device")

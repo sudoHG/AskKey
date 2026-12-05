@@ -18,6 +18,70 @@ final class PairedMacsTests: XCTestCase {
 
     private var macRowID: String { world.macIdentity.deviceID.text }
 
+    func testReinstallOnOriginalAccountAcceptsRequestFromPairedMac() async throws {
+        world.localState.removeAll()
+        let reinstalled = AppModel(environment: world.environment)
+        await reinstalled.start()
+        XCTAssertEqual(reinstalled.stage, .ready)
+        XCTAssertEqual(world.localState.inboxPosition, InboxPosition(userRecordName: "_user-a", token: nil))
+        let request = try await world.sendRequest()
+        await reinstalled.processInbox()
+        XCTAssertNil(reinstalled.accountNotice)
+        XCTAssertEqual(reinstalled.requests.map(\.id), [request.sealed.messageID.text])
+        await reinstalled.decide(.allowOnce, requestID: request.sealed.messageID.text)
+        let decisions = try await world.decisions()
+        XCTAssertEqual(decisions.map { $0.decision.code }, [.allowOnce])
+        XCTAssertEqual(world.identities.createdCount, 1)
+    }
+
+    func testReinstallOnAnotherAccountPausesUntilOriginalAccountReturns() async throws {
+        world.localState.removeAll()
+        world.cloud.accountState = .available(userRecordName: "_user-b")
+        let reinstalled = AppModel(environment: world.environment)
+        await reinstalled.start()
+        let request = try await world.sendRequest()
+        await reinstalled.processInbox()
+        XCTAssertEqual(reinstalled.accountNotice, .previousAccount)
+        XCTAssertTrue(reinstalled.requests.isEmpty)
+        XCTAssertEqual(try reinstalled.listStore.loadPairedDeviceList().listAccount, "_user-a")
+        world.cloud.accountState = .available(userRecordName: "_user-a")
+        await reinstalled.processInbox()
+        XCTAssertEqual(reinstalled.requests.map(\.id), [request.sealed.messageID.text])
+    }
+
+    private func removeBindingFromStoredList() throws {
+        var list = try world.model.listStore.loadPairedDeviceList()
+        list.listAccount = nil
+        let owner = try XCTUnwrap(world.phone.frozenCard)
+        try world.keychain.setData(list.serialized(owner: owner), for: DeviceKeychainAccount.pairedDevices)
+    }
+
+    func testInstalledUnboundListIgnoresAMatchingCachedAccount() async throws {
+        try removeBindingFromStoredList()
+        world.localState.inboxPosition = InboxPosition(userRecordName: "_user-b", token: Data([1]))
+        world.cloud.accountState = .available(userRecordName: "_user-b")
+        let relaunched = AppModel(environment: world.environment)
+        await relaunched.start()
+        await relaunched.processInbox()
+        XCTAssertEqual(relaunched.accountNotice, .previousAccount)
+        XCTAssertNil(try relaunched.listStore.loadPairedDeviceList().listAccount)
+        XCTAssertNil(world.localState.inboxPosition)
+    }
+
+    func testUnboundOldListRequiresRemovalBeforeAccountAdoption() async throws {
+        try removeBindingFromStoredList()
+        world.localState.removeAll()
+        let reinstalled = AppModel(environment: world.environment)
+        await reinstalled.start()
+        await reinstalled.processInbox()
+        XCTAssertEqual(reinstalled.accountNotice, .previousAccount)
+        XCTAssertNil(try reinstalled.listStore.loadPairedDeviceList().listAccount)
+        let removed = await reinstalled.removeMac(id: macRowID)
+        XCTAssertTrue(removed)
+        XCTAssertNil(reinstalled.accountNotice)
+        XCTAssertEqual(try reinstalled.listStore.loadPairedDeviceList().listAccount, "_user-a")
+    }
+
     func testRemovalTakesEffectAtOnceAndSendsAnUnpairNotice() async throws {
         let phoneID = try world.phone.deviceID
         await world.model.removeMac(id: macRowID)
@@ -27,6 +91,71 @@ final class PairedMacsTests: XCTestCase {
         _ = try await world.mac.poll()
         let macList = try await world.mac.pairedDevices()
         XCTAssertTrue(macList.isEmpty, "the Mac removes this iPhone when it processes the notice")
+    }
+
+    func testReplacementChangesAuthorizationOnlyWhenTheListWriteSucceeds() throws {
+        let store = world.model.listStore
+        let original = try store.loadPairedDeviceList()
+        let old = try XCTUnwrap(original.devices.first)
+        let replacement = PairedDevice(card: old.card, pairingID: try XCTUnwrap(PairingID(rawValue: Data(repeating: 3, count: 16))),
+                                       displayName: old.displayName, pairedAt: world.clock.now())
+        var next = original
+        _ = try next.apply(.add(replacement))
+        world.keychain.rejectWrite = { account, _ in account == DeviceKeychainAccount.pairedDevices }
+        XCTAssertThrowsError(try store.savePairedDeviceList(next))
+        world.keychain.rejectWrite = nil
+        let reopened = PairedDeviceListKeychainStore(store: world.keychain)
+        XCTAssertEqual(try reopened.loadPairedDeviceList(), original)
+        XCTAssertFalse(reopened.access.isRevoked(old.pairingID))
+        XCTAssertTrue(try reopened.stillPaired(old, account: "_user-a"))
+        try reopened.savePairedDeviceList(next)
+        XCTAssertEqual(try reopened.loadPairedDeviceList().device(old.deviceID)?.pairingID, replacement.pairingID)
+        XCTAssertTrue(try reopened.revokedPairings().isEmpty)
+        XCTAssertFalse(try reopened.stillPaired(old, account: "_user-a"))
+        XCTAssertTrue(try reopened.stillPaired(replacement, account: "_user-a"))
+    }
+
+    func testVerifiedPeerUndoFinishesAfterKeychainReopensEvenAfterSessionExpiry() async throws {
+        let (flow, display) = try await world.reachCode()
+        _ = try await world.mac.poll()
+        try await world.mac.enterPairingCode(display.digits)
+        try await world.mac.confirmPairing(approvalReason: "Pair")
+        await flow.confirm()
+        await flow.refresh()
+        XCTAssertEqual(flow.stage, .paired(macName: TestWorld.macName))
+        let pin = try XCTUnwrap(world.model.listStore.loadPairedDeviceList().devices.first)
+        await world.mac.cancelPairing()
+        world.keychain.rejectWrite = { account, _ in account == DeviceKeychainAccount.pairedDevices }
+        await world.model.processInbox()
+        XCTAssertTrue(try world.model.listStore.revokedPairings().contains(pin.pairingID))
+        XCTAssertEqual(try world.model.listStore.loadPairedDeviceList().devices.first?.pairingID, pin.pairingID)
+        world.keychain.rejectWrite = nil
+        world.clock.advance(by: 601)
+        let recovered = AppModel(environment: world.environment)
+        world.cloud.accountState = .available(userRecordName: "_other")
+        await recovered.start()
+        await recovered.processInbox()
+        XCTAssertEqual(try recovered.listStore.loadPairedDeviceList().devices.first?.pairingID, pin.pairingID)
+        world.cloud.accountState = .available(userRecordName: "_user-a")
+        await recovered.processInbox()
+        XCTAssertTrue(try recovered.listStore.loadPairedDeviceList().devices.isEmpty)
+        XCTAssertTrue(try recovered.listStore.revokedPairings().isEmpty)
+        XCTAssertNil(try world.keychain.data(for: DeviceKeychainAccount.pairingUndos))
+    }
+
+    func testInvalidReplacementLeavesTheOriginalPinAndLatchIntact() throws {
+        let store = world.model.listStore
+        let list = try store.loadPairedDeviceList()
+        let old = try XCTUnwrap(list.devices.first)
+        let wrongPlatform = try DeviceCard.make(identity: world.macIdentity, platform: .iOS, createdAt: world.clock.now())
+        let newID = try XCTUnwrap(PairingID(rawValue: Data(repeating: 4, count: 16)))
+        let invalid = PairedDevice(card: wrongPlatform, pairingID: newID, displayName: old.displayName, pairedAt: world.clock.now())
+        var next = list
+        try next.apply(.add(invalid))
+        XCTAssertThrowsError(try store.savePairedDeviceList(next))
+        XCTAssertEqual(try store.loadPairedDeviceList(), list)
+        XCTAssertFalse(store.access.isRevoked(old.pairingID))
+        XCTAssertTrue(try store.revokedPairings().isEmpty)
     }
 
     func testRemovalWhenTheNoticeCannotBeSentSaysSo() async throws {
@@ -131,13 +260,19 @@ final class PairedMacsTests: XCTestCase {
         XCTAssertNil(world.model.accountNotice)
     }
 
-    func testAccountChangeDropsTheTokenAndPreparesTheInboxAgain() async throws {
+    func testAStoredPairCannotMoveToAnotherAccount() async throws {
         let phoneID = try world.phone.deviceID
+        let prior = world.localState.inboxPosition
+        let preparations = world.cloud.preparedDevices.filter { $0 == phoneID }.count
         world.cloud.accountState = .available(userRecordName: "_user-b")
         await world.model.refreshAccount()
-        XCTAssertEqual(world.localState.inboxPosition, InboxPosition(userRecordName: "_user-b", token: nil))
-        XCTAssertEqual(world.cloud.preparedDevices.filter { $0 == phoneID }.count, 2)
-        XCTAssertEqual(world.model.pairedMacs.count, 1, "the list is kept")
+        XCTAssertEqual(world.model.accountNotice, .previousAccount)
+        XCTAssertEqual(world.localState.inboxPosition, prior)
+        XCTAssertEqual(world.cloud.preparedDevices.filter { $0 == phoneID }.count, preparations)
+        XCTAssertEqual(world.model.pairedMacs.count, 1)
+        world.cloud.accountState = .available(userRecordName: "_user-a")
+        await world.model.refreshAccount()
+        XCTAssertNil(world.model.accountNotice)
     }
 
     func testTokenIsStoredWithTheAccountAfterAPoll() async throws {
@@ -145,5 +280,15 @@ final class PairedMacsTests: XCTestCase {
         await world.model.processInbox()
         XCTAssertEqual(world.localState.inboxPosition?.userRecordName, "_user-a")
         XCTAssertNotNil(world.localState.inboxPosition?.token)
+    }
+
+    func testRemovingTheLastMacClearsThePreviousAccountNotice() async throws {
+        world.cloud.accountState = .available(userRecordName: "_user-b")
+        await world.model.refreshAccount()
+        XCTAssertEqual(world.model.accountNotice, .previousAccount)
+        await world.model.removeMac(id: macRowID)
+        XCTAssertTrue(world.model.pairedMacs.isEmpty)
+        XCTAssertNil(world.model.accountNotice)
+        XCTAssertEqual(world.localState.inboxPosition?.userRecordName, "_user-b")
     }
 }

@@ -481,16 +481,27 @@ final class MemoryAppKeyStore: AppKeyStore {
     }
     func deleteAgentAccessPolicy() throws { policyDeletes += 1; policy = nil }
     var deviceItems: [DeviceKeychainAccount: Data] = [:]
+    var afterDeviceMutation: ((DeviceKeychainAccount) throws -> Void)?
+    var refusedDeviceDeletion: DeviceKeychainAccount?
     var deviceItemFailure: Error?
     func loadDeviceItem(_ account: DeviceKeychainAccount) throws -> Data? {
         if let deviceItemFailure { throw deviceItemFailure }
         return deviceItems[account]
     }
-    func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws {
+    func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount, onPublication: () -> Void) throws {
         if let deviceItemFailure { throw deviceItemFailure }
+        if account == .pairedDevices || account == .identityV2, deviceItems.removeValue(forKey: account) != nil {
+            try afterDeviceMutation?(account)
+        }
         deviceItems[account] = data
+        onPublication()
+        try afterDeviceMutation?(account)
     }
-    func deleteDeviceItem(_ account: DeviceKeychainAccount) throws { deviceItems[account] = nil }
+    func deleteDeviceItem(_ account: DeviceKeychainAccount) throws {
+        if account == refusedDeviceDeletion { throw CancellationError() }
+        deviceItems[account] = nil
+        try afterDeviceMutation?(account)
+    }
 }
 
 func directoryBytes(_ directory: URL) throws -> [String: Data] {

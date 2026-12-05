@@ -47,7 +47,7 @@ struct DevicePairingSheet: View {
             case .qrCode(let text, let expiresAt):
                 qrCode(text: text, expiresAt: expiresAt)
             case .qrCodeExpired:
-                qrArea(text: nil, countdown: nil)
+                qrArea(image: nil, countdown: nil)
             default:
                 EmptyView()
             }
@@ -69,9 +69,10 @@ struct DevicePairingSheet: View {
     }
 
     private func qrCode(text: String, expiresAt: Date) -> some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
+        let image = DevicesSettingsModel.makeQRImage(text)
+        return TimelineView(.periodic(from: .now, by: 1)) { context in
             let expired = context.date >= expiresAt
-            qrArea(text: expired ? nil : text,
+            qrArea(image: expired ? nil : image,
                    countdown: expired ? nil : FrozenCountdown.format(deadline: expiresAt, now: context.date))
         }
     }
@@ -82,17 +83,17 @@ struct DevicePairingSheet: View {
     /// the expired payload,
     /// with "QR code expired." and **New QR Code** on top, as an expired
     /// login code looks elsewhere.
-    private func qrArea(text: String?, countdown: String?) -> some View {
+    private func qrArea(image: NSImage?, countdown: String?) -> some View {
         VStack(spacing: Theme.Spacing.sm) {
             ZStack {
-                if let text, let image = model.qrImage(for: text) {
+                if let image {
                     Image(nsImage: image)
                         .interpolation(.none)
                         .resizable()
                         // The label names the image only; the payload holds the pairing secret.
                         .accessibilityLabel(appLocalized("QR code for pairing"))
                         .accessibilityIdentifier("devices-pairing-qr")
-                } else if text == nil, let placeholder = DevicesSettingsModel.expiredQRImage {
+                } else if countdown == nil, let placeholder = DevicesSettingsModel.expiredQRImage {
                     Image(nsImage: placeholder)
                         .resizable()
                         .opacity(0.3)
@@ -105,7 +106,7 @@ struct DevicePairingSheet: View {
             .clipShape(.rect(cornerRadius: Theme.Radius.control))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).stroke(Theme.separator))
             .overlay {
-                if text == nil {
+                if countdown == nil {
                     VStack(spacing: Theme.Spacing.md) {
                         Text(PairingSheetPresentation.expiredQRCode)
                             .font(Theme.Fonts.body.weight(.semibold))

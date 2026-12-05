@@ -27,7 +27,7 @@ class RemoteApprovalTestCase: ApprovalStateMachineTestCase {
     ) throws -> BrokerRemoteDecisionOutcome {
         try machine.decideRemotely(requestID: ticket.requestID, capability: ticket.capability,
                                    operationRequest: operation, approver: approver, code: code,
-                                   durationCeiling: ceiling, revalidate: revalidate)
+                                   durationCeiling: ceiling, revalidate: revalidate, withDeviceGate: { try $0() })
     }
 
     func state(_ machine: BrokerApprovalStateMachine, _ ticket: BrokerApprovalTicket) throws -> BrokerRequestState {

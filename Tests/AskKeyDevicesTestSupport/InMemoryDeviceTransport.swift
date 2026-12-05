@@ -36,8 +36,32 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
     private var limit: Int?
     private var unreadable: Set<String> = []
     private var namedFetches: [[String]] = []
+    private var namedFetchHook: (@Sendable () -> Void)?
+    private var zoneFetchHook: (@Sendable () -> Void)?
+    private var deletionHook: (@Sendable () -> Void)?
+
+    public var beforeDeletion: (@Sendable () -> Void)? {
+        get { lock.withLock { deletionHook } }
+        set { lock.withLock { deletionHook = newValue } }
+    }
+
+    private var submissionHook: (@Sendable (DeviceEnvelope) async -> Void)?
+    public var beforeSubmission: (@Sendable (DeviceEnvelope) async -> Void)? {
+        get { lock.withLock { submissionHook } }
+        set { lock.withLock { submissionHook = newValue } }
+    }
 
     public init() {}
+
+    public var onNamedFetch: (@Sendable () -> Void)? {
+        get { lock.withLock { namedFetchHook } }
+        set { lock.withLock { namedFetchHook = newValue } }
+    }
+
+    public var onZoneFetch: (@Sendable () -> Void)? {
+        get { lock.withLock { zoneFetchHook } }
+        set { lock.withLock { zoneFetchHook = newValue } }
+    }
 
     /// Decides the fate of every envelope sent from now on; nil delivers all.
     public var interceptor: (@Sendable (DeviceEnvelope) -> Disposition)? {
@@ -69,12 +93,21 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
 
     // MARK: DeviceTransport
 
-    public func send(_ envelope: DeviceEnvelope) async throws {
-        let disposition: Disposition = try lock.withLock {
+    public func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws {
+        await beforeSubmission?(envelope)
+        let disposition = try DeviceSendPermit.submit(with: permit) { try admission(envelope) }
+        deliver(envelope, disposition)
+    }
+
+    private func admission(_ envelope: DeviceEnvelope) throws -> Disposition {
+        try lock.withLock {
             sent.append(envelope)
             if !sendErrors.isEmpty { throw sendErrors.removeFirst() }
             return rule?(envelope) ?? .deliver
         }
+    }
+
+    private func deliver(_ envelope: DeviceEnvelope, _ disposition: Disposition) {
         switch disposition {
         case .deliver: insert(envelope, intoInboxOf: envelope.recipient)
         case .drop: break
@@ -88,8 +121,9 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
         }
     }
 
-    public func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {
-        try lock.withLock {
+    public func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
+        onZoneFetch?()
+        return try lock.withLock {
             let generation = tokenGenerations[device.text, default: 0]
             var after = 0
             if let token {
@@ -113,8 +147,9 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
 
     /// Records that exist are returned, unreadable ones (`failFetches`)
     /// fail, and every other name is missing. Nothing changes the token.
-    public func fetchMessages(named recordNames: [String], from device: DeviceID) async throws -> NamedInboxFetch {
-        lock.withLock {
+    public func fetchMessages(named recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws -> NamedInboxFetch {
+        onNamedFetch?()
+        return lock.withLock {
             namedFetches.append(recordNames)
             var result = NamedInboxFetch()
             for name in recordNames {
@@ -130,9 +165,10 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
         }
     }
 
-    public func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {
-        lock.withLock {
-            for name in recordNames { inboxes[device.text]?[name] = nil }
+    public func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws {
+        beforeDeletion?()
+        try DeviceSendPermit.submit(with: permit) {
+            lock.withLock { for name in recordNames { inboxes[device.text]?[name] = nil } }
         }
     }
 

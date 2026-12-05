@@ -1,16 +1,22 @@
+import CryptoKit
 import Foundation
 
 /// A versioned serialization of the list for the stores in #287 and #289.
 /// Decoding re-verifies every card and refuses anything that is not a valid
 /// list; it never repairs one. Version 2 (ADR 0014 → Approvers) adds the
-/// Boolean key `approver` to every entry and requires it; a version 1 list
-/// decodes with every flag off. Every write produces version 2.
+/// approval flag to every entry. Version 3 also binds the owner and upgrade state.
 extension PairedDeviceList {
-    public static let serializationVersion = 2
+    public static let serializationVersion = 3
     static let firstSerializationVersion = 1
+
+    public static func validAccount(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 256 && name.rangeOfCharacter(from: .controlCharacters) == nil
+    }
 
     private struct Document: Codable {
         let version: Int
+        var owner: Data?
+        var listAccount: String?
         let devices: [Entry]
     }
 
@@ -23,34 +29,54 @@ extension PairedDeviceList {
         let lastDeliveryCheck: Check?
         /// Required from version 2 on; a version 1 entry has none.
         let approver: Bool?
+        var phase: UpgradePhase?
+        var transaction: UpgradeTransaction?
+        var receipt: Data?
+        var acknowledgement: DeviceEnvelope?
+        var acknowledgementPending: Bool?
+        var legacyPublication: DeviceEnvelope?
     }
 
     private struct Check: Codable {
         let state: String
         let time: Int64
+        var messageID: Data?
     }
 
-    public func serialized() throws -> Data {
+    public func serialized(owner: DeviceCard? = nil) throws -> Data {
+        guard owner != nil || (listAccount == nil && devices.allSatisfy({
+            $0.phase == .legacy && !$0.card.isHybrid && $0.legacyPublication == nil
+        })) else {
+            throw PairedDeviceListError.malformed
+        }
+        guard listAccount.map(Self.validAccount) != false else { throw PairedDeviceListError.malformed }
         let entries = devices.map { device in
             Entry(card: device.card.bytes, pairingID: device.pairingID.rawValue, displayName: device.displayName,
                   pairedAt: UnixTime.seconds(device.pairedAt), lastReachedAt: device.lastReachedAt.map(UnixTime.seconds),
-                  lastDeliveryCheck: device.lastDeliveryCheck.map(Self.encode), approver: device.isApprover)
+                  lastDeliveryCheck: device.lastDeliveryCheck.map { Self.encode($0, messageID: device.pendingCheckID) }, approver: device.isApprover,
+                  phase: owner == nil ? nil : device.phase, transaction: device.transaction, receipt: device.receipt,
+                  acknowledgement: device.acknowledgement, acknowledgementPending: device.acknowledgement.map { _ in device.acknowledgementPending },
+                  legacyPublication: device.legacyPublication)
         }
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return try encoder.encode(Document(version: Self.serializationVersion, devices: entries))
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(Document(version: owner == nil ? 2 : 3, owner: owner.map { UpgradeProof.hash($0.bytes) },
+                                           listAccount: listAccount, devices: entries))
     }
 
-    public init(serialized data: Data) throws {
-        guard let document = try? JSONDecoder().decode(Document.self, from: data),
-              [Self.firstSerializationVersion, Self.serializationVersion].contains(document.version),
+    public init(serialized data: Data, owner: DeviceCard? = nil) throws {
+        guard data.count <= 1_048_576, let document = try? JSONDecoder().decode(Document.self, from: data),
+              owner == nil ? [1, 2].contains(document.version) : document.version == 3,
+              document.owner == owner.map({ UpgradeProof.hash($0.bytes) }),
+              (owner != nil || document.listAccount == nil), document.listAccount.map(Self.validAccount) != false,
               document.devices.count <= Self.maximumCount else {
             throw PairedDeviceListError.malformed
         }
-        let hasFlags = document.version == Self.serializationVersion
+        let hasFlags = document.version >= 2
+        var seenKeys = Set<Data>()
         var devices: [PairedDevice] = []
         for entry in document.devices {
-            guard let card = try? DeviceCard(bytes: entry.card),
+            guard let card = try? DeviceCard(bytes: entry.card, legacy: entry.phase != .active),
                   let pairingID = PairingID(rawValue: entry.pairingID),
                   entry.displayName == DeviceDisplayName.clean(entry.displayName),
                   Self.isValidTime(entry.pairedAt), Self.isValidTime(entry.lastReachedAt ?? 0),
@@ -61,11 +87,38 @@ extension PairedDeviceList {
             var device = PairedDevice(card: card, pairingID: pairingID, displayName: entry.displayName,
                                       pairedAt: UnixTime.date(entry.pairedAt),
                                       lastReachedAt: entry.lastReachedAt.map(UnixTime.date), lastDeliveryCheck: check)
+            if let bytes = entry.lastDeliveryCheck?.messageID {
+                guard case .pending = check, let id = MessageID(rawValue: bytes) else { throw PairedDeviceListError.malformed }
+                device.pendingCheckID = id
+            }
             device.isApprover = hasFlags && entry.approver == true
+            if let owner {
+                guard let phase = entry.phase else { throw PairedDeviceListError.malformed }
+                device.phase = phase
+                device.transaction = entry.transaction
+                device.receipt = entry.receipt
+                guard (entry.acknowledgement != nil) == (entry.acknowledgementPending != nil) else { throw PairedDeviceListError.malformed }
+                device.acknowledgement = entry.acknowledgement
+                device.acknowledgementPending = entry.acknowledgementPending == true
+                device.legacyPublication = entry.legacyPublication
+                let keys = try device.validate(owner: owner)
+                guard seenKeys.isDisjoint(with: keys) else { throw PairedDeviceListError.keyConflict }
+                seenKeys.formUnion(keys)
+            } else if entry.phase != nil || entry.transaction != nil || entry.receipt != nil || entry.legacyPublication != nil
+                        || entry.acknowledgement != nil || entry.acknowledgementPending != nil {
+                throw PairedDeviceListError.malformed
+            }
             devices.append(device)
         }
         do {
             try self.init(devices: devices)
+            listAccount = document.listAccount
+            if let owner {
+                guard try serialized(owner: owner) == data,
+                      devices.allSatisfy({ entry in
+                          entry.phase == .legacy || devices.filter { $0.pairingID == entry.pairingID }.count == 1
+                      }) else { throw PairedDeviceListError.malformed }
+            }
         } catch {
             throw PairedDeviceListError.malformed
         }
@@ -75,9 +128,9 @@ extension PairedDeviceList {
         (0...UnixTime.maximumSeconds).contains(seconds)
     }
 
-    private static func encode(_ result: DeliveryCheckResult) -> Check {
+    private static func encode(_ result: DeliveryCheckResult, messageID: MessageID?) -> Check {
         switch result {
-        case .pending(let date): return Check(state: "pending", time: UnixTime.seconds(date))
+        case .pending(let date): return Check(state: "pending", time: UnixTime.seconds(date), messageID: messageID?.rawValue)
         case .replied(let date): return Check(state: "replied", time: UnixTime.seconds(date))
         case .noReply(let date): return Check(state: "noReply", time: UnixTime.seconds(date))
         }

@@ -5,7 +5,7 @@ import Foundation
 let package = Package(
     name: "AskKey",
     defaultLocalization: "en",
-    platforms: [.macOS(.v14), .iOS(.v17)],
+    platforms: [.macOS(.v14), .iOS("26.0")],
     products: [
         .library(name: "AskKeyBroker", targets: ["AskKeyBroker"]),
         .library(name: "AskKeyVault", targets: ["AskKeyVault"]),
@@ -125,6 +125,7 @@ let package = Package(
             name: "AskKeyDevicesTests",
             dependencies: ["AskKeyDevices", "AskKeyDevicesTestSupport"],
             path: "Tests/AskKeyDevicesTests",
+            resources: [.process("Vectors")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(

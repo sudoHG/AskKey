@@ -50,9 +50,9 @@ final class NotificationWorld {
     var mac: Mac { macs[0] }
 
     init(macName: String = "Studio Mac", approver: Bool = true) throws {
-        keychain.seed(phone.blobs.message, for: DeviceKeychainAccount.messageKey)
-        keychain.seed(phone.blobs.agreement, for: DeviceKeychainAccount.agreementKey)
-        keychain.seed(phone.blobs.approval, for: DeviceKeychainAccount.approvalKey)
+        let item = try DeviceIdentityItem(blobs: phone.makeBlobs(platform: .iOS), installed: true, importSource: Data(count: 32))
+        keychain.seed(item.bytes, for: DeviceKeychainAccount.identity)
+        phoneList.listAccount = "_synthetic_user"
         try addMac(named: macName, approver: approver)
     }
 
@@ -62,20 +62,20 @@ final class NotificationWorld {
     func addMac(named name: String, approver: Bool = true, platform: DevicePlatform = .macOS) throws -> Mac {
         let identity = TestIdentity()
         let pairingID = try XCTUnwrap(PairingID(rawValue: Data((0..<16).map { _ in UInt8.random(in: 0...255) })))
-        let card = try DeviceCard.make(identity: identity, platform: platform, createdAt: clock.now())
+        let card = try XCTUnwrap(identity.makeBlobs(platform: platform).hybrid?.card)
         // The approval flag as a pairing sets it (#336); off for an entry stored before #336.
         var macEntry = PairedDevice(card: card, pairingID: pairingID, displayName: name, pairedAt: clock.now())
         macEntry.isApprover = approver
         try phoneList.apply(.add(macEntry))
-        keychain.seed(try phoneList.serialized(), for: DeviceKeychainAccount.pairedDevices)
-        let phoneCard = try DeviceCard.make(identity: phone, platform: .iOS, createdAt: clock.now())
+        keychain.seed(try phoneList.serialized(owner: phone.frozenCard), for: DeviceKeychainAccount.pairedDevices)
+        let phoneCard = try XCTUnwrap(phone.frozenCard)
         var macList = PairedDeviceList()
         var phoneEntry = PairedDevice(card: phoneCard, pairingID: pairingID, displayName: "Test iPhone",
                                       pairedAt: clock.now())
         phoneEntry.isApprover = true
         try macList.apply(.add(phoneEntry))
         let mac = Mac(identity: identity, pairingID: pairingID, phoneEntry: try XCTUnwrap(macList.device(phone.id)),
-                      listStore: try TestListStore(macList))
+                      listStore: try TestListStore(macList, owner: card))
         macs.append(mac)
         return mac
     }
@@ -84,7 +84,7 @@ final class NotificationWorld {
     /// how approval stops (#336).
     func removeMac(_ mac: Mac) throws {
         try phoneList.apply(.remove(mac.identity.id, pairingID: mac.pairingID))
-        keychain.seed(try phoneList.serialized(), for: DeviceKeychainAccount.pairedDevices)
+        keychain.seed(try phoneList.serialized(owner: phone.frozenCard), for: DeviceKeychainAccount.pairedDevices)
     }
 
     func environment(strings: NotificationStrings? = nil) throws -> NotificationEnvironment {
@@ -151,7 +151,7 @@ final class NotificationWorld {
                                                 clock: clock, log: { _ in })
         let messenger = DeviceMessenger(identity: mac.identity, platform: .macOS,
                                         registry: PairedDeviceRegistry(store: mac.listStore), transport: transport,
-                                        clock: clock, inboxToken: nil)
+                                        clock: clock, upgradeAccess: .init(enabled: true), inboxToken: nil)
         return try await messenger.sendDeliveryCheck(to: phone.id)
     }
 

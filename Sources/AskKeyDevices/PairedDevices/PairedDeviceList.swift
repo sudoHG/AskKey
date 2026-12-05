@@ -19,7 +19,7 @@ public enum DeliveryCheckResult: Hashable, Sendable {
 
 /// One entry of the paired-device list (ADR 0013 → Paired-device list).
 public struct PairedDevice: Hashable, Sendable {
-    public let card: DeviceCard
+    public internal(set) var card: DeviceCard
     public let pairingID: PairingID
     /// The local display name, cleaned like every display name.
     public internal(set) var displayName: String
@@ -27,6 +27,8 @@ public struct PairedDevice: Hashable, Sendable {
     /// Nil until the first delivery check between the two devices succeeds.
     public internal(set) var lastReachedAt: Date?
     public internal(set) var lastDeliveryCheck: DeliveryCheckResult?
+    /// Older stored pending checks have only their send time.
+    var pendingCheckID: MessageID?
     /// The approval flag (ADR 0014 → Approvers). On a Mac: this iPhone may
     /// decide its requests. On an iPhone: it accepts requests from this Mac.
     /// The initializer leaves it off. A pairing session sets it in the entry
@@ -34,10 +36,43 @@ public struct PairedDevice: Hashable, Sendable {
     /// iOS, and it never changes for the life of the entry: the Mac's Vault
     /// refuses any change to a stored entry's flag.
     public internal(set) var isApprover = false
+    public internal(set) var phase: UpgradePhase
+    public var activeApprover: Bool { phase == .active && card.isHybrid && isApprover }
+    var transaction: UpgradeTransaction?
+    var receipt: Data?
+    var acknowledgement: DeviceEnvelope?
+    var acknowledgementPending = false
+
+    func owesAcknowledgement(on local: DevicePlatform) -> Bool {
+        // An older active iPhone entry can have a receipt and no saved envelope.
+        local == .iOS && phase == .active && receipt != nil && (acknowledgementPending || acknowledgement == nil)
+    }
+
+    var pinnedKeys: Set<Data> {
+        if let transaction, let candidate = try? DeviceCard(bytes: transaction.candidate) {
+            return card.compressedPublicKeys.union(candidate.compressedPublicKeys)
+        }
+        return card.compressedPublicKeys
+    }
+
+    var usesCandidateForUnpair: Bool { phase == .ready || phase == .committing }
+
+    func unpairCard() throws -> DeviceCard {
+        if usesCandidateForUnpair, let transaction { return try DeviceCard(bytes: transaction.candidate) }
+        return card
+    }
+    var legacyPublication: DeviceEnvelope?
+
+    public func sameProtocolState(as other: PairedDevice) -> Bool {
+        card == other.card && phase == other.phase && transaction == other.transaction && receipt == other.receipt
+            && legacyPublication == other.legacyPublication && acknowledgement == other.acknowledgement
+            && acknowledgementPending == other.acknowledgementPending
+    }
 
     public init(card: DeviceCard, pairingID: PairingID, displayName: String, pairedAt: Date,
                 lastReachedAt: Date? = nil, lastDeliveryCheck: DeliveryCheckResult? = nil) {
         self.card = card
+        phase = card.isHybrid ? .active : .legacy
         self.pairingID = pairingID
         self.displayName = DeviceDisplayName.clean(displayName)
         self.pairedAt = UnixTime.date(UnixTime.seconds(pairedAt))
@@ -67,9 +102,9 @@ public enum PairedDeviceChange: Hashable, Sendable {
     case remove(DeviceID, pairingID: PairingID)
     /// The peer was reached: this device received its delivery check.
     case recordReached(DeviceID, pairingID: PairingID, at: Date)
-    /// The state of the delivery check this device sent. A reply also marks
-    /// the peer as reached; "no reply" applies only to the check still pending.
-    case recordDeliveryCheck(DeviceID, pairingID: PairingID, result: DeliveryCheckResult)
+    /// Only the matching pending check can finish. A verified reply to an older
+    /// check still records reachability. Only a legacy timeout has no message ID.
+    case recordDeliveryCheck(DeviceID, pairingID: PairingID, messageID: MessageID?, result: DeliveryCheckResult)
 }
 
 public enum PairedDeviceChangeOutcome: Hashable, Sendable {
@@ -93,6 +128,8 @@ public struct PairedDeviceList: Hashable, Sendable {
     public static let maximumCount = 8
 
     public private(set) var devices: [PairedDevice]
+    /// The CloudKit user record name that owns these pairings.
+    public var listAccount: String?
 
     public init() {
         devices = []
@@ -109,6 +146,13 @@ public struct PairedDeviceList: Hashable, Sendable {
 
     public func device(_ id: DeviceID) -> PairedDevice? {
         devices.first { $0.deviceID == id }
+    }
+
+    public func needsUpgradePoll(on platform: DevicePlatform) -> Bool {
+        devices.contains { entry in
+            entry.platform != platform && (entry.phase != .active || entry.owesAcknowledgement(on: platform))
+                && devices.filter { $0.pairingID == entry.pairingID }.count == 1
+        }
     }
 
     /// Applies one change to this value.
@@ -128,15 +172,26 @@ public struct PairedDeviceList: Hashable, Sendable {
             return .applied
         case .recordReached(let id, let pairingID, let date):
             return update(id, pairingID) { $0.markReached(date) }
-        case .recordDeliveryCheck(let id, let pairingID, let unrounded):
+        case .recordDeliveryCheck(let id, let pairingID, let messageID, let unrounded):
             let result = unrounded.wholeSeconds
             guard let current = device(id), current.pairingID == pairingID else { return .dropped }
-            if case .noReply(let sentAt) = result, current.lastDeliveryCheck != .pending(sentAt: sentAt) {
+            if case .noReply(let sentAt) = result {
+                guard current.pendingCheckID == messageID, current.lastDeliveryCheck == .pending(sentAt: sentAt) else { return .dropped }
+            } else if messageID == nil {
                 return .dropped
             }
             return update(id, pairingID) { device in
+                switch result {
+                case .pending:
+                    device.pendingCheckID = messageID
+                case .replied(let date):
+                    device.markReached(date)
+                    guard case .pending = current.lastDeliveryCheck, current.pendingCheckID == messageID else { return }
+                    device.pendingCheckID = nil
+                case .noReply:
+                    device.pendingCheckID = nil
+                }
                 device.lastDeliveryCheck = result
-                if case .replied(let date) = result { device.markReached(date) }
             }
         }
     }
@@ -145,7 +200,8 @@ public struct PairedDeviceList: Hashable, Sendable {
     private mutating func insert(_ device: PairedDevice) throws {
         let others = devices.filter { $0.deviceID != device.deviceID }
         guard others.count < Self.maximumCount else { throw PairedDeviceListError.limitReached }
-        guard others.allSatisfy({ $0.card.compressedPublicKeys.isDisjoint(with: device.card.compressedPublicKeys) }) else {
+        let keys = device.pinnedKeys
+        guard others.allSatisfy({ $0.pinnedKeys.isDisjoint(with: keys) }) else {
             throw PairedDeviceListError.keyConflict
         }
         if let index = devices.firstIndex(where: { $0.deviceID == device.deviceID }) {
@@ -189,6 +245,22 @@ public protocol PairedDeviceListStore: Sendable {
     /// stored list cannot be read or fails authentication.
     func loadPairedDeviceList() throws -> PairedDeviceList
     func savePairedDeviceList(_ list: PairedDeviceList) throws
+    /// Publish removal to a separate notification process before an asynchronous list change.
+    func latchRemoval(_ id: PairingID) throws
+    func latchPairingUndo(_ peer: PairedDevice, owner: DeviceCard, account: String, record: String) throws
+    func resumePairingUndos(owner: DeviceCard, account: String) throws -> [String: PairedDevice]
+    func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws
+}
+
+public extension PairedDeviceListStore {
+    func latchRemoval(_ id: PairingID) throws {}
+    func latchPairingUndo(_ peer: PairedDevice, owner: DeviceCard, account: String, record: String) throws {
+        try latchRemoval(peer.pairingID)
+    }
+    func resumePairingUndos(owner: DeviceCard, account: String) throws -> [String: PairedDevice] { [:] }
+    func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws {
+        try change.commit(to: loadPairedDeviceList(), save: savePairedDeviceList)
+    }
 }
 
 /// Commits list changes as serialized read-modify-write steps: each change
@@ -201,35 +273,88 @@ public actor PairedDeviceRegistry {
         self.store = store
     }
 
+    nonisolated func latchRemoval(_ id: PairingID) throws { try store.latchRemoval(id) }
+
+    /// A delayed peer notice may revoke only the entry it still identifies.
+    func revokeStored(_ id: DeviceID, pairingID: PairingID, permit: DeviceSendPermit,
+                      undo: (owner: DeviceCard, record: String)? = nil) throws -> Bool {
+        try permit.checked {
+            guard let peer = try store.loadPairedDeviceList().device(id), peer.pairingID == pairingID else { return false }
+            if let undo {
+                guard let account = permit.access.verifiedAccount else { throw DeviceMessageRefusal.bindingMismatch }
+                try store.latchPairingUndo(peer, owner: undo.owner, account: account, record: undo.record)
+            } else { try latchRemoval(pairingID) }
+            permit.access.revoke(pairingID)
+            return true
+        }
+    }
+
+    func resumePairingUndos(owner: DeviceCard, permit: DeviceSendPermit) throws -> [String: PairedDevice] {
+        try permit.checked {
+            guard let account = permit.access.verifiedAccount else { throw DeviceMessageRefusal.bindingMismatch }
+            return try store.resumePairingUndos(owner: owner, account: account)
+        }
+    }
+
     public func list() throws -> PairedDeviceList {
         try store.loadPairedDeviceList()
+    }
+
+    func apply(_ upgrade: VerifiedUpgradeChange) throws {
+        try store.applyVerifiedUpgrade(upgrade)
+    }
+
+    /// Keep confirmation, the store's own validation and revocation, and the
+    /// replacement write in one gate acquisition. An async cleanup hook must
+    /// never split revocation from this write.
+    func add(_ entry: PairedDevice, permit: DeviceSendPermit, commit: PairingCommit? = nil,
+             validateSession: @Sendable () throws -> Void = {}) throws -> PairedDevice? {
+        try permit.checked {
+            var list = try store.loadPairedDeviceList()
+            let previous = list.device(entry.deviceID)
+            try list.apply(.add(entry))
+            try validateSession()
+            if let commit {
+                try commit.write({ try store.savePairedDeviceList(list) }, published: { try store.loadPairedDeviceList() == list })
+            } else {
+                try store.savePairedDeviceList(list)
+            }
+            guard let previous, previous.pairingID != entry.pairingID else { return nil }
+            permit.access.revoke(previous.pairingID)
+            return previous
+        }
     }
 
     /// Calls no removal hook. A change that may remove an entry and has to
     /// end the device's authority first goes through
     /// `apply(_:beforeRemoving:)` or `DeviceMessenger`.
     @discardableResult
-    public func apply(_ change: PairedDeviceChange) throws -> PairedDeviceChangeOutcome {
+    public func apply(_ change: PairedDeviceChange, permit: DeviceSendPermit? = nil) throws -> PairedDeviceChangeOutcome {
         var list = try store.loadPairedDeviceList()
         let outcome = try list.apply(change)
         if outcome == .applied {
-            try store.savePairedDeviceList(list)
+            try save(list, permit: permit)
         }
         return outcome
     }
 
-    /// Applies a change that may remove entries, a removal or pairing again,
-    /// and calls `hook` with every entry it would remove before the write
-    /// that removes it. After the hooks it reads the list again; it writes
+    /// A permitted replacement validates and commits before yielding to cleanup.
+    /// For other changes, calls `hook` before removing an entry.
+    /// After the hooks it reads the list again; it writes
     /// only once every entry the write removes has been passed to `hook`,
     /// with no suspension between that read and the write. A hook call does
     /// not prove the removal: the write may still fail or be dropped, and
     /// concurrent changes can pass the same entry twice.
     @discardableResult
-    public func apply(_ change: PairedDeviceChange,
-                      beforeRemoving hook: @Sendable (PairedDevice) async -> Void) async throws -> PairedDeviceChangeOutcome {
+    public func apply(_ change: PairedDeviceChange, permit: DeviceSendPermit? = nil,
+                      beforeRemoving hook: @Sendable (PairedDevice) async throws -> Void) async throws -> PairedDeviceChangeOutcome {
+        if case .add(let entry) = change, let permit {
+            if let previous = try add(entry, permit: permit) { try await hook(previous) }
+            return .applied
+        }
         var announced: Set<RemovedEntry> = []
         while true {
+            try permit?.checked {}
             let stored = try store.loadPairedDeviceList()
             var list = stored
             let outcome = try list.apply(change)
@@ -237,16 +362,21 @@ public actor PairedDeviceRegistry {
             let unannounced = removed.filter { !announced.contains(RemovedEntry($0)) }
             guard unannounced.isEmpty else {
                 for entry in unannounced {
-                    await hook(entry)
+                    try await hook(entry)
                     announced.insert(RemovedEntry(entry))
                 }
                 continue
             }
             if outcome == .applied {
-                try store.savePairedDeviceList(list)
+                try save(list, permit: permit)
             }
             return outcome
         }
+    }
+
+    private func save(_ list: PairedDeviceList, permit: DeviceSendPermit?) throws {
+        if let permit { try permit.checked { try store.savePairedDeviceList(list) } }
+        else { try store.savePairedDeviceList(list) }
     }
 
     private struct RemovedEntry: Hashable {
@@ -260,12 +390,7 @@ public actor PairedDeviceRegistry {
     }
 }
 
-/// Called with an entry before any change that removes it commits: a
-/// removal on this device, an unpair notice, an undone or rolled-back
-/// pairing, or pairing again, which replaces the entry (ADR 0014 →
-/// Revocation). The App uses it to end the device's authority first. It
-/// cannot fail the removal and must be idempotent: it may run for a write
-/// that then fails or is dropped, and more than once for one entry. The
-/// entry stays stored, and trusted by other paths, until the hook returns
-/// and the write commits.
+/// Idempotent platform cleanup for the exact revoked pairing. Explicit removal
+/// and unpair call it before their list write. Replacement validates, revokes
+/// and writes under the gate lock, then calls it for the superseded pairing.
 public typealias PairedDeviceRemovalHook = @Sendable (PairedDevice) async -> Void

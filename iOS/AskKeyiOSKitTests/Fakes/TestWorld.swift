@@ -60,8 +60,9 @@ final class TestWorld {
     }
 
     private func makeMessenger(for identity: SoftwareIdentity) -> DeviceMessenger {
-        DeviceMessenger(identity: identity, platform: .macOS, registry: PairedDeviceRegistry(store: InMemoryListStore()),
-                        transport: cloud.transport(for: identity.deviceID), clock: macClock,
+        let owner = try! identity.makeBlobs(platform: .macOS).hybrid!.card
+        return DeviceMessenger(identity: identity, platform: .macOS, registry: PairedDeviceRegistry(store: InMemoryListStore(owner: owner)),
+                        transport: cloud.transport(for: identity.deviceID), clock: macClock, upgradeAccess: .init(enabled: true),
                         approvalHandler: macInbox.handler)
     }
 

@@ -5,6 +5,7 @@ import XCTest
 /// Simulated devices in one process: software keys, one in-memory transport
 /// standing in for the account's private database, and one manual clock.
 final class DeviceHarness {
+    var qr: PairingQRPayload?
     let clock = ManualDeviceClock()
     let transport = InMemoryDeviceTransport()
     /// Builds each messenger's transport; nil gives every device the shared
@@ -18,9 +19,9 @@ final class DeviceHarness {
     func makeDevice(_ platform: DevicePlatform, list: PairedDeviceList = PairedDeviceList(),
                     identity: SoftwareDeviceIdentity = SoftwareDeviceIdentity(), clockOffset: TimeInterval = 0,
                     approvalHandler: ApprovalMessageHandler? = nil,
-                    removalHook: PairedDeviceRemovalHook? = nil) -> SimulatedDevice {
+                    removalHook: PairedDeviceRemovalHook? = nil) throws -> SimulatedDevice {
         let store = InMemoryPairedDeviceListStore(list)
-        return SimulatedDevice(identity: identity, store: store, platform: platform, harness: self,
+        return try SimulatedDevice(identity: identity, store: store, platform: platform, harness: self,
                                options: .init(clockOffset: clockOffset, approvalHandler: approvalHandler,
                                               removalHook: removalHook))
     }
@@ -30,7 +31,7 @@ final class DeviceHarness {
     @discardableResult
     func pair(_ mac: SimulatedDevice, _ phone: SimulatedDevice, file: StaticString = #filePath,
               line: UInt = #line) async throws -> PairingCode {
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         _ = try await mac.messenger.poll()
         _ = try await phone.messenger.poll()
@@ -70,8 +71,11 @@ final class SimulatedDevice {
 
     /// `registryStore` replaces `store` behind the messenger when given.
     init(identity: SoftwareDeviceIdentity, store: InMemoryPairedDeviceListStore, platform: DevicePlatform,
-         harness: DeviceHarness, registryStore: (any PairedDeviceListStore)? = nil, options: Options = Options()) {
+         harness: DeviceHarness, registryStore: (any PairedDeviceListStore)? = nil, options: Options = Options()) throws {
         self.identity = identity
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
+        try identity.freeze(platform: platform, date: harness.clock.now())
+        store.owner = identity.frozenCard
         self.store = store
         self.platform = platform
         self.harness = harness
@@ -81,6 +85,14 @@ final class SimulatedDevice {
         messenger = Self.messenger(identity, self.registryStore, platform, harness, clock, options)
     }
 
+    func startPairing(displayName: String) async throws -> PairingQRPayload {
+        let qr = try await messenger.startPairing(displayName: displayName)
+        harness.qr = qr
+        return qr
+    }
+
+    var pairingSalt: HPKEPreSharedKey? { harness.qr?.preSharedKey }
+    var card: DeviceCard { identity.frozenCard! }
     var id: DeviceID { messenger.deviceID }
 
     /// The same keys and stored list in a new process: sessions, processed
@@ -143,14 +155,17 @@ final class SimulatedDevice {
 
     @discardableResult
     func poll() async throws -> InboxReport {
-        try await messenger.poll()
+        let report = try await messenger.poll()
+        // Protocol step tests deliver all scheduled saves before stepping the other device.
+        for task in await messenger.upgradeRetryTasks.values { await task.value }
+        return report
     }
 
     private static func messenger(_ identity: SoftwareDeviceIdentity, _ store: any PairedDeviceListStore,
                                   _ platform: DevicePlatform, _ harness: DeviceHarness, _ clock: any DeviceClock,
                                   _ options: Options) -> DeviceMessenger {
         DeviceMessenger(identity: identity, platform: platform, registry: PairedDeviceRegistry(store: store),
-                        transport: harness.transport(for: identity.deviceID, platform: platform), clock: clock,
+                        transport: harness.transport(for: identity.deviceID, platform: platform), clock: clock, upgradeAccess: .init(enabled: true),
                         approvalHandler: options.approvalHandler, removalHook: options.removalHook)
     }
 }
@@ -164,6 +179,8 @@ final class OffsetDeviceClock: DeviceClock, @unchecked Sendable {
         self.base = base
         self.offset = offset
     }
+
+    func sleep(for interval: TimeInterval) async throws { try await base.sleep(for: interval) }
 
     func now() -> Date { base.now().addingTimeInterval(offset) }
 }

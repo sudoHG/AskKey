@@ -19,6 +19,10 @@ enum IPhoneKeyProtection {
 }
 
 struct SecureEnclaveIdentityFactory: DeviceIdentityFactory {
+    func upgrade(_ legacy: DeviceIdentityKeyBlobs) throws -> DeviceIdentityKeyBlobs {
+        try SecureEnclaveDeviceIdentity.upgrade(from: legacy, protections: IPhoneKeyProtection.protections, platform: .iOS).keyBlobs
+    }
+
     var isSecureEnclaveAvailable: Bool { SecureEnclaveDeviceIdentity.isAvailable }
 
     func create() throws -> (identity: any DeviceIdentity, blobs: DeviceIdentityKeyBlobs) {
@@ -126,8 +130,8 @@ public struct CloudKitTransportFactory: InboxTransportFactory {
         return CloudKitDeviceTransport(containerIdentifier: containerIdentifier, deviceID: device, platform: .iOS)
     }
 
-    public func accountChanges() -> AsyncStream<Void> {
-        CloudKitDeviceTransport.accountChanges()
+    public func accountChanges(invalidate: @escaping @Sendable () -> Void) -> AsyncStream<Void> {
+        CloudKitDeviceTransport.accountChanges(invalidate: invalidate)
     }
 }
 

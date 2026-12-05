@@ -44,10 +44,15 @@ extension AppModel {
         heldPairingLink = nil
         let flow = pairing ?? PairingFlowModel(messenger: services.messenger, camera: environment.camera,
                                                deviceName: environment.deviceName(), host: self)
-        if let problem = linkProblem(text) {
-            flow.showLinkProblem(problem)
-        } else {
-            flow.showLink(text)
+        do {
+            let expiry = try PairingQRPayload(text: text).qrExpiry
+            if environment.clock.now() < expiry {
+                flow.showLink(text, until: expiry, clock: environment.clock)
+            } else {
+                flow.showLinkProblem(.expired)
+            }
+        } catch {
+            flow.showLinkProblem(ScanProblem(error))
         }
         if pairing == nil { pairing = flow }
     }
@@ -55,16 +60,5 @@ extension AppModel {
     /// The request's page finished closing; a link that waited for it shows now.
     public func requestPageDismissed() {
         presentHeldPairingLink()
-    }
-
-    /// What the scanner would say about this text now, or nil for a
-    /// current pairing link. **Continue** checks the expiry again.
-    private func linkProblem(_ text: String) -> ScanProblem? {
-        do {
-            let qr = try PairingQRPayload(text: text)
-            return environment.clock.now() < qr.qrExpiry ? nil : .expired
-        } catch {
-            return ScanProblem(error)
-        }
     }
 }

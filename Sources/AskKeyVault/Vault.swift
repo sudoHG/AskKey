@@ -51,7 +51,7 @@ public final class Vault {
     private var _agentAccessPolicyLatches = AgentAccessPolicyLatches()
     let agentAccessPolicyOwnership = AgentAccessPolicyOwnership()
     /// Device services the local erase stops first (ADR 0013 → Local erase).
-    let deviceState = VaultDeviceState()
+    let deviceState: VaultDeviceState
     private let pathsOverride: VaultBootstrapPaths?
     private let keyStoreOverride: AppKeyStore?
     var legacyAgentAccessRowsRemoved = false
@@ -89,6 +89,7 @@ public final class Vault {
 
     private init() {
         approvalRequests = BrokerApprovalStateMachine()
+        deviceState = VaultDeviceState(approvals: approvalRequests)
         fileDeliveryManager = Self.defaultFileDeliveryManager
         clock = Date.init
         pathsOverride = nil
@@ -108,6 +109,7 @@ public final class Vault {
         pathsOverride = paths
         keyStoreOverride = keyStore
         self.approvalRequests = approvalRequests
+        deviceState = VaultDeviceState(approvals: approvalRequests)
         clock = now
         if let fileDeliveryManager {
             self.fileDeliveryManager = FileDeliveryManagerRegistry(manager: fileDeliveryManager)
@@ -135,6 +137,7 @@ public final class Vault {
         keyStoreOverride = policyStore
         self.clock = now
         self.approvalRequests = approvalRequests
+        deviceState = VaultDeviceState(approvals: approvalRequests)
         if let fileDeliveryManager {
             self.fileDeliveryManager = FileDeliveryManagerRegistry(manager: fileDeliveryManager)
         } else {
@@ -539,6 +542,7 @@ public final class Vault {
         }
         for store in stores {
             try deleteDeviceItems(from: store)
+            try store.deleteDeviceItem(.resetIntent)
             try store.deleteAgentAccessPolicy()
             try store.deleteLegacyKey()
             try store.deletePendingKey()

@@ -21,12 +21,13 @@ final class DeviceCoordinatorHarness {
     private(set) var coordinator: DeviceCoordinator
 
     init() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         let clock = self.clock
         // The Broker shares the manual clock, so request deadlines and expiry follow it.
         library = try AgentAccessPolicyTestLibrary(approvalRequests: BrokerApprovalStateMachine(clock: { clock.now() }))
         try library.vault.beginManagementSession(using: .allow)
         backend = FakeDeviceServicesBackend(transport: transport, clock: clock)
-        phone = SimulatedPairingPhone(transport: transport, clock: clock)
+        phone = try SimulatedPairingPhone(transport: transport, clock: clock)
         coordinator = Self.makeCoordinator(vault: library.vault, backend: backend, script: script)
     }
 
@@ -48,12 +49,17 @@ final class DeviceCoordinatorHarness {
             vault: vault,
             backend: backend,
             inboxState: VaultDeviceInboxStateStore(vault: vault),
-            authenticate: { reason in await script.authenticate(reason) },
+            authenticate: { reason, arguments in
+                guard ManagementAuthenticationSubprocess.accepts(reasonKey: reason, argumentCount: arguments.count)
+                else { return .failed }
+                return await script.authenticate(reason)
+            },
             isManagementSessionActive: { script.managementActive },
             displayName: { "Synthetic Mac" },
             log: { script.record($0) },
             automaticPolling: false,
             sleep: { _ in },
+            deliveryCheckWait: { try await script.deliveryCheckWait.wait($0) },
             isScreenUnlocked: { script.screenUnlocked },
             registerForRemoteNotifications: { script.pushRegistrations += 1 },
             unregisterForRemoteNotifications: { script.pushUnregistrations += 1 },
@@ -153,10 +159,11 @@ final class DeviceCoordinatorHarness {
     }
 
     /// Opens a message addressed to `identity`, as that device would.
-    static func open(_ envelope: DeviceEnvelope, by identity: SoftwareDeviceIdentity, now: Date) throws -> InnerMessage {
+    static func open(_ envelope: DeviceEnvelope, by identity: SoftwareDeviceIdentity, qr: PairingQRPayload, now: Date) throws -> InnerMessage {
         let ownID = DeviceID(messagePublicKey: identity.messagePublicKey)
         let routing = try MessageCodec.routing(of: envelope, ownID: ownID, now: now)
-        return try MessageCodec.open(envelope, routing: routing, ownID: ownID, identity: identity, preSharedKey: nil, now: now)
+        return try MessageCodec.open(envelope, routing: routing, ownID: ownID, identity: identity, scope: qr.sessionID.rawValue,
+                                     preSharedKey: qr.preSharedKey, now: now)
     }
 }
 
@@ -173,6 +180,7 @@ final class DeviceTestScript {
     var activityHeld: Bool { activityBegins > activityEnds }
     /// The waits of the account re-check's backoff, which pass only when the test says so.
     let accountRetry = ManualAccountRetryWait()
+    let deliveryCheckWait = ManualAccountRetryWait()
     /// The network path, which becomes satisfied only when the test says so.
     let network = FakeNetworkPath()
     /// Each prompt's answer, in order; afterwards every prompt succeeds.

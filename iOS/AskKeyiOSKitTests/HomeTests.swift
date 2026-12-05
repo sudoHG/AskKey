@@ -249,7 +249,7 @@ final class HomeTests: XCTestCase {
         XCTAssertEqual(RequestsContent.capsule(accountNotice: nil, approvingMacs: 2), .reachable(2))
         XCTAssertEqual(RequestsContent.capsule(accountNotice: nil, approvingMacs: 1), .reachable(1))
         XCTAssertNil(RequestsContent.capsule(accountNotice: nil, approvingMacs: 0))
-        for notice in [AccountNotice.signedOut, .restricted, .unavailable] {
+        for notice in [AccountNotice.signedOut, .restricted, .previousAccount, .unavailable] {
             XCTAssertEqual(RequestsContent.capsule(accountNotice: notice, approvingMacs: 2), .unreachable)
             XCTAssertEqual(RequestsContent.capsule(accountNotice: notice, approvingMacs: 0), .unreachable)
         }

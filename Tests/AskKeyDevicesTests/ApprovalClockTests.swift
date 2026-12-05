@@ -9,7 +9,7 @@ final class ApprovalClockTests: XCTestCase {
         for offset: TimeInterval in [-240, -120, 120, 240] {
             for deadlineIn: TimeInterval in [30, 300] {
                 let fixture = try await ApprovalFixture.make()
-                fixture.restartPhone(clockOffset: offset)
+                try fixture.restartPhone(clockOffset: offset)
                 let request = try await fixture.sendRequest(deadlineIn: deadlineIn)
                 let received = try await fixture.phone.poll()
                 XCTAssertEqual(received.processed, 1, "offset \(offset), deadline \(deadlineIn): the phone accepts the request")
@@ -42,7 +42,7 @@ final class ApprovalClockTests: XCTestCase {
     func testASentTimeMoreThanFiveMinutesAheadIsRefused() async throws {
         // The phone runs 5 minutes and 1 second fast: its decision is from the Mac's future.
         let fast = try await ApprovalFixture.make()
-        fast.restartPhone(clockOffset: 301)
+        try fast.restartPhone(clockOffset: 301)
         let request = try await fast.sendRequest(deadlineIn: 300)
         await XCTAssertEqualAsync(try await fast.phone.poll().processed, 1, "the request is fresh on the fast phone")
         let decision = try await fast.phone.messenger.sealer.sealApprovalDecision(.allowOnce,
@@ -53,7 +53,7 @@ final class ApprovalClockTests: XCTestCase {
 
         // The phone runs 5 minutes and 1 second slow: the Mac's request is from the phone's future.
         let slow = try await ApprovalFixture.make()
-        slow.restartPhone(clockOffset: -301)
+        try slow.restartPhone(clockOffset: -301)
         let late = try slow.mac.messenger.sealer.sealApprovalRequest(
             ApprovalVectorTests.vectorDisplay, bindingDigest: ApprovalFixture.binding,
             deadline: slow.harness.clock.now().addingTimeInterval(300), launchTime: slow.harness.clock.now(),
@@ -62,14 +62,14 @@ final class ApprovalClockTests: XCTestCase {
 
         // Exactly 5 minutes ahead is still fresh.
         let edge = try await ApprovalFixture.make()
-        edge.restartPhone(clockOffset: -300)
+        try edge.restartPhone(clockOffset: -300)
         try await edge.sendRequest(deadlineIn: 300)
         await XCTAssertEqualAsync(try await edge.phone.poll().processed, 1)
     }
 
     func testAMessagePastItsTransportExpiryOnTheRecipientsClockIsRefused() async throws {
         let fixture = try await ApprovalFixture.make()
-        fixture.restartPhone(clockOffset: 240)
+        try fixture.restartPhone(clockOffset: 240)
         let request = try await fixture.sendRequest(deadlineIn: 30)
         XCTAssertEqual(request.sealed.envelope.expiresAt.timeIntervalSince(request.sealed.envelope.sentAt), 330)
         fixture.harness.clock.advance(by: 90)

@@ -14,11 +14,13 @@ final class UnknownLayoutTests: XCTestCase {
         let sealed = try await world.sealRequest()
         var payload = sealed.request.encoded
         // The layout version follows the 16-byte pairing ID.
-        payload[payload.startIndex + PairingID.byteCount] = 2
+        let versionIndex = payload.startIndex + PairingID.byteCount
+        XCTAssertEqual(payload[versionIndex], 2, "ADR 0015 approval layout")
+        payload[versionIndex] = 0xFF
         let entry = try await world.phoneEntry()
         let sentAt = UnixTime.seconds(world.macClock.now())
         let forged = try MessageCodec.seal(kind: .approvalRequest, payload: payload, identity: world.macIdentity,
-                                           recipient: entry.deviceID, recipientKey: entry.card.agreementPublicKey,
+                                           to: entry.card, scope: entry.pairingID.rawValue,
                                            preSharedKey: nil, sentAt: sentAt, expiresAt: sentAt + 600)
         try await world.deliver(forged.envelope)
         await world.model.processInbox()
@@ -29,6 +31,6 @@ final class UnknownLayoutTests: XCTestCase {
 
         try await world.deliver(sealed.sealed.envelope)
         await world.model.processInbox()
-        XCTAssertEqual(world.model.requests.count, 1, "the same request in layout 1 shows")
+        XCTAssertEqual(world.model.requests.count, 1, "the same request in the current layout shows")
     }
 }

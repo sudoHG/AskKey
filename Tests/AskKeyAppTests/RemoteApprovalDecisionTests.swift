@@ -20,7 +20,7 @@ final class RemoteApprovalDecisionTests: AskKeyAppTestCase {
     }
 
     override func tearDown() async throws {
-        try harness.close()
+        try harness?.close()
         harness = nil
     }
 
@@ -84,8 +84,9 @@ final class RemoteApprovalDecisionTests: AskKeyAppTestCase {
 
     func testDecisionWithoutAnOutstandingEntryIsRefused() async throws {
         let (pending, request) = try await outstandingRead()
-        let payload = try await harness.signedDecision(harness.phone, code: .allowOnce, ceiling: 0, digest: request.digest)
-        try await harness.phone.send(try await harness.phoneSeal(harness.phone, kind: .approvalDecision, payload: payload))
+        let unknown = MessageID.random()
+        let payload = try await harness.signedDecision(harness.phone, code: .allowOnce, ceiling: 0, responseID: unknown, digest: request.digest)
+        try await harness.phone.send(try await harness.phoneSeal(harness.phone, kind: .approvalDecision, payload: payload, messageID: unknown))
         await harness.coordinator.refresh()
         try assertRefusedWithoutEffect(pending)
     }
@@ -93,7 +94,7 @@ final class RemoteApprovalDecisionTests: AskKeyAppTestCase {
     func testDecisionOverAnotherDigestIsRefused() async throws {
         let (pending, request) = try await outstandingRead()
         let responseID = try XCTUnwrap(request.approvalRequest?.responseID)
-        let payload = try await harness.signedDecision(harness.phone, code: .allowOnce, ceiling: 0, digest: Data(count: 32))
+        let payload = try await harness.signedDecision(harness.phone, code: .allowOnce, ceiling: 0, responseID: XCTUnwrap(request.approvalRequest?.responseID), digest: Data(count: 32))
         try await harness.phone.send(try await harness.phoneSeal(harness.phone, kind: .approvalDecision, payload: payload,
                                                                  messageID: responseID))
         try await harness.macFetches()
@@ -110,7 +111,7 @@ final class RemoteApprovalDecisionTests: AskKeyAppTestCase {
 
         let request = try XCTUnwrap(fetched1.last)
         XCTAssertEqual(request.approvalRequest?.offers, .denyOnly)
-        let payload = try await harness.signedDecision(harness.phone, code: .allowOnce, ceiling: 0, digest: request.digest)
+        let payload = try await harness.signedDecision(harness.phone, code: .allowOnce, ceiling: 0, responseID: XCTUnwrap(request.approvalRequest?.responseID), digest: request.digest)
         try await harness.phone.send(try await harness.phoneSeal(harness.phone, kind: .approvalDecision, payload: payload,
                                                                  messageID: XCTUnwrap(request.approvalRequest?.responseID)))
         try await harness.macFetches()
@@ -120,8 +121,7 @@ final class RemoteApprovalDecisionTests: AskKeyAppTestCase {
     func testTimedCodeWithAnotherDurationThanOfferedIsRefused() async throws {
         let (pending, request) = try await outstandingRead()
         XCTAssertEqual(request.approvalRequest?.timedDuration, 1_800)
-        let payload = try await harness.signedDecision(harness.phone, code: .timedAllowance, ceiling: 900,
-                                                       digest: request.digest)
+        let payload = try await harness.signedDecision(harness.phone, code: .timedAllowance, ceiling: 900, responseID: XCTUnwrap(request.approvalRequest?.responseID), digest: request.digest)
         try await harness.phone.send(try await harness.phoneSeal(harness.phone, kind: .approvalDecision, payload: payload,
                                                                  messageID: XCTUnwrap(request.approvalRequest?.responseID)))
         try await harness.macFetches()
@@ -143,7 +143,7 @@ final class RemoteApprovalDecisionTests: AskKeyAppTestCase {
     // MARK: Closing
 
     func testEveryApproverThatHadTheRequestOpenLearnsHowItEnded() async throws {
-        let second = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let second = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.pair(second, name: "Synthetic Phone Two")
         let pending = try harness.submitRead()
         try await harness.waitForRequests(harness.macSent(.approvalRequest).count + 2)
@@ -287,7 +287,7 @@ final class RemoteApprovalDecisionTests: AskKeyAppTestCase {
     }
 
     func testRequestEndedDuringARevokedApproversDecisionStillClosesForTheOthers() async throws {
-        let second = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let second = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.pair(second, name: "Synthetic Phone Two")
         let pending = try harness.submitRead()
         try await harness.waitForRequests(harness.macSent(.approvalRequest).count + 2)

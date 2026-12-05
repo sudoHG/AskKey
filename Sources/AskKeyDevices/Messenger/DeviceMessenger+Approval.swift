@@ -25,7 +25,7 @@ extension DeviceMessenger {
     /// `holdingMismatch`, from an open session's peer, a pairing ID that is
     /// not the entry's is held like kinds 6–8; the handler's refusals are final.
     func applyApproval(_ inner: InnerMessage, envelope: DeviceEnvelope, from entry: PairedDevice,
-                       holdingMismatch: Bool) async throws -> Outcome {
+                       holdingMismatch: Bool, permit: DeviceSendPermit) async throws -> Outcome {
         switch ApprovalVerification.verify(inner, from: entry) {
         case .failure(.bindingMismatch) where holdingMismatch:
             return .held
@@ -34,7 +34,7 @@ extension DeviceMessenger {
         case .success(let message):
             guard let approvalHandler else { return .refused(.unexpectedKind, authenticated: true) }
             let verified = ApprovalVerification.verified(message, inner: inner, envelope: envelope, from: entry)
-            switch await approvalHandler(verified) {
+            switch await approvalHandler(verified, permit) {
             case .processed:
                 return .processed
             case .refused(let refusal):
@@ -56,15 +56,18 @@ extension DeviceMessenger {
     /// `DeviceMessengerError.namedFetchUnavailable` when the transport
     /// cannot fetch by name, `DeviceIdentityError` when this device's own key
     /// no longer works, and transport errors.
-    public func fetchNamedMessages(_ recordNames: [String]) async throws -> NamedFetchReport {
+    public func fetchNamedMessages(_ recordNames: [String], permit caller: DeviceSendPermit? = nil) async throws -> NamedFetchReport {
         guard let fetcher = transport as? any NamedInboxFetching else {
             throw DeviceMessengerError.namedFetchUnavailable
         }
-        let fetch = try await fetcher.fetchMessages(named: recordNames, from: deviceID)
+        var report = NamedFetchReport()
+        for name in recordNames { report.outcomes[name] = .failed }
+        guard let permit = try? upgradeAccess.inboxPermit(for: caller) else { return report }
+        let fetch = try await fetcher.fetchMessages(named: recordNames, from: deviceID, permit: permit)
         var inbox = InboxReport()
         _ = try await process(fetch.envelopes, malformed: fetch.malformedRecordNames, failed: fetch.failedRecordNames,
-                              carrying: [], into: &inbox)
-        var report = NamedFetchReport()
+                              carrying: [], permit: permit, into: &inbox)
+        guard permit.isValid else { return report }
         report.outcomes = inbox.outcomes
         report.notYet = fetch.missingRecordNames
         report.retryAfter = fetch.retryAfter

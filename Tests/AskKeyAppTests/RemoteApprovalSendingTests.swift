@@ -20,7 +20,7 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
     }
 
     override func tearDown() async throws {
-        try harness.close()
+        try harness?.close()
         harness = nil
     }
 
@@ -31,6 +31,7 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         try await harness.addUnflaggedEntry(for: harness.phone, name: "Synthetic Phone")
         XCTAssertEqual(harness.coordinator.devices.map(\.isApprover), [false])
         try harness.addCredential()
+        let fetchesBefore = harness.transport.namedFetchRequests.count
         let sentBefore = harness.transport.sentEnvelopes.count
         try harness.submitRead()
         harness.script.screenUnlocked = true
@@ -42,7 +43,7 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         harness.coordinator.screenDidLock()
         await harness.coordinator.remoteApprovalTick()
         XCTAssertEqual(harness.transport.sentEnvelopes.count, sentBefore)
-        XCTAssertTrue(harness.transport.namedFetchRequests.isEmpty)
+        XCTAssertEqual(harness.transport.namedFetchRequests.count, fetchesBefore)
         XCTAssertEqual(harness.script.activityBegins, 0)
     }
 
@@ -200,11 +201,13 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
 
     func testEachApproverGetsItsOwnSealingAndResendsReuseItsBytes() async throws {
         try await harness.pairApprover()
-        let second = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let second = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.pair(second, name: "Synthetic Phone Two")
         harness.transport.failNextSends(with: [.networkUnavailable])
         let pending = try harness.submitRead()
         try await harness.waitForRequests(2)
+        // Sealing finishes before the two independent uploads report their outcomes.
+        try await harness.waitUntil { harness.entries(pending).allSatisfy { $0.delivery != .sending } }
         let entries = harness.entries(pending)
         XCTAssertEqual(entries.count, 2)
         guard entries.count == 2 else { return }
@@ -213,7 +216,8 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         let failed = try XCTUnwrap(entries.first { if case .retry = $0.delivery { return true }; return false })
         harness.clock.advance(by: 2)
         await harness.coordinator.remoteApprovalTick()
-        try await harness.waitUntil { harness.macSent(.approvalRequest).count == 3 }
+        try await harness.waitUntil { harness.entries(pending).allSatisfy { $0.delivery == .sent } }
+        XCTAssertEqual(harness.macSent(.approvalRequest).count, 3)
         let resent = harness.macSent(.approvalRequest).filter { $0.recordName == failed.envelope.recordName }
         XCTAssertEqual(resent.count, 2)
         XCTAssertEqual(resent.first, resent.last, "a resend uses the same bytes")
@@ -235,6 +239,48 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         XCTAssertEqual(harness.entries(pending).first?.sentAt, created)
         let requests = try await harness.phoneRequests()
         XCTAssertEqual(requests.count, 1)
+    }
+
+    func testUnreconciledDeviceJournalRevokesDenyAndBlocksSealedRetryUntilAccountCheck() async throws {
+        try await harness.pairApprover()
+        let services = try XCTUnwrap(harness.coordinator.services)
+        let peer = try XCTUnwrap(harness.coordinator.devices.first)
+        harness.transport.failNextSends(with: [.networkUnavailable])
+        let pending = try harness.submitRead()
+        try await harness.waitUntil {
+            if case .retry = harness.entries(pending).first?.delivery { return true }
+            return false
+        }
+        let entry = try XCTUnwrap(harness.entries(pending).first)
+        let keys = harness.library.keys
+        keys.failingDeviceSaveAccount = .pairedDevices
+        keys.deviceSaveFailure = AppKeyStoreError.securityFailure(-25308)
+        do {
+            try await services.registry.apply(.rename(peer.id, pairingID: peer.pairingID, displayName: "Recovered"))
+            XCTFail("the replacement must fail after journaling")
+        } catch {}
+        XCTAssertNotNil(keys.deviceItems[.writeIntent])
+        XCTAssertThrowsError(try harness.vault.storedPairedDeviceList())
+        XCTAssertNil(harness.vault.approvalRequests.activeApproverGeneration(pairingID: peer.pairingID.rawValue))
+        XCTAssertEqual(try harness.vault.decideRemoteAgentApproval(
+            requestID: pending.requestID, capability: pending.capability, operationRequest: pending.request,
+            approver: peer.id, pairingID: peer.pairingID, generation: entry.generation, permit: entry.permit, deviceName: peer.displayName,
+            code: .deny, durationCeiling: 0), .approverInactive)
+        await harness.coordinator.transmitRemoteRequest(pending.requestID, responseID: entry.responseID)
+        XCTAssertEqual(harness.macSent(.approvalRequest).count, 1)
+        await harness.coordinator.refresh()
+        XCTAssertEqual(harness.coordinator.availability, .storageUnavailable)
+        keys.deviceSaveFailure = nil
+        XCTAssertEqual(try harness.vault.storedPairedDeviceList().devices.first?.displayName, "Recovered")
+        XCTAssertNil(keys.deviceItems[.writeIntent])
+        harness.backend.accountState = .noAccount
+        await harness.coordinator.devicesOpened()
+        XCTAssertNil(harness.vault.approvalRequests.activeApproverGeneration(pairingID: peer.pairingID.rawValue))
+        harness.backend.accountState = .available(userRecordName: "_synthetic-account-1")
+        await harness.coordinator.accountMayHaveChanged()
+        XCTAssertGreaterThan(try XCTUnwrap(harness.generation(of: harness.phone)), entry.generation)
+        XCTAssertEqual(try harness.state(pending), .pending)
+        XCTAssertTrue(harness.entries(pending).isEmpty)
     }
 
     func testRequestThatEndedDuringTheUploadIsNotSentAgainAtOnce() async throws {
@@ -297,7 +343,7 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
             if harness.transport.namedFetchRequests.count > before { fetchTimes.append(second) }
         }
         XCTAssertEqual(fetchTimes, Array(1...60) + [63, 66, 69, 72])
-        let names = try XCTUnwrap(harness.transport.namedFetchRequests.first)
+        let names = try XCTUnwrap(harness.transport.namedFetchRequests.first { $0.count == 2 })
         let entry = try XCTUnwrap(harness.coordinator.remoteRequests.values.first?.entries.first)
         XCTAssertEqual(Set(names), [entry.responseID.text, entry.receiptID.text])
     }
@@ -369,7 +415,7 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         let template = try XCTUnwrap(harness.entries(pending).first)
         harness.coordinator.remoteRequests[pending.requestID]?.entries += (0..<59).map { _ in
             let id = MessageID.random()
-            return OutstandingRemoteRequest(recipient: template.recipient, generation: template.generation,
+            return OutstandingRemoteRequest(recipient: template.recipient, permit: template.permit, generation: template.generation,
                                             responseID: id, receiptID: ApprovalReceipt.receiptID(for: id),
                                             requestDigest: template.requestDigest, offers: template.offers,
                                             timedDuration: template.timedDuration, envelope: template.envelope,

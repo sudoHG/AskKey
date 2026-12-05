@@ -161,7 +161,11 @@ private struct DeviceRow: View {
                     Text(DevicesPresentation.rowSummary(row))
                         .font(Theme.Fonts.secondary)
                         .foregroundStyle(Theme.textSecondary)
-                    if let approval {
+                    if row.phase != .active {
+                        Text(appLocalized(row.phase == .authorizing ? "Confirm this pairing upgrade." : "Waiting for the iPhone app to finish upgrading."))
+                            .font(Theme.Fonts.secondary)
+                            .foregroundStyle(Theme.textSecondary)
+                    } else if let approval {
                         statusLine(approval)
                             .accessibilityIdentifier("devices-row-approval")
                     }
@@ -185,9 +189,13 @@ private struct DeviceRow: View {
                     Button(appLocalized("Rename")) { model.beginRename(row) }
                         .buttonStyle(.secondaryAction)
                         .accessibilityIdentifier("devices-rename")
+                    if row.phase == .authorizing {
+                        Button(appLocalized("Confirm Upgrade")) { Task { await model.coordinator.consentToUpgrade(row) } }
+                            .buttonStyle(.secondaryAction)
+                    }
                     Button(appLocalized("Test Delivery")) { Task { await model.testDelivery(row) } }
                         .buttonStyle(.secondaryAction)
-                        .dimmedAndDisabled(!model.canTestDelivery)
+                        .dimmedAndDisabled(!model.canTestDelivery || row.phase != .active)
                         .accessibilityIdentifier("devices-test-delivery")
                     Button(appLocalized("Remove"), role: .destructive) { model.requestRemoval(row) }
                         .buttonStyle(.irreversibleAction)

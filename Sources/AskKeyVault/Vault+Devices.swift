@@ -1,3 +1,4 @@
+import AskKeyBroker
 import AskKeyDevices
 import CryptoKit
 import Darwin
@@ -39,17 +40,16 @@ public enum DeviceStorageError: Error, Equatable, Sendable {
 /// the library directory, so it belongs to this storage namespace and goes
 /// with a local erase. Losing it only causes a full fetch.
 public struct DeviceInboxState: Codable, Equatable, Sendable {
-    /// The iCloud account the paired-device list belongs to: the account
-    /// signed in when the identity was created, or one adopted while the list
-    /// was empty. Another signed-in account is an account change.
-    public var listAccount: String?
+    /// Read once during migration from a build that kept the binding here.
+    var listAccount: String?
     /// The inbox change token after the last fully processed poll.
     public var inboxToken: Data?
     /// The account `inboxToken` belongs to; a token of another account is dropped.
     public var tokenAccount: String?
+    /// An unfinished QR publication forces a fresh zone fetch on restart.
+    public var pendingPublications: Set<String>?
 
-    public init(listAccount: String? = nil, inboxToken: Data? = nil, tokenAccount: String? = nil) {
-        self.listAccount = listAccount
+    public init(inboxToken: Data? = nil, tokenAccount: String? = nil) {
         self.inboxToken = inboxToken
         self.tokenAccount = tokenAccount
     }
@@ -59,27 +59,33 @@ public struct DeviceInboxState: Codable, Equatable, Sendable {
 /// epoch, the epoch's only list registry, the pairing authorization, and the
 /// handler that stops the services before a local erase.
 final class VaultDeviceState: @unchecked Sendable {
-    private let lock = NSRecursiveLock()
-    private var epoch = 0
-    private var registry: PairedDeviceRegistry?
+    let access: DeviceUpgradeAccess
+
+    init(approvals: BrokerApprovalStateMachine) {
+        access = DeviceUpgradeAccess { id in
+            if let id { approvals.removeActiveApprover(pairingID: id.rawValue) }
+            else { approvals.removeAllActiveApprovers() }
+        }
+    }
+    private var registry: (epoch: UInt64, value: PairedDeviceRegistry)?
     private var authorizedPeer: DeviceID?
+    private(set) var consentGeneration: UInt64 = 0
+    var upgradeConsents = Set<Data>()
     private var stopHandler: (@Sendable () -> Void)?
 
     func withLock<T>(_ body: () throws -> T) rethrows -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return try body()
+        try access.serialized(body)
     }
 
-    var currentEpoch: Int { withLock { epoch } }
+    var currentEpoch: UInt64 { access.storageGeneration }
 
     func setStopHandler(_ handler: (@Sendable () -> Void)?) { withLock { stopHandler = handler } }
 
-    func registry(_ make: (Int) -> PairedDeviceRegistry) -> PairedDeviceRegistry {
+    func registry(_ make: (UInt64) -> PairedDeviceRegistry) -> PairedDeviceRegistry {
         withLock {
-            if let registry { return registry }
-            let made = make(epoch)
-            registry = made
+            if let registry, registry.epoch == currentEpoch { return registry.value }
+            let made = make(currentEpoch)
+            registry = (currentEpoch, made)
             return made
         }
     }
@@ -90,22 +96,26 @@ final class VaultDeviceState: @unchecked Sendable {
 
     /// Drops the pairing authorization, when the management session has ended.
     func dropAuthorizations() {
-        withLock { authorizedPeer = nil }
+        withLock {
+            authorizedPeer = nil
+            consentGeneration &+= 1
+            upgradeConsents.removeAll()
+        }
     }
 
     /// Closes the current epoch: its store refuses every later operation and
     /// the authorization is dropped. Returns the stop handler to call.
     @discardableResult
-    func endEpoch() -> (@Sendable () -> Void)? {
+    func endEpoch(discardPairingSessions: Bool = false) -> (@Sendable () -> Void)? {
         withLock {
-            epoch += 1
+            access.invalidateStorage(discardPairingSessions: discardPairingSessions)
             registry = nil
-            authorizedPeer = nil
+            dropAuthorizations()
             return stopHandler
         }
     }
 
-    func finishLocalErase() { endEpoch() }
+    func finishLocalErase() { endEpoch(discardPairingSessions: true) }
 }
 
 /// The keychain-backed list store of one storage epoch. Every load and save
@@ -113,9 +123,9 @@ final class VaultDeviceState: @unchecked Sendable {
 /// from the vault key and refuses an add the person did not authorize.
 final class VaultPairedDeviceListStore: PairedDeviceListStore, @unchecked Sendable {
     private weak var vault: Vault?
-    private let epoch: Int
+    private let epoch: UInt64
 
-    init(vault: Vault, epoch: Int) {
+    init(vault: Vault, epoch: UInt64) {
         self.vault = vault
         self.epoch = epoch
     }
@@ -123,6 +133,11 @@ final class VaultPairedDeviceListStore: PairedDeviceListStore, @unchecked Sendab
     func loadPairedDeviceList() throws -> PairedDeviceList {
         guard let vault else { throw DeviceStorageError.servicesStopped }
         return try vault.loadPairedDevices(epoch: epoch)
+    }
+
+    func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange) throws {
+        guard let vault else { throw DeviceStorageError.servicesStopped }
+        try vault.applyVerifiedUpgrade(change, epoch: epoch)
     }
 
     func savePairedDeviceList(_ list: PairedDeviceList) throws {
@@ -142,20 +157,22 @@ enum PairedDeviceListAuthentication {
     static let tagLabel = Data("AskKey paired devices v1\0".utf8)
     static let keyInfo = Data("AskKey paired devices key v1\0".utf8)
 
-    static func seal(_ list: PairedDeviceList, using vaultKey: SymmetricKey) throws -> Data {
-        let bytes = try list.serialized()
+    static func seal(_ list: PairedDeviceList, owner: DeviceCard? = nil, using vaultKey: SymmetricKey) throws -> Data {
+        let bytes = try list.serialized(owner: owner)
         return bytes + Data(HMAC<SHA256>.authenticationCode(for: tagLabel + bytes, using: key(vaultKey)))
     }
 
-    static func open(_ item: Data, using vaultKey: SymmetricKey) throws -> PairedDeviceList {
-        guard item.count > tagLength else { throw DeviceStorageError.listRefused }
+    static func open(_ item: Data, owner: DeviceCard? = nil, using vaultKey: SymmetricKey) throws -> PairedDeviceList {
+        guard item.count > tagLength, item.count <= DeviceKeychainAccount.pairedDevices.maximumItemSize else {
+            throw DeviceStorageError.listRefused
+        }
         let bytes = Data(item.prefix(item.count - tagLength))
         let tag = Data(item.suffix(tagLength))
         guard HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: tagLabel + bytes, using: key(vaultKey)) else {
             throw DeviceStorageError.listRefused
         }
         do {
-            return try PairedDeviceList(serialized: bytes)
+            return try PairedDeviceList(serialized: bytes, owner: owner)
         } catch {
             throw DeviceStorageError.listRefused
         }
@@ -203,13 +220,15 @@ enum DeviceKeyBlobAuthentication {
 }
 
 extension Vault {
+    package var deviceAccess: DeviceUpgradeAccess { deviceState.access }
+
     /// The reason shown with the system authentication that adds a device.
     /// The App's authentication prompt accepts only the reasons of its action
     /// catalog, so pairing uses the management reason until the Devices
     /// section adds its own reason and translation (#288).
     public static let devicePairingReason = CredentialManagementCopy.manageReason
 
-    private static let deviceKeyAccounts: [DeviceKeychainAccount] = [.messageKey, .agreementKey, .approvalKey]
+    static let deviceKeyAccounts: [DeviceKeychainAccount] = [.messageKey, .agreementKey, .approvalKey]
 
     // MARK: Lifecycle
 
@@ -223,73 +242,40 @@ extension Vault {
     /// again, the pairing authorization is dropped, and the App stops its
     /// sessions, polling, delivery checks and pending callbacks.
     func stopDeviceServicesForLocalErase() {
-        // No approver keeps authority once the erase begins (ADR 0014).
-        approvalRequests.removeAllActiveApprovers()
-        deviceState.endEpoch()?()
+        deviceState.endEpoch(discardPairingSessions: true)?()
     }
 
-    /// Deletes the list first, then the three keys, so an interruption never
-    /// leaves a list behind for a new identity.
+    /// Discard the write journal and list before their identity. The reset
+    /// latch outlives local cleanup while the old inbox is pending.
     func deleteDeviceItems(from keys: AppKeyStore) throws {
+        try keys.deleteDeviceItem(.writeIntent)
         try keys.deleteDeviceItem(.pairedDevices)
-        for account in Self.deviceKeyAccounts { try keys.deleteDeviceItem(account) }
+        for account in DeviceKeychainAccount.allCases where account != .writeIntent && account != .pairedDevices && account != .resetIntent {
+            try keys.deleteDeviceItem(account)
+        }
     }
 
     // MARK: Identity
 
-    /// The stored key blobs, or nil when this Mac has no identity. Needs no
-    /// management session: messages are verified in the background. Each
-    /// item's tag is checked before its blob is returned.
-    public func storedDeviceIdentityKeyBlobs() throws -> DeviceIdentityKeyBlobs? {
-        try withDeviceStorage { keys in
-            let items = try Self.deviceKeyAccounts.map { try keys.loadDeviceItem($0) }
-            if items.allSatisfy({ $0 == nil }) { return nil }
-            guard let message = items[0], let agreement = items[1], let approval = items[2] else {
-                throw DeviceStorageError.incompleteIdentity
+    /// Latches deletion of both identity generations and inbox state in the
+    /// management session. The caller stops its device services first.
+    /// Returns the authenticated public ID for remote cleanup, even if the list was refused.
+    @discardableResult
+    public func resetDeviceIdentity() throws -> DeviceID? {
+        try deviceState.withLock {
+            try requireManagementSession()
+            deviceState.endEpoch(discardPairingSessions: true)
+            let keys = try policyKeyStore()
+            let key = try requireKey()
+            let existing = try keys.loadDeviceItem(.resetIntent)
+            let journalID = existing.flatMap { try? resetID(in: $0, key: key) }
+            let oldID = journalID ?? (try? identityItem(keys: keys, key: key)?.blobs.hybrid?.card.deviceID)
+            let intent = DeviceKeyBlobAuthentication.seal(Data([2]) + (oldID?.rawValue ?? Data()), account: .resetIntent, using: key)
+            if existing != intent {
+                try keys.saveDeviceItem(intent, account: .resetIntent)
             }
-            let vaultKey = try requireKey()
-            return DeviceIdentityKeyBlobs(
-                message: try DeviceKeyBlobAuthentication.open(message, account: .messageKey, using: vaultKey),
-                agreement: try DeviceKeyBlobAuthentication.open(agreement, account: .agreementKey, using: vaultKey),
-                approval: try DeviceKeyBlobAuthentication.open(approval, account: .approvalKey, using: vaultKey))
-        }
-    }
-
-    /// Stores a new identity's key blobs, on the first pairing. Requires the
-    /// management session and refuses to replace a stored identity. A list
-    /// or inbox state left without an identity is deleted first.
-    public func saveDeviceIdentityKeyBlobs(_ blobs: DeviceIdentityKeyBlobs) throws {
-        try requireManagementSession()
-        try withDeviceStorage { keys in
-            for account in Self.deviceKeyAccounts where try keys.loadDeviceItem(account) != nil {
-                throw DeviceStorageError.identityExists
-            }
-            let vaultKey = try requireKey()
-            try keys.deleteDeviceItem(.pairedDevices)
-            try removeDeviceInboxStateFile()
-            do {
-                for (blob, account) in [(blobs.message, DeviceKeychainAccount.messageKey), (blobs.agreement, .agreementKey),
-                                        (blobs.approval, .approvalKey)] {
-                    try keys.saveDeviceItem(DeviceKeyBlobAuthentication.seal(blob, account: account, using: vaultKey),
-                                            account: account)
-                }
-            } catch {
-                for account in Self.deviceKeyAccounts { try? keys.deleteDeviceItem(account) }
-                throw error
-            }
-        }
-    }
-
-    /// Resets an unusable identity: closes the storage epoch, then deletes
-    /// the list, the three keys and the inbox state. Requires the management
-    /// session. The caller stops its device services first.
-    public func resetDeviceIdentity() throws {
-        try requireManagementSession()
-        approvalRequests.removeAllActiveApprovers()
-        deviceState.endEpoch()
-        try withDeviceStorage { keys in
-            try deleteDeviceItems(from: keys)
-            try removeDeviceInboxStateFile()
+            try finishDeviceReset(keys: keys, pendingInbox: oldID)
+            return oldID
         }
     }
 
@@ -313,6 +299,22 @@ extension Vault {
         deviceState.authorize(peer)
     }
 
+    public func beginDeviceUpgradeConsent() throws -> UInt64 {
+        try deviceState.withLock {
+            try requireDeviceManagementSessionDroppingAuthorization()
+            return deviceState.consentGeneration
+        }
+    }
+
+    public func authenticateDeviceUpgrade(statement: Data, generation: UInt64, using authenticator: ManagementAuthenticator) throws {
+        try deviceState.withLock {
+            try requireDeviceManagementSessionDroppingAuthorization()
+            guard generation == deviceState.consentGeneration else { throw DeviceStorageError.pairingNotAuthorized }
+            try authorizeManagement(authenticator, reason: Self.devicePairingReason)
+            deviceState.upgradeConsents.insert(statement)
+        }
+    }
+
     /// The pairing session ended, was cancelled, or management closed.
     public func endDevicePairingAuthorization() {
         deviceState.authorize(nil)
@@ -334,7 +336,20 @@ extension Vault {
         }
     }
 
-    func loadPairedDevices(epoch: Int) throws -> PairedDeviceList {
+    func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange, epoch: UInt64) throws {
+        try withDeviceStorage(epoch: epoch) { keys in
+            let key = try requireKey()
+            let current = try storedPairedDevices(keys: keys, vaultKey: key)
+            if let statement = change.macConsentStatement {
+                try requireDeviceManagementSessionDroppingAuthorization()
+                guard deviceState.upgradeConsents.contains(statement) else { throw DeviceStorageError.pairingNotAuthorized }
+            }
+            try change.commit(to: current) { try replaceDeviceList($0, keys: keys, key: key) }
+            if let statement = change.macConsentStatement { deviceState.upgradeConsents.remove(statement) }
+        }
+    }
+
+    func loadPairedDevices(epoch: UInt64) throws -> PairedDeviceList {
         try withDeviceStorage(epoch: epoch) { keys in
             try storedPairedDevices(keys: keys, vaultKey: requireKey())
         }
@@ -353,14 +368,13 @@ extension Vault {
     /// is refused as `approverNotAuthorized`, and storing another card under
     /// its pairing ID as `pairingNotAuthorized`, because pairing again
     /// derives a new pairing ID; when one write breaks the rule twice, the
-    /// first such entry decides the error. A device whose flagged entry the
-    /// write removes or replaces leaves the Broker's active-approver set
-    /// before the write commits, so its authority ends first (ADR 0014 →
-    /// Revocation).
-    func savePairedDevices(_ list: PairedDeviceList, epoch: Int) throws {
+    /// first such entry decides the error. Removal revokes the old approver
+    /// first. Replacement revokes it at publication under the same lock.
+    func savePairedDevices(_ list: PairedDeviceList, epoch: UInt64) throws {
         try withDeviceStorage(epoch: epoch) { keys in
             let vaultKey = try requireKey()
             let stored = try storedPairedDevices(keys: keys, vaultKey: vaultKey)
+            guard list.listAccount == stored.listAccount else { throw DeviceStorageError.pairingNotAuthorized }
             // The stored entry is the one with the same pairing ID, and it
             // keeps its card, so no write swaps the approval key that checks
             // every Allow, or the flag, while the Broker's set, keyed by
@@ -377,7 +391,7 @@ extension Vault {
                 if entry.deviceID == device.deviceID, entry.isApprover != device.isApprover {
                     throw DeviceStorageError.approverNotAuthorized
                 }
-                if entry.card != device.card { throw DeviceStorageError.pairingNotAuthorized }
+                if !entry.sameProtocolState(as: device) { throw DeviceStorageError.pairingNotAuthorized }
             }
             let added = list.devices.filter { storedEntry($0) == nil }
             if !added.isEmpty {
@@ -393,56 +407,99 @@ extension Vault {
             // with the same pairing ID, card and flag. The checks above
             // already refuse another card under a kept pairing ID; comparing
             // the card here too keeps the set right if they ever change.
-            for device in stored.devices where device.isApprover && !list.devices.contains(where: {
-                $0.pairingID == device.pairingID && $0.card == device.card && $0.isApprover
-            }) {
-                approvalRequests.removeActiveApprover(pairingID: device.pairingID.rawValue)
-            }
-            try keys.saveDeviceItem(PairedDeviceListAuthentication.seal(list, using: vaultKey), account: .pairedDevices)
+            try replaceDeviceList(list, keys: keys, key: vaultKey, pairing: !added.isEmpty, beforeWrite: {
+                for device in stored.devices where list.device(device.deviceID) == nil {
+                    deviceAccess.revoke(device.pairingID)
+                }
+            }, onPairingPublication: {
+                for addedPeer in added {
+                    if let old = stored.device(addedPeer.deviceID) { deviceAccess.revoke(old.pairingID) }
+                }
+            })
+            deviceAccess.observed(list)
             if !added.isEmpty { deviceState.authorize(nil) }
         }
     }
 
     /// The stored list, read under the device lock. Needs no management session.
-    func storedPairedDeviceList() throws -> PairedDeviceList {
+    package func storedPairedDeviceList() throws -> PairedDeviceList {
         try withDeviceStorage { keys in try storedPairedDevices(keys: keys, vaultKey: requireKey()) }
     }
 
-    private func storedPairedDevices(keys: AppKeyStore, vaultKey: SymmetricKey) throws -> PairedDeviceList {
-        guard let item = try keys.loadDeviceItem(.pairedDevices) else { return PairedDeviceList() }
-        return try PairedDeviceListAuthentication.open(item, using: vaultKey)
+    package func adoptDeviceListAccount(_ name: String) throws -> Bool {
+        try withDeviceStorage { keys in
+            let key = try requireKey()
+            var list = try storedPairedDevices(keys: keys, vaultKey: key)
+            if list.listAccount == name { return true }
+            guard list.devices.isEmpty else { return false }
+            list.listAccount = name
+            try replaceDeviceList(list, keys: keys, key: key)
+            return true
+        }
+    }
+
+    func storedPairedDevices(keys: AppKeyStore, vaultKey: SymmetricKey) throws -> PairedDeviceList {
+        guard let identity = try identityItem(keys: keys, key: vaultKey), identity.installed,
+              let owner = identity.blobs.hybrid?.card, let item = try keys.loadDeviceItem(.pairedDevices)
+        else { throw DeviceStorageError.listRefused }
+        let list = try PairedDeviceListAuthentication.open(item, owner: owner, using: vaultKey)
+        deviceAccess.observed(list, owner: owner)
+        return list
     }
 
     // MARK: Inbox state
 
     public func loadDeviceInboxState() throws -> DeviceInboxState {
-        try withDeviceStorage { _ in
-            let url = deviceInboxStateURL
-            guard FileManager.default.fileExists(atPath: url.path) else { return DeviceInboxState() }
-            // A damaged file only causes a full fetch and a new account check.
-            return (try? JSONDecoder().decode(DeviceInboxState.self, from: Data(contentsOf: url))) ?? DeviceInboxState()
+        try withDeviceStorage { _ in (try? readDeviceInboxState()) ?? DeviceInboxState() }
+    }
+
+    func readDeviceInboxState() throws -> DeviceInboxState {
+        let fd = Darwin.open(deviceInboxStateURL.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+        guard fd >= 0 else {
+            let code = errno
+            if code == ENOENT { return DeviceInboxState() }
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        let limit = 64 * 1024
+        guard let data = try file.read(upToCount: limit + 1), data.count <= limit,
+              let cache = try? JSONDecoder().decode(DeviceInboxState.self, from: data),
+              cache.listAccount.map(PairedDeviceList.validAccount) != false else { return DeviceInboxState() }
+        return cache
     }
 
     public func saveDeviceInboxState(_ state: DeviceInboxState) throws {
-        try withDeviceStorage { _ in
-            let data = try JSONEncoder().encode(state)
-            let target = deviceInboxStateURL
-            let temporary = libraryDirectory.appendingPathComponent(".device-inbox-\(UUID().uuidString).creating")
-            guard FileManager.default.createFile(atPath: temporary.path, contents: data,
-                                                 attributes: [.posixPermissions: 0o600]) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            guard temporary.path.withCString({ source in target.path.withCString { Darwin.rename(source, $0) } }) == 0 else {
-                try? FileManager.default.removeItem(at: temporary)
-                throw CocoaError(.fileWriteUnknown)
-            }
+        try withDeviceStorage { _ in try writeDeviceInboxState(state) }
+    }
+
+    /// A legacy binding is retired only after its authenticated replacement is durable.
+    func discardLegacyInboxMetadata(_ cache: DeviceInboxState, installing: Bool) throws {
+        guard cache.listAccount != nil || (installing && (cache.inboxToken != nil || cache.tokenAccount != nil)) else { return }
+        var state = cache
+        state.listAccount = nil
+        state.inboxToken = nil
+        state.tokenAccount = nil
+        try writeDeviceInboxState(state)
+    }
+
+    private func writeDeviceInboxState(_ state: DeviceInboxState) throws {
+        let data = try JSONEncoder().encode(state)
+        let target = deviceInboxStateURL
+        let temporary = libraryDirectory.appendingPathComponent(".device-inbox-\(UUID().uuidString).creating")
+        guard FileManager.default.createFile(atPath: temporary.path, contents: data,
+                                             attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        guard temporary.path.withCString({ source in target.path.withCString { Darwin.rename(source, $0) } }) == 0 else {
+            try? FileManager.default.removeItem(at: temporary)
+            throw CocoaError(.fileWriteUnknown)
         }
     }
 
     private var deviceInboxStateURL: URL { libraryDirectory.appendingPathComponent("device-inbox.json") }
 
-    private func removeDeviceInboxStateFile() throws {
+    func removeDeviceInboxStateFile() throws {
         let url = deviceInboxStateURL
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         try FileManager.default.removeItem(at: url)
@@ -454,13 +511,36 @@ extension Vault {
     /// checking that no local erase is pending and, for a list store, that
     /// its epoch is still the current one. Uses only the device items; the
     /// vault key comes from memory, never from its keychain item.
-    private func withDeviceStorage<T>(epoch: Int? = nil, _ body: (AppKeyStore) throws -> T) throws -> T {
+    func withDeviceStorage<T>(epoch: UInt64? = nil, _ body: (AppKeyStore) throws -> T) throws -> T {
         try deviceState.withLock {
             if let epoch, epoch != deviceState.currentEpoch { throw DeviceStorageError.servicesStopped }
             guard !FileManager.default.fileExists(atPath: localEraseJournalURL.path) else {
+                revokeDeviceIdentity()
                 throw DeviceStorageError.eraseInProgress
             }
-            return try body(policyKeyStore())
+            let keys: AppKeyStore
+            do {
+                keys = try policyKeyStore()
+                if let intent = try keys.loadDeviceItem(.resetIntent) {
+                    let id = try resetID(in: intent, key: requireKey())
+                    revokeDeviceIdentity()
+                    try finishDeviceReset(keys: keys, pendingInbox: id)
+                    if id != nil || epoch != nil { throw DeviceStorageError.servicesStopped }
+                }
+                if let intent = try keys.loadDeviceItem(.writeIntent) {
+                    try recoverDeviceIntent(intent, keys: keys, key: requireKey())
+                }
+                return try body(keys)
+            } catch let error as DeviceStorageError where [.servicesStopped, .pairingNotAuthorized, .approverNotAuthorized, .identityExists].contains(error) {
+                throw error
+            } catch let error as DeviceMessageRefusal {
+                throw error
+            } catch VaultError.managementAuthenticationRequired {
+                throw VaultError.managementAuthenticationRequired
+            } catch {
+                revokeDeviceIdentity()
+                throw error
+            }
         }
     }
 }

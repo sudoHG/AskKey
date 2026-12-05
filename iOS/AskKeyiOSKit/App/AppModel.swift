@@ -51,12 +51,23 @@ public final class AppModel {
     /// Face ID or Touch ID, for the Requests tab's footnote.
     public internal(set) var biometryKind: BiometryKind = .faceID
 
+    @ObservationIgnored let deviceAccess = DeviceUpgradeAccess()
     @ObservationIgnored let environment: AppEnvironment
-    @ObservationIgnored var services: DeviceServices?
+    @ObservationIgnored var services: DeviceServices? {
+        willSet {
+            upgradePollTask?.cancel()
+            upgradePollTask = nil
+            if services != nil { deviceAccess.invalidateAccount() }
+        }
+    }
     @ObservationIgnored var pendingSetup: PendingSetup?
-    /// The iCloud account was checked since the identity was restored or
-    /// created; observed, so This iPhone says nothing about iCloud before.
+    @ObservationIgnored var resetInbox: (any InboxTransport)?
+    /// The latest check for this identity has finished. While it is pending,
+    /// a scan cannot use the previous account result.
     var accountChecked = false
+    /// The latest started probe, even if undo recovery invalidates its traffic permit.
+    @ObservationIgnored var latestAccountCheck: UInt64?
+    @ObservationIgnored var listAccount: String?
     @ObservationIgnored var pushHints: [String: PushHint] = [:]
     /// Pushes that arrived before the identity was restored at launch.
     @ObservationIgnored var earlyPushes: [EarlyPush] = []
@@ -82,10 +93,11 @@ public final class AppModel {
     /// Pairings whose Mac was removed in this process: here, by its unpair
     /// notice or by pairing again. Their requests are refused from the
     /// moment the removal starts, even if its list write then fails.
-    @ObservationIgnored var revokedPairings: Set<PairingID> = []
+    var revokedPairings: Set<PairingID> { deviceAccess.revokedPairings }
     /// Receipts sealed once and sent until saved, by record name.
     @ObservationIgnored var outbox: [String: OutgoingMessage] = [:]
     /// When a failed send may be tried again, by record name.
+    @ObservationIgnored var decisionPermits: [String: DeviceSendPermit] = [:]
     @ObservationIgnored var nextAttempts: [String: Date] = [:]
     @ObservationIgnored var sendWork: Task<Void, Never>?
     @ObservationIgnored var sendAgain = false
@@ -130,16 +142,34 @@ public final class AppModel {
     @ObservationIgnored var historyDeletionPending = false
     /// The key and the file are known to be deleted, and nothing was written since.
     @ObservationIgnored var historyErased = false
-    @ObservationIgnored private var accountWatch: Task<Void, Never>?
+    @ObservationIgnored var accountWatch: Task<Void, Never>?
     @ObservationIgnored private var started = false
 
     public init(environment: AppEnvironment) {
         self.environment = environment
         deliveryRecords = environment.localState.deliveryRecords
+        deviceAccess.onAuthenticationFailure { [weak self] epoch in
+            Task { @MainActor in
+                guard let self, let services = self.services, self.deviceAccess.generation == epoch else { return }
+                self.pairing?.abandonForAccountChange()
+                _ = await self.checkAccount(services)
+                self.rebuildRequests()
+            }
+        }
     }
 
+    @ObservationIgnored private(set) var upgradePollTask: Task<Void, Never>?
+
     var keychain: IdentityKeychain { IdentityKeychain(store: environment.keychain) }
-    var listStore: PairedDeviceListKeychainStore { PairedDeviceListKeychainStore(store: environment.keychain) }
+    var listStore: PairedDeviceListKeychainStore { PairedDeviceListKeychainStore(store: environment.keychain, access: deviceAccess) }
+
+    private func installIdentity(_ blobs: DeviceIdentityKeyBlobs, legacyAccount: String? = nil) throws -> DeviceIdentityKeyBlobs {
+        try keychain.install(blobs, legacyAccount: legacyAccount, verify: { _ = try environment.identities.restore($0) }, discardOldMessages: {
+            try historyStorage.discardUnfinishedOnNextRead()
+            try environment.approvals.removeApprovals()
+            try environment.keychain.deleteData(for: DeviceKeychainAccount.notificationServiceState)
+        })
+    }
 
     // MARK: Launch
 
@@ -149,6 +179,18 @@ public final class AppModel {
     public func start() async {
         guard !started else { return }
         started = true
+        watchAccount()
+        do {
+            if try environment.keychain.data(for: DeviceKeychainAccount.deletion) != nil {
+                stage = .unusableIdentity
+                await resetIdentity()
+                return
+            }
+        } catch {
+            stage = .welcome
+            welcomeStep = .failed(.keychainFailed)
+            return
+        }
         retryHistoryDeletion()
         let blobs: DeviceIdentityKeyBlobs?
         do {
@@ -165,9 +207,24 @@ public final class AppModel {
         }
         let identity: any DeviceIdentity
         do {
-            identity = try environment.identities.restore(blobs)
+            let upgraded = try blobs.hybrid == nil ? environment.identities.upgrade(blobs) : blobs
+            let legacyAccount = environment.localState.inboxPosition?.userRecordName
+            identity = try environment.identities.restore(installIdentity(upgraded, legacyAccount: legacyAccount))
             // Also names the Macs of history entries completed at launch.
-            knownList = try listStore.loadPairedDeviceList()
+            let list = try listStore.loadPairedDeviceList()
+            knownList = list
+            restoreAccount(list.listAccount)
+            if listAccount == nil, !list.devices.isEmpty { accountNotice = .previousAccount }
+        } catch DeviceIdentityError.authenticationUnavailable, DeviceIdentityError.authenticationFailed,
+                DeviceIdentityError.authenticationCancelled {
+            stage = .welcome
+            welcomeStep = .failed(.keychainFailed)
+            return
+        } catch let error as CocoaError {
+            AppLog.failure("Migrating local device state", error)
+            stage = .welcome
+            welcomeStep = .failed(.keychainFailed)
+            return
         } catch let error as KeychainError {
             // Reading failed; nothing says the stored items are bad.
             AppLog.failure("Reading the paired-device list", error)
@@ -186,26 +243,24 @@ public final class AppModel {
             return
         }
         environment.localState.deviceID = deviceID.text
-        let token = environment.localState.inboxPosition?.token.map(InboxChangeToken.init(data:))
-        await activate(makeServices(identity: identity, transport: transport, inboxToken: token))
+        await activate(makeServices(identity: identity, transport: transport))
         await environment.notifications.registerAtLaunch()
         await refreshNotificationAuthorization()
     }
 
     /// The services with this model as the approver: the handler of
-    /// verified approval messages and the hook that runs before a Mac's
-    /// removal commits.
-    func makeServices(identity: any DeviceIdentity, transport: any InboxTransport,
-                      inboxToken: InboxChangeToken?) -> DeviceServices {
-        DeviceServices(identity: identity, transport: transport, listStore: listStore, clock: environment.clock,
-                       inboxToken: inboxToken,
-                       approvalHandler: { [weak self] message, generation in
-                           guard let self else { return .failed }
-                           return await self.handleApproval(message, generation: generation)
-                       },
-                       removalHook: { [weak self] entry in
-                           await self?.macWillBeRemoved(entry)
-                       })
+    /// verified approval messages and cleanup for a revoked Mac pairing.
+    func makeServices(identity: any DeviceIdentity, transport: any InboxTransport) -> DeviceServices {
+        let store = listStore
+        return DeviceServices(identity: identity, transport: transport, listStore: store, clock: environment.clock,
+                              inboxToken: nil,
+                              approvalHandler: { [weak self] message, permit, generation in
+                                  guard let self else { return .failed }
+                                  return await self.handleApproval(message, permit: permit, generation: generation)
+                              },
+                              removalHook: { [weak self] entry in
+                                  await self?.macWillBeRemoved(entry, from: store)
+                              })
     }
 
     func activate(_ services: DeviceServices) async {
@@ -217,7 +272,6 @@ public final class AppModel {
         readBiometryKind()
         adoptEarlyPushes(for: services.deviceID)
         stage = .ready
-        watchAccount()
         await refreshList()
         await restoreApprovals(services)
         storedRequestsRestored = true
@@ -227,7 +281,7 @@ public final class AppModel {
 
     // MARK: Welcome
 
-    /// Runs the welcome checks in order, then creates the three keys, stores
+    /// Runs the welcome checks in order, then creates the six keys, stores
     /// them and an empty list, and creates the inbox and subscriptions. The
     /// first failed check stops it with its own explanation.
     public func runWelcomeChecks() async {
@@ -309,8 +363,9 @@ public final class AppModel {
             guard let transport = environment.cloud.makeTransport(for: deviceID) else { return .cloudNotConfigured }
             setup = PendingSetup(identity: created.identity, blobs: created.blobs, transport: transport)
         }
+        let check = deviceAccess.beginRecheck()
         let userRecordName: String
-        switch await setup.transport.accountState(storedUserRecordName: nil) {
+        switch await setup.transport.accountState(storedUserRecordName: nil, onAuthenticationFailure: deviceAccess.accountProbeFailure(for: check)) {
         case .available(let name), .accountChanged(let name): userRecordName = name
         case .noAccount: return .iCloudSignedOut
         case .restricted: return .iCloudRestricted
@@ -319,104 +374,34 @@ public final class AppModel {
         await environment.notifications.requestAuthorizationAndRegister()
         await refreshNotificationAuthorization()
         let deviceID = DeviceID(messagePublicKey: setup.identity.messagePublicKey)
-        if !setup.stored {
-            do {
-                // The notification extension may have written its state again
-                // while a reset deleted it; a new identity starts without it (#331).
-                try environment.keychain.deleteData(for: DeviceKeychainAccount.notificationServiceState)
-                try keychain.save(setup.blobs)
-                try listStore.savePairedDeviceList(PairedDeviceList())
-            } catch {
-                AppLog.failure("Storing the keys", error)
-                try? keychain.deleteEverything()
-                return .keychainFailed
-            }
-            setup.stored = true
-            pendingSetup = setup
-            environment.localState.deviceID = deviceID.text
-        }
-        environment.localState.inboxPosition = InboxPosition(userRecordName: userRecordName, token: nil)
         do {
-            guard try await setup.transport.prepareInbox().isComplete else { return .iCloudFailed }
+            guard try deviceAccess.finishRecheck(check, account: userRecordName, verify: {
+                if !setup.stored {
+                    try environment.keychain.deleteData(for: DeviceKeychainAccount.notificationServiceState)
+                    _ = try installIdentity(setup.blobs)
+                    setup.stored = true
+                    pendingSetup = setup
+                    environment.localState.deviceID = deviceID.text
+                }
+                return try listStore.adoptAccount(userRecordName)
+            }) else { return .iCloudUnavailable }
+            restoreAccount(userRecordName)
+        } catch { return .keychainFailed }
+        do {
+            guard try await setup.transport.prepareInbox(permit: deviceAccess.permit()).isComplete else { return .iCloudFailed }
         } catch DeviceTransportError.networkUnavailable, DeviceTransportError.connectionLost {
             return .networkUnavailable
         } catch {
             AppLog.failure("Creating the inbox", error)
             return .iCloudFailed
         }
+        guard deviceAccess.isCurrentCheck(check) else { return .iCloudUnavailable }
         pendingSetup = nil
+        let services = makeServices(identity: setup.identity, transport: setup.transport)
         accountChecked = true
-        await activate(makeServices(identity: setup.identity, transport: setup.transport, inboxToken: nil))
+        accountNotice = nil
+        await activate(services)
         return nil
-    }
-
-    // MARK: Account
-
-    private func watchAccount() {
-        accountWatch?.cancel()
-        let changes = environment.cloud.accountChanges()
-        accountWatch = Task { [weak self] in
-            for await _ in changes {
-                guard let self else { return }
-                await self.refreshAccount()
-            }
-        }
-    }
-
-    /// Compares the signed-in account with the stored one. After a change
-    /// the old token and any pairing session are dropped and the inbox is
-    /// created in the new account; the list is kept. Without an account,
-    /// every paired Mac is unreachable until the person signs back in. A
-    /// change, a sign-out or a restriction drops the stored requests,
-    /// decisions and markers and deletes the history, even when no request
-    /// is stored; the approval flags stay (ADR 0014 → Revocation).
-    func refreshAccount() async {
-        guard let services, await checkAccount(services) else { return }
-        await prepareInbox(services)
-    }
-
-    /// The account part of `refreshAccount`. Returns true when an account is
-    /// signed in, so the inbox is to be prepared; an inbox pass prepares it
-    /// only after the tapped record's own fetch (#337).
-    func checkAccount(_ services: DeviceServices) async -> Bool {
-        let stored = environment.localState.inboxPosition?.userRecordName
-        let state = await services.transport.accountState(storedUserRecordName: stored)
-        guard self.services === services else { return false }
-        accountChecked = true
-        switch state {
-        case .available(let name):
-            accountNotice = nil
-            if stored == nil { environment.localState.inboxPosition = InboxPosition(userRecordName: name, token: nil) }
-        case .accountChanged(let name):
-            accountNotice = nil
-            dropAllApprovals()
-            deleteHistory()
-            environment.localState.inboxPosition = InboxPosition(userRecordName: name, token: nil)
-            closePairing()
-            services.restartMessenger()
-        case .noAccount:
-            accountNotice = .signedOut
-            dropAllApprovals()
-            deleteHistory()
-            return false
-        case .restricted:
-            accountNotice = .restricted
-            dropAllApprovals()
-            deleteHistory()
-            return false
-        case .temporarilyUnavailable:
-            accountNotice = .unavailable
-            return false
-        }
-        return true
-    }
-
-    func prepareInbox(_ services: DeviceServices) async {
-        do {
-            _ = try await services.transport.prepareInbox()
-        } catch {
-            AppLog.failure("Preparing the inbox", error)
-        }
     }
 
     // MARK: Pairing
@@ -445,6 +430,15 @@ public final class AppModel {
     }
 
     func identityBecameUnusable() {
+        if let services {
+            services.listStore.invalidate()
+            services.transport.retireInbox()
+            resetInbox = services.transport
+            self.services = nil
+        } else { deviceAccess.invalidateStorage() }
+        inboxWork?.cancel()
+        inboxWork = nil
+        accountChecked = false
         pairing = nil
         stage = .unusableIdentity
     }
@@ -455,16 +449,17 @@ public final class AppModel {
     /// waits, then the list write removes it and an unpair notice tells the
     /// Mac, which stops trusting this iPhone only when it processes the
     /// notice (ADR 0014 → Revocation). Returns false when the Mac could not
-    /// be removed; this process keeps refusing its requests anyway.
+    /// be removed. A published latch keeps its requests revoked across retries.
     @discardableResult
     public func removeMac(id: String) async -> Bool {
         guard let services, let deviceID = DeviceID(text: id),
-              let row = pairedMacs.first(where: { $0.id == id }) else { return false }
+              let row = pairedMacs.first(where: { $0.id == id }), let entry = knownList?.device(deviceID) else { return false }
         locallyRemoved.insert(deviceID)
         // The removal hook does the same again before the list write commits.
-        if let entry = knownList?.device(deviceID) { revoke(entry) }
         var removed = true
         do {
+            try services.listStore.latchRemoval(entry.pairingID)
+            revoke(entry)
             let told = try await services.messenger.removeDevice(deviceID)
             listNotice = .removed(name: row.name, macWasTold: told)
         } catch DeviceMessengerError.unknownDevice {
@@ -477,7 +472,26 @@ public final class AppModel {
             removed = false
         }
         await refreshList()
+        if self.services === services, accountNotice == .previousAccount, pairedMacs.isEmpty {
+            await refreshAccount()
+        }
         return removed
+    }
+
+    private func scheduleUpgradePoll(needed: Bool) {
+        guard needed else {
+            upgradePollTask?.cancel()
+            upgradePollTask = nil
+            return
+        }
+        guard upgradePollTask == nil else { return }
+        upgradePollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                guard !Task.isCancelled, let self else { return }
+                await self.processInbox()
+            }
+        }
     }
 
     /// Reloads the list. Entries that disappeared since `previous` and were
@@ -496,10 +510,12 @@ public final class AppModel {
             where list.device(device.deviceID) == nil && !locallyRemoved.contains(device.deviceID) {
                 listNotice = .removedByMac(name: device.displayName)
             }
+            guard self.services === services else { return }
             pairedMacs = list.devices.map { PairedMacRow($0, revoked: revokedPairings.contains($0.pairingID)) }
+            scheduleUpgradePoll(needed: list.needsUpgradePoll(on: .iOS))
             rebuildRequests(list: list)
         } catch PairedDeviceListError.malformed {
-            identityBecameUnusable()
+            if self.services === services { identityBecameUnusable() }
         } catch {
             AppLog.failure("Reading the paired-device list", error)
         }

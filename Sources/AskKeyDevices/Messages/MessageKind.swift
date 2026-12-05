@@ -2,7 +2,7 @@ import Foundation
 
 /// The CloudKit record type a message is written as. `AlertMessage` may show
 /// a notification on an iPhone; `QuietMessage` never does.
-public enum MessageRecordType: String, Hashable, Sendable, CaseIterable {
+public enum MessageRecordType: String, Hashable, Sendable, CaseIterable, Codable {
     case alert = "AlertMessage"
     case quiet = "QuietMessage"
 }
@@ -29,6 +29,26 @@ public enum MessageKind: UInt8, Hashable, Sendable, CaseIterable {
     // 14 is refused as `unknownKind` and an inner message of kind 14 as
     // `malformed`. A later kind takes a new number.
 
+    case cardPublication = 15
+    case upgradeOffer = 16
+    case upgradeReady = 17
+    case upgradeCommit = 18
+    case upgradeAcknowledgement = 19
+
+    func canBeReceived(on platform: DevicePlatform) -> Bool {
+        switch self {
+        case .pairingRequest, .pairingReveal, .pairingWithdrawal, .approvalDecision, .approvalReceipt,
+             .upgradeReady, .upgradeAcknowledgement, .cardPublication:
+            return platform == .macOS
+        case .pairingChallenge, .approvalRequest, .approvalClosed, .upgradeOffer, .upgradeCommit:
+            return platform == .iOS
+        case .pairingCancellation, .pairingConfirmation, .unpairNotice, .deliveryCheck, .deliveryCheckReply:
+            return true
+        }
+    }
+
+    var isUpgrade: Bool { (16...19).contains(rawValue) }
+
     /// Pairing messages live at most as long as a session.
     public static let pairingLifetime: TimeInterval = 10 * 60
     public static let deliveryCheckLifetime: TimeInterval = 10 * 60
@@ -42,10 +62,9 @@ public enum MessageKind: UInt8, Hashable, Sendable, CaseIterable {
         self == .deliveryCheck || self == .approvalRequest ? .alert : .quiet
     }
 
-    /// Pairing requests and withdrawals use HPKE PSK mode; every other kind
-    /// uses base mode.
+    /// The QR secret is the additional salt for every pairing kind.
     public var usesPreSharedKey: Bool {
-        self == .pairingRequest || self == .pairingWithdrawal
+        isPairing
     }
 
     /// Kinds 1–5 and 9, which belong to a pairing session.
@@ -55,7 +74,7 @@ public enum MessageKind: UInt8, Hashable, Sendable, CaseIterable {
              .pairingReveal:
             return true
         case .unpairNotice, .deliveryCheck, .deliveryCheckReply, .approvalRequest, .approvalDecision, .approvalClosed,
-             .approvalReceipt:
+             .approvalReceipt, .cardPublication, .upgradeOffer, .upgradeReady, .upgradeCommit, .upgradeAcknowledgement:
             return false
         }
     }
@@ -75,7 +94,8 @@ public enum MessageKind: UInt8, Hashable, Sendable, CaseIterable {
         case .pairingRequest, .pairingChallenge, .pairingConfirmation, .pairingCancellation, .pairingWithdrawal,
              .pairingReveal:
             return Self.pairingLifetime
-        case .deliveryCheck, .deliveryCheckReply:
+        case .cardPublication, .upgradeOffer, .upgradeReady, .upgradeCommit, .upgradeAcknowledgement,
+             .deliveryCheck, .deliveryCheckReply:
             return Self.deliveryCheckLifetime
         case .unpairNotice:
             return Self.unpairNoticeLifetime
@@ -88,7 +108,7 @@ public enum MessageKind: UInt8, Hashable, Sendable, CaseIterable {
 /// One message as the transport carries it: the CloudKit record's plaintext
 /// fields and its HPKE body. Every plaintext field is a routing hint that the
 /// recipient checks against the signed message after decryption.
-public struct DeviceEnvelope: Hashable, Sendable {
+public struct DeviceEnvelope: Hashable, Sendable, Codable {
     public var recordType: MessageRecordType
     /// The message ID in Base32.
     public var recordName: String

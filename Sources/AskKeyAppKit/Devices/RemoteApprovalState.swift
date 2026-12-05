@@ -61,6 +61,7 @@ struct OutstandingRemoteRequest {
     /// The approver's entry when the request was sealed; a closing message
     /// is sealed to it, also after the entry was removed.
     let recipient: PairedDevice
+    let permit: DeviceSendPermit
     /// The approver's enablement generation when the request was sealed.
     let generation: UInt64
     let responseID: MessageID
@@ -116,6 +117,7 @@ struct RemoteRequestTrack {
 /// A closing message waiting to be saved; resent with the same bytes until
 /// its transport expiry.
 struct PendingClosedMessage {
+    let permit: DeviceSendPermit
     let envelope: DeviceEnvelope
     /// Nil while a send is out.
     var retryAt: Date?

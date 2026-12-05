@@ -307,6 +307,13 @@ final class ScreenRenderTests: XCTestCase {
             MacDetailContent(row: approving, now: Self.now, onRename: {}, onRemove: {})
         })
         let withoutFlag = PairedMacRow(id: "mac", name: Self.mac, pairedAt: Self.pairedAt, lastReachedAt: nil)
+        for phase in [UpgradePhase.legacy, .answering] {
+            var pending = withoutFlag
+            pending.phase = phase
+            try render("mac-upgrade-\(phase.rawValue)", PushedScreenStandIn {
+                MacDetailContent(row: pending, now: Self.now, onRename: {}, onRemove: {})
+            })
+        }
         try render("35-mac-detail-without-approval-flag", PushedScreenStandIn {
             MacDetailContent(row: withoutFlag, now: Self.now, onRename: {}, onRemove: {})
         })
@@ -349,6 +356,7 @@ final class ScreenRenderTests: XCTestCase {
         try render("45-requests-empty", requests([]))
         try render("46-requests-not-paired", requests([], hasMacs: false))
         try render("47-requests-both-banners", requests([], accountNotice: .signedOut, notificationsOff: true))
+        try render("requests-previous-account", requests([], accountNotice: .previousAccount))
         // Requests still arrive with notifications off: the capsule stays green.
         try render("58-requests-notifications-off", requests([], notificationsOff: true))
         // A decision stored but not yet saved, the Touch ID footnote, and one Mac.
@@ -400,6 +408,7 @@ final class ScreenRenderTests: XCTestCase {
         // The other iCloud states; notifications never answered read Off.
         try render("55-macs-icloud-restricted", macs(Self.macRows, accountNotice: .restricted, notifications: .notDetermined))
         try render("56-macs-icloud-unavailable", macs(Self.macRows, accountNotice: .unavailable))
+        try render("macs-previous-account", macs(Self.macRows, accountNotice: .previousAccount))
     }
 
     /// #351: only the app's icon, so the cover looks the same in both

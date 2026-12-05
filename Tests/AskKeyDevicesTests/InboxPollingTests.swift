@@ -3,10 +3,21 @@ import AskKeyDevicesTestSupport
 import XCTest
 
 final class InboxPollingTests: XCTestCase {
+    func testRemovalDuringAnEmptyFetchPreventsTokenCommit() async throws {
+        let harness = DeviceHarness(), mac = try harness.makeDevice(.macOS)
+        let id = try XCTUnwrap(PairingID(rawValue: Data(repeating: 5, count: 16)))
+        harness.transport.onZoneFetch = { mac.messenger.upgradeAccess.revoke(id) }
+        _ = try await mac.poll()
+        await XCTAssertNilAsync(await mac.messenger.inboxToken)
+        harness.transport.onZoneFetch = nil
+        _ = try await mac.poll()
+        await XCTAssertNotNilAsync(await mac.messenger.inboxToken)
+    }
+
     func testTokenAdvancesOnlyWhenEveryMessageSettledAndAnExpiredTokenLeadsToAFullFetch() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         let settledToken = try await XCTUnwrapAsync(await phone.messenger.inboxToken)
 
@@ -22,8 +33,8 @@ final class InboxPollingTests: XCTestCase {
 
     func testMessageThatFailsThreeTimesIsRefusedAndDeleted() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         let token = await phone.messenger.inboxToken
         try await mac.messenger.sendDeliveryCheck(to: phone.id)
@@ -45,9 +56,9 @@ final class InboxPollingTests: XCTestCase {
 
     func testHeldMessageKeepsTheToken() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         harness.transport.delaying(.pairingReveal)
         try await mac.poll()
@@ -74,9 +85,9 @@ final class InboxPollingTests: XCTestCase {
 
     func testMessageKeptForASessionIsNoFailureAndIsDroppedWhenTheSessionEnds() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         harness.transport.dropping(.pairingReveal, from: phone.id)
         try await mac.poll()

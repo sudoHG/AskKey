@@ -75,7 +75,7 @@ final class MacInbox: @unchecked Sendable {
     var messages: [VerifiedApprovalMessage] { lock.withLock { received } }
 
     var handler: ApprovalMessageHandler {
-        { [weak self] message in
+        { [weak self] message, _ in
             self?.lock.withLock { self?.received.append(message) }
             return .processed
         }
@@ -111,13 +111,18 @@ extension TestWorld {
     func storeWithoutApprovalFlag(_ peer: MacPeer? = nil) async throws {
         let peer = peer ?? primaryMac
         let store = PairedDeviceListKeychainStore(store: keychain)
-        let devices = try store.loadPairedDeviceList().devices.map { device in
+        let list = try store.loadPairedDeviceList()
+        let devices = list.devices.map { device in
             guard device.deviceID == peer.deviceID else { return device }
             return PairedDevice(card: device.card, pairingID: device.pairingID, displayName: device.displayName,
                                 pairedAt: device.pairedAt, lastReachedAt: device.lastReachedAt,
                                 lastDeliveryCheck: device.lastDeliveryCheck)
         }
-        try store.savePairedDeviceList(try PairedDeviceList(devices: devices))
+        let owner = try XCTUnwrap(phone.frozenCard)
+        var updated = try PairedDeviceList(devices: devices)
+        updated.listAccount = list.listAccount
+        let data = try updated.serialized(owner: owner)
+        try keychain.setData(data, for: DeviceKeychainAccount.pairedDevices)
         await model.refreshList()
     }
 
@@ -165,7 +170,7 @@ extension TestWorld {
     }
 
     func deliver(_ envelope: DeviceEnvelope) async throws {
-        try await cloud.transport(for: try XCTUnwrap(DeviceID(text: envelope.sender))).send(envelope)
+        try await cloud.transport(for: try XCTUnwrap(DeviceID(text: envelope.sender))).send(envelope, permit: DeviceUpgradeAccess(enabled: true).permit())
     }
 
     /// The decisions in a Mac's inbox, verified as the Mac verifies them.

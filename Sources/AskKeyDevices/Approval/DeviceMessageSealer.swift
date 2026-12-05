@@ -71,8 +71,8 @@ public struct DeviceMessageSealer: Sendable {
         var slot = Data(count: ApprovalLayout.signatureByteCount)
         if code != .deny {
             let statement = ApprovalDecision.statement(approver: identity.deviceID, requester: request.senderID,
-                                                       pairingID: request.pairingID, requestDigest: request.digest,
-                                                       code: code, durationCeiling: ceiling)
+                                                       pairingID: request.pairingID, responseID: content.responseID,
+                                                       requestDigest: request.digest, code: code, durationCeiling: ceiling)
             slot = try await identity.signWithApprovalKey(statement, reason: approvalReason)
             guard slot.count == ApprovalLayout.signatureByteCount else { throw DeviceIdentityError.authenticationFailed }
         }
@@ -126,8 +126,8 @@ public struct DeviceMessageSealer: Sendable {
 
     private func seal(_ kind: MessageKind, _ payload: Data, to recipient: PairedDevice, sentAt: Int64, expiresAt: Int64,
                       messageID: MessageID = .random()) throws -> SealedDeviceMessage {
-        let sealed = try MessageCodec.seal(kind: kind, payload: payload, identity: identity, recipient: recipient.deviceID,
-                                           recipientKey: recipient.card.agreementPublicKey, preSharedKey: nil,
+        let sealed = try MessageCodec.seal(kind: kind, payload: payload, identity: identity, to: recipient.card,
+                                           scope: recipient.pairingID.rawValue, preSharedKey: nil,
                                            sentAt: sentAt, expiresAt: expiresAt, messageID: messageID)
         return SealedDeviceMessage(envelope: sealed.envelope, messageID: sealed.inner.messageID, digest: sealed.inner.digest)
     }
