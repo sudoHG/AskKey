@@ -266,6 +266,11 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     /// message ID counts as sent, because the caller resends a message with
     /// the same ID after a save whose outcome it could not see.
     public func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws {
+        _ = try await sendCreatingRecord(envelope, permit: permit)
+    }
+
+    /// `send`; false when the record already existed under the message ID.
+    public func sendCreatingRecord(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws -> Bool {
         try requireActive()
         let record: CKRecord
         do {
@@ -283,10 +288,11 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
             try permit.checked {}
             try requireActive()
             if envelope.kind == 15 && envelope.sender == envelope.recipient { throw CardPublicationError.collision }
-            return
+            return false
         } catch {
             throw CloudKitErrorMapping.transportError(for: error, permit: permit)
         }
+        return true
     }
 
     /// One batch of the inbox's changes. For this device's own inbox it

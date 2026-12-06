@@ -65,23 +65,24 @@ extension AppModel {
     /// A background push woke the app, possibly from a cold launch. One deadline, `backgroundPushBudget`
     /// after `arrivedAt`, covers all of its handling: restoring the identity (or joining the launch
     /// already running), the inbox pass, and the upgrade sends that pass started or queued. Returns once,
-    /// when that work is done or at the deadline, whichever comes first. It is `.failed` when the
-    /// identity could not be restored yet, the inbox pass could not fetch, or upgrade sends were still
-    /// out at the deadline; `.newData` when the pass received a message or the wake saved an upgrade
-    /// step; otherwise `.noData`. Work still running then is durable and retried at the next wake. The app delegate
-    /// also completes the push from its own timer (`BackgroundPushCompletion`), in case this actor is
-    /// still busy at the deadline.
+    /// when that work is done or at the deadline, whichever comes first, with the result
+    /// `backgroundPushOutcome(pass:settled:createdRecord:)` states; `.failed` also when the identity
+    /// could not be restored yet. A push this device ignores, such as a hint for another device, is
+    /// `.noData` at once, without waiting for this device's sends. Work still running at the deadline
+    /// is durable and retried at the next wake. The app delegate also completes the push from its own
+    /// timer (`BackgroundPushCompletion`), in case this actor is still busy at the deadline.
     public func handleBackgroundPush(userInfo: [AnyHashable: Any], arrivedAt: Date) async -> BackgroundPushOutcome {
         let deadline = arrivedAt.addingTimeInterval(Self.backgroundPushBudget)
         let work = Task { () -> BackgroundPushOutcome in
             await start()
             guard let services else { return launchMayRecover ? .failed : .noData }
-            let messenger = services.messenger, savedBefore = await messenger.savedUpgradeSends
+            guard PushHintReader.hint(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil,
+                                      for: services.deviceID) != nil else { return .noData }
+            let messenger = services.messenger, createdBefore = await messenger.savedUpgradeSends
             let pass = await receivedPush(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil)
             let settled = await messenger.settleUpgradeSends(until: deadline)
-            let sent = await messenger.savedUpgradeSends != savedBefore
-            guard pass != .failed, settled else { return .failed }
-            return pass == .newData || sent ? .newData : .noData
+            let created = await messenger.savedUpgradeSends != createdBefore
+            return Self.backgroundPushOutcome(pass: pass, settled: settled, createdRecord: created)
         }
         let clock = environment.clock
         return await withCheckedContinuation { (continuation: CheckedContinuation<BackgroundPushOutcome, Never>) in
@@ -99,6 +100,16 @@ extension AppModel {
                 resume(outcome)
             }
         }
+    }
+
+    /// The one rule for a background push's result (ADR 0015). `.failed` when any fetch in the wake
+    /// failed (`pass`, which a failed pass decides) or work was still out at the deadline (`settled` is
+    /// false); `.newData` when the wake processed at least one inbox record or CloudKit created a record
+    /// (a resend that found its record already saved counts as delivered, not as created); otherwise
+    /// `.noData`.
+    static func backgroundPushOutcome(pass: BackgroundPushOutcome, settled: Bool, createdRecord: Bool) -> BackgroundPushOutcome {
+        if pass == .failed || !settled { return .failed }
+        return pass == .newData || createdRecord ? .newData : .noData
     }
 
     /// Turns the pushes kept during launch into hints for this device.
@@ -164,8 +175,9 @@ extension AppModel {
     /// and closed messages; then by name the records pushes named that the
     /// zone poll did not settle; then it sends what is due. Calls made while
     /// a fetch runs wait for it and fetch once more afterwards. Returns
-    /// `.newData` when a pass received a message, `.failed` when the last
-    /// pass could not fetch, and `.noData` for a fetch that found nothing.
+    /// `.failed` when any of its passes failed, even after an earlier pass
+    /// processed a record; otherwise `.newData` when a pass processed at
+    /// least one record, and `.noData` when nothing was processed.
     @discardableResult
     public func processInbox() async -> BackgroundPushOutcome {
         guard stage == .ready, let current = services else { return .failed }
@@ -179,7 +191,7 @@ extension AppModel {
             repeat {
                 self.pollAgain = false
                 let pass = await self.pollOnce()
-                outcome = outcome == .newData ? .newData : pass
+                if outcome != .failed, pass != .noData { outcome = pass }
             } while self.pollAgain && self.services === current && self.stage == .ready
             // Cleared in the same step as the last check, so no call is lost.
             if self.services === current { self.inboxWork = nil }
@@ -189,7 +201,8 @@ extension AppModel {
         return await work.value
     }
 
-    /// One pass; `.failed` when it could not fetch the inbox, also when traffic closed first.
+    /// One pass: `.failed` when it could not fetch the inbox (also when traffic closed first) or a record
+    /// could not be read or processed, `.newData` when it processed a record, otherwise `.noData`.
     private func pollOnce() async -> BackgroundPushOutcome {
         guard stage == .ready, let services else { return .failed }
         var preparing: DeviceSendPermit?
@@ -278,8 +291,8 @@ extension AppModel {
         settleOpening(after: outcomes, failedAttempt: failedAttempt)
         // Sends and local expiry go on even when the inbox could not be read.
         await serviceApprovals()
-        if fetchFailed { return .failed }
-        return outcomes.values.contains { $0 == .processed || $0 == .keptForSession } ? .newData : .noData
+        if fetchFailed || outcomes.values.contains(.failed) { return .failed }
+        return outcomes.values.contains(.processed) ? .newData : .noData
     }
 
     /// Fetches by name, once each, the records pushes named that the zone

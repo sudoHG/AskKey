@@ -62,6 +62,12 @@ final class CloudKitTransportTests: XCTestCase {
         try await sender.send(sent)
         try await sender.send(sent)
         XCTAssertEqual(service.records(inZone: "inbox_" + phone.text).count, 1)
+        // Only the first save of a message ID creates its record; a resend is delivered, not created.
+        let fresh = envelope(.pairingReveal), permit = try DeviceUpgradeAccess(enabled: true).permit()
+        let created = try await sender.sendCreatingRecord(fresh, permit: permit)
+        let resent = try await sender.sendCreatingRecord(fresh, permit: permit)
+        XCTAssertTrue(created)
+        XCTAssertFalse(resent)
     }
 
     // MARK: Fetch and delete

@@ -286,14 +286,15 @@ extension DeviceMessenger {
         }
     }
 
+    /// How many upgrade steps CloudKit created as new records since this messenger started; a resend
+    /// that found its record already saved does not count. A background push compares it before and
+    /// after its handling to tell whether the wake created anything.
+    public var savedUpgradeSends: UInt64 { upgradeSaves }
+
     /// Waits until no upgrade send is being prepared or saved, including each step queued behind a save
     /// and a step a concurrent retry claimed, or until `deadline` on this messenger's clock. A background
     /// push calls it before the system may suspend the app. Returns whether nothing was left; on false,
     /// the durable step is retried at the next wake.
-    /// How many upgrade steps CloudKit saved since this messenger started. A background push compares
-    /// it before and after its handling to tell whether the wake sent anything.
-    public var savedUpgradeSends: UInt64 { upgradeSaves }
-
     public func settleUpgradeSends(until deadline: Date) async -> Bool {
         guard upgradeActivity > 0 else { return queuedAdvances.isEmpty }
         guard clock.now() < deadline else { return false }
@@ -323,8 +324,7 @@ extension DeviceMessenger {
     private func submitUpgrade(_ envelope: DeviceEnvelope, expected: PairedDevice, epoch: UInt64, permit: DeviceSendPermit) async throws {
         defer { releaseUpgradePermit(permit, for: expected.deviceID) }
         do {
-            try await transport.send(envelope, permit: permit)
-            upgradeSaves &+= 1
+            if try await transport.sendCreatingRecord(envelope, permit: permit) { upgradeSaves &+= 1 }
             // An inbound reply or removal can supersede a save while CloudKit is answering.
             guard permit.isValid, sendPermits[expected.deviceID] === permit else { return }
             if expected.acknowledgement != nil {

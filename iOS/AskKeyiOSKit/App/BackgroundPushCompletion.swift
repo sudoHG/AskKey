@@ -3,13 +3,13 @@ import os
 
 /// What handling a background push, or an inbox pass, found, for the system's fetch completion handler.
 public enum BackgroundPushOutcome: Hashable, Sendable {
-    /// A message was received, or the wake saved an upgrade step, and nothing was left unfinished.
+    /// The wake processed an inbox record or CloudKit created a record, and nothing failed or was left.
     case newData
-    /// The inbox was fetched and nothing new came or went; also a push not for this device's identity,
-    /// or with no identity to fetch for.
+    /// Nothing failed and nothing new was processed or created; also a push this device ignores, or
+    /// with no identity to fetch for.
     case noData
-    /// The inbox could not be fetched, the identity could not be restored yet, or work was still out at
-    /// the deadline; the next wake retries.
+    /// A fetch in the wake failed, the identity could not be restored yet, or work was still out at the
+    /// deadline; the next wake retries.
     case failed
 }
 

@@ -10,6 +10,10 @@ public protocol DeviceTransport: Sendable {
     /// failed send is never retried without the caller.
     func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws
 
+    /// `send`, also saying whether this call created the record: false when an earlier save of the same
+    /// message ID already had, which still counts as delivered. A transport that cannot tell answers true.
+    func sendCreatingRecord(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws -> Bool
+
     /// The changes in `device`'s own inbox since `token`, or all of it when
     /// `token` is nil. An expired token throws
     /// `DeviceTransportError.changeTokenExpired`.
@@ -17,6 +21,13 @@ public protocol DeviceTransport: Sendable {
 
     /// Deletes processed or refused messages from `device`'s own inbox.
     func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws
+}
+
+public extension DeviceTransport {
+    func sendCreatingRecord(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws -> Bool {
+        try await send(envelope, permit: permit)
+        return true
+    }
 }
 
 /// Authority for a single unit of work, including its retries and result.

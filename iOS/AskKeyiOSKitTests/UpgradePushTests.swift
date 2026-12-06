@@ -162,6 +162,78 @@ final class UpgradePushTests: XCTestCase {
         XCTAssertFalse(w.cloud.calls(by: pair.phone.deviceID).contains(.zoneFetch))
     }
 
+    // MARK: The one rule for the result (confirmation round)
+
+    /// A hint for another device is no data at once, even while this phone's own save is still out.
+    func testAnIgnoredPushDoesNotWaitForThisPhonesSends() async throws {
+        let pair = try await offeredPair(), w = pair.world, gate = PushGate()
+        w.clock.advance(by: 31)
+        w.cloud.sendHook = { envelope in
+            if envelope.kind == Int64(MessageKind.cardPublication.rawValue) { await gate.wait() }
+        }
+        _ = await w.model.processInbox()
+        try await gate.waitForArrivals(1)
+        let other = TestWorld.alertPush(for: SoftwareIdentity().deviceID, record: "hint")
+        // Were it to wait for the held save, it would reach this deadline and fail.
+        let arrivedAt = w.clock.now().addingTimeInterval(2 - AppModel.backgroundPushBudget)
+        let outcome = await w.model.handleBackgroundPush(userInfo: other, arrivedAt: arrivedAt)
+        XCTAssertEqual(outcome, .noData)
+        gate.open()
+        try await drain(w.model.services?.messenger)
+    }
+
+    /// A resend that finds its record already saved in the Mac's inbox is delivered, not created: a
+    /// duplicate push that only resent Ready is no data.
+    func testAResendOfAnAlreadySavedRecordIsNoData() async throws {
+        let pair = try await offeredPair(), w = pair.world
+        w.clock.advance(by: 31)
+        let answered = await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now())
+        XCTAssertEqual(answered, .newData)
+        w.clock.advance(by: 31)
+        let resent = await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now())
+        XCTAssertEqual(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).count, 2, "Ready was resent")
+        XCTAssertEqual(resent, .noData)
+    }
+
+    /// A record CloudKit could not read is a failed fetch, even when the wake also resent a card.
+    func testARecordThatCouldNotBeReadIsAFailedFetch() async throws {
+        let pair = try await offeredPair(), w = pair.world
+        w.clock.advance(by: 31)
+        let offer = try XCTUnwrap(w.cloud.records(in: pair.phone.deviceID).first?.recordName)
+        w.cloud.unreadableRecordNames = [offer]
+        let outcome = await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now())
+        XCTAssertEqual(outcome, .failed)
+        w.cloud.unreadableRecordNames = []
+        let retried = await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now())
+        XCTAssertEqual(retried, .newData, "the token stayed behind the record, so the next pass reads it")
+    }
+
+    /// A push that arrives during a pass waits for the follow-up pass it asked for. When that one fails,
+    /// the failure decides, even though the first pass processed the Offer.
+    func testAFailedFollowUpPassDecidesOverAnEarlierProcessedRecord() async throws {
+        let pair = try await offeredPair(), w = pair.world, gate = PushGate(), fetches = FetchCount()
+        w.clock.advance(by: 31)
+        w.cloud.callHook = { [cloud = w.cloud] call in
+            guard call.kind == .zoneFetch else { return }
+            if fetches.next() == 1 { await gate.wait() } else { cloud.zoneFetchesFail = true }
+        }
+        let foreground = Task { await w.model.processInbox() }
+        try await gate.waitForArrivals(1)
+        let push = Task { await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now()) }
+        for _ in 0..<400 where !w.model.pollAgain {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(w.model.pollAgain, "the push joined the running pass")
+        gate.open()
+        let outcome = await push.value
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(fetches.count, 2)
+        XCTAssertEqual(w.model.pairedMacs.first?.phase, .ready, "the first pass processed the Offer")
+        _ = await foreground.value
+        w.cloud.callHook = nil
+        w.cloud.zoneFetchesFail = false
+    }
+
     /// One deadline from arrival bounds the whole handling: a fetch that does not answer cannot hold the
     /// push past it, and a later pass answers the Offer.
     func testAPushReturnsAtItsDeadlineWhileTheFetchHangs() async throws {
@@ -238,5 +310,20 @@ private final class PushGate: @unchecked Sendable {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
         XCTAssertGreaterThanOrEqual(lock.withLock { arrivals }, count)
+    }
+}
+
+/// Counts zone fetches across the hook's calls.
+private final class FetchCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+
+    var count: Int { lock.withLock { calls } }
+
+    func next() -> Int {
+        lock.withLock {
+            calls += 1
+            return calls
+        }
     }
 }
