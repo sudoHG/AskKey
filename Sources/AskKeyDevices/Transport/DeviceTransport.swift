@@ -162,6 +162,18 @@ public enum DeviceTransportError: Error, Equatable, Sendable {
     case serviceUnavailable
 }
 
+/// Device traffic closed before an inbox fetch reached the service, for example while the
+/// transport was still preparing the inbox. Nothing was fetched; the messenger reports a skipped poll.
+public struct DeviceTrafficClosedBeforeFetch: Error, Equatable, Sendable {
+    public init() {}
+
+    /// The refusal a closed gate gives a permit, as this error; any other error unchanged.
+    public static func refining(_ error: Error, permit: DeviceSendPermit) -> Error {
+        guard error as? DeviceMessageRefusal == .bindingMismatch, (try? permit.access.token()) == nil else { return error }
+        return DeviceTrafficClosedBeforeFetch()
+    }
+}
+
 /// Every time-dependent path takes an injected clock.
 public protocol DeviceClock: Sendable {
     func now() -> Date

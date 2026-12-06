@@ -66,8 +66,9 @@ extension DeviceMessenger {
             let changes: InboxChanges
             do {
                 guard permit.isValid else { return fetched ? report : gateClosedReport() }
-                fetched = true
                 changes = try await transport.fetchInboxChanges(of: deviceID, since: cursor, permit: permit)
+            } catch is DeviceTrafficClosedBeforeFetch {
+                return fetched ? report : gateClosedReport()
             } catch DeviceTransportError.changeTokenExpired where !restarted {
                 cursor = nil
                 restarted = true
@@ -81,6 +82,7 @@ extension DeviceMessenger {
                 try await retryPreparation
                 throw error
             }
+            fetched = true
             // Finish local list writes before applying this page to those peers.
             // The saves themselves can still be pending when the page is processed.
             try await retryPreparation

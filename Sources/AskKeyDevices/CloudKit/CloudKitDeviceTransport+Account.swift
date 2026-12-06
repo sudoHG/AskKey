@@ -59,7 +59,7 @@ extension CloudKitDeviceTransport {
                 do { try await clock.sleep(until: deadline) } catch { return }
                 accountWaiters.removeValue(forKey: id)?.continuation.resume(returning: .expired)
             }
-            accountWaiters[id] = AccountWaiter(needs: needs, continuation: continuation, timer: timer)
+            accountWaiters[id] = AccountWaiter(needs: needs, deadline: deadline, continuation: continuation, timer: timer)
             startAccountProbeIfNeeded()
         }
     }
@@ -76,7 +76,7 @@ extension CloudKitDeviceTransport {
     }
 
     private func accountAnswerIsWanted(by probe: UInt64) -> Bool {
-        accountWaiters.values.contains { $0.needs <= probe }
+        accountWaiters.values.contains { $0.needs <= probe && clock.now() < $0.deadline }
     }
 
     /// Answers the callers that asked before this probe started; any later caller gets a fresh probe.
@@ -85,7 +85,8 @@ extension CloudKitDeviceTransport {
         for (id, waiter) in accountWaiters where waiter.needs <= probe {
             accountWaiters[id] = nil
             waiter.timer.cancel()
-            waiter.continuation.resume(returning: answer)
+            // A timer that is due but has not run yet must not let a late answer through.
+            waiter.continuation.resume(returning: clock.now() < waiter.deadline ? answer : .expired)
         }
         startAccountProbeIfNeeded()
     }
@@ -145,6 +146,7 @@ extension CloudKitDeviceTransport {
 struct AccountWaiter {
     /// The first probe that may answer it: the next one to start after it asked.
     let needs: UInt64
+    let deadline: Date
     let continuation: CheckedContinuation<AccountCheckAnswer, Never>
     let timer: Task<Void, Never>
 }

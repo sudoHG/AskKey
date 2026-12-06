@@ -67,10 +67,25 @@ final class CloudKitPollingTests: XCTestCase {
         let zonePermit = try access.permit()
         await XCTAssertThrowsErrorAsync(try await transport.fetchInboxChanges(of: SoftwareDeviceIdentity().deviceID,
                                                                               since: nil, permit: zonePermit)) {
-            XCTAssertEqual($0 as? DeviceMessageRefusal, .bindingMismatch)
+            XCTAssertEqual($0 as? DeviceTrafficClosedBeforeFetch, DeviceTrafficClosedBeforeFetch(),
+                           "traffic closed before the zone fetch was submitted")
         }
         XCTAssertFalse(zonePermit.mayHaveSubmitted)
         XCTAssertTrue(service.savedZoneNames.isEmpty)
+    }
+
+    /// Review round 4: traffic that closes while the transport is still preparing the inbox, before the
+    /// zone fetch is submitted, is a skipped poll, not a failure; a revoked pairing is still refused.
+    func testTrafficClosedDuringPreparationReportsASkippedPoll() async throws {
+        let phone = try harness.makeDevice(.iOS), access = phone.messenger.upgradeAccess
+        service.duringSubscriptionFetch = { access.setAvailable(false) }
+        let skipped = try await phone.messenger.poll()
+        XCTAssertTrue(skipped.gateClosedBeforeFetch)
+        XCTAssertTrue(skipped.outcomes.isEmpty)
+        service.duringSubscriptionFetch = nil
+        access.setAvailable(true)
+        let polled = try await phone.messenger.poll()
+        XCTAssertFalse(polled.gateClosedBeforeFetch)
     }
 
     func testPairingAndADeliveryCheckLeaveEveryInboxEmpty() async throws {

@@ -28,9 +28,11 @@ extension AppModel {
     /// what it verifies, never on the notification's text, category or
     /// action. Opening one opens its request's sheet at once: the card when
     /// the app holds that request, otherwise a loading state while the app
-    /// fetches the named record first (#337).
+    /// fetches the named record first (#337). Returns whether it processed
+    /// the inbox for the push.
+    @discardableResult
     public func receivedPush(userInfo: [AnyHashable: Any], arrivedAt: Date, notificationIdentifier: String?,
-                             opened: Bool = false) async {
+                             opened: Bool = false) async -> Bool {
         guard let services else {
             // Opening a notification launched the app, and the identity is
             // not restored yet: keep the push until it is.
@@ -38,13 +40,13 @@ extension AppModel {
                 earlyPushes.append(EarlyPush(userInfo: userInfo, arrivedAt: arrivedAt, identifier: notificationIdentifier,
                                              opened: opened))
             }
-            return
+            return false
         }
         guard let hint = PushHintReader.hint(userInfo: userInfo, arrivedAt: arrivedAt,
                                              notificationIdentifier: notificationIdentifier,
                                              for: services.deviceID) else {
             if opened { openUnreadable(userInfo) }
-            return
+            return false
         }
         remember([hint])
         if opened {
@@ -54,6 +56,7 @@ extension AppModel {
             await fetchOpenedRecord(services)
         }
         await processInbox()
+        return true
     }
 
     /// How long after a background push arrives its handling may run, well within the roughly
@@ -63,29 +66,34 @@ extension AppModel {
     /// A background push woke the app, possibly from a cold launch. One deadline, `backgroundPushBudget`
     /// after `arrivedAt`, covers all of its handling: restoring the identity (or joining the launch
     /// already running), the inbox pass, and the upgrade sends that pass started or queued. Returns once,
-    /// when that work is done or at the deadline, whichever comes first, so the caller completes the push
-    /// exactly once. Work still running then is durable and retried at the next wake.
-    public func handleBackgroundPush(userInfo: [AnyHashable: Any], arrivedAt: Date) async {
+    /// when that work is done or at the deadline, whichever comes first: `.failed` at the deadline or
+    /// when the identity could not be restored yet, `.noData` for a push it ignored, otherwise
+    /// `.newData`. Work still running then is durable and retried at the next wake. The app delegate
+    /// also completes the push from its own timer (`BackgroundPushCompletion`), in case this actor is
+    /// still busy at the deadline.
+    public func handleBackgroundPush(userInfo: [AnyHashable: Any], arrivedAt: Date) async -> BackgroundPushOutcome {
         let deadline = arrivedAt.addingTimeInterval(Self.backgroundPushBudget)
-        let work = Task {
+        let work = Task { () -> BackgroundPushOutcome in
             await start()
-            await receivedPush(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil)
-            _ = await services?.messenger.settleUpgradeSends(until: deadline)
+            guard let services else { return launchMayRecover ? .failed : .noData }
+            guard await receivedPush(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil) else { return .noData }
+            _ = await services.messenger.settleUpgradeSends(until: deadline)
+            return .newData
         }
         let clock = environment.clock
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<BackgroundPushOutcome, Never>) in
             let resumed = OSAllocatedUnfairLock(initialState: false)
-            let resume: @Sendable () -> Void = {
-                if resumed.withLock({ done in defer { done = true }; return !done }) { continuation.resume() }
+            let resume: @Sendable (BackgroundPushOutcome) -> Void = { outcome in
+                if resumed.withLock({ done in defer { done = true }; return !done }) { continuation.resume(returning: outcome) }
             }
             let timer = Task {
                 do { try await clock.sleep(until: deadline) } catch { return }
-                resume()
+                resume(.failed)
             }
             Task {
-                await work.value
+                let outcome = await work.value
                 timer.cancel()
-                resume()
+                resume(outcome)
             }
         }
     }

@@ -443,6 +443,31 @@ final class CloudKitTransportTests: XCTestCase {
         XCTAssertEqual(service.accountCalls.userRecord, 2)
     }
 
+    /// Review round 4: a deadline timer that is due but has not run yet. A status that comes after the
+    /// deadline asks for no user record, and a user record that comes after it is not delivered.
+    func testAnOverdueAccountTimerDropsALateAnswer() async throws {
+        let clock = OverdueTimerClock()
+        let inbox = CloudKitDeviceTransport(service: service, deviceID: phone, platform: .iOS, clock: clock, log: log.sink)
+        let status = Gate(), record = Gate()
+        service.userRecordNameValue = "_late"
+        service.duringAccountStatus = { await status.wait() }
+        let afterStatus = Task { await inbox.accountState(storedUserRecordName: nil) }
+        try await status.waitForArrivals(1)
+        clock.advance(by: CloudKitDeviceTransport.accountProbeDeadline)
+        status.open()
+        await XCTAssertEqualAsync(await afterStatus.value, .temporarilyUnavailable)
+        XCTAssertEqual(service.accountCalls.userRecord, 0, "no user record after the last deadline")
+        service.duringAccountStatus = nil
+        service.duringUserRecordName = { await record.wait() }
+        let afterRecord = Task { await inbox.accountState(storedUserRecordName: nil) }
+        try await record.waitForArrivals(1)
+        clock.advance(by: CloudKitDeviceTransport.accountProbeDeadline)
+        record.open()
+        await XCTAssertEqualAsync(await afterRecord.value, .temporarilyUnavailable, "the late answer is not delivered")
+        XCTAssertEqual(service.accountCalls.userRecord, 1)
+        await XCTAssertEqualAsync(await inbox.accountWaiters.count, 0)
+    }
+
     private func waitForAccountWaiters(_ inbox: CloudKitDeviceTransport, count: Int) async throws {
         for _ in 0..<400 {
             if await inbox.accountWaiters.count == count { return }
@@ -510,4 +535,16 @@ final class CloudKitTransportTests: XCTestCase {
         }
         XCTAssertEqual(creations, ["container = CKContainer(identifier: containerIdentifier)"])
     }
+}
+
+/// A clock whose deadline timers are overdue: time moves when the test moves it, but a sleep until a
+/// deadline ends only when cancelled, as when the timer's task has not run yet.
+private final class OverdueTimerClock: DeviceClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func now() -> Date { lock.withLock { current } }
+    func sleep(for interval: TimeInterval) async throws { advance(by: interval) }
+    func sleep(until deadline: Date) async throws { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
+    func advance(by interval: TimeInterval) { lock.withLock { current = current.addingTimeInterval(interval) } }
 }

@@ -183,10 +183,29 @@ public final class AppModel {
     /// Restores a stored identity, or shows the welcome screen. Nothing here
     /// creates a CloudKit container unless an identity exists, which only
     /// the welcome checks create. Later callers, such as a background push
-    /// that launched the app, join the launch already running.
+    /// that launched the app, join the launch already running. A launch that
+    /// could not read the keychain (`launchMayRecover`) is tried again by the
+    /// next caller: the next push, or protected data becoming available.
     public func start() async {
         if let launch { return await launch.value }
-        let launch = Task { await launchOnce() }
+        guard stage == .starting || launchMayRecover else { return }
+        await relaunch()
+    }
+
+    /// The last launch could not read the keychain, for example before the first unlock;
+    /// nothing says the stored identity is bad, so a later launch may restore it.
+    var launchMayRecover: Bool { stage == .welcome && welcomeStep == .failed(.keychainFailed) }
+
+    /// Runs a launch that later callers join. Only called with no launch running: a running
+    /// launch keeps the stage at `.starting`, set before anything suspends, where the welcome
+    /// checks do not run and a push is kept until the identity is restored.
+    private func relaunch() async {
+        stage = .starting
+        welcomeStep = .intro
+        let launch = Task {
+            await launchOnce()
+            if launchMayRecover { self.launch = nil }
+        }
         self.launch = launch
         await launch.value
     }
@@ -306,8 +325,7 @@ public final class AppModel {
             do {
                 if try keychain.loadBlobs() != nil {
                     welcomeStep = .intro
-                    launch = nil
-                    await start()
+                    await relaunch()
                     return
                 }
             } catch {

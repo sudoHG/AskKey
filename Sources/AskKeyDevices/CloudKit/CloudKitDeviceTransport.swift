@@ -297,15 +297,24 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     /// return as failed, so the messenger keeps the token behind them.
     public func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
         try requireActive()
-        try permit.checked {}
         let isOwnInbox = device == deviceID
-        if isOwnInbox { try await prepareIfDue(permit) }
-        try requireActive()
+        // A gate that closes before the zone fetch is submitted, even during preparation,
+        // is reported as such rather than as a refused permit.
+        do {
+            try permit.checked {}
+            if isOwnInbox { try await prepareIfDue(permit) }
+            try requireActive()
+            try permit.checked {}
+        } catch {
+            throw DeviceTrafficClosedBeforeFetch.refining(error, permit: permit)
+        }
         let zoneID = CloudKitInboxLayout.zoneID(for: device)
-        try permit.checked {}
+        let fetch = submission(permit)
         let changes: CloudKitZoneChanges
         do {
-            changes = try await service.fetchChanges(in: zoneID, since: token?.data, submission: submission(permit))
+            changes = try await service.fetchChanges(in: zoneID, since: token?.data, submission: fetch)
+        } catch let error where !fetch.wasSubmitted && error is DeviceMessageRefusal {
+            throw DeviceTrafficClosedBeforeFetch.refining(error, permit: permit)
         } catch let error where isOwnInbox && CloudKitErrorMapping.isZoneMissing(error) {
             try await recreateOwnZone(permit)
             try requireActive()

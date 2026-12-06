@@ -68,7 +68,8 @@ final class UpgradePushTests: XCTestCase {
         XCTAssertEqual(w.model.pairedMacs.first?.phase, .ready)
         XCTAssertTrue(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).isEmpty, "Ready waits behind the publication")
         gate.open()
-        await handling.value
+        let outcome = await handling.value
+        XCTAssertEqual(outcome, .newData)
         XCTAssertEqual(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).count, 1,
                        "Ready reached CloudKit before the push was reported handled")
     }
@@ -80,10 +81,45 @@ final class UpgradePushTests: XCTestCase {
         w.clock.advance(by: 31)
         let relaunched = AppModel(environment: w.environment)
         XCTAssertEqual(relaunched.stage, .starting)
-        await relaunched.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now())
+        let outcome = await relaunched.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now())
+        XCTAssertEqual(outcome, .newData)
         XCTAssertEqual(relaunched.stage, .ready)
         XCTAssertEqual(relaunched.pairedMacs.first?.phase, .ready)
         XCTAssertEqual(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).count, 1)
+    }
+
+    /// Review round 4: a cold push that finds the keychain unreadable, as before the first unlock, does
+    /// not end the launch for the rest of the process. It reports a failed fetch; a later call (here the
+    /// protected-data callback's `start()`, then the next push) restores the identity and answers the Offer.
+    func testAPushAfterAnUnreadableKeychainRestoresTheIdentityAndAnswersTheOffer() async throws {
+        let pair = try await offeredPair(), w = pair.world
+        w.clock.advance(by: 31)
+        let relaunched = AppModel(environment: w.environment)
+        w.keychain.unreadableAccounts = [DeviceKeychainAccount.deletion]
+        let unreadable = await relaunched.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now())
+        XCTAssertEqual(unreadable, .failed)
+        XCTAssertEqual(relaunched.welcomeStep, .failed(.keychainFailed))
+        XCTAssertNil(relaunched.services)
+        await relaunched.start()
+        XCTAssertEqual(relaunched.welcomeStep, .failed(.keychainFailed), "still unreadable: tried again and failed again")
+        w.keychain.unreadableAccounts = []
+        let restored = await relaunched.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now())
+        XCTAssertEqual(restored, .newData)
+        XCTAssertEqual(relaunched.stage, .ready)
+        XCTAssertEqual(relaunched.pairedMacs.first?.phase, .ready)
+        XCTAssertEqual(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).count, 1)
+        await relaunched.start()
+        XCTAssertEqual(relaunched.stage, .ready, "a restored launch is not run again")
+    }
+
+    /// A push this device cannot read as its own is reported as no data, without a fetch.
+    func testAPushForAnotherDeviceReportsNoData() async throws {
+        let pair = try await offeredPair(), w = pair.world
+        w.cloud.clearCalls()
+        let other = TestWorld.alertPush(for: SoftwareIdentity().deviceID, record: "hint")
+        let outcome = await w.model.handleBackgroundPush(userInfo: other, arrivedAt: w.clock.now())
+        XCTAssertEqual(outcome, .noData)
+        XCTAssertFalse(w.cloud.calls(by: pair.phone.deviceID).contains(.zoneFetch))
     }
 
     /// One deadline from arrival bounds the whole handling: a fetch that does not answer cannot hold the
@@ -96,7 +132,8 @@ final class UpgradePushTests: XCTestCase {
         }
         // The push arrived almost the whole budget ago.
         let arrivedAt = w.clock.now().addingTimeInterval(0.05 - AppModel.backgroundPushBudget)
-        await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: arrivedAt)
+        let outcome = await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: arrivedAt)
+        XCTAssertEqual(outcome, .failed)
         try await gate.waitForArrivals(1)
         XCTAssertTrue(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).isEmpty)
         w.cloud.callHook = nil
