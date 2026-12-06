@@ -19,7 +19,7 @@ settings:
     SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
     # The app and the extension share both; the upload mode of
     # scripts/build-ios.sh sets the build number for each upload.
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     # The catalogs are maintained by hand; a build never rewrites them.
     SWIFT_EMIT_LOC_STRINGS: NO
