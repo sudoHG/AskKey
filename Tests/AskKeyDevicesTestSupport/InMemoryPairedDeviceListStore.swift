@@ -9,6 +9,13 @@ public final class InMemoryPairedDeviceListStore: PairedDeviceListStore, @unchec
     private var initial: PairedDeviceList
     private var stored: Data?
     private var failures = 0
+    private var loadHook: (@Sendable () throws -> Void)?
+
+    /// Runs at the start of every load; throwing makes the load fail.
+    public var beforeLoad: (@Sendable () throws -> Void)? {
+        get { lock.withLock { loadHook } }
+        set { lock.withLock { loadHook = newValue } }
+    }
 
     public init(_ list: PairedDeviceList = PairedDeviceList()) {
         initial = list
@@ -26,6 +33,7 @@ public final class InMemoryPairedDeviceListStore: PairedDeviceListStore, @unchec
     }
 
     public func loadPairedDeviceList() throws -> PairedDeviceList {
+        try beforeLoad?()
         guard let data = lock.withLock({ stored }) else { return lock.withLock { initial } }
         return try PairedDeviceList(serialized: data, owner: owner)
     }

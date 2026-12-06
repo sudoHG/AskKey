@@ -52,6 +52,13 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
         set { lock.withLock { submissionHook = newValue } }
     }
 
+    private var postSubmissionHook: (@Sendable (DeviceEnvelope) async -> Void)?
+    /// Runs after a send was admitted and delivered, before the sender resumes.
+    public var afterSubmission: (@Sendable (DeviceEnvelope) async -> Void)? {
+        get { lock.withLock { postSubmissionHook } }
+        set { lock.withLock { postSubmissionHook = newValue } }
+    }
+
     public init() {}
 
     public var onNamedFetch: (@Sendable () -> Void)? {
@@ -103,6 +110,7 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
         await beforeSubmission?(envelope)
         let disposition = try DeviceSendPermit.submit(with: permit) { try admission(envelope) }
         deliver(envelope, disposition)
+        await afterSubmission?(envelope)
     }
 
     private func admission(_ envelope: DeviceEnvelope) throws -> Disposition {

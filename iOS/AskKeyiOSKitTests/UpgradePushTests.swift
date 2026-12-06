@@ -77,6 +77,41 @@ final class UpgradePushTests: XCTestCase {
         XCTAssertTrue(macList.isEmpty)
     }
 
+    /// Review round 2: a kept unpair notice whose save is slow delays neither the check of a tapped request
+    /// from another Mac nor a decision on it; the pass still waits for the notice before it returns.
+    func testASlowKeptNoticeDelaysNoTappedRequestOrDecision() async throws {
+        let w = TestWorld()
+        await w.setUpPhone()
+        try await w.pair()
+        let other = w.makeMac(name: "Other Mac")
+        try await w.pair(other)
+        w.cloud.failSends { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }
+        await w.model.removeMac(id: w.macIdentity.deviceID.text)
+        w.cloud.failSends(where: nil)
+        w.clock.advance(by: 31)
+        let name = try await w.sendRequest(from: other).sealed.messageID.text
+        let gate = PushGate()
+        defer { gate.open() }
+        w.cloud.sendHook = { envelope in
+            if envelope.kind == Int64(MessageKind.unpairNotice.rawValue) { await gate.wait() }
+        }
+        let phoneID = try w.phone.deviceID
+        let tapped = Task {
+            await w.model.receivedPush(userInfo: TestWorld.alertPush(for: phoneID, record: name), arrivedAt: w.clock.now(),
+                                       notificationIdentifier: "tapped", opened: true)
+        }
+        try await gate.waitForArrivals(1)
+        for _ in 0..<400 where w.model.uncheckedRequests.contains(name) || !w.model.requests.contains(where: { $0.id == name }) {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertFalse(w.model.uncheckedRequests.contains(name), "the request was checked while the notice waited")
+        await w.model.decide(.deny, requestID: name)
+        XCTAssertEqual(try w.decisionAttempts().count, 1, "the decision went out while the notice waited")
+        gate.open()
+        _ = await tapped.value
+        XCTAssertEqual(w.cloud.sent(.unpairNotice, from: phoneID).count, 2)
+    }
+
     /// The push's pass resends the card publication, which CloudKit holds, and queues Ready behind it.
     func testABackgroundPushReturnsOnlyOnceItsQueuedReadyReachedCloudKit() async throws {
         let pair = try await offeredPair(), w = pair.world, gate = PushGate()

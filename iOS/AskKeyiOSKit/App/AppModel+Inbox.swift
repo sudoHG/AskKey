@@ -281,14 +281,25 @@ extension AppModel {
             AppLog.failure("Fetching the inbox", error)
             fetchFailed = true
         }
-        // Kept unpair notices go out after every pass, also one whose fetch failed, and what became of
-        // them is logged before the pass checks that it is still current (ADR 0014 → Revocation).
-        var createdNotice = false
-        if self.services === services, services.messenger === messenger {
-            let notices = await messenger.sendOwedUnpairNotices(permit: permit)
-            noteUnpairNotices(notices)
-            createdNotice = notices.createdRecord
-        }
+        // Kept unpair notices go out after every pass, also one whose fetch failed, alongside the request
+        // work, so a slow save delays no request or decision (ADR 0014 → Revocation). The pass still waits
+        // for them, so a background push completes with their result, logged whether or not the pass is
+        // still current.
+        let noticePass: Task<UnpairNoticeReport, Never>? = self.services === services && services.messenger === messenger
+            ? Task { await messenger.sendOwedUnpairNotices(permit: permit) } : nil
+        let outcome = await finishPass(services, permit: permit, isCurrent: accountIsCurrent, checking: checking, polled: outcomes,
+                                       before: before, failedAttempt: failedAttempt, fetchFailed: fetchFailed)
+        guard let notices = await noticePass?.value else { return outcome }
+        if self.services === services { noteUnpairNotices(notices) }
+        // A wake whose only effect was sending a kept notice created a record (ADR 0015).
+        return outcome == .noData && notices.createdRecord ? .newData : outcome
+    }
+
+    /// The rest of a pass after its zone poll: pushed records, the list, the opened request and the approvals.
+    private func finishPass(_ services: DeviceServices, permit: DeviceSendPermit, isCurrent accountIsCurrent: () -> Bool,
+                            checking: Set<String>, polled: [String: InboxMessageOutcome], before: PairedDeviceList?,
+                            failedAttempt: OpeningAttempt?, fetchFailed: Bool) async -> BackgroundPushOutcome {
+        var outcomes = polled
         guard accountIsCurrent() else { return .failed }
         uncheckedRequests.subtract(checking)
         guard await fetchPushedRecords(services, permit: permit, skipping: outcomes, into: &outcomes) else { return .failed }
@@ -300,8 +311,7 @@ extension AppModel {
         // Sends and local expiry go on even when the inbox could not be read.
         await serviceApprovals()
         if fetchFailed || outcomes.values.contains(.failed) { return .failed }
-        // A wake whose only effect was sending a kept notice created a record (ADR 0015).
-        return outcomes.values.contains(.processed) || createdNotice ? .newData : .noData
+        return outcomes.values.contains(.processed) ? .newData : .noData
     }
 
     /// Logs what became of kept unpair notices, and clears the banner of the

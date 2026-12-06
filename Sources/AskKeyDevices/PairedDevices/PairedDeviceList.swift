@@ -122,8 +122,8 @@ public enum PairedDeviceChange: Hashable, Sendable {
     /// can open one. The notice's lifetime ends 30 days later. Notices expired by then go first; of eight
     /// unexpired ones the oldest gives way.
     case removeNotifying(DeviceID, pairingID: PairingID, at: Date)
-    /// The unpair notice for this removed pairing went out, or its lifetime ended.
-    case forgetUnpairNotice(PairingID)
+    /// This exact kept unpair notice went out, or its lifetime ended.
+    case forgetUnpairNotice(PendingUnpairNotice)
     /// The peer was reached: this device received its delivery check.
     case recordReached(DeviceID, pairingID: PairingID, at: Date)
     /// Only the matching pending check can finish. A verified reply to an older
@@ -205,8 +205,8 @@ public struct PairedDeviceList: Hashable, Sendable {
             return remove(id, pairingID, noticeAt: nil)
         case .removeNotifying(let id, let pairingID, let date):
             return remove(id, pairingID, noticeAt: date)
-        case .forgetUnpairNotice(let pairingID):
-            guard let index = unpairNotices.firstIndex(where: { $0.pairingID == pairingID }) else { return .dropped }
+        case .forgetUnpairNotice(let notice):
+            guard let index = unpairNotices.firstIndex(of: notice) else { return .dropped }
             unpairNotices.remove(at: index)
             return .applied
         case .recordReached(let id, let pairingID, let date):

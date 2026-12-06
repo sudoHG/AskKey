@@ -34,7 +34,8 @@ final class UnpairNoticeTests: XCTestCase {
         _ = try await phone.poll()
         _ = try await mac.poll()
         guard case .replied? = try mac.store.loadPairedDeviceList().device(phone.id)?.lastDeliveryCheck else {
-            throw XCTSkip("the upgraded pairing did not answer its delivery check")
+            XCTFail("the upgraded pairing did not answer its delivery check")
+            throw DeviceMessengerError.unknownDevice
         }
         return (mac, phone)
     }
@@ -241,6 +242,65 @@ final class UnpairNoticeTests: XCTestCase {
         }
     }
 
+    /// Review round 2: a notice whose sealed deadline passes while it waits for submission is not saved,
+    /// and is reported and forgotten as expired.
+    func testANoticeWhoseDeadlinePassesBeforeSubmissionIsReportedExpired() async throws {
+        let h = DeviceHarness()
+        let (mac, phone) = try await upgradedPair(h)
+        h.transport.failNextSends(with: [.networkUnavailable])
+        _ = try await phone.messenger.removeDevice(mac.id)
+        h.clock.advance(by: 30 * 86_400 - 2)
+        let gate = Gate()
+        defer { gate.open() }
+        h.transport.beforeSubmission = { if $0.kind == Int64(MessageKind.unpairNotice.rawValue) { await gate.wait() } }
+        let messenger = phone.messenger
+        let pass = Task { await messenger.sendOwedUnpairNotices() }
+        try await gate.waitForArrivals(1)
+        h.clock.advance(by: 3)
+        gate.open()
+        let report = await pass.value
+        XCTAssertEqual(report.events, [.abandoned(.expired)])
+        XCTAssertEqual(try phone.store.loadPairedDeviceList().unpairNotices, [])
+        XCTAssertEqual(h.transport.records(in: mac.id).filter { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }, [])
+    }
+
+    /// Review round 2: a list that cannot be read defers the notice; only a read that shows it gone drops it.
+    func testAListReadFailureDefersTheNoticeInsteadOfDroppingIt() async throws {
+        let h = DeviceHarness()
+        let (mac, phone) = try await upgradedPair(h)
+        h.transport.failNextSends(with: [.networkUnavailable])
+        _ = try await phone.messenger.removeDevice(mac.id)
+        h.clock.advance(by: 31)
+        let loads = LoadCounter()
+        phone.store.beforeLoad = { if loads.next() == 2 { throw CocoaError(.fileReadUnknown) } }
+        await XCTAssertEqualAsync(await phone.messenger.sendOwedUnpairNotices().events, [.deferred(.storageUnavailable)])
+        phone.store.beforeLoad = nil
+        XCTAssertEqual(try phone.store.loadPairedDeviceList().unpairNotices.count, 1)
+        await XCTAssertEqualAsync(await phone.messenger.sendOwedUnpairNotices().events, [.sent])
+        _ = try await mac.poll()
+        XCTAssertNil(try mac.store.loadPairedDeviceList().device(phone.id))
+    }
+
+    /// Review round 2: a sent notice is forgotten only under a permit of the epoch that sent it, so nothing
+    /// is written once traffic closed; the kept notice goes out again later, which the peer refuses harmlessly.
+    func testASentNoticeIsNotForgottenAfterTrafficClosed() async throws {
+        let h = DeviceHarness()
+        let (mac, phone) = try await upgradedPair(h)
+        h.transport.failNextSends(with: [.networkUnavailable])
+        _ = try await phone.messenger.removeDevice(mac.id)
+        h.clock.advance(by: 31)
+        let access = phone.messenger.upgradeAccess
+        h.transport.afterSubmission = { if $0.kind == Int64(MessageKind.unpairNotice.rawValue) { access.setAvailable(false) } }
+        await XCTAssertEqualAsync(await phone.messenger.sendOwedUnpairNotices().events, [.sent])
+        XCTAssertEqual(try phone.store.loadPairedDeviceList().unpairNotices.count, 1, "no write after traffic closed")
+        h.transport.afterSubmission = nil
+        access.setAvailable(true)
+        await XCTAssertEqualAsync(await phone.messenger.sendOwedUnpairNotices().events, [.sent])
+        XCTAssertEqual(try phone.store.loadPairedDeviceList().unpairNotices, [])
+        _ = try await mac.poll()
+        XCTAssertNil(try mac.store.loadPairedDeviceList().device(phone.id))
+    }
+
     func testAKeptNoticeIsNoEntryAndAnotherPairingSupersedesIt() async throws {
         let h = DeviceHarness()
         let (mac, phone) = try await upgradedPair(h)
@@ -367,4 +427,12 @@ final class UnpairNoticeTests: XCTestCase {
         }
         XCTAssertTrue(try mac.store.loadPairedDeviceList().device(phone.id)?.activeApprover == true)
     }
+}
+
+/// Counts calls across tasks.
+private final class LoadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func next() -> Int { lock.withLock { count += 1; return count } }
 }

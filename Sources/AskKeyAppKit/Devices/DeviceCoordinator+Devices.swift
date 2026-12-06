@@ -127,14 +127,11 @@ extension DeviceCoordinator {
             if let entry { deviceWillBeRemoved(entry) }
             let notice = try await services.messenger.removeDevice(id)
             removed = true
-            if notice != .sent {
-                environment.log(.unpairNotice(notice))
-                if lifecycle == self.lifecycle {
-                    lastIssue = .unpairNoticeNotSent
-                    if case .deferred = notice, let entry {
-                        untoldRemoval = (entry.deviceID, entry.pairingID)
-                    } else { untoldRemoval = nil }
-                }
+            if notice != .sent { environment.log(.unpairNotice(notice)) }
+            if lifecycle == self.lifecycle {
+                // Every outcome that shows the issue is tracked, so pairing the device again clears it.
+                untoldRemoval = notice == .sent ? nil : entry.map { ($0.deviceID, $0.pairingID) }
+                if notice != .sent { lastIssue = .unpairNoticeNotSent }
             }
         } catch DeviceMessengerError.unknownDevice {
             if lifecycle == self.lifecycle { lastIssue = .deviceNotFound }

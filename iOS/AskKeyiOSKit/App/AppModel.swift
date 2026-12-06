@@ -497,7 +497,7 @@ public final class AppModel {
             let notice = try await services.messenger.removeDevice(deviceID)
             if notice != .sent { environment.log(.unpairNotice(notice)) }
             listNotice = .removed(name: row.name, macWasTold: notice == .sent)
-            if case .deferred = notice { untoldRemoval = (deviceID, entry.pairingID) } else { untoldRemoval = nil }
+            untoldRemoval = notice == .sent ? nil : (deviceID, entry.pairingID)
         } catch DeviceMessengerError.unknownDevice {
             // Already gone, for example because the Mac removed this iPhone first.
         } catch {
