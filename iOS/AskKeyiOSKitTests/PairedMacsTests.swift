@@ -158,11 +158,40 @@ final class PairedMacsTests: XCTestCase {
         XCTAssertTrue(try store.revokedPairings().isEmpty)
     }
 
-    func testRemovalWhenTheNoticeCannotBeSentSaysSo() async throws {
+    /// The banner stays while the kept notice is unsent; a later inbox pass sends it and clears the banner (#384).
+    func testRemovalWhenTheNoticeCannotBeSentSaysSoUntilALaterPassSendsIt() async throws {
+        let phoneID = try world.phone.deviceID
         world.cloud.failSends { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }
         await world.model.removeMac(id: macRowID)
         XCTAssertTrue(world.model.pairedMacs.isEmpty)
         XCTAssertEqual(world.model.listNotice, .removed(name: TestWorld.macName, macWasTold: false))
+        XCTAssertTrue(world.traffic.all.contains(.unpairNotice(.deferred(.sendFailed))))
+        world.cloud.failSends(where: nil)
+        await world.model.processInbox()
+        await world.model.noticeWork?.value
+        XCTAssertEqual(world.model.listNotice, .removed(name: TestWorld.macName, macWasTold: false), "a failed send waits 30 seconds")
+        world.clock.advance(by: 31)
+        let outcome = await world.model.handleBackgroundPush(userInfo: TestWorld.alertPush(for: phoneID, record: "hint"),
+                                                             arrivedAt: world.clock.now())
+        XCTAssertEqual(outcome, .newData, "a wake that only sent the kept notice created a record")
+        XCTAssertNil(world.model.listNotice)
+        XCTAssertTrue(world.traffic.all.contains(.unpairNotice(.sent)))
+        XCTAssertEqual(world.cloud.sent(.unpairNotice, from: phoneID).count, 2)
+        _ = try await world.mac.poll()
+        let macList = try await world.mac.pairedDevices()
+        XCTAssertTrue(macList.isEmpty, "the Mac removes this iPhone when the retried notice arrives")
+    }
+
+    /// Review round 1: pairing the same Mac again drops the kept notice, and the banner that says to remove
+    /// this iPhone on the Mac, which would now remove the new pairing, clears.
+    func testPairingTheMacAgainClearsTheUnsentNoticeBanner() async throws {
+        world.cloud.failSends { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }
+        await world.model.removeMac(id: macRowID)
+        XCTAssertEqual(world.model.listNotice, .removed(name: TestWorld.macName, macWasTold: false))
+        world.cloud.failSends(where: nil)
+        try await world.pair()
+        XCTAssertNotEqual(world.model.listNotice, .removed(name: TestWorld.macName, macWasTold: false))
+        XCTAssertEqual(world.model.pairedMacs.count, 1)
     }
 
     func testDeliveryCheckIsAnsweredAtOnceWithoutAPromptAndRecordedAsPolling() async throws {

@@ -12,7 +12,7 @@ final class RemovalTests: XCTestCase {
             let (remover, peer) = removerIsMac ? (mac, phone) : (phone, mac)
 
             let noticeSent = try await remover.messenger.removeDevice(peer.id)
-            XCTAssertTrue(noticeSent)
+            XCTAssertEqual(noticeSent, .sent)
             let removerEntry = try await remover.entry(for: peer)
             XCTAssertNil(removerEntry, "the removing side stops trusting at once")
             let notice = try XCTUnwrap(harness.transport.lastSent(.unpairNotice, from: remover.id))

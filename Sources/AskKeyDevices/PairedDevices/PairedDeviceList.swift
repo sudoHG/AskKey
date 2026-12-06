@@ -61,6 +61,13 @@ public struct PairedDevice: Hashable, Sendable {
         if usesCandidateForUnpair, let transaction { return try DeviceCard(bytes: transaction.candidate) }
         return card
     }
+
+    /// The card a removal seals its unpair notice to, or nil when the peer cannot open one because its
+    /// pairing never finished the upgrade (only a committing Mac already holds the phone's new card).
+    var unpairNoticeCard: DeviceCard? {
+        guard card.isHybrid || phase == .committing else { return nil }
+        return try? unpairCard()
+    }
     var legacyPublication: DeviceEnvelope?
 
     public func sameProtocolState(as other: PairedDevice) -> Bool {
@@ -88,6 +95,17 @@ public struct PairedDevice: Hashable, Sendable {
     public var isReached: Bool { lastReachedAt != nil }
 }
 
+/// An unpair notice a removal could not send yet (ADR 0014 → Revocation). It keeps only the card the
+/// notice is sealed to, the removed pairing's ID and the end of the notice's lifetime. It is not an
+/// entry: nothing reads it as trust, no key conflict counts it, and its pairing stays revoked.
+public struct PendingUnpairNotice: Hashable, Sendable {
+    public let card: DeviceCard
+    public let pairingID: PairingID
+    public let expiresAt: Date
+
+    public var deviceID: DeviceID { card.deviceID }
+}
+
 /// A list change. Every change but `add` names the pairing ID it was
 /// prepared against and is dropped at commit if that entry is gone or has
 /// another pairing ID, so a change prepared before a removal or a new
@@ -100,6 +118,12 @@ public enum PairedDeviceChange: Hashable, Sendable {
     case add(PairedDevice)
     case rename(DeviceID, pairingID: PairingID, displayName: String)
     case remove(DeviceID, pairingID: PairingID)
+    /// `remove` at `at`, keeping an unpair notice for the entry until `forgetUnpairNotice` when its peer
+    /// can open one. The notice's lifetime ends 30 days later. Notices expired by then go first; of eight
+    /// unexpired ones the oldest gives way.
+    case removeNotifying(DeviceID, pairingID: PairingID, at: Date)
+    /// This exact kept unpair notice went out, or its lifetime ended.
+    case forgetUnpairNotice(PendingUnpairNotice)
     /// The peer was reached: this device received its delivery check.
     case recordReached(DeviceID, pairingID: PairingID, at: Date)
     /// Only the matching pending check can finish. A verified reply to an older
@@ -128,11 +152,20 @@ public struct PairedDeviceList: Hashable, Sendable {
     public static let maximumCount = 8
 
     public private(set) var devices: [PairedDevice]
+    /// Unpair notices still owed to removed peers, oldest first, at most `maximumCount`.
+    public internal(set) var unpairNotices: [PendingUnpairNotice] = []
     /// The CloudKit user record name that owns these pairings.
     public var listAccount: String?
 
     public init() {
         devices = []
+    }
+
+    /// Binds an empty list to another account. Notices owed under the previous one go: the new
+    /// account's database cannot reach those peers.
+    public mutating func adopt(account: String) {
+        listAccount = account
+        unpairNotices = []
     }
 
     /// The list of these entries, flags included.
@@ -169,10 +202,12 @@ public struct PairedDeviceList: Hashable, Sendable {
         case .rename(let id, let pairingID, let name):
             return update(id, pairingID) { $0.displayName = DeviceDisplayName.clean(name) }
         case .remove(let id, let pairingID):
-            guard let index = devices.firstIndex(where: { $0.deviceID == id && $0.pairingID == pairingID }) else {
-                return .dropped
-            }
-            devices.remove(at: index)
+            return remove(id, pairingID, noticeAt: nil)
+        case .removeNotifying(let id, let pairingID, let date):
+            return remove(id, pairingID, noticeAt: date)
+        case .forgetUnpairNotice(let notice):
+            guard let index = unpairNotices.firstIndex(of: notice) else { return .dropped }
+            unpairNotices.remove(at: index)
             return .applied
         case .recordReached(let id, let pairingID, let date):
             return update(id, pairingID) { $0.markReached(date) }
@@ -213,6 +248,25 @@ public struct PairedDeviceList: Hashable, Sendable {
         } else {
             devices.append(device)
         }
+        // A new pairing with the same device supersedes a notice for its earlier pairing.
+        unpairNotices.removeAll { $0.deviceID == device.deviceID }
+    }
+
+    private mutating func remove(_ id: DeviceID, _ pairingID: PairingID, noticeAt date: Date?) -> PairedDeviceChangeOutcome {
+        guard let index = devices.firstIndex(where: { $0.deviceID == id && $0.pairingID == pairingID }) else {
+            return .dropped
+        }
+        let entry = devices.remove(at: index)
+        if let date, let card = entry.unpairNoticeCard {
+            let seconds = UnixTime.seconds(date)
+            unpairNotices.removeAll {
+                $0.deviceID == card.deviceID || $0.pairingID == pairingID || UnixTime.seconds($0.expiresAt) <= seconds
+            }
+            unpairNotices.append(PendingUnpairNotice(card: card, pairingID: pairingID,
+                                                     expiresAt: UnixTime.date(seconds + Int64(MessageKind.unpairNoticeLifetime))))
+            if unpairNotices.count > Self.maximumCount { unpairNotices.removeFirst(unpairNotices.count - Self.maximumCount) }
+        }
+        return .applied
     }
 
     /// The entries of this list that `other` no longer holds with the same
@@ -278,6 +332,9 @@ public actor PairedDeviceRegistry {
     }
 
     nonisolated func latchRemoval(_ id: PairingID) throws { try store.latchRemoval(id) }
+
+    /// The stored list, read without the actor, for checks under the gate lock at submission.
+    nonisolated func storedList() throws -> PairedDeviceList { try store.loadPairedDeviceList() }
 
     /// A delayed peer notice may revoke only the entry it still identifies.
     func revokeStored(_ id: DeviceID, pairingID: PairingID, permit: DeviceSendPermit,

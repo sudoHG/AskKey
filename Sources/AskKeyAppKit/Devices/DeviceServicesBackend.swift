@@ -180,6 +180,8 @@ package enum DeviceServicesEvent: Hashable, Sendable {
     case pollSkippedGateClosed
     /// An existing pairing's automatic upgrade moved on.
     case upgradePhaseChanged(from: UpgradePhase, to: UpgradePhase)
+    /// A removal's unpair notice was not sent, or a kept one was sent or given up (ADR 0014 → Revocation).
+    case unpairNotice(UnpairNoticeEvent)
 
     package static let systemLog: @Sendable (DeviceServicesEvent) -> Void = { event in
         let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "AskKeyAppKit", category: "Devices")

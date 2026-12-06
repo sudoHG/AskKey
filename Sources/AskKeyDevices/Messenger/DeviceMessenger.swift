@@ -34,38 +34,6 @@ public enum DeviceMessengerError: Error, Equatable, Sendable {
     case namedFetchUnavailable
 }
 
-/// What became of one fetched message in a poll (ADR 0013 → Change tokens).
-public enum InboxMessageOutcome: Hashable, Sendable {
-    /// Its effect is committed; it was deleted.
-    case processed
-    /// Refused for good; it was deleted.
-    case refused(DeviceMessageRefusal)
-    /// Kept for a retry within an open pairing session, such as a
-    /// confirmation that arrived before the reveal. Not a failure; it is
-    /// refused and deleted once the session ends.
-    case keptForSession
-    /// It failed to process and will be fetched again; the third failure
-    /// refuses it.
-    case failed
-}
-
-/// A summary of one inbox poll, without message content.
-public struct InboxReport: Hashable, Sendable {
-    /// Messages whose effect is committed; they were deleted.
-    public var processed = 0
-    /// Early messages from a pairing session's peer, kept for a retry.
-    public var held = 0
-    /// Messages that failed to process and will be fetched again.
-    public var failed = 0
-    /// Refused messages, which were deleted. Log them without content.
-    public var refusals: [DeviceMessageRefusal] = []
-    /// Each fetched message's last outcome in this poll, by record name.
-    public var outcomes: [String: InboxMessageOutcome] = [:]
-    /// Device traffic closed before the first fetch, so nothing was fetched.
-    public var gateClosedBeforeFetch = false
-    public init() {}
-}
-
 /// One device's side of ADR 0013: it runs pairing sessions as initiator or
 /// responder, seals and opens messages, applies every refusal rule, keeps
 /// processed message IDs in memory until they expire, answers and tracks
@@ -125,6 +93,12 @@ public actor DeviceMessenger {
     /// effect once.
     var inFlight: Set<MessageID> = []
     var pendingChecks: [MessageID: PendingCheck] = [:]
+    /// Unpair notices being sent, and when a failed one may be tried again (ADR 0014 → Revocation).
+    var unpairSending: Set<PairingID> = []
+    var unpairRetryAt: [PairingID: Date] = [:]
+    var displacedUnpairNotices = 0
+    /// Unknown until the first read of the list, then whether it keeps any unpair notice.
+    var mayOweUnpairNotices = true
     /// When each record was first fetched, for the 30-second freezing rule.
     var firstFetched: [String: Date] = [:]
     var failureCounts: [String: Int] = [:]
@@ -580,7 +554,7 @@ public actor DeviceMessenger {
         case .add:
             guard let permit else { throw DeviceMessageRefusal.bindingMismatch }
             return try await registry.apply(change, permit: permit) { [removalHook] entry in await removalHook?(entry) }
-        case .remove(let id, let pairingID):
+        case .remove(let id, let pairingID), .removeNotifying(let id, let pairingID, at: _):
             if let permit {
                 guard try await registry.revokeStored(id, pairingID: pairingID, permit: permit, undo: undo) else { return .dropped }
             } else {

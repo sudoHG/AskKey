@@ -155,11 +155,18 @@ final class SimulatedDevice {
 
     @discardableResult
     func poll() async throws -> InboxReport {
+        try await pass().inbox
+    }
+
+    /// One inbox pass as both apps run it: the poll, then the kept unpair notices.
+    @discardableResult
+    func pass() async throws -> (inbox: InboxReport, notices: UnpairNoticeReport) {
         let report = try await messenger.poll()
+        let notices = await messenger.sendOwedUnpairNotices()
         // Protocol step tests deliver all scheduled saves, and any step queued behind one,
         // before stepping the other device.
         _ = await messenger.settleUpgradeSends(until: .distantFuture)
-        return report
+        return (report, notices)
     }
 
     private static func messenger(_ identity: SoftwareDeviceIdentity, _ store: any PairedDeviceListStore,

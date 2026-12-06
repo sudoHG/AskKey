@@ -66,6 +66,13 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
         }
     }
 
+    /// A pairing no entry holds any more (a list refuses a kept unpair notice under a listed pairing ID),
+    /// whose notice a new process sends. Marking it removed takes no current trust away, so it neither
+    /// changes the pairing revision that inbox batches check nor touches approvers.
+    func markRemoved(_ id: PairingID) {
+        serialized { _ = removed.insert(id) }
+    }
+
     public func revoke(_ id: PairingID) {
         serialized {
             if removed.insert(id).inserted {

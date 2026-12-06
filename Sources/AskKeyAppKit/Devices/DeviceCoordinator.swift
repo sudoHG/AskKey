@@ -168,6 +168,14 @@ package final class DeviceCoordinator {
     @ObservationIgnored var listedDevices: [PairedDevice] = [] {
         didSet { logUpgradeProgress(from: oldValue) }
     }
+    /// Unpair notices still owed to removed devices, as last read, and the removal whose unsent notice
+    /// `lastIssue` reports, which a later poll's successful retry clears. Services stopping and opening
+    /// again for the same identity keep it; a reset or local erase clears it with the warning.
+    @ObservationIgnored var owedUnpairNotices: Set<PairingID> = []
+    @ObservationIgnored var untoldRemoval: (device: DeviceID, pairing: PairingID)?
+    /// The running pass over kept unpair notices, at most one.
+    @ObservationIgnored var unpairNoticeTask: Task<Void, Never>?
+    @ObservationIgnored var unpairNoticeGeneration = 0
     /// The device a pairing just added, which gets a delivery check.
     @ObservationIgnored var deliveryCheckAfterPairing: DeviceID?
     /// The open system authentication prompt for the pairing confirmation;
@@ -271,6 +279,9 @@ package final class DeviceCoordinator {
         resetInbox = nil
         inbox?.retireInbox()
         stopServices()
+        // The identity goes, and with it the notice the warning tracks.
+        untoldRemoval = nil
+        if lastIssue == .unpairNoticeNotSent { lastIssue = nil }
         unregisterForRemoteNotifications()
         if let inbox, let id { Task { await removeRetired(inbox, id: id) } }
         availability = environment.backend == nil ? .notConfigured : .ready
@@ -309,6 +320,8 @@ package final class DeviceCoordinator {
         isAuthenticatingPairing = false
         account = .unknown
         listedDevices = []
+        unpairNoticeTask = nil
+        owedUnpairNotices = []
         unreachableDevices = []
         deliveryCheckAfterPairing = nil
         devices = []
@@ -486,6 +499,9 @@ package final class DeviceCoordinator {
             guard lifecycle == self.lifecycle else { return }
             environment.log(.pollFailed)
         }
+        // Kept unpair notices go out after every pass, also one whose fetch failed, in their own task, so a
+        // slow save holds back no later poll or publication (ADR 0014 → Revocation).
+        if lifecycle == self.lifecycle, services.messenger === messenger, permit.isValid { startUnpairNotices(messenger, permit: permit) }
         await publish()
     }
 

@@ -79,10 +79,16 @@ extension AppModel {
             guard PushHintReader.hint(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil,
                                       for: services.deviceID) != nil else { return .noData }
             let messenger = services.messenger, createdBefore = await messenger.savedUpgradeSends
+            // The notice passes the inbox passes of this wake start are its own; one an earlier or a later
+            // pass started is not, even while it is the one running.
+            let wake = UUID()
+            wakeNoticeTasks[wake] = []
             let pass = await receivedPush(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil)
+            let ownNotices = wakeNoticeTasks.removeValue(forKey: wake) ?? []
             let settled = await messenger.settleUpgradeSends(until: deadline)
-            let created = await messenger.savedUpgradeSends != createdBefore
-            return Self.backgroundPushOutcome(pass: pass, settled: settled, createdRecord: created)
+            let notices = await settle(ownNotices, until: deadline)
+            let created = await messenger.savedUpgradeSends != createdBefore || notices.createdRecord
+            return Self.backgroundPushOutcome(pass: pass, settled: settled && notices.settled, createdRecord: created)
         }
         let clock = environment.clock
         return await withCheckedContinuation { (continuation: CheckedContinuation<BackgroundPushOutcome, Never>) in
@@ -281,6 +287,59 @@ extension AppModel {
             AppLog.failure("Fetching the inbox", error)
             fetchFailed = true
         }
+        // Kept unpair notices go out after every pass, also one whose fetch failed, in their own task with at
+        // most one in flight, so a slow save holds back no later pass, request or decision (ADR 0014 →
+        // Revocation). A background push waits only for the one its own wake started.
+        if self.services === services, services.messenger === messenger { startUnpairNotices(services, permit: permit) }
+        return await finishPass(services, permit: permit, isCurrent: accountIsCurrent, checking: checking, polled: outcomes,
+                                before: before, failedAttempt: failedAttempt, fetchFailed: fetchFailed)
+    }
+
+    /// Starts a pass over the kept unpair notices unless one is running. When it ends it logs what became
+    /// of them and clears the banner of a removal whose notice went out, whatever the inbox does meanwhile.
+    private func startUnpairNotices(_ services: DeviceServices, permit: DeviceSendPermit) {
+        guard noticeWork == nil else { return }
+        noticeWorkGeneration &+= 1
+        let generation = noticeWorkGeneration, messenger = services.messenger
+        let work = Task { [weak self] in
+            let report = await messenger.sendOwedUnpairNotices(permit: permit)
+            guard let self else { return report }
+            if self.noticeWorkGeneration == generation { self.noticeWork = nil }
+            if self.services === services { self.noteUnpairNotices(report) }
+            return report
+        }
+        noticeWork = work
+        for wake in wakeNoticeTasks.keys { wakeNoticeTasks[wake]?.append(work) }
+    }
+
+    /// Waits for these notice passes, or until `deadline`: whether they all ended, and whether one created a
+    /// record, as a wake whose only effect was sending a kept notice did (ADR 0015).
+    private func settle(_ tasks: [Task<UnpairNoticeReport, Never>], until deadline: Date) async -> (settled: Bool, createdRecord: Bool) {
+        guard !tasks.isEmpty else { return (true, false) }
+        let clock = environment.clock
+        return await withCheckedContinuation { (continuation: CheckedContinuation<(settled: Bool, createdRecord: Bool), Never>) in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            let resume: @Sendable ((settled: Bool, createdRecord: Bool)) -> Void = { value in
+                if resumed.withLock({ done in defer { done = true }; return !done }) { continuation.resume(returning: value) }
+            }
+            let timer = Task {
+                do { try await clock.sleep(until: deadline) } catch { return }
+                resume((false, false))
+            }
+            Task {
+                var created = false
+                for task in tasks { if await task.value.createdRecord { created = true } }
+                timer.cancel()
+                resume((true, created))
+            }
+        }
+    }
+
+    /// The rest of a pass after its zone poll: pushed records, the list, the opened request and the approvals.
+    private func finishPass(_ services: DeviceServices, permit: DeviceSendPermit, isCurrent accountIsCurrent: () -> Bool,
+                            checking: Set<String>, polled: [String: InboxMessageOutcome], before: PairedDeviceList?,
+                            failedAttempt: OpeningAttempt?, fetchFailed: Bool) async -> BackgroundPushOutcome {
+        var outcomes = polled
         guard accountIsCurrent() else { return .failed }
         uncheckedRequests.subtract(checking)
         guard await fetchPushedRecords(services, permit: permit, skipping: outcomes, into: &outcomes) else { return .failed }
@@ -293,6 +352,26 @@ extension AppModel {
         await serviceApprovals()
         if fetchFailed || outcomes.values.contains(.failed) { return .failed }
         return outcomes.values.contains(.processed) ? .newData : .noData
+    }
+
+    /// Logs what became of kept unpair notices, and clears the banner of the
+    /// removal whose notice has now gone out.
+    private func noteUnpairNotices(_ report: UnpairNoticeReport) {
+        for event in report.events { environment.log(.unpairNotice(event)) }
+        if let untold = untoldRemoval, report.sent.contains(untold.pairing) { clearUntoldRemoval() }
+    }
+
+    /// Pairing the same Mac again supersedes the kept notice, and removing this
+    /// iPhone on the Mac would now remove the new pairing, so the banner clears.
+    func noteRepairing(in list: PairedDeviceList) {
+        guard let untold = untoldRemoval,
+              list.devices.contains(where: { $0.deviceID == untold.device && $0.pairingID != untold.pairing }) else { return }
+        clearUntoldRemoval()
+    }
+
+    private func clearUntoldRemoval() {
+        untoldRemoval = nil
+        if case .removed(_, false)? = listNotice { listNotice = nil }
     }
 
     /// Fetches by name, once each, the records pushes named that the zone

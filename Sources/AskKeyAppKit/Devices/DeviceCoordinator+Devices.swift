@@ -123,10 +123,16 @@ extension DeviceCoordinator {
         lastIssue = nil
         var removed = false
         do {
-            if let entry = listedDevices.first(where: { $0.deviceID == id }) { deviceWillBeRemoved(entry) }
-            let noticeSent = try await services.messenger.removeDevice(id)
+            let entry = listedDevices.first(where: { $0.deviceID == id })
+            if let entry { deviceWillBeRemoved(entry) }
+            let notice = try await services.messenger.removeDevice(id)
             removed = true
-            if !noticeSent, lifecycle == self.lifecycle { lastIssue = .unpairNoticeNotSent }
+            if notice != .sent { environment.log(.unpairNotice(notice)) }
+            if lifecycle == self.lifecycle {
+                // Every outcome that shows the issue is tracked, so pairing the device again clears it.
+                untoldRemoval = notice == .sent ? nil : entry.map { ($0.deviceID, $0.pairingID) }
+                if notice != .sent { lastIssue = .unpairNoticeNotSent }
+            }
         } catch DeviceMessengerError.unknownDevice {
             if lifecycle == self.lifecycle { lastIssue = .deviceNotFound }
         } catch DeviceIdentityError.unusable {
@@ -141,6 +147,42 @@ extension DeviceCoordinator {
         unreachableDevices.remove(id)
         await publish()
         return removed
+    }
+
+    /// Starts a pass over the kept unpair notices unless one is running. When it ends it logs what became
+    /// of them, clears the issue of a removal whose notice went out, and publishes the list again.
+    func startUnpairNotices(_ messenger: DeviceMessenger, permit: DeviceSendPermit) {
+        guard unpairNoticeTask == nil else { return }
+        unpairNoticeGeneration += 1
+        let generation = unpairNoticeGeneration, lifecycle = self.lifecycle
+        unpairNoticeTask = Task { [weak self] in
+            let report = await messenger.sendOwedUnpairNotices(permit: permit)
+            guard let self else { return }
+            if self.unpairNoticeGeneration == generation { self.unpairNoticeTask = nil }
+            guard lifecycle == self.lifecycle else { return }
+            self.noteUnpairNotices(report)
+            if !report.events.isEmpty { await self.publish() }
+        }
+    }
+
+    /// Logs what became of kept unpair notices. Once the notice of the removal `lastIssue` reports goes
+    /// out, the issue clears.
+    func noteUnpairNotices(_ report: UnpairNoticeReport) {
+        for event in report.events { environment.log(.unpairNotice(event)) }
+        if let untold = untoldRemoval, report.sent.contains(untold.pairing) { clearUntoldRemoval() }
+    }
+
+    /// Pairing the same device again supersedes the kept notice, and removing "this Mac on that device"
+    /// would now remove the new pairing, so the issue clears.
+    func noteRepairing(in list: PairedDeviceList) {
+        guard let untold = untoldRemoval,
+              list.devices.contains(where: { $0.deviceID == untold.device && $0.pairingID != untold.pairing }) else { return }
+        clearUntoldRemoval()
+    }
+
+    private func clearUntoldRemoval() {
+        untoldRemoval = nil
+        if lastIssue == .unpairNoticeNotSent { lastIssue = nil }
     }
 
     /// The one action an unusable identity or a refused list offers: deletes
@@ -168,6 +210,7 @@ extension DeviceCoordinator {
         }
         unregisterForRemoteNotifications()
         lastIssue = nil
+        untoldRemoval = nil
         storageFailureMessage = nil
         do { try await removeResetInbox(id: oldID) }
         catch { storageUnavailable(error); return false }

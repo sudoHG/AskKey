@@ -312,7 +312,7 @@ final class DeviceUpgradeTests: XCTestCase {
                 }
                 let commit = try XCTUnwrap(h.transport.lastSent(.upgradeCommit, from: mac.id))
                 let sent = try await mac.messenger.removeDevice(phone.id)
-                XCTAssertTrue(sent)
+                XCTAssertEqual(sent, .sent)
                 let notice = try XCTUnwrap(h.transport.lastSent(.unpairNotice, from: mac.id))
                 let batch = try await phone.poll()
                 XCTAssertEqual(batch.outcomes[notice.recordName], .failed)
@@ -345,7 +345,7 @@ final class DeviceUpgradeTests: XCTestCase {
                     try await mac.messenger.commit(.add(replacement), permit: mac.messenger.upgradeAccess.permit())
                 } else {
                     let sent = try await mac.messenger.removeDevice(phone.id)
-                    XCTAssertTrue(sent)
+                    XCTAssertEqual(sent, .sent)
                 }
                 gate.open()
                 _ = try await retry.value
@@ -361,7 +361,7 @@ final class DeviceUpgradeTests: XCTestCase {
                 await XCTAssertEqualAsync(try await mac.poll().refusals, [.unknownSender])
                 h.transport.insert(ack, intoInboxOf: mac.id)
                 let sent = try await phone.messenger.removeDevice(mac.id)
-                XCTAssertTrue(sent)
+                XCTAssertEqual(sent, .sent)
                 let removing = try await mac.poll()
                 XCTAssertEqual(removing.outcomes[ack.recordName], .failed)
                 let retry = try await mac.poll()

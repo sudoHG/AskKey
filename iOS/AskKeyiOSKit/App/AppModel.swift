@@ -57,6 +57,7 @@ public final class AppModel {
         willSet {
             upgradePollTask?.cancel()
             upgradePollTask = nil
+            noticeWork = nil
             if services != nil { deviceAccess.invalidateAccount(.servicesStopped) }
         }
     }
@@ -74,6 +75,14 @@ public final class AppModel {
     /// Macs removed on this iPhone, so their disappearance is not reported
     /// as a removal by the Mac.
     @ObservationIgnored var locallyRemoved: Set<DeviceID> = []
+    /// The removal whose unsent unpair notice `listNotice` reports; its banner
+    /// clears once a later inbox pass sends the kept notice.
+    @ObservationIgnored var untoldRemoval: (device: DeviceID, pairing: PairingID)?
+    /// The running pass over kept unpair notices, at most one, and the passes each background push's wake
+    /// started, by wake, for that push's result.
+    @ObservationIgnored var noticeWork: Task<UnpairNoticeReport, Never>?
+    @ObservationIgnored var noticeWorkGeneration: UInt64 = 0
+    @ObservationIgnored var wakeNoticeTasks: [UUID: [Task<UnpairNoticeReport, Never>]] = [:]
     @ObservationIgnored var inboxWork: Task<BackgroundPushOutcome, Never>?
     @ObservationIgnored var pollAgain = false
     /// The stored requests, decisions and markers, as last saved.
@@ -491,8 +500,10 @@ public final class AppModel {
         do {
             try services.listStore.latchRemoval(entry.pairingID)
             revoke(entry)
-            let told = try await services.messenger.removeDevice(deviceID)
-            listNotice = .removed(name: row.name, macWasTold: told)
+            let notice = try await services.messenger.removeDevice(deviceID)
+            if notice != .sent { environment.log(.unpairNotice(notice)) }
+            listNotice = .removed(name: row.name, macWasTold: notice == .sent)
+            untoldRemoval = notice == .sent ? nil : (deviceID, entry.pairingID)
         } catch DeviceMessengerError.unknownDevice {
             // Already gone, for example because the Mac removed this iPhone first.
         } catch {
@@ -548,7 +559,8 @@ public final class AppModel {
                 environment.log(.upgradePhaseChanged(from: before.phase, to: row.phase))
             }
             pairedMacs = rows
-            scheduleUpgradePoll(needed: list.needsUpgradePoll(on: .iOS))
+            noteRepairing(in: list)
+            scheduleUpgradePoll(needed: list.needsUpgradePoll(on: .iOS) || !list.unpairNotices.isEmpty)
             rebuildRequests(list: list)
         } catch PairedDeviceListError.malformed {
             if self.services === services { identityBecameUnusable() }

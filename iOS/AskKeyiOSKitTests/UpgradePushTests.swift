@@ -53,6 +53,153 @@ final class UpgradePushTests: XCTestCase {
         TestWorld.alertPush(for: pair.phone.deviceID, record: "hint")
     }
 
+    /// #384: a pairing an earlier release created, upgraded by this build with the app's own list store,
+    /// then removed on the iPhone, tells the Mac, which removes the iPhone.
+    func testRemovingAnUpgradedMacTellsIt() async throws {
+        let pair = try await offeredPair(), w = pair.world
+        for _ in 0..<2 {
+            await w.model.processInbox()
+            try await drain(w.model.services?.messenger)
+            _ = try await pair.mac.poll()
+            try await drain(pair.mac)
+        }
+        XCTAssertEqual(w.model.pairedMacs.first?.phase, .active)
+        let macEntry = try await pair.mac.pairedDevices().first
+        XCTAssertEqual(macEntry?.phase, .active)
+        let removed = await w.model.removeMac(id: pair.mac.deviceID.text)
+        XCTAssertTrue(removed)
+        guard case .removed(_, true)? = w.model.listNotice else {
+            return XCTFail("the Mac was not told: \(String(describing: w.model.listNotice))")
+        }
+        XCTAssertEqual(w.cloud.sent(.unpairNotice, from: pair.phone.deviceID).count, 1)
+        _ = try await pair.mac.poll()
+        let macList = try await pair.mac.pairedDevices()
+        XCTAssertTrue(macList.isEmpty)
+    }
+
+    /// Review round 2: a kept unpair notice whose save is slow delays neither the check of a tapped request
+    /// from another Mac nor a decision on it; the pass still waits for the notice before it returns.
+    func testASlowKeptNoticeDelaysNoTappedRequestOrDecision() async throws {
+        let w = TestWorld()
+        await w.setUpPhone()
+        try await w.pair()
+        let other = w.makeMac(name: "Other Mac")
+        try await w.pair(other)
+        w.cloud.failSends { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }
+        await w.model.removeMac(id: w.macIdentity.deviceID.text)
+        w.cloud.failSends(where: nil)
+        w.clock.advance(by: 31)
+        let name = try await w.sendRequest(from: other).sealed.messageID.text
+        let gate = PushGate()
+        defer { gate.open() }
+        w.cloud.sendHook = { envelope in
+            if envelope.kind == Int64(MessageKind.unpairNotice.rawValue) { await gate.wait() }
+        }
+        let phoneID = try w.phone.deviceID
+        let tapped = Task {
+            await w.model.receivedPush(userInfo: TestWorld.alertPush(for: phoneID, record: name), arrivedAt: w.clock.now(),
+                                       notificationIdentifier: "tapped", opened: true)
+        }
+        try await gate.waitForArrivals(1)
+        for _ in 0..<400 where w.model.uncheckedRequests.contains(name) || !w.model.requests.contains(where: { $0.id == name }) {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertFalse(w.model.uncheckedRequests.contains(name), "the request was checked while the notice waited")
+        await w.model.decide(.deny, requestID: name)
+        XCTAssertEqual(try w.decisionAttempts().count, 1, "the decision went out while the notice waited")
+        gate.open()
+        _ = await tapped.value
+        await w.model.noticeWork?.value
+        XCTAssertEqual(w.cloud.sent(.unpairNotice, from: phoneID).count, 2)
+    }
+
+    /// Review round 3: an earlier pass left a kept notice's save stalled. A request tapped afterwards is still
+    /// checked by its own pass, and its decision and receipt go out; a background push meanwhile processes
+    /// its record and does not wait for the notice it did not start.
+    func testAStalledNoticeFromAnEarlierPassHoldsBackNoTapOrBackgroundPush() async throws {
+        let w = TestWorld()
+        await w.setUpPhone()
+        try await w.pair()
+        let other = w.makeMac(name: "Other Mac")
+        try await w.pair(other)
+        w.cloud.failSends { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }
+        await w.model.removeMac(id: w.macIdentity.deviceID.text)
+        w.cloud.failSends(where: nil)
+        w.clock.advance(by: 31)
+        let gate = PushGate()
+        defer { gate.open() }
+        w.cloud.sendHook = { envelope in
+            if envelope.kind == Int64(MessageKind.unpairNotice.rawValue) { await gate.wait() }
+        }
+        let phoneID = try w.phone.deviceID
+        // The earlier pass returns while its notice save stalls.
+        await w.model.processInbox()
+        try await gate.waitForArrivals(1)
+        XCTAssertNil(w.model.inboxWork)
+        let name = try await w.sendRequest(from: other).sealed.messageID.text
+        await w.model.receivedPush(userInfo: TestWorld.alertPush(for: phoneID, record: name), arrivedAt: w.clock.now(),
+                                   notificationIdentifier: "tapped", opened: true)
+        XCTAssertFalse(w.model.uncheckedRequests.contains(name), "the tapped request's own pass checked it")
+        await w.model.decide(.deny, requestID: name)
+        XCTAssertEqual(try w.decisionAttempts().count, 1)
+        XCTAssertFalse(w.cloud.sent(.approvalReceipt, from: phoneID).isEmpty)
+        let pushed = try await w.sendRequest(from: other).sealed.messageID.text
+        let outcome = await w.model.handleBackgroundPush(userInfo: TestWorld.alertPush(for: phoneID, record: pushed),
+                                                         arrivedAt: w.clock.now())
+        XCTAssertEqual(outcome, .newData)
+        XCTAssertTrue(w.model.requests.contains { $0.id == pushed })
+        gate.open()
+        await w.model.noticeWork?.value
+        XCTAssertEqual(w.cloud.sent(.unpairNotice, from: phoneID).count, 2)
+    }
+
+    /// Review round 4: a background push's own notice pass ends while the push still waits for its Ready
+    /// save. A foreground poll then starts a new notice pass that stalls. The push waits only for its own
+    /// pass, so it does not fail at its deadline.
+    func testABackgroundPushDoesNotWaitForANoticePassALaterPollStarted() async throws {
+        let pair = try await offeredPair(), w = pair.world
+        // A second, upgraded Mac on the list, removed while its notice cannot go out.
+        let other = SoftwareIdentity()
+        let card = try XCTUnwrap(other.makeBlobs(platform: .macOS).hybrid?.card)
+        var entry = PairedDevice(card: card, pairingID: try XCTUnwrap(PairingID(rawValue: Data(repeating: 82, count: 16))),
+                                 displayName: "Other Mac", pairedAt: w.clock.now())
+        entry.isApprover = true
+        let store = w.model.listStore
+        var list = try store.loadPairedDeviceList()
+        try list.apply(.add(entry))
+        try store.savePairedDeviceList(list)
+        await w.model.refreshList()
+        w.cloud.failSends { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }
+        await w.model.removeMac(id: card.deviceID.text)
+        w.cloud.failSends(where: nil)
+        XCTAssertEqual(try store.loadPairedDeviceList().unpairNotices.count, 1)
+        let ready = PushGate(), notice = PushGate()
+        defer { ready.open(); notice.open() }
+        w.cloud.sendHook = { envelope in
+            if envelope.kind == Int64(MessageKind.upgradeReady.rawValue) { await ready.wait() }
+            if envelope.kind == Int64(MessageKind.unpairNotice.rawValue) { await notice.wait() }
+        }
+        // The push's own notice pass finds nothing due and ends; its Ready save waits.
+        let arrival = w.clock.now().addingTimeInterval(40)
+        let handling = Task { await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: arrival) }
+        try await ready.waitForArrivals(1)
+        // The push's inbox pass is over and it has taken the notice passes of its wake.
+        for _ in 0..<400 where w.model.inboxWork != nil || !w.model.wakeNoticeTasks.isEmpty {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertNil(w.model.inboxWork)
+        XCTAssertTrue(w.model.wakeNoticeTasks.isEmpty)
+        // A foreground poll starts a new notice pass, now due, whose save stalls.
+        w.clock.advance(by: 31)
+        await w.model.processInbox()
+        try await notice.waitForArrivals(1)
+        ready.open()
+        let outcome = await handling.value
+        XCTAssertEqual(outcome, .newData)
+        notice.open()
+        await w.model.noticeWork?.value
+    }
+
     /// The push's pass resends the card publication, which CloudKit holds, and queues Ready behind it.
     func testABackgroundPushReturnsOnlyOnceItsQueuedReadyReachedCloudKit() async throws {
         let pair = try await offeredPair(), w = pair.world, gate = PushGate()

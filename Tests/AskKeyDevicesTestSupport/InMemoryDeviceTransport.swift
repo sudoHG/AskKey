@@ -32,6 +32,7 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
     private var delayed: [DeviceEnvelope] = []
     private var sent: [DeviceEnvelope] = []
     private var sendErrors: [DeviceTransportError] = []
+    private var fetchErrors: [DeviceTransportError] = []
     private var rule: (@Sendable (DeviceEnvelope) -> Disposition)?
     private var limit: Int?
     private var unreadable: Set<String> = []
@@ -49,6 +50,13 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
     public var beforeSubmission: (@Sendable (DeviceEnvelope) async -> Void)? {
         get { lock.withLock { submissionHook } }
         set { lock.withLock { submissionHook = newValue } }
+    }
+
+    private var postSubmissionHook: (@Sendable (DeviceEnvelope) async -> Void)?
+    /// Runs after a send was admitted and delivered, before the sender resumes.
+    public var afterSubmission: (@Sendable (DeviceEnvelope) async -> Void)? {
+        get { lock.withLock { postSubmissionHook } }
+        set { lock.withLock { postSubmissionHook = newValue } }
     }
 
     public init() {}
@@ -91,12 +99,18 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
         lock.withLock { sendErrors = errors }
     }
 
+    /// Makes the next zone-change fetches throw these errors, one per fetch.
+    public func failNextZoneFetches(with errors: [DeviceTransportError]) {
+        lock.withLock { fetchErrors = errors }
+    }
+
     // MARK: DeviceTransport
 
     public func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws {
         await beforeSubmission?(envelope)
         let disposition = try DeviceSendPermit.submit(with: permit) { try admission(envelope) }
         deliver(envelope, disposition)
+        await afterSubmission?(envelope)
     }
 
     private func admission(_ envelope: DeviceEnvelope) throws -> Disposition {
@@ -124,6 +138,7 @@ public final class InMemoryDeviceTransport: DeviceTransport, NamedInboxFetching,
     public func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
         onZoneFetch?()
         return try lock.withLock {
+            if !fetchErrors.isEmpty { throw fetchErrors.removeFirst() }
             let generation = tokenGenerations[device.text, default: 0]
             var after = 0
             if let token {

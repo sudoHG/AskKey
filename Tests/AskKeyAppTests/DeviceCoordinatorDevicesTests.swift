@@ -71,6 +71,94 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         XCTAssertTrue(phoneList.isEmpty, "the iPhone removed the Mac after the notice")
     }
 
+    /// A notice that cannot go out is logged by reason, kept, and sent by a later poll, which clears the issue.
+    func testAnUnsentUnpairNoticeIsLoggedRetriedAndThenClearsTheIssue() async throws {
+        try await harness.pairPhone()
+        let coordinator = harness.coordinator
+        harness.transport.failNextSends(with: [.networkUnavailable])
+        let removed = await coordinator.removeDevice(harness.phone.deviceID)
+        XCTAssertTrue(removed)
+        XCTAssertEqual(coordinator.lastIssue, .unpairNoticeNotSent)
+        XCTAssertTrue(harness.script.loggedEvents.contains(.unpairNotice(.deferred(.sendFailed))))
+        XCTAssertEqual(try harness.library.vault.storedPairedDeviceList().unpairNotices.count, 1)
+        await coordinator.refresh()
+        await coordinator.unpairNoticeTask?.value
+        XCTAssertEqual(coordinator.lastIssue, .unpairNoticeNotSent, "a failed send waits 30 seconds")
+        harness.clock.advance(by: 31)
+        await coordinator.refresh()
+        await coordinator.unpairNoticeTask?.value
+        XCTAssertNil(coordinator.lastIssue)
+        XCTAssertTrue(harness.script.loggedEvents.contains(.unpairNotice(.sent)))
+        XCTAssertEqual(try harness.library.vault.storedPairedDeviceList().unpairNotices, [])
+        try await harness.phone.poll()
+        let phoneList = try await harness.phone.pairedDevices()
+        XCTAssertTrue(phoneList.isEmpty, "the iPhone removed the Mac after the retried notice")
+    }
+
+    /// Review round 1: a fetch that fails does not hold back the kept notice.
+    func testAKeptUnpairNoticeGoesOutAfterAFailedFetch() async throws {
+        try await harness.pairPhone()
+        let coordinator = harness.coordinator
+        harness.transport.failNextSends(with: [.networkUnavailable])
+        _ = await coordinator.removeDevice(harness.phone.deviceID)
+        harness.clock.advance(by: 31)
+        harness.transport.failNextZoneFetches(with: [.serviceUnavailable])
+        await coordinator.refresh()
+        await coordinator.unpairNoticeTask?.value
+        XCTAssertTrue(harness.script.loggedEvents.contains(.pollFailed))
+        XCTAssertTrue(harness.script.loggedEvents.contains(.unpairNotice(.sent)))
+        XCTAssertNil(coordinator.lastIssue)
+    }
+
+    /// Review round 1: pairing the same iPhone again drops the kept notice, and the issue that says to remove
+    /// this Mac on the iPhone, which would now remove the new pairing, clears.
+    func testPairingTheIPhoneAgainClearsTheUnsentNoticeIssue() async throws {
+        try await harness.pairPhone()
+        harness.transport.failNextSends(with: [.networkUnavailable])
+        _ = await harness.coordinator.removeDevice(harness.phone.deviceID)
+        XCTAssertEqual(harness.coordinator.lastIssue, .unpairNoticeNotSent)
+        try await harness.pairPhone()
+        XCTAssertNil(harness.coordinator.lastIssue)
+        XCTAssertEqual(try harness.library.vault.storedPairedDeviceList().unpairNotices, [])
+    }
+
+    /// Review round 3: a notice save that stalls holds back no later poll; the next refresh still fetches
+    /// and processes the iPhone's message.
+    func testAStalledUnpairNoticeHoldsBackNoLaterPoll() async throws {
+        try await harness.pairPhone()
+        let coordinator = harness.coordinator
+        harness.transport.failNextSends(with: [.networkUnavailable])
+        _ = await coordinator.removeDevice(harness.phone.deviceID)
+        harness.clock.advance(by: 31)
+        let gate = StallGate()
+        defer { gate.open() }
+        harness.transport.beforeSubmission = { if $0.kind == Int64(MessageKind.unpairNotice.rawValue) { await gate.wait() } }
+        await coordinator.refresh()
+        XCTAssertNotNil(coordinator.unpairNoticeTask, "the notice save is still out")
+        let mac = try XCTUnwrap(harness.macDeviceID)
+        try await harness.phone.messenger.sendDeliveryCheck(to: mac)
+        await coordinator.refresh()
+        XCTAssertTrue(harness.script.loggedEvents.contains(.messageRefused(.unknownSender)), "the later poll ran")
+        gate.open()
+        await coordinator.unpairNoticeTask?.value
+        XCTAssertNil(coordinator.lastIssue)
+    }
+
+    /// Review round 4: services stopping and opening again for the same identity keep the tracked removal,
+    /// so the retry after reopening still clears the warning.
+    func testTheUnsentNoticeIssueClearsAfterServicesReopenForTheSameIdentity() async throws {
+        try await harness.pairPhone()
+        let coordinator = harness.coordinator
+        harness.transport.failNextSends(with: [.networkUnavailable])
+        _ = await coordinator.removeDevice(harness.phone.deviceID)
+        XCTAssertEqual(coordinator.lastIssue, .unpairNoticeNotSent)
+        coordinator.stopServices()
+        await coordinator.devicesOpened()
+        await coordinator.unpairNoticeTask?.value
+        XCTAssertTrue(harness.script.loggedEvents.contains(.unpairNotice(.sent)))
+        XCTAssertNil(coordinator.lastIssue)
+    }
+
     func testRemovalAndRenamingNeedTheManagementSession() async throws {
         try await harness.pairPhone()
         let coordinator = harness.coordinator
@@ -463,4 +551,31 @@ private final class FetchCount: @unchecked Sendable {
 
     func increment() { lock.withLock { count += 1 } }
     var value: Int { lock.withLock { count } }
+}
+
+/// Holds a send until the test opens it.
+private final class StallGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var opened = false
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let resumeNow = lock.withLock {
+                if opened { return true }
+                waiting.append(continuation)
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+    }
+
+    func open() {
+        let resumed = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            opened = true
+            defer { waiting = [] }
+            return waiting
+        }
+        resumed.forEach { $0.resume() }
+    }
 }

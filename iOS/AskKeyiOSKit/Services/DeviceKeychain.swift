@@ -438,7 +438,7 @@ final class PairedDeviceListKeychainStore: PairedDeviceListStore, @unchecked Sen
             var list = try read()
             if list.listAccount == name { return true }
             guard list.devices.isEmpty else { return false }
-            list.listAccount = name
+            list.adopt(account: name)
             try write(list)
             return true
         }
