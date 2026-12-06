@@ -55,6 +55,18 @@ extension AppModel {
         await processInbox()
     }
 
+    /// How long after a background push arrives the app may wait for its upgrade sends, well within
+    /// the roughly 30 seconds iOS allows before the push's completion handler must run.
+    static let pushUpgradeBudget: TimeInterval = 20
+
+    /// A background push woke the app: before it reports the push handled and iOS may suspend it, give
+    /// an upgrade step that this wake started or queued until `pushUpgradeBudget` after `arrivedAt` to
+    /// reach CloudKit. When that runs out, the saved step goes out at the next wake.
+    public func finishUpgradeSends(pushArrivedAt arrivedAt: Date) async {
+        guard let messenger = services?.messenger else { return }
+        _ = await messenger.settleUpgradeSends(until: arrivedAt.addingTimeInterval(Self.pushUpgradeBudget))
+    }
+
     /// Turns the pushes kept during launch into hints for this device.
     func adoptEarlyPushes(for device: DeviceID) {
         let pushes = earlyPushes
@@ -158,17 +170,22 @@ extension AppModel {
             self.services === services && services.messenger === messenger && accountChecked && accountNotice == nil
                 && permit.isValid
         }
-        guard accountIsCurrent() else {
-            if self.services === services, !permit.isValid { environment.log(.pollSkippedGateClosed) }
-            return
+        /// Every exit before the zone fetch: a pass that loses traffic on the way says so once.
+        func mayFetch() -> Bool {
+            guard accountIsCurrent() else {
+                if self.services === services, (try? deviceAccess.token()) == nil { environment.log(.pollSkippedGateClosed) }
+                return false
+            }
+            return true
         }
+        guard mayFetch() else { return }
         // The tapped record goes before the inbox preparation and the zone
         // poll: one fetch by name shows its card (#337).
         await fetchOpenedRecord(services)
-        guard accountIsCurrent(), stage == .ready else { return }
+        guard stage == .ready, mayFetch() else { return }
         if let preparing {
             await prepareInbox(services, permit: preparing)
-            guard accountIsCurrent() else { return }
+            guard mayFetch() else { return }
         }
         let before = try? await services.registry.list()
         var outcomes: [String: InboxMessageOutcome] = [:]
@@ -183,7 +200,7 @@ extension AppModel {
             // The zone poll goes before the other pushed names: within one
             // fetch a closed message is handled before its request, so it
             // keeps the request hidden.
-            guard accountIsCurrent() else { return }
+            guard mayFetch() else { return }
             let report = try await messenger.poll(permit: permit)
             let token = await messenger.inboxToken
             guard accountIsCurrent() else { return }

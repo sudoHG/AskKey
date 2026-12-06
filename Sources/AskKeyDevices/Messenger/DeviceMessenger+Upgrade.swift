@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 /// Only the protocol can create this capability. The store checks the predecessor under its writer lock.
 public struct VerifiedUpgradeChange: Sendable {
@@ -251,29 +252,63 @@ extension DeviceMessenger {
         }
         queuedAdvances.remove(entry.pairingID)
         upgradeRetry[entry.pairingID] = now.addingTimeInterval(30)
-        upgradeRetryTasks[entry.pairingID] = Task { [expected] in
+        let save = UUID()
+        let task = Task { [expected] in
             try? await submitUpgrade(envelope, expected: expected, epoch: epoch, permit: permit)
             upgradeRetryTasks[entry.pairingID] = nil
             await sendQueuedAdvances()
+            upgradeSaves[save] = nil
         }
+        upgradeRetryTasks[entry.pairingID] = task
+        upgradeSaves[save] = task
     }
 
     /// The first step of each phase that advanced behind a save, once that save is over. It re-reads
     /// the pairing, takes a fresh permit for the current gate and keeps CloudKit's retry-after.
     private func sendQueuedAdvances() async {
         guard let owner = identity.frozenCard else { return }
-        for pairingID in Array(queuedAdvances) where upgradeRetryTasks[pairingID] == nil {
-            guard let epoch = try? upgradeAccess.token(), let list = try? await registry.list() else { return }
-            let entries = list.devices.filter { $0.pairingID == pairingID }
-            guard let entry = entries.first, entries.count == 1, entry.platform != platform else {
-                queuedAdvances.remove(pairingID)
-                continue
-            }
-            guard upgradeInFlight.insert(pairingID).inserted else { continue }
+        for pairingID in Array(queuedAdvances) {
+            // Claim the step before any suspension, so a concurrent retry cannot send it a second time.
+            guard queuedAdvances.contains(pairingID), upgradeRetryTasks[pairingID] == nil,
+                  upgradeInFlight.insert(pairingID).inserted else { continue }
+            defer { upgradeInFlight.remove(pairingID) }
             queuedAdvances.remove(pairingID)
+            guard let epoch = try? upgradeAccess.token(), let list = try? await registry.list() else {
+                queuedAdvances.insert(pairingID)
+                return
+            }
+            let entries = list.devices.filter { $0.pairingID == pairingID }
+            guard let entry = entries.first, entries.count == 1, entry.platform != platform else { continue }
             try? await sendUpgrade(entry, owner: owner, epoch: epoch, advanced: true)
-            upgradeInFlight.remove(pairingID)
         }
+    }
+
+    /// Waits until every upgrade save that is out, and each step queued behind one, has been handed to
+    /// the transport and answered, or until `deadline` on this messenger's clock. A background push calls
+    /// it before the system may suspend the app. Returns whether nothing was left; on false, the durable
+    /// step is retried at the next wake.
+    public func settleUpgradeSends(until deadline: Date) async -> Bool {
+        while !upgradeSaves.isEmpty {
+            let pending = Array(upgradeSaves.values), clock = self.clock
+            guard clock.now() < deadline else { return false }
+            let finished = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let resumed = OSAllocatedUnfairLock(initialState: false)
+                let resume: @Sendable (Bool) -> Void = { finished in
+                    if resumed.withLock({ done in defer { done = true }; return !done }) { continuation.resume(returning: finished) }
+                }
+                let timer = Task {
+                    do { try await clock.sleep(until: deadline) } catch { return }
+                    resume(false)
+                }
+                Task {
+                    for task in pending { await task.value }
+                    timer.cancel()
+                    resume(true)
+                }
+            }
+            guard finished else { return false }
+        }
+        return queuedAdvances.isEmpty
     }
 
     private func submitUpgrade(_ envelope: DeviceEnvelope, expected: PairedDevice, epoch: UInt64, permit: DeviceSendPermit) async throws {

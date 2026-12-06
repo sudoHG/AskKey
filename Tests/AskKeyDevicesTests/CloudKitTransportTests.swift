@@ -386,12 +386,50 @@ final class CloudKitTransportTests: XCTestCase {
         access.finishRecheck(newer, account: "_first") { true }
         let permit = try access.permit()
         held.open()
-        try await lateFailure.waitForArrivals(1)
-        XCTAssertTrue(permit.isValid, "the late authentication failure belongs to an older check")
+        try await waitForNoAccountProbe(inbox)
+        XCTAssertEqual(lateFailure.arrived, 0, "a caller that gave up gets no late answer")
+        XCTAssertTrue(permit.isValid)
         service.duringAccountStatus = nil
         service.statusError = nil
         service.userRecordNameValue = "_first"
         await XCTAssertEqualAsync(await inbox.accountState(storedUserRecordName: "_first"), .available(userRecordName: "_first"))
+    }
+
+    /// One probe is out per transport however often callers retry during a stall, each caller keeps
+    /// its own deadline, and a status that arrives after every caller gave up asks for no user record.
+    func testCallersJoinTheOutstandingAccountProbeAndAnExpiredOneStopsAtTheStatus() async throws {
+        let inbox = transport(phone, .iOS), held = Gate()
+        service.duringAccountStatus = { await held.wait() }
+        let first = Task { await inbox.accountState(storedUserRecordName: nil) }
+        try await held.waitForArrivals(1)
+        clock.advance(by: 10)
+        let secondDeadline = clock.now().addingTimeInterval(CloudKitDeviceTransport.accountProbeDeadline)
+        let second = Task { await inbox.accountState(storedUserRecordName: nil) }
+        for _ in 0..<400 {
+            if await inbox.accountProbeDeadline == secondDeadline { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        clock.advance(by: 20)
+        await XCTAssertEqualAsync(await first.value, .temporarilyUnavailable)
+        clock.advance(by: 10)
+        await XCTAssertEqualAsync(await second.value, .temporarilyUnavailable)
+        XCTAssertEqual(held.arrived, 1, "the second caller joined the stalled probe")
+        XCTAssertEqual(service.accountCalls.status, 1)
+        service.userRecordNameValue = "_late"
+        held.open()
+        try await waitForNoAccountProbe(inbox)
+        XCTAssertEqual(service.accountCalls.userRecord, 0, "nobody waited for the user record any more")
+        await XCTAssertEqualAsync(await inbox.accountState(storedUserRecordName: nil), .available(userRecordName: "_late"))
+        XCTAssertEqual(service.accountCalls.status, 2)
+        XCTAssertEqual(service.accountCalls.userRecord, 1)
+    }
+
+    private func waitForNoAccountProbe(_ inbox: CloudKitDeviceTransport) async throws {
+        for _ in 0..<400 {
+            if await inbox.accountProbe == nil { return }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTFail("the account probe did not finish")
     }
 
     func testAccountStates() async {

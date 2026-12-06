@@ -28,10 +28,12 @@ extension DeviceUpgradeTests {
             XCTAssertEqual(try device.store.loadPairedDeviceList().device(peer.id)?.phase, platform == .iOS ? .ready : .committing)
             XCTAssertNil(h.transport.lastSent(next, from: device.id), "\(platform)")
             await XCTAssertEqualAsync(await device.messenger.queuedAdvances, [pair])
+            // A background push waits, within its budget, until the queued step has gone out.
+            let messenger = device.messenger, deadline = h.clock.now().addingTimeInterval(20)
+            let settling = Task { await messenger.settleUpgradeSends(until: deadline) }
             gate.open()
-            while case let tasks = await device.messenger.upgradeRetryTasks.values, !tasks.isEmpty {
-                for task in tasks { await task.value }
-            }
+            let settled = await settling.value
+            XCTAssertTrue(settled, "\(platform)")
             XCTAssertNotNil(h.transport.lastSent(next, from: device.id), "\(platform)")
             await XCTAssertEqualAsync(await device.messenger.queuedAdvances, [])
             h.transport.beforeSubmission = nil
@@ -42,6 +44,55 @@ extension DeviceUpgradeTests {
             XCTAssertEqual(try mac.store.loadPairedDeviceList().device(phone.id)?.phase, .active, "\(platform)")
             XCTAssertEqual(try phone.store.loadPairedDeviceList().device(mac.id)?.phase, .active, "\(platform)")
         }
+    }
+
+    /// The phone's pass resends its card publication, which CloudKit holds, and the Offer it fetches
+    /// queues Ready behind it. Returns the gate that holds the publication.
+    private func queueReadyBehindAHeldPublication(_ h: DeviceHarness, mac: SimulatedDevice, phone: SimulatedDevice,
+                                                  pair: PairingID) async throws -> Gate {
+        try seed(mac, on: phone, pair: pair, flagged: false)
+        try seed(phone, on: mac, pair: pair, flagged: true)
+        _ = try await phone.poll()
+        _ = try await mac.poll()
+        h.clock.advance(by: 31)
+        let gate = Gate()
+        h.transport.beforeSubmission = { if $0.kind == Int64(MessageKind.cardPublication.rawValue) { await gate.wait() } }
+        _ = try await phone.messenger.poll()
+        try await gate.waitForArrivals(1)
+        await XCTAssertEqualAsync(await phone.messenger.queuedAdvances, [pair])
+        return gate
+    }
+
+    /// Past its deadline a push stops waiting; the queued step still goes out once the save ends.
+    func testSettlingStopsAtTheDeadlineAndTheQueuedStepFollowsLater() async throws {
+        let h = DeviceHarness(), mac = try h.makeDevice(.macOS), phone = try h.makeDevice(.iOS)
+        let pair = try XCTUnwrap(PairingID(rawValue: Data(repeating: 73, count: 16)))
+        let gate = try await queueReadyBehindAHeldPublication(h, mac: mac, phone: phone, pair: pair)
+        defer { gate.open() }
+        let messenger = phone.messenger, deadline = h.clock.now().addingTimeInterval(20)
+        let settling = Task { await messenger.settleUpgradeSends(until: deadline) }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        h.clock.advance(by: 20)
+        let settled = await settling.value
+        XCTAssertFalse(settled)
+        XCTAssertNil(h.transport.lastSent(.upgradeReady, from: phone.id))
+        gate.open()
+        _ = await messenger.settleUpgradeSends(until: .distantFuture)
+        XCTAssertNotNil(h.transport.lastSent(.upgradeReady, from: phone.id))
+    }
+
+    /// Retries that race the queue's drain send the queued step once, not again within 30 seconds.
+    func testRetriesRacingTheDrainSendTheQueuedStepOnce() async throws {
+        let h = DeviceHarness(), mac = try h.makeDevice(.macOS), phone = try h.makeDevice(.iOS)
+        let pair = try XCTUnwrap(PairingID(rawValue: Data(repeating: 74, count: 16)))
+        let gate = try await queueReadyBehindAHeldPublication(h, mac: mac, phone: phone, pair: pair)
+        let messenger = phone.messenger
+        gate.open()
+        let retries = (0..<6).map { _ in Task { try? await messenger.retryUpgrades() } }
+        for retry in retries { await retry.value }
+        _ = await messenger.settleUpgradeSends(until: .distantFuture)
+        XCTAssertEqual(h.transport.sentEnvelopes.filter { $0.kind == Int64(MessageKind.upgradeReady.rawValue) }.count, 1)
+        await XCTAssertEqualAsync(await messenger.queuedAdvances, [])
     }
 
     /// A queued step follows a removal, never the pairing it replaced.
@@ -61,9 +112,7 @@ extension DeviceUpgradeTests {
         await XCTAssertEqualAsync(await phone.messenger.queuedAdvances, [pair])
         _ = try await phone.messenger.removeDevice(mac.id)
         gate.open()
-        while case let tasks = await phone.messenger.upgradeRetryTasks.values, !tasks.isEmpty {
-            for task in tasks { await task.value }
-        }
+        _ = await phone.messenger.settleUpgradeSends(until: .distantFuture)
         XCTAssertNil(h.transport.lastSent(.upgradeReady, from: phone.id))
         await XCTAssertEqualAsync(await phone.messenger.queuedAdvances, [])
     }

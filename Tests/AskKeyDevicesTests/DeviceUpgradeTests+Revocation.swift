@@ -23,7 +23,7 @@ extension DeviceUpgradeTests {
         access.setAvailable(true)
         gate.open()
         _ = try? await polling.value
-        for task in await messenger.upgradeRetryTasks.values { await task.value }
+        _ = await messenger.settleUpgradeSends(until: .distantFuture)
         XCTAssertNil(h.transport.lastSent(.upgradeCommit, from: mac.id))
     }
 
@@ -77,7 +77,7 @@ extension DeviceUpgradeTests {
         completed.open()
         gate.open()
         try await polling.value
-        for task in await mac.messenger.upgradeRetryTasks.values { await task.value }
+        _ = await mac.messenger.settleUpgradeSends(until: .distantFuture)
         XCTAssertEqual(gate.arrived, 1)
     }
 }

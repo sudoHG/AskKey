@@ -21,9 +21,10 @@ public enum CloudKitAccountState: Hashable, Sendable {
 }
 
 extension CloudKitDeviceTransport {
-    /// `CKContainer`'s account calls take no operation timeout. A probe that has not answered by
-    /// then reads as temporarily unavailable, so the caller's backoff checks again; a late answer
-    /// is dropped, and the caller's newer check ticket ignores its authentication failure.
+    /// `CKContainer`'s account calls take no operation timeout. A caller whose probe has not answered by
+    /// then reads the account as temporarily unavailable, so its backoff checks again. At most one probe
+    /// is out per transport: later callers join it, each with its own deadline, and a status that comes
+    /// back after every caller gave up does not start the user record call.
     public static let accountProbeDeadline: TimeInterval = 30
 
     /// The account state, compared with `storedUserRecordName`: the account
@@ -35,7 +36,8 @@ extension CloudKitDeviceTransport {
         guard !isRetired else { return .temporarilyUnavailable }
         accountQuery &+= 1
         let query = accountQuery
-        let state = await boundedAccountState(storedUserRecordName: storedUserRecordName, onAuthenticationFailure: onAuthenticationFailure)
+        let state = Self.state(of: await joinAccountProbe(until: clock.now().addingTimeInterval(Self.accountProbeDeadline)),
+                               storedUserRecordName: storedUserRecordName, onAuthenticationFailure: onAuthenticationFailure)
         guard !isRetired else { return .temporarilyUnavailable }
         guard query == accountQuery else { return .temporarilyUnavailable }
         switch state {
@@ -47,57 +49,83 @@ extension CloudKitDeviceTransport {
         return state
     }
 
-    /// Whichever comes first: the probe's answer or the deadline on the injected clock. Neither
-    /// waits for the other, because CloudKit's account calls need not stop when cancelled.
-    private nonisolated func boundedAccountState(storedUserRecordName: String?,
-                                                 onAuthenticationFailure: @escaping @Sendable () -> Void) async -> CloudKitAccountState {
-        let deadline = clock.now().addingTimeInterval(Self.accountProbeDeadline)
+    /// Whichever comes first: the outstanding probe's answer or this caller's deadline on the injected
+    /// clock. Neither waits for the other, because CloudKit's account calls need not stop when cancelled.
+    private func joinAccountProbe(until deadline: Date) async -> AccountCheckAnswer {
+        accountProbeDeadline = max(accountProbeDeadline ?? deadline, deadline)
+        let probe = accountProbe ?? startAccountProbe()
         let clock = self.clock
-        return await withCheckedContinuation { (continuation: CheckedContinuation<CloudKitAccountState, Never>) in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<AccountCheckAnswer, Never>) in
             let answered = OSAllocatedUnfairLock(initialState: false)
-            let answer: @Sendable (CloudKitAccountState) -> Void = { state in
-                if answered.withLock({ done in defer { done = true }; return !done }) { continuation.resume(returning: state) }
+            let answer: @Sendable (AccountCheckAnswer) -> Void = { result in
+                if answered.withLock({ done in defer { done = true }; return !done }) { continuation.resume(returning: result) }
             }
             let timer = Task {
                 do { try await clock.sleep(until: deadline) } catch { return }
-                answer(.temporarilyUnavailable)
+                answer(.expired)
             }
             Task {
-                let state = await self.currentAccountState(storedUserRecordName: storedUserRecordName,
-                                                           onAuthenticationFailure: onAuthenticationFailure)
+                let result = await probe.value
                 timer.cancel()
-                answer(state)
+                answer(result)
             }
         }
     }
 
-    private nonisolated func currentAccountState(storedUserRecordName: String?, onAuthenticationFailure: @Sendable () -> Void) async -> CloudKitAccountState {
+    private func startAccountProbe() -> Task<AccountCheckAnswer, Never> {
+        let service = self.service
+        let probe = Task {
+            let answer = await Self.probeAccount(service: service) { await self.accountProbeIsWanted() }
+            accountProbeFinished()
+            return answer
+        }
+        accountProbe = probe
+        return probe
+    }
+
+    private func accountProbeIsWanted() -> Bool {
+        accountProbeDeadline.map { clock.now() < $0 } ?? false
+    }
+
+    private func accountProbeFinished() {
+        accountProbe = nil
+        accountProbeDeadline = nil
+    }
+
+    private static func probeAccount(service: any CloudKitInboxService,
+                                     isWanted: @Sendable () async -> Bool) async -> AccountCheckAnswer {
         let status: CKAccountStatus
         do {
             status = try await service.accountStatus()
         } catch {
-            return Self.unavailableState(for: error, onAuthenticationFailure: onAuthenticationFailure)
+            return .failure(error)
         }
-        switch status {
-        case .available:
-            let current: String
-            do {
-                current = try await service.userRecordName()
-            } catch {
-                return Self.unavailableState(for: error, onAuthenticationFailure: onAuthenticationFailure)
-            }
+        guard status == .available else { return .status(status) }
+        guard await isWanted() else { return .expired }
+        do {
+            return .signedIn(try await service.userRecordName())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private static func state(of answer: AccountCheckAnswer, storedUserRecordName: String?,
+                              onAuthenticationFailure: @Sendable () -> Void) -> CloudKitAccountState {
+        switch answer {
+        case .signedIn(let current):
             if let storedUserRecordName, storedUserRecordName != current {
                 return .accountChanged(userRecordName: current)
             }
             return .available(userRecordName: current)
-        case .noAccount:
+        case .status(.noAccount):
             return .noAccount
-        case .restricted:
+        case .status(.restricted):
             return .restricted
-        case .couldNotDetermine, .temporarilyUnavailable:
+        case .status, .expired:
             return .temporarilyUnavailable
-        @unknown default:
-            return .temporarilyUnavailable
+        case .failed(let failure):
+            if failure.isAuthenticationFailure { onAuthenticationFailure() }
+            return failure.isNotAuthenticated ? .noAccount : .temporarilyUnavailable
         }
     }
 
@@ -113,9 +141,24 @@ extension CloudKitDeviceTransport {
             continuation.onTermination = { _ in notificationCenter.removeObserver(observer) }
         }
     }
+}
 
-    private static func unavailableState(for error: Error, onAuthenticationFailure: @Sendable () -> Void) -> CloudKitAccountState {
-        if CloudKitErrorMapping.isAuthenticationFailure(error) { onAuthenticationFailure() }
-        return CloudKitErrorMapping.cloudKitError(error)?.code == .notAuthenticated ? .noAccount : .temporarilyUnavailable
+/// What one shared account probe found, before each caller compares it with its own stored account.
+enum AccountCheckAnswer: Sendable {
+    case signedIn(String)
+    /// Any status but available.
+    case status(CKAccountStatus)
+    case failed(AccountCheckFailure)
+    /// No caller still waited, or this caller's deadline passed first.
+    case expired
+
+    static func failure(_ error: Error) -> AccountCheckAnswer {
+        .failed(AccountCheckFailure(isAuthenticationFailure: CloudKitErrorMapping.isAuthenticationFailure(error),
+                                    isNotAuthenticated: CloudKitErrorMapping.cloudKitError(error)?.code == .notAuthenticated))
     }
+}
+
+struct AccountCheckFailure: Sendable {
+    let isAuthenticationFailure: Bool
+    let isNotAuthenticated: Bool
 }

@@ -55,7 +55,7 @@ final class DeviceUpgradePollingTests: XCTestCase {
         }
         func pollPhone() async throws {
             _ = try await phone.messenger.poll()
-            for task in await phone.messenger.upgradeRetryTasks.values { await task.value }
+            _ = await phone.messenger.settleUpgradeSends(until: .distantFuture)
         }
         func passPoll() async throws {
             let before = fetches.value

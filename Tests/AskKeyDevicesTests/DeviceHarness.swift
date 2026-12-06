@@ -158,9 +158,7 @@ final class SimulatedDevice {
         let report = try await messenger.poll()
         // Protocol step tests deliver all scheduled saves, and any step queued behind one,
         // before stepping the other device.
-        while case let tasks = await messenger.upgradeRetryTasks.values, !tasks.isEmpty {
-            for task in tasks { await task.value }
-        }
+        _ = await messenger.settleUpgradeSends(until: .distantFuture)
         return report
     }
 

@@ -30,12 +30,12 @@ final class IdentityMigrationTests: XCTestCase {
         func pollPhone() async {
             await w.model.processInbox()
             if let current = w.model.services?.messenger {
-                for task in await current.upgradeRetryTasks.values { await task.value }
+                _ = await current.settleUpgradeSends(until: .distantFuture)
             }
         }
         func pollMac() async throws {
             _ = try await messenger.poll()
-            for task in await messenger.upgradeRetryTasks.values { await task.value }
+            _ = await messenger.settleUpgradeSends(until: .distantFuture)
         }
         // Any Face ID prompt would fail: the upgrade must not ask for one.
         phone.approvalBehavior = .cancel
@@ -54,7 +54,7 @@ final class IdentityMigrationTests: XCTestCase {
         w.clock.advance(by: 601)
         await w.model.becameActive()
         if let current = w.model.services?.messenger {
-            for task in await current.upgradeRetryTasks.values { await task.value }
+            _ = await current.settleUpgradeSends(until: .distantFuture)
         }
         let resealed = try XCTUnwrap(w.cloud.sent(.upgradeReady, from: phone.deviceID).last)
         XCTAssertNotEqual(resealed.recordName, firstReady.recordName)
@@ -119,7 +119,7 @@ final class IdentityMigrationTests: XCTestCase {
         let phone = try w.phone
         await w.model.processInbox()
         let messenger = try XCTUnwrap(w.model.services?.messenger)
-        for task in await messenger.upgradeRetryTasks.values { await task.value }
+        _ = await messenger.settleUpgradeSends(until: .distantFuture)
         XCTAssertEqual(w.cloud.sent(.cardPublication, from: phone.deviceID).count, 1)
         XCTAssertEqual(w.model.stage, .ready)
     }

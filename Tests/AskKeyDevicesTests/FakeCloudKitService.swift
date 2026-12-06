@@ -70,6 +70,9 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     /// Runs before each account status answer, for example to hold it.
     var duringAccountStatus: (@Sendable () async -> Void)? { get { locked { _duringAccountStatus } } set { locked { _duringAccountStatus = newValue } } }
     private var _duringAccountStatus: (@Sendable () async -> Void)?
+    /// How many account status and user record calls the transport started.
+    var accountCalls: (status: Int, userRecord: Int) { locked { _accountCalls } }
+    private var _accountCalls = (status: 0, userRecord: 0)
 
     private var _subscriptionFetchError: Error?
     private var _subscriptionAnswers: [CKSubscription.ID: Error] = [:]
@@ -150,6 +153,7 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     // MARK: CloudKitInboxService
 
     func accountStatus() async throws -> CKAccountStatus {
+        locked { _accountCalls.status += 1 }
         await duringAccountStatus?()
         return try locked {
             if let _statusError { throw _statusError }
@@ -158,7 +162,10 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     }
 
     func userRecordName() async throws -> String {
-        locked { _userRecordName }
+        locked {
+            _accountCalls.userRecord += 1
+            return _userRecordName
+        }
     }
 
     func zoneExists(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws -> Bool {

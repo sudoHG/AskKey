@@ -25,6 +25,8 @@ public final class AskKeyAppDelegate: NSObject, UIApplicationDelegate, UNUserNot
         let arrivedAt = Date()
         Task { @MainActor in
             await model.receivedPush(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil)
+            // An upgrade step this wake produced reaches CloudKit before iOS may suspend the app.
+            await model.finishUpgradeSends(pushArrivedAt: arrivedAt)
             completionHandler(.newData)
         }
     }

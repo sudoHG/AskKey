@@ -16,12 +16,12 @@ final class DeviceUpgradeCoordinatorTests: XCTestCase {
         try h.seedLegacyPairing(pair)
         func pollPhone() async throws {
             _ = try await phone.messenger.poll()
-            for task in await phone.messenger.upgradeRetryTasks.values { await task.value }
+            _ = await phone.messenger.settleUpgradeSends(until: .distantFuture)
         }
         func pollMac() async throws {
             await h.coordinator.refresh()
             let messenger = try XCTUnwrap(h.coordinator.services?.messenger)
-            for task in await messenger.upgradeRetryTasks.values { await task.value }
+            _ = await messenger.settleUpgradeSends(until: .distantFuture)
         }
         await h.coordinator.launch()
         XCTAssertNil(h.library.vault.approvalRequests.activeApproverGeneration(pairingID: pair.rawValue))
