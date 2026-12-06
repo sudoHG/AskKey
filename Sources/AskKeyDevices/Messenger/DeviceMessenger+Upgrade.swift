@@ -6,15 +6,24 @@ public struct VerifiedUpgradeChange: Sendable {
     fileprivate let previous: PairedDevice
     fileprivate let next: PairedDevice
     fileprivate let permit: DeviceSendPermit
+    /// Clears a saved acknowledgement's pending flag on the entry as stored, which may carry newer local
+    /// fields (a delivery check, a name), as long as its protocol state is still `previous`'s.
+    fileprivate var settlesAcknowledgement = false
 
     public func commit(to current: PairedDeviceList, save: (PairedDeviceList) throws -> Void) throws {
         try DeviceSendPermit.submit(with: permit) {
-            guard current.device(previous.deviceID) == previous,
+            guard let stored = current.device(previous.deviceID), stored.pairingID == previous.pairingID,
+                  settlesAcknowledgement ? stored.sameProtocolState(as: previous) : stored == previous,
                   current.devices.filter({ $0.pairingID == previous.pairingID }).count == 1 else {
                 throw DeviceMessageRefusal.bindingMismatch
             }
+            var target = next
+            if settlesAcknowledgement {
+                target = stored
+                target.acknowledgementPending = false
+            }
             var updated = current
-            do { try updated.apply(.add(next)) }
+            do { try updated.apply(.add(target)) }
             catch PairedDeviceListError.keyConflict { throw DeviceMessageRefusal.keyConflict }
             try save(updated)
         }
@@ -327,13 +336,15 @@ extension DeviceMessenger {
             if try await transport.sendCreatingRecord(envelope, permit: permit) { upgradeSaves &+= 1 }
             // An inbound reply or removal can supersede a save while CloudKit is answering.
             guard permit.isValid, sendPermits[expected.deviceID] === permit else { return }
-            // A delivery check or a rename may have changed the entry's other fields while CloudKit
-            // answered; the saved acknowledgement still settles, or it would be sent again every 30 seconds.
-            if expected.acknowledgement != nil, let current = try await registry.list().device(expected.deviceID),
-               current.pairingID == expected.pairingID, current.sameProtocolState(as: expected) {
-                var delivered = current
+            // A delivery check or a rename may change the entry's other fields while CloudKit answers; the
+            // saved acknowledgement still settles in one write, or it would be sent again every 30 seconds.
+            if expected.acknowledgement != nil {
+                let permit = try registerUpgradePermit(for: expected, epoch: epoch)
+                defer { releaseUpgradePermit(permit, for: expected.deviceID) }
+                var delivered = expected
                 delivered.acknowledgementPending = false
-                try await persist(delivered, after: current, epoch: epoch)
+                try await registry.apply(VerifiedUpgradeChange(previous: expected, next: delivered, permit: permit,
+                                                               settlesAcknowledgement: true))
             }
             upgradeRetry[expected.pairingID] = clock.now().addingTimeInterval(30)
         } catch DeviceTransportError.rateLimited(let wait) {

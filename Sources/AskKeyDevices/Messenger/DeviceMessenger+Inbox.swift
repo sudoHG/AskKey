@@ -29,10 +29,6 @@ public struct InboxReport: Hashable, Sendable {
     public var outcomes: [String: InboxMessageOutcome] = [:]
     /// Device traffic closed before the first fetch, so nothing was fetched.
     public var gateClosedBeforeFetch = false
-    /// What became of each owed unpair notice this poll tried again. Log them; they name no peer.
-    public var unpairNotices: [UnpairNoticeEvent] = []
-    /// The removed pairings whose owed unpair notice went out in this poll.
-    public var sentUnpairNotices: Set<PairingID> = []
     public init() {}
 }
 
@@ -136,11 +132,6 @@ extension DeviceMessenger {
         }
         report.held = held.count
         try await advanceTimers()
-        // After the batch, so marking a removed pairing revoked cannot unsettle it.
-        for (pairing, event) in await retryUnpairNotices() {
-            report.unpairNotices.append(event)
-            if event == .sent { report.sentUnpairNotices.insert(pairing) }
-        }
         return report
     }
 

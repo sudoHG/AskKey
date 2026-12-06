@@ -93,6 +93,32 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         XCTAssertTrue(phoneList.isEmpty, "the iPhone removed the Mac after the retried notice")
     }
 
+    /// Review round 1: a fetch that fails does not hold back the kept notice.
+    func testAKeptUnpairNoticeGoesOutAfterAFailedFetch() async throws {
+        try await harness.pairPhone()
+        let coordinator = harness.coordinator
+        harness.transport.failNextSends(with: [.networkUnavailable])
+        _ = await coordinator.removeDevice(harness.phone.deviceID)
+        harness.clock.advance(by: 31)
+        harness.transport.failNextZoneFetches(with: [.serviceUnavailable])
+        await coordinator.refresh()
+        XCTAssertTrue(harness.script.loggedEvents.contains(.pollFailed))
+        XCTAssertTrue(harness.script.loggedEvents.contains(.unpairNotice(.sent)))
+        XCTAssertNil(coordinator.lastIssue)
+    }
+
+    /// Review round 1: pairing the same iPhone again drops the kept notice, and the issue that says to remove
+    /// this Mac on the iPhone, which would now remove the new pairing, clears.
+    func testPairingTheIPhoneAgainClearsTheUnsentNoticeIssue() async throws {
+        try await harness.pairPhone()
+        harness.transport.failNextSends(with: [.networkUnavailable])
+        _ = await harness.coordinator.removeDevice(harness.phone.deviceID)
+        XCTAssertEqual(harness.coordinator.lastIssue, .unpairNoticeNotSent)
+        try await harness.pairPhone()
+        XCTAssertNil(harness.coordinator.lastIssue)
+        XCTAssertEqual(try harness.library.vault.storedPairedDeviceList().unpairNotices, [])
+    }
+
     func testRemovalAndRenamingNeedTheManagementSession() async throws {
         try await harness.pairPhone()
         let coordinator = harness.coordinator

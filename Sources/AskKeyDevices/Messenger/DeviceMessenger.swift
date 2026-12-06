@@ -96,6 +96,7 @@ public actor DeviceMessenger {
     /// Unpair notices being sent, and when a failed one may be tried again (ADR 0014 → Revocation).
     var unpairSending: Set<PairingID> = []
     var unpairRetryAt: [PairingID: Date] = [:]
+    var displacedUnpairNotices = 0
     /// When each record was first fetched, for the 30-second freezing rule.
     var firstFetched: [String: Date] = [:]
     var failureCounts: [String: Int] = [:]
@@ -551,7 +552,7 @@ public actor DeviceMessenger {
         case .add:
             guard let permit else { throw DeviceMessageRefusal.bindingMismatch }
             return try await registry.apply(change, permit: permit) { [removalHook] entry in await removalHook?(entry) }
-        case .remove(let id, let pairingID), .removeNotifying(let id, let pairingID, _):
+        case .remove(let id, let pairingID), .removeNotifying(let id, let pairingID, at: _):
             if let permit {
                 guard try await registry.revokeStored(id, pairingID: pairingID, permit: permit, undo: undo) else { return .dropped }
             } else {

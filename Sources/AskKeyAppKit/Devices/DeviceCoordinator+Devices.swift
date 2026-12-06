@@ -131,7 +131,9 @@ extension DeviceCoordinator {
                 environment.log(.unpairNotice(notice))
                 if lifecycle == self.lifecycle {
                     lastIssue = .unpairNoticeNotSent
-                    if case .deferred = notice { untoldRemoval = entry?.pairingID } else { untoldRemoval = nil }
+                    if case .deferred = notice, let entry {
+                        untoldRemoval = (entry.deviceID, entry.pairingID)
+                    } else { untoldRemoval = nil }
                 }
             }
         } catch DeviceMessengerError.unknownDevice {
@@ -152,9 +154,20 @@ extension DeviceCoordinator {
 
     /// Logs what became of kept unpair notices. Once the notice of the removal `lastIssue` reports goes
     /// out, the issue clears.
-    func noteUnpairNotices(_ report: InboxReport) {
-        for event in report.unpairNotices { environment.log(.unpairNotice(event)) }
-        guard let untold = untoldRemoval, report.sentUnpairNotices.contains(untold) else { return }
+    func noteUnpairNotices(_ report: UnpairNoticeReport) {
+        for event in report.events { environment.log(.unpairNotice(event)) }
+        if let untold = untoldRemoval, report.sent.contains(untold.pairing) { clearUntoldRemoval() }
+    }
+
+    /// Pairing the same device again supersedes the kept notice, and removing "this Mac on that device"
+    /// would now remove the new pairing, so the issue clears.
+    func noteRepairing(in list: PairedDeviceList) {
+        guard let untold = untoldRemoval,
+              list.devices.contains(where: { $0.deviceID == untold.device && $0.pairingID != untold.pairing }) else { return }
+        clearUntoldRemoval()
+    }
+
+    private func clearUntoldRemoval() {
         untoldRemoval = nil
         if lastIssue == .unpairNoticeNotSent { lastIssue = nil }
     }

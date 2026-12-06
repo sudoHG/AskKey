@@ -490,8 +490,7 @@ final class NotificationProcessorTests: XCTestCase {
                     try writer.latchRemoval(world.mac.pairingID)
                 } else {
                     var removed = try writer.loadPairedDeviceList()
-                    try removed.apply(.removeNotifying(world.mac.identity.id, pairingID: world.mac.pairingID,
-                                                       expiresAt: world.clock.now().addingTimeInterval(MessageKind.unpairNoticeLifetime)))
+                    try removed.apply(.removeNotifying(world.mac.identity.id, pairingID: world.mac.pairingID, at: world.clock.now()))
                     try writer.savePairedDeviceList(removed)
                     XCTAssertEqual(try writer.loadPairedDeviceList().unpairNotices.map(\.pairingID), [world.mac.pairingID])
                 }

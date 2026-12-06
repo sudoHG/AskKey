@@ -118,9 +118,10 @@ public enum PairedDeviceChange: Hashable, Sendable {
     case add(PairedDevice)
     case rename(DeviceID, pairingID: PairingID, displayName: String)
     case remove(DeviceID, pairingID: PairingID)
-    /// `remove`, keeping an unpair notice for the entry until `forgetUnpairNotice` when its peer can open
-    /// one. The notice's lifetime ends at `expiresAt`.
-    case removeNotifying(DeviceID, pairingID: PairingID, expiresAt: Date)
+    /// `remove` at `at`, keeping an unpair notice for the entry until `forgetUnpairNotice` when its peer
+    /// can open one. The notice's lifetime ends 30 days later. Notices expired by then go first; of eight
+    /// unexpired ones the oldest gives way.
+    case removeNotifying(DeviceID, pairingID: PairingID, at: Date)
     /// The unpair notice for this removed pairing went out, or its lifetime ended.
     case forgetUnpairNotice(PairingID)
     /// The peer was reached: this device received its delivery check.
@@ -201,9 +202,9 @@ public struct PairedDeviceList: Hashable, Sendable {
         case .rename(let id, let pairingID, let name):
             return update(id, pairingID) { $0.displayName = DeviceDisplayName.clean(name) }
         case .remove(let id, let pairingID):
-            return remove(id, pairingID, noticeExpiry: nil)
-        case .removeNotifying(let id, let pairingID, let expiry):
-            return remove(id, pairingID, noticeExpiry: expiry)
+            return remove(id, pairingID, noticeAt: nil)
+        case .removeNotifying(let id, let pairingID, let date):
+            return remove(id, pairingID, noticeAt: date)
         case .forgetUnpairNotice(let pairingID):
             guard let index = unpairNotices.firstIndex(where: { $0.pairingID == pairingID }) else { return .dropped }
             unpairNotices.remove(at: index)
@@ -251,15 +252,18 @@ public struct PairedDeviceList: Hashable, Sendable {
         unpairNotices.removeAll { $0.deviceID == device.deviceID }
     }
 
-    private mutating func remove(_ id: DeviceID, _ pairingID: PairingID, noticeExpiry: Date?) -> PairedDeviceChangeOutcome {
+    private mutating func remove(_ id: DeviceID, _ pairingID: PairingID, noticeAt date: Date?) -> PairedDeviceChangeOutcome {
         guard let index = devices.firstIndex(where: { $0.deviceID == id && $0.pairingID == pairingID }) else {
             return .dropped
         }
         let entry = devices.remove(at: index)
-        if let noticeExpiry, let card = entry.unpairNoticeCard {
-            unpairNotices.removeAll { $0.deviceID == card.deviceID || $0.pairingID == pairingID }
+        if let date, let card = entry.unpairNoticeCard {
+            let seconds = UnixTime.seconds(date)
+            unpairNotices.removeAll {
+                $0.deviceID == card.deviceID || $0.pairingID == pairingID || UnixTime.seconds($0.expiresAt) <= seconds
+            }
             unpairNotices.append(PendingUnpairNotice(card: card, pairingID: pairingID,
-                                                     expiresAt: UnixTime.date(UnixTime.seconds(noticeExpiry))))
+                                                     expiresAt: UnixTime.date(seconds + Int64(MessageKind.unpairNoticeLifetime))))
             if unpairNotices.count > Self.maximumCount { unpairNotices.removeFirst(unpairNotices.count - Self.maximumCount) }
         }
         return .applied
@@ -328,6 +332,9 @@ public actor PairedDeviceRegistry {
     }
 
     nonisolated func latchRemoval(_ id: PairingID) throws { try store.latchRemoval(id) }
+
+    /// The stored list, read without the actor, for checks under the gate lock at submission.
+    nonisolated func storedList() throws -> PairedDeviceList { try store.loadPairedDeviceList() }
 
     /// A delayed peer notice may revoke only the entry it still identifies.
     func revokeStored(_ id: DeviceID, pairingID: PairingID, permit: DeviceSendPermit,

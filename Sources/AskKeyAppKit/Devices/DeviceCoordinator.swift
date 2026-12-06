@@ -171,7 +171,7 @@ package final class DeviceCoordinator {
     /// Unpair notices still owed to removed devices, as last read, and the removal whose unsent notice
     /// `lastIssue` reports, which a later poll's successful retry clears.
     @ObservationIgnored var owedUnpairNotices: Set<PairingID> = []
-    @ObservationIgnored var untoldRemoval: PairingID?
+    @ObservationIgnored var untoldRemoval: (device: DeviceID, pairing: PairingID)?
     /// The device a pairing just added, which gets a delivery check.
     @ObservationIgnored var deliveryCheckAfterPairing: DeviceID?
     /// The open system authentication prompt for the pairing confirmation;
@@ -480,7 +480,6 @@ package final class DeviceCoordinator {
             guard lifecycle == self.lifecycle else { return }
             if report.gateClosedBeforeFetch { environment.log(.pollSkippedGateClosed) }
             for refusal in report.refusals { environment.log(.messageRefused(refusal)) }
-            noteUnpairNotices(report)
             if services.messenger === messenger, let token { try? permit.checked { saveToken(token, account: account) } }
         } catch DeviceIdentityError.unusable {
             guard lifecycle == self.lifecycle else { return }
@@ -492,6 +491,11 @@ package final class DeviceCoordinator {
         } catch {
             guard lifecycle == self.lifecycle else { return }
             environment.log(.pollFailed)
+        }
+        // Kept unpair notices go out after every pass, also one whose fetch failed (ADR 0014 → Revocation).
+        if lifecycle == self.lifecycle, services.messenger === messenger, permit.isValid {
+            let notices = await messenger.sendOwedUnpairNotices(permit: permit)
+            if lifecycle == self.lifecycle { noteUnpairNotices(notices) }
         }
         await publish()
     }

@@ -76,7 +76,12 @@ public final class DeviceSendPermit: @unchecked Sendable {
     /// Only the terminal notices for a removal may use its revoked pairing.
     /// They still belong to the account and storage epoch that began the work.
     public func removalNotice(for id: PairingID) throws -> DeviceSendPermit {
-        let notice = DeviceSendPermit(access: access, epoch: epoch, pairing: id, afterRemoval: true)
+        try removalNotice(for: id) { true }
+    }
+
+    /// A kept unpair notice also holds only while the list still keeps it, checked under the gate lock.
+    func removalNotice(for id: PairingID, stillOwed: @escaping @Sendable () throws -> Bool) throws -> DeviceSendPermit {
+        let notice = DeviceSendPermit(access: access, epoch: epoch, pairing: id, afterRemoval: true, verifyStorage: stillOwed)
         try notice.checked {}
         return notice
     }

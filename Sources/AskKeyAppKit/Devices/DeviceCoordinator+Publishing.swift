@@ -34,6 +34,7 @@ extension DeviceCoordinator {
         guard lifecycle == self.lifecycle, deviceStorageIsCurrent() else { return }
         if let list {
             owedUnpairNotices = Set(list.unpairNotices.map(\.pairingID))
+            noteRepairing(in: list)
             listedDevices = list.devices
             unreachableDevices = unreachableDevices.filter { id in list.device(id) != nil }
             reconcileActiveApprovers(with: list.devices)

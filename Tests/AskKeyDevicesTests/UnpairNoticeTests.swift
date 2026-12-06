@@ -70,20 +70,21 @@ final class UnpairNoticeTests: XCTestCase {
                                                                    expiresAt: UnixTime.date(UnixTime.seconds(removedAt) + 30 * 86_400))])
             XCTAssertEqual(try PairedDeviceList(serialized: kept.serialized(owner: remover.card), owner: remover.card), kept)
 
-            // A failed send waits 30 seconds; then the next poll sends it, and it is forgotten.
-            let early = try await remover.poll()
-            XCTAssertEqual(early.unpairNotices, [])
+            // A failed send waits 30 seconds; then the next pass sends it, and it is forgotten.
+            let early = try await remover.pass().notices
+            XCTAssertEqual(early.events, [])
             XCTAssertNotNil(try peer.store.loadPairedDeviceList().device(remover.id))
             h.clock.advance(by: 31)
-            let retry = try await remover.poll()
-            XCTAssertEqual(retry.unpairNotices, [.sent])
-            XCTAssertEqual(retry.sentUnpairNotices, [pair])
+            let retry = try await remover.pass().notices
+            XCTAssertEqual(retry.events, [.sent])
+            XCTAssertEqual(retry.sent, [pair])
+            XCTAssertTrue(retry.createdRecord)
             XCTAssertEqual(try remover.store.loadPairedDeviceList().unpairNotices, [])
             _ = try await peer.poll()
             XCTAssertNil(try peer.store.loadPairedDeviceList().device(remover.id), "remover is Mac: \(removerIsMac)")
             h.clock.advance(by: 31)
             let notices = h.transport.sentEnvelopes.filter { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }
-            await XCTAssertEqualAsync(try await remover.poll().unpairNotices, [])
+            await XCTAssertEqualAsync(try await remover.pass().notices.events, [])
             XCTAssertEqual(h.transport.sentEnvelopes.filter { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }, notices)
         }
     }
@@ -95,11 +96,11 @@ final class UnpairNoticeTests: XCTestCase {
         let outcome = try await phone.messenger.removeDevice(mac.id)
         XCTAssertEqual(outcome, .deferred(.trafficClosed))
         XCTAssertNil(h.transport.lastSent(.unpairNotice, from: phone.id))
-        await XCTAssertEqualAsync(try await phone.poll().unpairNotices, [], "nothing goes out while traffic is closed")
+        await XCTAssertEqualAsync(try await phone.pass().notices.events, [], "nothing goes out while traffic is closed")
         // A new process knows nothing of the removal but the kept notice.
         phone.restart()
-        let report = try await phone.poll()
-        XCTAssertEqual(report.unpairNotices, [.sent])
+        let report = try await phone.pass().notices
+        XCTAssertEqual(report.events, [.sent])
         _ = try await mac.poll()
         XCTAssertNil(try mac.store.loadPairedDeviceList().device(phone.id))
     }
@@ -120,7 +121,7 @@ final class UnpairNoticeTests: XCTestCase {
         await XCTAssertEqualAsync(try await mac.messenger.removeDevice(phone.id), .deferred(.sendFailed))
         XCTAssertEqual(try mac.store.loadPairedDeviceList().unpairNotices.first?.card, phone.card)
         h.clock.advance(by: 31)
-        await XCTAssertEqualAsync(try await mac.poll().unpairNotices, [.sent])
+        await XCTAssertEqualAsync(try await mac.pass().notices.events, [.sent])
         _ = try await phone.poll()
         XCTAssertNil(try phone.store.loadPairedDeviceList().device(mac.id), "the ready phone verified it with the Mac's new card")
     }
@@ -141,9 +142,103 @@ final class UnpairNoticeTests: XCTestCase {
         _ = try await phone.messenger.removeDevice(mac.id)
         let sent = h.transport.sentEnvelopes.count
         h.clock.advance(by: 30 * 86_400)
-        await XCTAssertEqualAsync(try await phone.poll().unpairNotices, [.abandoned(.expired)])
+        await XCTAssertEqualAsync(try await phone.pass().notices.events, [.abandoned(.expired)])
         XCTAssertEqual(try phone.store.loadPairedDeviceList().unpairNotices, [])
         XCTAssertEqual(h.transport.sentEnvelopes.count, sent)
+    }
+
+    /// Review round 1: a clock set back after the removal must not stretch the sealed lifetime past 30 days,
+    /// which the peer would refuse as too long while the remover forgets the notice as sent.
+    func testAClockSetBackKeepsTheRetriedNoticeWithinItsLifetime() async throws {
+        let h = DeviceHarness()
+        let (mac, phone) = try await upgradedPair(h)
+        h.transport.failNextSends(with: [.networkUnavailable])
+        _ = try await phone.messenger.removeDevice(mac.id)
+        h.clock.advance(by: -3_600)
+        phone.restart()
+        await XCTAssertEqualAsync(try await phone.pass().notices.events, [.sent])
+        let notice = try XCTUnwrap(h.transport.lastSent(.unpairNotice, from: phone.id))
+        XCTAssertLessThanOrEqual(notice.expiresAt.timeIntervalSince(notice.sentAt), MessageKind.unpairNoticeLifetime)
+        let report = try await mac.poll()
+        XCTAssertEqual(report.refusals, [])
+        XCTAssertNil(try mac.store.loadPairedDeviceList().device(phone.id))
+    }
+
+    /// Review round 1: an inbox whose fetch keeps failing does not hold back the kept notice.
+    func testAKeptNoticeGoesOutWhenTheInboxFetchFails() async throws {
+        let h = DeviceHarness()
+        let (mac, phone) = try await upgradedPair(h)
+        h.transport.failNextSends(with: [.networkUnavailable])
+        _ = try await phone.messenger.removeDevice(mac.id)
+        h.clock.advance(by: 31)
+        h.transport.failNextZoneFetches(with: [.serviceUnavailable])
+        do {
+            _ = try await phone.messenger.poll()
+            XCTFail("the zone fetch was to fail")
+        } catch DeviceTransportError.serviceUnavailable {}
+        await XCTAssertEqualAsync(await phone.messenger.sendOwedUnpairNotices().events, [.sent])
+        _ = try await mac.poll()
+        XCTAssertNil(try mac.store.loadPairedDeviceList().device(phone.id))
+    }
+
+    /// Review round 1: a pass that read two kept notices sends neither once a new pairing with its device
+    /// dropped it, also when the new pairing lands while that notice waits for submission.
+    func testANoticeANewPairingDroppedIsNotSentByAPassThatReadItEarlier() async throws {
+        let h = DeviceHarness()
+        let mac = try h.makeDevice(.macOS), first = try h.makeDevice(.iOS), second = try h.makeDevice(.iOS)
+        try await h.pair(mac, first)
+        h.clock.advance(by: 11 * 60)
+        try await h.pair(mac, second)
+        h.clock.advance(by: 11 * 60)
+        h.transport.failNextSends(with: [.networkUnavailable])
+        _ = try await mac.messenger.removeDevice(first.id)
+        h.transport.failNextSends(with: [.networkUnavailable])
+        _ = try await mac.messenger.removeDevice(second.id)
+        XCTAssertEqual(try mac.store.loadPairedDeviceList().unpairNotices.map(\.deviceID), [first.id, second.id])
+        h.clock.advance(by: 31)
+        let gate = Gate()
+        defer { gate.open() }
+        h.transport.beforeSubmission = { envelope in
+            if envelope.kind == Int64(MessageKind.unpairNotice.rawValue), envelope.recipient == second.id.text { await gate.wait() }
+        }
+        let messenger = mac.messenger
+        let pass = Task { await messenger.sendOwedUnpairNotices() }
+        try await gate.waitForArrivals(1)
+        var list = try mac.store.loadPairedDeviceList()
+        let newPair = try XCTUnwrap(PairingID(rawValue: Data(repeating: 86, count: 16)))
+        try list.apply(.add(PairedDevice(card: second.card, pairingID: newPair, displayName: "Phone", pairedAt: h.clock.now())))
+        try mac.store.savePairedDeviceList(list)
+        gate.open()
+        let report = await pass.value
+        XCTAssertEqual(report.events, [.sent, .abandoned(.superseded)])
+        XCTAssertEqual(h.transport.records(in: second.id).filter { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }, [])
+        XCTAssertEqual(try mac.store.loadPairedDeviceList().device(second.id)?.pairingID, newPair)
+    }
+
+    /// Review round 1: eight notices are kept at most. Expired ones give way first; an unexpired one that has
+    /// to give way is reported by the next pass.
+    func testANinthNoticeFirstReplacesAnExpiredOneAndReportsADisplacedOne() async throws {
+        for allUnexpired in [false, true] {
+            let h = DeviceHarness()
+            let mac = try h.makeDevice(.macOS)
+            var removed: [SimulatedDevice] = []
+            for _ in 0..<8 { removed.append(try h.makeDevice(.iOS)) }
+            let last = try h.makeDevice(.iOS)
+            let now = h.clock.now()
+            var list = try PairedDeviceList(devices: [PairedDevice(card: last.card, pairingID: pair, displayName: "Phone", pairedAt: now)])
+            list.unpairNotices = removed.enumerated().map { index, device in
+                let expiry = index == 0 && !allUnexpired ? now : now.addingTimeInterval(TimeInterval(86_400 + index))
+                return PendingUnpairNotice(card: device.card, pairingID: PairingID(rawValue: Data(repeating: UInt8(index), count: 16))!,
+                                           expiresAt: UnixTime.date(UnixTime.seconds(expiry)))
+            }
+            try mac.store.savePairedDeviceList(list)
+            h.transport.failNextSends(with: [.networkUnavailable])
+            await XCTAssertEqualAsync(try await mac.messenger.removeDevice(last.id), .deferred(.sendFailed))
+            let kept = try mac.store.loadPairedDeviceList().unpairNotices.map(\.deviceID)
+            XCTAssertEqual(kept, removed.dropFirst().map(\.id) + [last.id], "all unexpired: \(allUnexpired)")
+            let pass = await mac.messenger.sendOwedUnpairNotices()
+            XCTAssertEqual(pass.events.filter { $0 == .abandoned(.displaced) }.count, allUnexpired ? 1 : 0)
+        }
     }
 
     func testAKeptNoticeIsNoEntryAndAnotherPairingSupersedesIt() async throws {

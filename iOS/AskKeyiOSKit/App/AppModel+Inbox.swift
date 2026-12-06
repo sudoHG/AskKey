@@ -270,7 +270,6 @@ extension AppModel {
             }
             outcomes = report.outcomes
             AppLog.refusals(report.refusals)
-            noteUnpairNotices(report)
         } catch DeviceIdentityError.unusable, DeviceIdentityError.secureEnclaveUnavailable {
             guard self.services === services else { return .failed }
             identityBecameUnusable()
@@ -281,6 +280,14 @@ extension AppModel {
         } catch {
             AppLog.failure("Fetching the inbox", error)
             fetchFailed = true
+        }
+        // Kept unpair notices go out after every pass, also one whose fetch failed, and what became of
+        // them is logged before the pass checks that it is still current (ADR 0014 → Revocation).
+        var createdNotice = false
+        if self.services === services, services.messenger === messenger {
+            let notices = await messenger.sendOwedUnpairNotices(permit: permit)
+            noteUnpairNotices(notices)
+            createdNotice = notices.createdRecord
         }
         guard accountIsCurrent() else { return .failed }
         uncheckedRequests.subtract(checking)
@@ -293,14 +300,26 @@ extension AppModel {
         // Sends and local expiry go on even when the inbox could not be read.
         await serviceApprovals()
         if fetchFailed || outcomes.values.contains(.failed) { return .failed }
-        return outcomes.values.contains(.processed) ? .newData : .noData
+        // A wake whose only effect was sending a kept notice created a record (ADR 0015).
+        return outcomes.values.contains(.processed) || createdNotice ? .newData : .noData
     }
 
     /// Logs what became of kept unpair notices, and clears the banner of the
     /// removal whose notice has now gone out.
-    private func noteUnpairNotices(_ report: InboxReport) {
-        for event in report.unpairNotices { environment.log(.unpairNotice(event)) }
-        guard let untold = untoldRemoval, report.sentUnpairNotices.contains(untold) else { return }
+    private func noteUnpairNotices(_ report: UnpairNoticeReport) {
+        for event in report.events { environment.log(.unpairNotice(event)) }
+        if let untold = untoldRemoval, report.sent.contains(untold.pairing) { clearUntoldRemoval() }
+    }
+
+    /// Pairing the same Mac again supersedes the kept notice, and removing this
+    /// iPhone on the Mac would now remove the new pairing, so the banner clears.
+    func noteRepairing(in list: PairedDeviceList) {
+        guard let untold = untoldRemoval,
+              list.devices.contains(where: { $0.deviceID == untold.device && $0.pairingID != untold.pairing }) else { return }
+        clearUntoldRemoval()
+    }
+
+    private func clearUntoldRemoval() {
         untoldRemoval = nil
         if case .removed(_, false)? = listNotice { listNotice = nil }
     }
