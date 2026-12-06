@@ -142,16 +142,26 @@ extension AppModel {
         guard stage == .ready, let services else { return }
         var preparing: DeviceSendPermit?
         if !accountChecked || accountNotice != nil || (try? deviceAccess.token()) == nil {
-            guard let verified = await checkAccount(services) else { return }
+            // Traffic is closed: check the account, and say so when that leaves it closed.
+            guard let verified = await checkAccount(services) else {
+                if self.services === services { environment.log(.pollSkippedGateClosed) }
+                return
+            }
             preparing = verified
         }
         let messenger = services.messenger
-        guard let permit = try? preparing ?? messenger.upgradeAccess.permit() else { return }
+        guard let permit = try? preparing ?? messenger.upgradeAccess.permit() else {
+            environment.log(.pollSkippedGateClosed)
+            return
+        }
         func accountIsCurrent() -> Bool {
             self.services === services && services.messenger === messenger && accountChecked && accountNotice == nil
                 && permit.isValid
         }
-        guard accountIsCurrent() else { return }
+        guard accountIsCurrent() else {
+            if self.services === services, !permit.isValid { environment.log(.pollSkippedGateClosed) }
+            return
+        }
         // The tapped record goes before the inbox preparation and the zone
         // poll: one fetch by name shows its card (#337).
         await fetchOpenedRecord(services)

@@ -168,7 +168,7 @@ extension DeviceMessenger {
                   list.devices.filter({ $0.pairingID == entry.pairingID }).count == 1,
                   upgradeInFlight.insert(entry.pairingID).inserted else { continue }
             defer { upgradeInFlight.remove(entry.pairingID) }
-            do { try await sendUpgrade(entry, owner: owner, epoch: epoch) }
+            do { try await sendUpgrade(entry, owner: owner, epoch: epoch, advanced: queuedAdvances.contains(entry.pairingID)) }
             catch let error as DeviceIdentityError where error == .unusable || error == .secureEnclaveUnavailable { throw error }
             catch { continue }
         }
@@ -181,10 +181,15 @@ extension DeviceMessenger {
     }
 
     /// Submits the entry's current step in the background. A step that `advanced` the phase goes out at
-    /// once; resends of the same step wait 30 seconds per peer, and every send honors CloudKit's retry-after.
+    /// once, or right after a save of the earlier step that is still out; resends of the same step wait
+    /// 30 seconds per peer, and every send honors CloudKit's retry-after.
     private func sendUpgrade(_ entry: PairedDevice, owner: DeviceCard, epoch: UInt64, advanced: Bool = false) async throws {
         let now = clock.now()
-        guard upgradeRetryTasks[entry.pairingID] == nil, upgradeBackoff[entry.pairingID].map({ $0 > now }) != true,
+        if upgradeRetryTasks[entry.pairingID] != nil {
+            if advanced { queuedAdvances.insert(entry.pairingID) }
+            return
+        }
+        guard upgradeBackoff[entry.pairingID].map({ $0 > now }) != true,
               advanced || upgradeRetry[entry.pairingID].map({ $0 > now }) != true else { return }
         let sent = UnixTime.seconds(now)
         let envelope: DeviceEnvelope
@@ -241,12 +246,33 @@ extension DeviceMessenger {
         // Other timer calls can schedule saves while the registry read is suspended.
         guard upgradeRetryTasks[entry.pairingID] == nil, upgradeRetryTasks.count < PairedDeviceList.maximumCount else {
             releaseUpgradePermit(permit, for: entry.deviceID)
+            if advanced { queuedAdvances.insert(entry.pairingID) }
             return
         }
+        queuedAdvances.remove(entry.pairingID)
         upgradeRetry[entry.pairingID] = now.addingTimeInterval(30)
         upgradeRetryTasks[entry.pairingID] = Task { [expected] in
-            defer { upgradeRetryTasks[entry.pairingID] = nil }
             try? await submitUpgrade(envelope, expected: expected, epoch: epoch, permit: permit)
+            upgradeRetryTasks[entry.pairingID] = nil
+            await sendQueuedAdvances()
+        }
+    }
+
+    /// The first step of each phase that advanced behind a save, once that save is over. It re-reads
+    /// the pairing, takes a fresh permit for the current gate and keeps CloudKit's retry-after.
+    private func sendQueuedAdvances() async {
+        guard let owner = identity.frozenCard else { return }
+        for pairingID in Array(queuedAdvances) where upgradeRetryTasks[pairingID] == nil {
+            guard let epoch = try? upgradeAccess.token(), let list = try? await registry.list() else { return }
+            let entries = list.devices.filter { $0.pairingID == pairingID }
+            guard let entry = entries.first, entries.count == 1, entry.platform != platform else {
+                queuedAdvances.remove(pairingID)
+                continue
+            }
+            guard upgradeInFlight.insert(pairingID).inserted else { continue }
+            queuedAdvances.remove(pairingID)
+            try? await sendUpgrade(entry, owner: owner, epoch: epoch, advanced: true)
+            upgradeInFlight.remove(pairingID)
         }
     }
 

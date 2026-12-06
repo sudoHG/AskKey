@@ -1,5 +1,6 @@
 import CloudKit
 import Foundation
+import os
 
 /// The iCloud account as the device services see it. In every state but
 /// `available` the caller shows every paired device as unreachable and keeps
@@ -20,6 +21,11 @@ public enum CloudKitAccountState: Hashable, Sendable {
 }
 
 extension CloudKitDeviceTransport {
+    /// `CKContainer`'s account calls take no operation timeout. A probe that has not answered by
+    /// then reads as temporarily unavailable, so the caller's backoff checks again; a late answer
+    /// is dropped, and the caller's newer check ticket ignores its authentication failure.
+    public static let accountProbeDeadline: TimeInterval = 30
+
     /// The account state, compared with `storedUserRecordName`: the account
     /// the caller's stored change token belongs to, or nil when it has none.
     /// Call it at launch and whenever `accountChanges` yields. When it finds
@@ -29,7 +35,7 @@ extension CloudKitDeviceTransport {
         guard !isRetired else { return .temporarilyUnavailable }
         accountQuery &+= 1
         let query = accountQuery
-        let state = await currentAccountState(storedUserRecordName: storedUserRecordName, onAuthenticationFailure: onAuthenticationFailure)
+        let state = await boundedAccountState(storedUserRecordName: storedUserRecordName, onAuthenticationFailure: onAuthenticationFailure)
         guard !isRetired else { return .temporarilyUnavailable }
         guard query == accountQuery else { return .temporarilyUnavailable }
         switch state {
@@ -39,6 +45,30 @@ extension CloudKitDeviceTransport {
             break
         }
         return state
+    }
+
+    /// Whichever comes first: the probe's answer or the deadline on the injected clock. Neither
+    /// waits for the other, because CloudKit's account calls need not stop when cancelled.
+    private nonisolated func boundedAccountState(storedUserRecordName: String?,
+                                                 onAuthenticationFailure: @escaping @Sendable () -> Void) async -> CloudKitAccountState {
+        let deadline = clock.now().addingTimeInterval(Self.accountProbeDeadline)
+        let clock = self.clock
+        return await withCheckedContinuation { (continuation: CheckedContinuation<CloudKitAccountState, Never>) in
+            let answered = OSAllocatedUnfairLock(initialState: false)
+            let answer: @Sendable (CloudKitAccountState) -> Void = { state in
+                if answered.withLock({ done in defer { done = true }; return !done }) { continuation.resume(returning: state) }
+            }
+            let timer = Task {
+                do { try await clock.sleep(until: deadline) } catch { return }
+                answer(.temporarilyUnavailable)
+            }
+            Task {
+                let state = await self.currentAccountState(storedUserRecordName: storedUserRecordName,
+                                                           onAuthenticationFailure: onAuthenticationFailure)
+                timer.cancel()
+                answer(state)
+            }
+        }
     }
 
     private nonisolated func currentAccountState(storedUserRecordName: String?, onAuthenticationFailure: @Sendable () -> Void) async -> CloudKitAccountState {

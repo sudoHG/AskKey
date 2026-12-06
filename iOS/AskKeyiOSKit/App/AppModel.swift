@@ -148,7 +148,13 @@ public final class AppModel {
     public init(environment: AppEnvironment) {
         self.environment = environment
         deliveryRecords = environment.localState.deliveryRecords
-        deviceAccess.onGateChange { AppLog.gate($0) }
+        let log = environment.log
+        deviceAccess.onGateChange { change in
+            switch change {
+            case .closed(let reason): log(.gateClosed(reason))
+            case .reopened: log(.gateReopened)
+            }
+        }
         deviceAccess.onAuthenticationFailure { [weak self] epoch in
             Task { @MainActor in
                 guard let self, let services = self.services, self.deviceAccess.generation == epoch else { return }
@@ -513,7 +519,10 @@ public final class AppModel {
             }
             guard self.services === services else { return }
             let rows = list.devices.map { PairedMacRow($0, revoked: revokedPairings.contains($0.pairingID)) }
-            AppLog.upgradeProgress(from: pairedMacs, to: rows)
+            for row in rows {
+                guard let before = pairedMacs.first(where: { $0.id == row.id }), before.phase != row.phase else { continue }
+                environment.log(.upgradePhaseChanged(from: before.phase, to: row.phase))
+            }
             pairedMacs = rows
             scheduleUpgradePoll(needed: list.needsUpgradePoll(on: .iOS))
             rebuildRequests(list: list)

@@ -369,6 +369,31 @@ final class CloudKitTransportTests: XCTestCase {
         XCTAssertTrue(access.isCurrentCheck(current), "the platform can still apply this probe's account answer")
     }
 
+    func testAStalledAccountProbeEndsAtItsDeadlineAndItsLateAnswerIsDropped() async throws {
+        let access = DeviceUpgradeAccess(enabled: true), inbox = transport(phone, .iOS)
+        let stale = access.beginRecheck()
+        let held = Gate(), lateFailure = Gate()
+        lateFailure.open()
+        service.duringAccountStatus = { await held.wait() }
+        service.statusError = CKError(.notAuthenticated)
+        let failure = access.accountProbeFailure(for: stale)
+        let probe = Task { await inbox.accountState(storedUserRecordName: nil) { failure(); Task { await lateFailure.wait() } } }
+        try await held.waitForArrivals(1)
+        clock.advance(by: CloudKitDeviceTransport.accountProbeDeadline)
+        await XCTAssertEqualAsync(await probe.value, .temporarilyUnavailable)
+        // The platform checks again and reopens traffic before the stalled call answers.
+        let newer = access.beginRecheck()
+        access.finishRecheck(newer, account: "_first") { true }
+        let permit = try access.permit()
+        held.open()
+        try await lateFailure.waitForArrivals(1)
+        XCTAssertTrue(permit.isValid, "the late authentication failure belongs to an older check")
+        service.duringAccountStatus = nil
+        service.statusError = nil
+        service.userRecordNameValue = "_first"
+        await XCTAssertEqualAsync(await inbox.accountState(storedUserRecordName: "_first"), .available(userRecordName: "_first"))
+    }
+
     func testAccountStates() async {
         let inbox = transport(phone, .iOS)
         service.userRecordNameValue = "_first"

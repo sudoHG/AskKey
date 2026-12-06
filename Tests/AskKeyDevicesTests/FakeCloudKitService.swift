@@ -67,6 +67,9 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     var userRecordNameValue: String { get { locked { _userRecordName } } set { locked { _userRecordName = newValue } } }
     /// Runs at the start of each subscription fetch, for example to let time pass.
     var duringSubscriptionFetch: (@Sendable () async -> Void)? { get { locked { _duringSubscriptionFetch } } set { locked { _duringSubscriptionFetch = newValue } } }
+    /// Runs before each account status answer, for example to hold it.
+    var duringAccountStatus: (@Sendable () async -> Void)? { get { locked { _duringAccountStatus } } set { locked { _duringAccountStatus = newValue } } }
+    private var _duringAccountStatus: (@Sendable () async -> Void)?
 
     private var _subscriptionFetchError: Error?
     private var _subscriptionAnswers: [CKSubscription.ID: Error] = [:]
@@ -147,7 +150,8 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     // MARK: CloudKitInboxService
 
     func accountStatus() async throws -> CKAccountStatus {
-        try locked {
+        await duringAccountStatus?()
+        return try locked {
             if let _statusError { throw _statusError }
             return _status
         }

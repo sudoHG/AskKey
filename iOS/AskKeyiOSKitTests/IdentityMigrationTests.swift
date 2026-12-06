@@ -81,6 +81,34 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertEqual(try store.loadPairedDeviceList().device(phone.deviceID)?.phase, .active)
         XCTAssertTrue(phone.approvalReasons.isEmpty)
         XCTAssertFalse(w.model.isAuthenticating)
+        let steps = w.traffic.all.filter {
+            if case .upgradePhaseChanged = $0 { return true }
+            return false
+        }
+        XCTAssertEqual(steps, [.upgradePhaseChanged(from: .legacy, to: .ready), .upgradePhaseChanged(from: .ready, to: .active)])
+    }
+
+    /// ADR 0015: a poll that finds device traffic closed checks the account, and logs
+    /// by reason only when that leaves traffic closed and the inbox unfetched.
+    @MainActor
+    func testAPollThatFindsTrafficClosedChecksTheAccountAndLogsTheSkip() async throws {
+        let w = TestWorld()
+        await w.setUpPhone()
+        await w.model.processInbox()
+        XCTAssertFalse(w.traffic.all.contains(.pollSkippedGateClosed))
+        // Traffic closes behind the model while iCloud cannot answer.
+        w.cloud.accountState = .temporarilyUnavailable
+        w.model.deviceAccess.invalidateAccount()
+        XCTAssertEqual(w.traffic.all.last, .gateClosed(.accountCheck))
+        await w.model.processInbox()
+        XCTAssertEqual(w.traffic.all.filter { $0 == .pollSkippedGateClosed }.count, 1)
+        await w.model.processInbox()
+        XCTAssertEqual(w.traffic.all.filter { $0 == .pollSkippedGateClosed }.count, 2, "each skipped poll says so")
+        w.cloud.accountState = .available(userRecordName: "_user-a")
+        await w.model.processInbox()
+        XCTAssertEqual(w.traffic.all.last, .gateReopened)
+        XCTAssertNil(w.model.accountNotice)
+        XCTAssertEqual(w.traffic.all.filter { $0 == .pollSkippedGateClosed }.count, 2)
     }
 
     @MainActor
