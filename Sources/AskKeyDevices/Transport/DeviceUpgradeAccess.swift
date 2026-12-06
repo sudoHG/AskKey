@@ -1,5 +1,24 @@
 import Foundation
 
+/// Why device traffic stopped. Logged without any account, device or record.
+public enum DeviceGateReason: String, Hashable, Sendable {
+    /// An account check or the system's account notification started.
+    case accountCheck
+    /// Another account is signed in, or the list belongs to none of the signed-in one.
+    case accountChanged
+    /// Signed out, restricted or temporarily unavailable.
+    case accountUnavailable
+    case authenticationFailure
+    /// Device storage failed, or a reset or erase began.
+    case storage
+    case servicesStopped
+}
+
+public enum DeviceGateChange: Hashable, Sendable {
+    case closed(DeviceGateReason)
+    case reopened
+}
+
 /// The shared authority for one platform's storage, account and paired devices.
 /// A traffic epoch changes on either kind of invalidation. The storage epoch
 /// also identifies registries, which survive an account change but never a reset.
@@ -16,6 +35,7 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
     let pairingUndoWindows = PairingUndoWindows()
     private let revokeApprovers: @Sendable (PairingID?) -> Void
     private var authenticationFailureHandler: (@Sendable (UInt64) -> Void)?
+    private var gateObserver: (@Sendable (DeviceGateChange) -> Void)?
 
     public init(revokeApprovers: @escaping @Sendable (PairingID?) -> Void = { _ in }) {
         self.revokeApprovers = revokeApprovers
@@ -55,18 +75,24 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
         }
     }
 
-    public func invalidateAccount() {
+    public func invalidateAccount(_ reason: DeviceGateReason = .accountCheck) {
         serialized {
-            suspendTraffic()
+            suspendTraffic(reason)
             check &+= 1
         }
     }
 
-    private func suspendTraffic() {
+    private func suspendTraffic(_ reason: DeviceGateReason) {
         revokeApprovers(nil)
+        if enabled { gateObserver?(.closed(reason)) }
         enabled = false
         accountName = nil
         epoch &+= 1
+    }
+
+    /// Reports each time traffic closes or reopens, under the gate's lock; keep it brief.
+    public func onGateChange(_ observer: @escaping @Sendable (DeviceGateChange) -> Void) {
+        serialized { gateObserver = observer }
     }
 
     /// The account probe itself will report the answer. Keep its ticket valid
@@ -75,7 +101,7 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
         let originalEpoch = generation
         return { self.serialized {
             guard self.check == ticket, self.epoch == originalEpoch, self.enabled else { return }
-            self.suspendTraffic()
+            self.suspendTraffic(.authenticationFailure)
         } }
     }
 
@@ -86,7 +112,7 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
     func reportAuthenticationFailure(in failedEpoch: UInt64) {
         serialized {
             guard epoch == failedEpoch else { return }
-            invalidateAccount()
+            invalidateAccount(.authenticationFailure)
             authenticationFailureHandler?(epoch)
         }
     }
@@ -95,7 +121,7 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
         serialized {
             if discardPairingSessions { pairingUndoWindows.remove { _ in true } }
             storage &+= 1
-            invalidateAccount()
+            invalidateAccount(.storage)
         }
     }
 
@@ -117,17 +143,21 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
             do {
                 if enabled, accountName != account {
                     revokeApprovers(nil)
+                    gateObserver?(.closed(.accountChanged))
                     epoch &+= 1
                     enabled = false
                 }
                 let verified = try verify()
                 guard ticket == check else { return false }
                 if verified {
-                    if !enabled { epoch &+= 1 }
+                    if !enabled {
+                        epoch &+= 1
+                        gateObserver?(.reopened)
+                    }
                     enabled = true
                     accountName = account
                 } else {
-                    invalidateAccount()
+                    invalidateAccount(.accountChanged)
                 }
                 return verified
             } catch {

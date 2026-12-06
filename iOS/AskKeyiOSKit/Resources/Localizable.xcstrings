@@ -1,70 +1,48 @@
 {
   "sourceLanguage": "en",
   "strings": {
-    "mac.upgrade.auth %@": {
+    "mac.upgrade.finishing": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Upgrade pairing with %@."
+            "value": "Finishing the update automatically."
+          }
+        },
+        "qps-ploc": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[!!Finishing the update automatically.!!]"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "升级与%@的配对。"
+            "value": "正在自动完成更新。"
           }
         }
       }
     },
-    "mac.upgrade.confirm": {
+    "mac.upgrade.updateMac": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm Upgrade"
+            "value": "Update and open Ask Key on this Mac."
+          }
+        },
+        "qps-ploc": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[!!Update and open Ask Key on this Mac.!!]"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认升级"
-          }
-        }
-      }
-    },
-    "mac.upgrade.consent": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Confirm this pairing upgrade."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请确认升级此配对。"
-          }
-        }
-      }
-    },
-    "mac.upgrade.waiting": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Waiting for the Mac app to finish upgrading."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在等待 Mac App 完成配对升级。"
+            "value": "请在这台 Mac 上更新并打开请旨。"
           }
         }
       }

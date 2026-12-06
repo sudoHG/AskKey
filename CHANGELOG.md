@@ -7,7 +7,7 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 ### Changed
 
 - Pairing and remote approval require macOS 26 and iOS 26 and use P-256 with ML-KEM-768 and ML-DSA-65. Local credential management and approval continue on macOS 14 and later.
-- Update and open the Mac and iPhone apps together. Confirm the existing pairing on each device to resume remote approval. The Mac keeps its local approval prompt available throughout the upgrade.
+- Update and open the Mac and iPhone apps. An existing pairing then upgrades on its own, with no prompt on either device, and remote approval resumes. The Mac keeps its local approval prompt available throughout the upgrade.
 
 ## [0.7.1] - 2026-12-03
 

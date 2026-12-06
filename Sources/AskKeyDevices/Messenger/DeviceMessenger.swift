@@ -94,7 +94,9 @@ public actor DeviceMessenger {
     let removalHook: PairedDeviceRemovalHook?
 
     public nonisolated let upgradeAccess: DeviceUpgradeAccess
+    /// When an upgrade step may be sent again, and when CloudKit's retry-after ends.
     var upgradeRetry: [PairingID: Date] = [:]
+    var upgradeBackoff: [PairingID: Date] = [:]
     var upgradeRetryTasks: [PairingID: Task<Void, Never>] = [:]
     var upgradeInFlight: Set<PairingID> = []
     var sendPermits: [DeviceID: DeviceSendPermit] = [:]

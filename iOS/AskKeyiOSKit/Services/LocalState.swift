@@ -126,6 +126,21 @@ enum AppLog {
         }
     }
 
+    static func gate(_ change: DeviceGateChange) {
+        switch change {
+        case .closed(let reason): logger.notice("Device traffic closed: \(reason.rawValue, privacy: .public)")
+        case .reopened: logger.notice("Device traffic reopened")
+        }
+    }
+
+    /// Each step an existing pairing's automatic upgrade took, by phase only.
+    static func upgradeProgress(from old: [PairedMacRow], to new: [PairedMacRow]) {
+        for row in new {
+            guard let before = old.first(where: { $0.id == row.id }), before.phase != row.phase else { continue }
+            logger.notice("Pairing upgrade moved from \(before.phase.rawValue, privacy: .public) to \(row.phase.rawValue, privacy: .public)")
+        }
+    }
+
     static func failure(_ operation: StaticString, _ error: Error) {
         logger.error("\(operation, privacy: .public) failed: \(String(describing: type(of: error)), privacy: .public) \(Self.code(error), privacy: .public)")
     }

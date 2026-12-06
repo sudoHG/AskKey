@@ -5,20 +5,6 @@ import Foundation
 /// pairing is what makes this iPhone approve a Mac's requests (ADR 0014,
 /// amended by #336).
 extension AppModel {
-    func consentToUpgrade(mac: String) async {
-        guard let services, let id = DeviceID(text: mac), let entry = knownList?.device(id),
-              accountChecked, accountNotice == nil, entry.phase == .answering, !isAuthenticating else { return }
-        isAuthenticating = true
-        defer { isAuthenticating = false }
-        do {
-            try await services.messenger.consentToUpgrade(peer: id, pairingID: entry.pairingID,
-                                                          reason: String(localized: "mac.upgrade.auth \(entry.displayName)", bundle: .kit))
-        } catch DeviceIdentityError.unusable {
-            if self.services === services { identityBecameUnusable() }
-        } catch { AppLog.failure("Confirming pairing upgrade", error) }
-        await refreshList()
-    }
-
     // MARK: Names
 
     /// Renames a Mac on this iPhone. Names stay unique: a name another Mac

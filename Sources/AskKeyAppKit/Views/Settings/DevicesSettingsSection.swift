@@ -134,6 +134,7 @@ private struct DeviceRow: View {
         let reachability = DevicesPresentation.rowReachability(row)
         let check = DevicesPresentation.rowDeliveryCheck(row)
         let approval = DevicesPresentation.rowApproval(row)
+        let upgrade = DevicesPresentation.rowUpgrade(row)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: Theme.Spacing.md) {
                 Image(systemName: DevicesPresentation.platformSymbol(row.platform))
@@ -161,11 +162,10 @@ private struct DeviceRow: View {
                     Text(DevicesPresentation.rowSummary(row))
                         .font(Theme.Fonts.secondary)
                         .foregroundStyle(Theme.textSecondary)
-                    if row.phase != .active {
-                        Text(appLocalized(row.phase == .authorizing ? "Confirm this pairing upgrade." : "Waiting for the iPhone app to finish upgrading."))
-                            .font(Theme.Fonts.secondary)
-                            .foregroundStyle(Theme.textSecondary)
-                    } else if let approval {
+                    if let upgrade {
+                        statusLine(upgrade)
+                            .accessibilityIdentifier("devices-row-upgrade")
+                    } else if row.phase == .active, let approval {
                         statusLine(approval)
                             .accessibilityIdentifier("devices-row-approval")
                     }
@@ -189,10 +189,6 @@ private struct DeviceRow: View {
                     Button(appLocalized("Rename")) { model.beginRename(row) }
                         .buttonStyle(.secondaryAction)
                         .accessibilityIdentifier("devices-rename")
-                    if row.phase == .authorizing {
-                        Button(appLocalized("Confirm Upgrade")) { Task { await model.coordinator.consentToUpgrade(row) } }
-                            .buttonStyle(.secondaryAction)
-                    }
                     Button(appLocalized("Test Delivery")) { Task { await model.testDelivery(row) } }
                         .buttonStyle(.secondaryAction)
                         .dimmedAndDisabled(!model.canTestDelivery || row.phase != .active)

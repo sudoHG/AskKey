@@ -29,7 +29,7 @@ extension PairedDeviceList {
         let lastDeliveryCheck: Check?
         /// Required from version 2 on; a version 1 entry has none.
         let approver: Bool?
-        var phase: UpgradePhase?
+        var phase: StoredPhase?
         var transaction: UpgradeTransaction?
         var receipt: Data?
         var acknowledgement: DeviceEnvelope?
@@ -43,6 +43,30 @@ extension PairedDeviceList {
         var messageID: Data?
     }
 
+    /// The stored phase. A build before the automatic upgrade also stored `answering` on the iPhone and
+    /// `authorizing` on the Mac while waiting for consent; reading finishes those steps.
+    private enum StoredPhase: String, Codable {
+        case legacy, offered, answering, ready, authorizing, committing, active
+
+        init(_ phase: UpgradePhase) { self = StoredPhase(rawValue: phase.rawValue)! }
+
+        var phase: UpgradePhase {
+            switch self {
+            case .answering: .ready
+            case .authorizing: .committing
+            default: UpgradePhase(rawValue: rawValue)!
+            }
+        }
+
+        var waitedForConsent: Bool { self == .answering || self == .authorizing }
+    }
+
+    private static func encode(_ document: Document) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(document)
+    }
+
     public func serialized(owner: DeviceCard? = nil) throws -> Data {
         guard owner != nil || (listAccount == nil && devices.allSatisfy({
             $0.phase == .legacy && !$0.card.isHybrid && $0.legacyPublication == nil
@@ -54,14 +78,12 @@ extension PairedDeviceList {
             Entry(card: device.card.bytes, pairingID: device.pairingID.rawValue, displayName: device.displayName,
                   pairedAt: UnixTime.seconds(device.pairedAt), lastReachedAt: device.lastReachedAt.map(UnixTime.seconds),
                   lastDeliveryCheck: device.lastDeliveryCheck.map { Self.encode($0, messageID: device.pendingCheckID) }, approver: device.isApprover,
-                  phase: owner == nil ? nil : device.phase, transaction: device.transaction, receipt: device.receipt,
+                  phase: owner == nil ? nil : StoredPhase(device.phase), transaction: device.transaction, receipt: device.receipt,
                   acknowledgement: device.acknowledgement, acknowledgementPending: device.acknowledgement.map { _ in device.acknowledgementPending },
                   legacyPublication: device.legacyPublication)
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(Document(version: owner == nil ? 2 : 3, owner: owner.map { UpgradeProof.hash($0.bytes) },
-                                           listAccount: listAccount, devices: entries))
+        return try Self.encode(Document(version: owner == nil ? 2 : 3, owner: owner.map { UpgradeProof.hash($0.bytes) },
+                                        listAccount: listAccount, devices: entries))
     }
 
     public init(serialized data: Data, owner: DeviceCard? = nil) throws {
@@ -75,6 +97,7 @@ extension PairedDeviceList {
         let hasFlags = document.version >= 2
         var seenKeys = Set<Data>()
         var devices: [PairedDevice] = []
+        var finishedConsent = false
         for entry in document.devices {
             guard let card = try? DeviceCard(bytes: entry.card, legacy: entry.phase != .active),
                   let pairingID = PairingID(rawValue: entry.pairingID),
@@ -94,13 +117,14 @@ extension PairedDeviceList {
             device.isApprover = hasFlags && entry.approver == true
             if let owner {
                 guard let phase = entry.phase else { throw PairedDeviceListError.malformed }
-                device.phase = phase
+                device.phase = phase.phase
                 device.transaction = entry.transaction
                 device.receipt = entry.receipt
                 guard (entry.acknowledgement != nil) == (entry.acknowledgementPending != nil) else { throw PairedDeviceListError.malformed }
                 device.acknowledgement = entry.acknowledgement
                 device.acknowledgementPending = entry.acknowledgementPending == true
                 device.legacyPublication = entry.legacyPublication
+                if try device.finishPreReleaseConsent(owner: owner, waitingForConsent: phase.waitedForConsent) { finishedConsent = true }
                 let keys = try device.validate(owner: owner)
                 guard seenKeys.isDisjoint(with: keys) else { throw PairedDeviceListError.keyConflict }
                 seenKeys.formUnion(keys)
@@ -114,7 +138,8 @@ extension PairedDeviceList {
             try self.init(devices: devices)
             listAccount = document.listAccount
             if let owner {
-                guard try serialized(owner: owner) == data,
+                // A finished pre-release step re-encodes differently; its stored form must still be canonical.
+                guard try (finishedConsent ? Self.encode(document) : serialized(owner: owner)) == data,
                       devices.allSatisfy({ entry in
                           entry.phase == .legacy || devices.filter { $0.pairingID == entry.pairingID }.count == 1
                       }) else { throw PairedDeviceListError.malformed }

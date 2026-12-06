@@ -307,10 +307,11 @@ final class ScreenRenderTests: XCTestCase {
             MacDetailContent(row: approving, now: Self.now, onRename: {}, onRemove: {})
         })
         let withoutFlag = PairedMacRow(id: "mac", name: Self.mac, pairedAt: Self.pairedAt, lastReachedAt: nil)
-        for phase in [UpgradePhase.legacy, .answering] {
+        // A Mac paired before the post-quantum protocol: its app is still old, then both finish on their own.
+        for (phase, state) in [(UpgradePhase.legacy, "update-mac"), (.ready, "finishing")] {
             var pending = withoutFlag
             pending.phase = phase
-            try render("mac-upgrade-\(phase.rawValue)", PushedScreenStandIn {
+            try render("mac-upgrade-\(state)", PushedScreenStandIn {
                 MacDetailContent(row: pending, now: Self.now, onRename: {}, onRemove: {})
             })
         }
@@ -409,6 +410,12 @@ final class ScreenRenderTests: XCTestCase {
         try render("55-macs-icloud-restricted", macs(Self.macRows, accountNotice: .restricted, notifications: .notDetermined))
         try render("56-macs-icloud-unavailable", macs(Self.macRows, accountNotice: .unavailable))
         try render("macs-previous-account", macs(Self.macRows, accountNotice: .previousAccount))
+        // Upgrading pairings never say to remove and pair again.
+        var old = PairedMacRow(id: "mac", name: Self.mac, pairedAt: Self.pairedAt, lastReachedAt: Self.now.addingTimeInterval(-120))
+        old.phase = .legacy
+        var finishing = PairedMacRow(id: "office", name: "Office Mac", pairedAt: Self.pairedAt, lastReachedAt: nil)
+        finishing.phase = .ready
+        try render("macs-upgrade", macs([old, finishing]))
     }
 
     /// #351: only the app's icon, so the cover looks the same in both

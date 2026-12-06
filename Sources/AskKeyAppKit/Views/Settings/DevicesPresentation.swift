@@ -129,6 +129,20 @@ enum DevicesPresentation {
                      isWarning: true)
     }
 
+    /// An iPhone paired before the post-quantum protocol until its automatic
+    /// upgrade finishes (ADR 0015): either it still runs the old app, or the
+    /// two apps are finishing on their own. Nil once active.
+    static func rowUpgrade(_ row: PairedDeviceRow) -> Notice? {
+        switch row.phase {
+        case .active: return nil
+        case .legacy:
+            guard row.platform == .iOS else { return nil }
+            return warning("Update and open Ask Key on this iPhone.")
+        case .offered, .ready, .committing:
+            return Notice(text: appLocalized("Finishing the update automatically."), isWarning: false)
+        }
+    }
+
     static func issueMessage(_ issue: DeviceActionIssue) -> String {
         switch issue {
         case .managementRequired:

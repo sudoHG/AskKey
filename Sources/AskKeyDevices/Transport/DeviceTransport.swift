@@ -45,7 +45,7 @@ public final class DeviceSendPermit: @unchecked Sendable {
     public func invalidateFailingAccount() -> Bool {
         access.serialized {
             guard (try? access.token()) == epoch else { return false }
-            access.invalidateAccount()
+            access.invalidateAccount(.authenticationFailure)
             return true
         }
     }

@@ -41,6 +41,16 @@ targets:
         INFOPLIST_KEY_CFBundleDevelopmentRegion: en
         SKIP_INSTALL: YES
         DEFINES_MODULE: YES
+        # The script below removes a folder the build produced; a sandboxed script may not.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    # The catalog keeps the qps-ploc pseudo-locale for tests, but App Store Connect
+    # refuses that folder name (ITMS-90176), so release builds leave it out.
+    postBuildScripts:
+      - name: Leave the pseudo-locale out of release builds
+        basedOnDependencyAnalysis: false
+        script: |
+          [ "$CONFIGURATION" = Release ] || exit 0
+          find "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH" -maxdepth 1 -type d -iname 'qps-*.lproj' -exec rm -rf {} +
   AskKeyiOS:
     type: application
     platform: iOS

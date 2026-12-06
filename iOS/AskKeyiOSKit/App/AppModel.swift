@@ -57,7 +57,7 @@ public final class AppModel {
         willSet {
             upgradePollTask?.cancel()
             upgradePollTask = nil
-            if services != nil { deviceAccess.invalidateAccount() }
+            if services != nil { deviceAccess.invalidateAccount(.servicesStopped) }
         }
     }
     @ObservationIgnored var pendingSetup: PendingSetup?
@@ -148,6 +148,7 @@ public final class AppModel {
     public init(environment: AppEnvironment) {
         self.environment = environment
         deliveryRecords = environment.localState.deliveryRecords
+        deviceAccess.onGateChange { AppLog.gate($0) }
         deviceAccess.onAuthenticationFailure { [weak self] epoch in
             Task { @MainActor in
                 guard let self, let services = self.services, self.deviceAccess.generation == epoch else { return }
@@ -511,7 +512,9 @@ public final class AppModel {
                 listNotice = .removedByMac(name: device.displayName)
             }
             guard self.services === services else { return }
-            pairedMacs = list.devices.map { PairedMacRow($0, revoked: revokedPairings.contains($0.pairingID)) }
+            let rows = list.devices.map { PairedMacRow($0, revoked: revokedPairings.contains($0.pairingID)) }
+            AppLog.upgradeProgress(from: pairedMacs, to: rows)
+            pairedMacs = rows
             scheduleUpgradePoll(needed: list.needsUpgradePoll(on: .iOS))
             rebuildRequests(list: list)
         } catch PairedDeviceListError.malformed {

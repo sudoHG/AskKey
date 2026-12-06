@@ -19,7 +19,11 @@ public final class InMemoryPairedDeviceListStore: PairedDeviceListStore, @unchec
         lock.withLock { failures = count }
     }
 
-    public var storedBytes: Data? { lock.withLock { stored } }
+    /// The stored serialization; a test may replace it as another build would have written it.
+    public var storedBytes: Data? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
 
     public func loadPairedDeviceList() throws -> PairedDeviceList {
         guard let data = lock.withLock({ stored }) else { return lock.withLock { initial } }

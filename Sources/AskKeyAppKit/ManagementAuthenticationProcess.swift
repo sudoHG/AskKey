@@ -8,7 +8,7 @@ enum ManagementAuthenticationAction: CaseIterable {
     case clearAccessRecords, eraseLibrary, revealFrozenFile
     case approveRead, approveWrite, permanentlyDelete, replaceImportedCredential
     case disableReadAuthentication, changeTimedAllowanceEnd, legacyRelease, legacyUnlock
-    case exportBackup, importBackup, pairDevice, upgradeDevice
+    case exportBackup, importBackup, pairDevice
 
     var reasonKey: String {
         switch self {
@@ -30,14 +30,13 @@ enum ManagementAuthenticationAction: CaseIterable {
         case .exportBackup: CredentialManagementCopy.exportBackupReason
         case .importBackup: CredentialManagementCopy.importBackupReason
         case .pairDevice: "Pair an iPhone that can approve Agent requests"
-        case .upgradeDevice: "Upgrade pairing with %@."
         }
     }
 
     var argumentCount: Int {
         switch self {
         case .legacyRelease: 4
-        case .legacyUnlock, .upgradeDevice: 1
+        case .legacyUnlock: 1
         default: 0
         }
     }

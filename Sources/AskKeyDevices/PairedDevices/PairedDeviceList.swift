@@ -149,6 +149,10 @@ public struct PairedDeviceList: Hashable, Sendable {
     }
 
     public func needsUpgradePoll(on platform: DevicePlatform) -> Bool {
+        Self.needsUpgradePoll(devices, on: platform)
+    }
+
+    public static func needsUpgradePoll(_ devices: [PairedDevice], on platform: DevicePlatform) -> Bool {
         devices.contains { entry in
             entry.platform != platform && (entry.phase != .active || entry.owesAcknowledgement(on: platform))
                 && devices.filter { $0.pairingID == entry.pairingID }.count == 1
