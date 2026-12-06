@@ -48,6 +48,42 @@ extension DeviceCoordinator {
         }
     }
 
+    /// Wake once for the earliest stored check. Reconcile locally even after
+    /// the one-minute CloudKit polling period ends.
+    func scheduleDeliveryExpiry() {
+        let deadline = account == .available ? listedDevices.compactMap { device -> Date? in
+            guard case .pending(let sentAt) = device.lastDeliveryCheck,
+                  !vault.deviceAccess.isRevoked(device.pairingID) else { return nil }
+            return sentAt.addingTimeInterval(MessageKind.deliveryCheckLifetime)
+        }.min() : nil
+        guard deadline != deliveryExpiry else { return }
+        deliveryExpiryTask?.cancel()
+        deliveryExpiryTask = nil
+        deliveryExpiry = deadline
+        guard let deadline else { return }
+        let wait = environment.deliveryCheckWait
+        // Back off briefly if a previous attempt to persist an overdue result failed.
+        let remaining = deadline.timeIntervalSince(now)
+        let delay = remaining > 0 ? remaining : 1
+        deliveryExpiryTask = Task { [weak self] in
+            do { try await wait(delay) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            deliveryExpiry = nil
+            deliveryExpiryTask = nil
+            guard let services, let permit = try? vault.deviceAccess.permit() else { return }
+            await services.messenger.reconcileDeliveryChecks(permit: permit)
+            do {
+                let devices = try await services.messenger.pairedDevices()
+                guard self.services === services, permit.isValid else { return }
+                listedDevices = devices
+                publishRows()
+            } catch {
+                guard self.services === services, permit.isValid, deviceStorageIsCurrent(error) else { return }
+                scheduleDeliveryExpiry()
+            }
+        }
+    }
+
     /// Renames a device, in the management session. A rename prepared
     /// against a row whose entry was removed or paired again since is dropped.
     @discardableResult
@@ -87,6 +123,7 @@ extension DeviceCoordinator {
         lastIssue = nil
         var removed = false
         do {
+            if let entry = listedDevices.first(where: { $0.deviceID == id }) { deviceWillBeRemoved(entry) }
             let noticeSent = try await services.messenger.removeDevice(id)
             removed = true
             if !noticeSent, lifecycle == self.lifecycle { lastIssue = .unpairNoticeNotSent }
@@ -107,25 +144,24 @@ extension DeviceCoordinator {
     }
 
     /// The one action an unusable identity or a refused list offers: deletes
-    /// this Mac's inbox when CloudKit is reachable, then the keys, the list
-    /// and the inbox state, and unregisters from pushes, so the person can
+    /// the keys, list and inbox state locally, unregisters from pushes, then
+    /// attempts to remove the old inbox within a bounded wait, so the person can
     /// pair again. Needs the management session.
     @discardableResult
     package func resetIdentity() async -> Bool {
-        guard availability == .identityUnusable || availability == .listRefused else { return false }
+        guard !removingResetInbox, availability == .identityUnusable || availability == .listRefused else { return false }
         guard managementSessionIsOpen() else {
             lastIssue = .managementRequired
             return false
         }
-        let inbox = services?.inbox
+        if let inbox = services?.inbox { resetInbox = inbox }
+        resetInbox?.retireInbox()
         // No approver keeps authority once the reset begins (ADR 0014).
         vault.approvalRequests.removeAllActiveApprovers()
         stopServices()
-        let lifecycle = self.lifecycle
-        if let inbox { try? await inbox.removeInbox() }
-        guard lifecycle == self.lifecycle else { return false }
+        let oldID: DeviceID?
         do {
-            try vault.resetDeviceIdentity()
+            oldID = try vault.resetDeviceIdentity()
         } catch {
             storageUnavailable(error)
             return false
@@ -133,7 +169,29 @@ extension DeviceCoordinator {
         unregisterForRemoteNotifications()
         lastIssue = nil
         storageFailureMessage = nil
+        do { try await removeResetInbox(id: oldID) }
+        catch { storageUnavailable(error); return false }
         availability = .ready
         return true
+    }
+
+    func removeRetired(_ inbox: any DeviceInbox, id: DeviceID) async {
+        let check = vault.deviceAccess.beginRecheck()
+        guard let probe = environment.backend?.makeInbox(for: id) else { return }
+        let vault = self.vault
+        await inbox.removeInboxBestEffort {
+            guard case .available = await probe.accountState(storedUserRecordName: nil, onAuthenticationFailure: vault.deviceAccess.accountProbeFailure(for: check)) else { return nil }
+            return try? vault.deviceAccess.removalPermit(for: id, check: check) { try vault.deviceItemsWereErased() }
+        }
+    }
+
+    func removeResetInbox(id: DeviceID?) async throws {
+        removingResetInbox = true
+        defer { removingResetInbox = false }
+        let oldInbox = resetInbox ?? id.flatMap { environment.backend?.makeInbox(for: $0) }
+        resetInbox = nil
+        oldInbox?.retireInbox()
+        if let oldInbox, let id { await removeRetired(oldInbox, id: id) }
+        if let id { try vault.finishInboxRemoval(for: id) }
     }
 }

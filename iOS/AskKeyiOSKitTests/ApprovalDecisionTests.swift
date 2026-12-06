@@ -139,7 +139,7 @@ final class ApprovalDecisionTests: XCTestCase {
         XCTAssertEqual(world.card?.decision, .deny)
     }
 
-    func testTheDecisionIsStoredBeforeItsFirstSendAndResentAfterARelaunch() async throws {
+    func testPossiblySubmittedDecisionWaitsForOutcomeAfterRelaunch() async throws {
         let (_, id) = try await receive()
         world.cloud.failSends { $0.kind == Int64(MessageKind.approvalDecision.rawValue) }
         await world.model.decide(.allowOnce, requestID: id)
@@ -149,15 +149,61 @@ final class ApprovalDecisionTests: XCTestCase {
         XCTAssertEqual(world.card?.phase(at: world.clock.now()), .sending(.allowOnce))
 
         world.cloud.failSends(where: nil)
+        world.model.deviceAccess.invalidateAccount()
+        world.clock.advance(by: 3)
+        await world.model.refreshAccount()
+        await world.model.sendDueMessages()
+        XCTAssertEqual(world.card?.phase(at: world.clock.now()), .waiting(.allowOnce))
+        XCTAssertEqual(try world.decisionAttempts().count, 1)
         let relaunched = AppModel(environment: world.environment)
         await relaunched.start()
-        XCTAssertEqual(relaunched.requests.first?.phase(at: world.clock.now()), .sending(.allowOnce))
+        XCTAssertEqual(relaunched.requests.first?.phase(at: world.clock.now()), .waiting(.allowOnce))
         await relaunched.becameActive()
         XCTAssertEqual(relaunched.requests.first?.phase(at: world.clock.now()), .waiting(.allowOnce))
-        XCTAssertEqual(try world.decisionAttempts().map(\.body), [stored.envelope.body, stored.envelope.body],
-                       "only the stored bytes are ever sent")
+        await relaunched.decide(.deny, requestID: id)
+        XCTAssertEqual(stored.mayHaveSubmitted, true)
+        XCTAssertEqual(try world.decisionAttempts().map(\.body), [stored.envelope.body])
         let count = try await world.decisions().count
-        XCTAssertEqual(count, 1)
+        XCTAssertEqual(count, 0)
+    }
+
+    func testInvalidatedBeforeSubmissionRequiresANewChoiceAndFreshBiometrics() async throws {
+        let (_, id) = try await receive()
+        let phone = try world.phone, access = world.model.deviceAccess
+        let prompts = phone.approvalReasons.count
+        world.cloud.sendHook = { envelope in
+            if envelope.kind == Int64(MessageKind.approvalDecision.rawValue) { access.invalidateAccount() }
+        }
+        await world.model.decide(.allowOnce, requestID: id)
+        let original = try XCTUnwrap(world.approvalStore.stored.requests.first?.decision)
+        XCTAssertEqual(original.mayHaveSubmitted, false)
+        XCTAssertTrue(try world.decisionAttempts().isEmpty)
+        world.cloud.sendHook = nil
+        await world.model.refreshAccount()
+        XCTAssertEqual(world.card?.phase(at: world.clock.now()), .pending)
+        access.invalidateAccount()
+        await world.model.decide(.allowOnce, requestID: id)
+        XCTAssertEqual(phone.approvalReasons.count, prompts + 2)
+        let attempts = try world.decisionAttempts()
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertNotEqual(attempts.first?.body, original.envelope.body)
+    }
+
+    func testRelaunchRestoresOnlyAnExplicitlyUnsubmittedChoice() async throws {
+        let (_, id) = try await receive()
+        world.model.nextAttempts[id] = .distantFuture
+        await world.model.decide(.allowOnce, requestID: id)
+        var state = world.approvalStore.stored
+        XCTAssertEqual(state.requests.first?.decision?.mayHaveSubmitted, false)
+        for marker in [nil, false] as [Bool?] {
+            state.requests[0].decision?.mayHaveSubmitted = marker
+            try world.approvalStore.save(state)
+            let relaunched = AppModel(environment: world.environment)
+            await relaunched.start()
+            await relaunched.becameActive()
+            XCTAssertEqual(relaunched.requests.first?.phase(at: world.clock.now()), marker == false ? .pending : .waiting(.allowOnce))
+            XCTAssertTrue(try world.decisionAttempts().isEmpty)
+        }
     }
 
     func testAFailedSendIsRetriedEveryTwoSeconds() async throws {

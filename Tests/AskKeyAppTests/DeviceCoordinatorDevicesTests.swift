@@ -18,7 +18,7 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
     }
 
     override func tearDown() async throws {
-        try harness.close()
+        try harness?.close()
         harness = nil
     }
 
@@ -98,6 +98,10 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         let renamed = await coordinator.renameDevice(row, to: "Renamed Phone")
         XCTAssertFalse(renamed)
         XCTAssertEqual(coordinator.lastIssue, .actionFailed)
+        XCTAssertNil(coordinator.services)
+        harness.library.keys.deviceSaveFailure = nil
+        await coordinator.devicesOpened()
+        harness.library.keys.deviceSaveFailure = AppKeyStoreError.securityFailure(-25244)
         let removed = await coordinator.removeDevice(row.id)
         XCTAssertFalse(removed)
         XCTAssertEqual(coordinator.lastIssue, .actionFailed)
@@ -109,9 +113,11 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         }
         XCTAssertEqual(failures, [.renameFailed("AppKeyStoreError.securityFailure(-25244)"),
                                   .removalFailed("AppKeyStoreError.securityFailure(-25244)")])
-        XCTAssertEqual(coordinator.devices.map(\.displayName), ["Synthetic Phone"])
+        XCTAssertNil(coordinator.services)
 
         harness.library.keys.deviceSaveFailure = nil
+        await coordinator.devicesOpened()
+        XCTAssertEqual(coordinator.devices.map(\.displayName), ["Synthetic Phone"])
         let retried = await coordinator.removeDevice(row.id)
         XCTAssertTrue(retried)
         XCTAssertTrue(coordinator.devices.isEmpty)
@@ -178,20 +184,53 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         harness.backend.accountState = .available(userRecordName: "_synthetic-account-2")
         await harness.coordinator.accountMayHaveChanged()
         XCTAssertEqual(harness.coordinator.account, .available)
-        XCTAssertEqual(try harness.library.vault.loadDeviceInboxState().listAccount, "_synthetic-account-2")
+        XCTAssertEqual(try harness.library.vault.storedPairedDeviceList().listAccount, "_synthetic-account-2")
+    }
+
+    func testPairedMacRestoresApproverWithMissingDamagedOrConflictingInboxCache() async throws {
+        try await harness.pairPhone()
+        let peer = try XCTUnwrap(harness.coordinator.devices.first)
+        let vault = harness.library.vault
+        let cache = vault.libraryDirectory.appendingPathComponent("device-inbox.json")
+        for bytes in [nil, Data("{".utf8), Data(#"{"listAccount":"other","inboxToken":"AQ==","tokenAccount":"other"}"#.utf8)] {
+            if let bytes { try bytes.write(to: cache) } else { try FileManager.default.removeItem(at: cache) }
+            await harness.relaunch()
+            XCTAssertEqual(harness.coordinator.availability, .ready)
+            XCTAssertEqual(harness.coordinator.account, .available)
+            XCTAssertEqual(harness.coordinator.devices.first?.pairingID, peer.pairingID)
+            XCTAssertNotNil(vault.approvalRequests.activeApproverGeneration(pairingID: peer.pairingID.rawValue))
+            XCTAssertEqual(try vault.storedPairedDeviceList().listAccount, "_synthetic-account-1")
+        }
+    }
+
+    func testStartupDiscardsEvenAMatchingAccountToken() async throws {
+        try await harness.pairPhone()
+        let account = "_synthetic-account-1"
+        let vault = harness.library.vault
+        try vault.saveDeviceInboxState(DeviceInboxState(inboxToken: Data([99]), tokenAccount: account))
+        let coordinator = harness.coordinator
+        coordinator.stop()
+        let opened = await coordinator.openStoredServices()
+        XCTAssertTrue(opened)
+        await coordinator.refreshAccount()
+        let token = await coordinator.services?.messenger.inboxToken
+        XCTAssertEqual(coordinator.account, .available)
+        XCTAssertNil(token)
     }
 
     func testPlantedKeyItemsAreRefusedAndOfferTheReset() async throws {
         try await harness.pairPhone()
         // Another App replaced a key item with a blob of its own.
-        harness.library.keys.deviceItems[.messageKey] = try harness.backend.createIdentity().blobs.message
+        let restoresBefore = harness.backend.restoredIdentities.count
+        harness.library.keys.deviceItems[.identityV2] = try harness.backend.createIdentity().blobs.message
         await harness.relaunch()
         XCTAssertEqual(harness.coordinator.availability, .identityUnusable)
         XCTAssertFalse(harness.coordinator.hasIdentity)
-        XCTAssertTrue(harness.backend.restoredIdentities.isEmpty, "the planted blob was never restored")
+        XCTAssertEqual(harness.backend.restoredIdentities.count, restoresBefore, "the planted blob was never restored")
         let reset = await harness.coordinator.resetIdentity()
         XCTAssertTrue(reset)
         XCTAssertTrue(harness.library.keys.deviceItems.isEmpty)
+        XCTAssertTrue(harness.backend.removedInboxes.isEmpty)
     }
 
     func testAnOlderAccountAnswerDoesNotOverwriteANewerAccountChange() async throws {
@@ -255,7 +294,14 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         XCTAssertEqual(harness.coordinator.availability, .identityUnusable)
         XCTAssertTrue(harness.script.loggedEvents.contains(.identityUnusable))
 
-        let outcome11 = await harness.coordinator.resetIdentity()
+        let gate = AccountGate()
+        harness.backend.afterInboxRemoval = { await gate.wait() }
+        let coordinator = harness.coordinator
+        let reset = Task { await coordinator.resetIdentity() }
+        try await harness.waitUntil { self.harness.backend.removedInboxes == [mac] }
+        XCTAssertEqual(Set(harness.library.keys.deviceItems.keys), [.resetIntent])
+        gate.release()
+        let outcome11 = await reset.value
         XCTAssertTrue(outcome11)
         XCTAssertEqual(harness.backend.removedInboxes, [mac])
         XCTAssertTrue(harness.library.keys.deviceItems.isEmpty)
@@ -279,6 +325,32 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         XCTAssertTrue(harness.transport.records(in: mac).isEmpty, "the hint made the Mac fetch and process")
     }
 
+    func testPollProtectsQRDuringSendAndRestartCleansItUp() async throws {
+        let gate = AccountGate()
+        let coordinator = harness.coordinator
+        harness.backend.afterSend = { await gate.wait() }
+        let starting = Task { await coordinator.startPairing() }
+        try await harness.waitUntil { !self.harness.macSent(.cardPublication).isEmpty }
+        let publication = try XCTUnwrap(harness.macSent(.cardPublication).first)
+        let vault = harness.library.vault
+        XCTAssertEqual(try vault.loadDeviceInboxState().pendingPublications, [publication.recordName])
+        let mac = try XCTUnwrap(harness.macDeviceID)
+        let token = try vault.loadDeviceInboxState().inboxToken
+        await coordinator.refresh()
+        XCTAssertEqual(harness.transport.records(in: mac), [publication])
+        XCTAssertEqual(try vault.loadDeviceInboxState().inboxToken, token)
+        gate.release()
+        await starting.value
+        guard case .showingQRCode(let text, _) = coordinator.pairing else { return XCTFail("expected a published QR") }
+        XCTAssertEqual(try PairingQRPayload(text: text).sessionID.description, publication.recordName)
+        // Even a saved token beyond the record cannot orphan it after losing the QR secret.
+        let changes = try await harness.transport.fetchInboxChanges(of: mac, since: nil)
+        coordinator.saveToken(changes.newToken, account: "_synthetic-account-1")
+        await harness.relaunch()
+        XCTAssertTrue(harness.transport.records(in: mac).isEmpty)
+        XCTAssertNil(try vault.loadDeviceInboxState().pendingPublications)
+    }
+
     func testLaunchProcessesIncomingMessagesAndKeepsTheInboxToken() async throws {
         try await harness.pairPhone()
         let mac = try XCTUnwrap(harness.macDeviceID)
@@ -288,7 +360,8 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         let state = try harness.library.vault.loadDeviceInboxState()
         XCTAssertNotNil(state.inboxToken)
         XCTAssertEqual(state.tokenAccount, "_synthetic-account-1")
-        XCTAssertEqual(state.listAccount, "_synthetic-account-1")
+        XCTAssertNil(state.listAccount)
+        XCTAssertEqual(try harness.library.vault.storedPairedDeviceList().listAccount, "_synthetic-account-1")
         XCTAssertGreaterThanOrEqual(harness.backend.preparedInboxes.filter { $0 == mac }.count, 2,
                                     "each launch prepares the inbox in the current account")
     }

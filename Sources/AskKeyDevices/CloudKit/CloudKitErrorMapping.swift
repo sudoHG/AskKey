@@ -38,7 +38,21 @@ enum CloudKitErrorMapping {
         return false
     }
 
-    static func transportError(for error: Error) -> Error {
+    static func isAuthenticationFailure(_ error: Error) -> Bool {
+        if let error = error as? DeviceTransportError { return error == .notAuthenticated }
+        guard let error = error as? CKError else { return false }
+        if error.code == .partialFailure {
+            return error.partialErrorsByItemID?.values.contains(where: isAuthenticationFailure) == true
+        }
+        return error.code == .notAuthenticated || error.code == .accountTemporarilyUnavailable
+    }
+
+    static func transportError(for error: Error, permit: DeviceSendPermit) -> Error {
+        if isAuthenticationFailure(error) {
+            permit.access.reportAuthenticationFailure(in: permit.epoch)
+            return DeviceTransportError.notAuthenticated
+        }
+        if error is DeviceMessageRefusal || error is CancellationError { return error }
         if error is DeviceTransportError { return error }
         guard let ckError = cloudKitError(error) else {
             guard (error as NSError).domain == NSURLErrorDomain else { return DeviceTransportError.serviceUnavailable }
@@ -58,8 +72,6 @@ enum CloudKitErrorMapping {
             return DeviceTransportError.rateLimited(retryAfter: ckError.retryAfterSeconds)
         case .quotaExceeded:
             return DeviceTransportError.quotaExceeded
-        case .notAuthenticated, .accountTemporarilyUnavailable:
-            return DeviceTransportError.notAuthenticated
         case .zoneNotFound, .userDeletedZone:
             return DeviceTransportError.recipientUnreachable
         case .changeTokenExpired:

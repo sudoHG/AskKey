@@ -8,13 +8,13 @@ final class ReviewFixTests: XCTestCase {
     func testRemovalDuringARepairLeavesTheDeviceRemoved() async throws {
         let harness = DeviceHarness()
         let gated = GatedListStore()
-        let mac = SimulatedDevice(identity: SoftwareDeviceIdentity(), store: InMemoryPairedDeviceListStore(), platform: .macOS,
+        let mac = try SimulatedDevice(identity: SoftwareDeviceIdentity(), store: InMemoryPairedDeviceListStore(), platform: .macOS,
                                   harness: harness, registryStore: gated)
-        let phone = harness.makeDevice(.iOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
         // Pairing again: the Mac holds the phone's confirmation and is about to confirm.
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -43,9 +43,9 @@ final class ReviewFixTests: XCTestCase {
 
     func testConfirmingAfterTheSessionExpiredAddsNothing() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -64,8 +64,8 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertTrue(phoneDevices.isEmpty)
 
         // Without a timer having run, confirming an expired session is refused before any prompt.
-        let other = harness.makeDevice(.iOS)
-        let mac2 = harness.makeDevice(.macOS)
+        let other = try harness.makeDevice(.iOS)
+        let mac2 = try harness.makeDevice(.macOS)
         let qr2 = try await mac2.messenger.startPairing(displayName: "Other Mac")
         try await other.messenger.joinPairing(scannedText: qr2.text, displayName: "Other")
         try await mac2.poll()
@@ -80,9 +80,9 @@ final class ReviewFixTests: XCTestCase {
 
     func testReplacedSessionCanStillUndoItsResultUntilItExpires() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -93,15 +93,25 @@ final class ReviewFixTests: XCTestCase {
         try await mac.poll()
         await XCTAssertNotNilAsync(try await mac.entry(for: phone))
         // The Mac starts another pairing, then the phone's person cancels the first one.
-        let second = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let second = try await mac.startPairing(displayName: "Studio Mac")
         await phone.messenger.cancelPairing()
+        let notice = try XCTUnwrap(harness.transport.lastSent(.pairingCancellation, from: phone.id))
+        let inner = try PairingRuleTests.open(notice, with: mac, preSharedKey: qr.preSharedKey)
+        _ = try await mac.messenger.handlePairingMessage(inner, recordName: notice.recordName, pskSession: second.sessionID,
+                                                         now: harness.clock.now(), epoch: mac.messenger.upgradeAccess.generation)
+        await XCTAssertNotNilAsync(try await mac.entry(for: phone), "another PSK session cannot undo this result")
         try await mac.poll()
         await XCTAssertNilAsync(try await mac.entry(for: phone), "the retired session undid its result")
         guard case .showingQRCode(second) = await mac.phase() else { return XCTFail("the new session is untouched") }
 
         // A withdrawal sealed with a retired session's pre-shared key undoes its result too.
-        let tablet = harness.makeDevice(.iOS)
-        let tabletQR = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let tablet = try harness.makeDevice(.iOS)
+        let tabletQR = try await mac.startPairing(displayName: "Studio Mac")
+        let onlooker = try harness.makeDevice(.iOS)
+        try await onlooker.messenger.joinPairing(scannedText: tabletQR.text, displayName: "Onlooker")
+        await onlooker.messenger.cancelPairing()
+        let delayed = harness.transport.records(in: mac.id).filter { $0.sender == onlooker.id.text }
+        try await harness.transport.deleteMessages(delayed.map(\.recordName), from: mac.id)
         try await tablet.messenger.joinPairing(scannedText: tabletQR.text, displayName: "Tablet")
         try await mac.poll()
         try await tablet.poll()
@@ -110,19 +120,25 @@ final class ReviewFixTests: XCTestCase {
         try await tablet.confirm()
         try await mac.poll()
         await XCTAssertNotNilAsync(try await mac.entry(for: tablet))
-        _ = try await mac.messenger.startPairing(displayName: "Studio Mac")
-        let onlooker = harness.makeDevice(.iOS)
-        try await onlooker.messenger.joinPairing(scannedText: tabletQR.text, displayName: "Onlooker")
-        await onlooker.messenger.cancelPairing()
+        _ = try await mac.startPairing(displayName: "Studio Mac")
+        // Both the already retired window and the new session cross an account interruption.
+        mac.messenger.upgradeAccess.invalidateAccount()
+        await mac.messenger.abandonPairingForAccountChange()
+        mac.messenger.upgradeAccess.finishRecheck(mac.messenger.upgradeAccess.beginRecheck(), account: "synthetic-account") { true }
+        _ = try await mac.startPairing(displayName: "Studio Mac")
+        for envelope in delayed { harness.transport.insert(envelope, intoInboxOf: mac.id) }
+        let removing = try await mac.poll()
+        XCTAssertGreaterThan(removing.failed, 0)
         let report = try await mac.poll()
-        XCTAssertEqual(report.refusals, [.decryptionFailed], "the onlooker's request does not open with the new session's key")
+        let request = try XCTUnwrap(delayed.first { $0.kind == Int64(MessageKind.pairingRequest.rawValue) })
+        XCTAssertEqual(report.outcomes[request.recordName], .refused(.decryptionFailed))
         await XCTAssertNilAsync(try await mac.entry(for: tablet))
     }
 
     func testUnpairNoticeFromBeforeARemovalDoesNotEndThePairingThatReplacesIt() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
         // The Mac removes the phone; the phone has not fetched the notice when it scans the new code.
@@ -132,6 +148,10 @@ final class ReviewFixTests: XCTestCase {
         let phoneEntry = try await phone.entry(for: mac)
         XCTAssertNotNil(macEntry)
         XCTAssertEqual(phoneEntry?.pairingID, macEntry?.pairingID, "the old notice did not end the new pairing")
+        // Replacement kept the fetched batch. Reprocess its notice against the new pin.
+        let retry = try await phone.poll()
+        let notice = try XCTUnwrap(harness.transport.lastSent(.unpairNotice, from: mac.id))
+        XCTAssertEqual(retry.outcomes[notice.recordName], .refused(.decryptionFailed))
         harness.clock.advance(by: 11 * 60)
         let report = try await phone.poll()
         XCTAssertEqual(report.refusals, [], "the held notice was refused as soon as the new entry existed")
@@ -140,9 +160,9 @@ final class ReviewFixTests: XCTestCase {
 
     func testHeldMessagesAreRetriedAcrossPagesAndFailedFetchesKeepTheToken() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         harness.transport.delaying(.pairingReveal)
         try await mac.poll()
@@ -172,8 +192,8 @@ final class ReviewFixTests: XCTestCase {
 
     func testCheckLeftPendingByAnEarlierRunBecomesUnanswered() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         try await mac.messenger.sendDeliveryCheck(to: phone.id)
         mac.restart()
@@ -184,10 +204,49 @@ final class ReviewFixTests: XCTestCase {
         }
     }
 
+    func testReplyToFirstOfTwoChecksInOneSecondLeavesSecondPendingUntilItsTimeout() async throws {
+        let harness = DeviceHarness()
+        let mac = try harness.makeDevice(.macOS), phone = try harness.makeDevice(.iOS)
+        try await harness.pair(mac, phone)
+        let first = try await mac.messenger.sendDeliveryCheck(to: phone.id)
+        try await phone.poll()
+        let second = try await mac.messenger.sendDeliveryCheck(to: phone.id)
+        XCTAssertNotEqual(first, second)
+        guard case .pending(let sentAt) = try await mac.entry(for: phone)?.lastDeliveryCheck else {
+            return XCTFail("expected the second check to be pending")
+        }
+        harness.clock.advance(by: 1)
+        await XCTAssertEqualAsync(try await mac.poll().processed, 1)
+        let entry = try await XCTUnwrapAsync(try await mac.entry(for: phone))
+        XCTAssertEqual(entry.lastReachedAt, harness.clock.now())
+        XCTAssertEqual(entry.lastDeliveryCheck, .pending(sentAt: sentAt))
+        harness.clock.advance(by: MessageKind.deliveryCheckLifetime)
+        try await mac.messenger.advanceTimers()
+        await XCTAssertEqualAsync(try await mac.entry(for: phone)?.lastDeliveryCheck, .noReply(sentAt: sentAt))
+    }
+
+    func testCheckExpiringDuringSuspensionBecomesUnansweredAfterSameAccountRecovery() async throws {
+        let harness = DeviceHarness()
+        let mac = try harness.makeDevice(.macOS), phone = try harness.makeDevice(.iOS)
+        try await harness.pair(mac, phone)
+        try await mac.messenger.sendDeliveryCheck(to: phone.id)
+        guard case .pending(let sentAt) = try await mac.entry(for: phone)?.lastDeliveryCheck else {
+            return XCTFail("expected a durable pending check")
+        }
+        let access = mac.messenger.upgradeAccess
+        access.invalidateAccount()
+        harness.clock.advance(by: 600)
+        await mac.messenger.advanceLocalTimers()
+        await XCTAssertEqualAsync(try await mac.entry(for: phone)?.lastDeliveryCheck, .pending(sentAt: sentAt))
+        access.finishRecheck(access.beginRecheck(), account: "synthetic-account") { true }
+        try await mac.messenger.advanceTimers()
+        await XCTAssertEqualAsync(try await mac.entry(for: phone)?.lastDeliveryCheck, .noReply(sentAt: sentAt))
+    }
+
     func testReplyFromTheReplacedPairingIsRefusedByItsPairingID() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.transport.delaying(.deliveryCheckReply)
         try await mac.messenger.sendDeliveryCheck(to: phone.id)
@@ -197,8 +256,9 @@ final class ReviewFixTests: XCTestCase {
         // Pairing again while that check is still pending: the pairing ID tells the reply apart.
         let oldPairing = try await XCTUnwrapAsync(try await mac.entry(for: phone)).pairingID
         try await harness.pair(mac, phone)
+        _ = try await mac.poll() // Drain the batch kept when the pairing was replaced.
         harness.transport.releaseDelayed()
-        await XCTAssertEqualAsync(try await mac.poll().refusals, [.bindingMismatch])
+        await XCTAssertEqualAsync(try await mac.poll().refusals, [.decryptionFailed])
 
         // A reply signed by the phone that answers the check pending now but names the earlier
         // pairing is refused by the payload's pairing ID alone.
@@ -208,7 +268,7 @@ final class ReviewFixTests: XCTestCase {
         let stale = DeliveryCheckReplyPayload(pairingID: oldPairing, checkMessageID: currentCheck).encoded
         harness.transport.insert(try PairingRuleTests.seal(.deliveryCheckReply, stale, from: phone, to: mac, harness: harness),
                                  intoInboxOf: mac.id)
-        await XCTAssertEqualAsync(try await mac.poll().refusals, [.bindingMismatch])
+        await XCTAssertEqualAsync(try await mac.poll().refusals, [.decryptionFailed])
         let current = try await XCTUnwrapAsync(try await mac.entry(for: phone)).pairingID
         let genuine = DeliveryCheckReplyPayload(pairingID: current, checkMessageID: currentCheck).encoded
         harness.transport.insert(try PairingRuleTests.seal(.deliveryCheckReply, genuine, from: phone, to: mac, harness: harness),
@@ -218,26 +278,26 @@ final class ReviewFixTests: XCTestCase {
 
     func testAttackerCannotUseThePhonesCard() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
+        let mac = try harness.makeDevice(.macOS)
         let phoneAgreementKey = P256.KeyAgreement.PrivateKey()
-        let phone = harness.makeDevice(.iOS, identity: SoftwareDeviceIdentity(
+        let phone = try harness.makeDevice(.iOS, identity: SoftwareDeviceIdentity(
             messageKey: P256.Signing.PrivateKey(), agreementKey: phoneAgreementKey, approvalKey: P256.Signing.PrivateKey()))
         let attacker = SoftwareDeviceIdentity()
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         let phoneCard = try DeviceCard.make(identity: phone.identity, platform: .iOS, createdAt: harness.clock.now())
         // The phone's card in a request the attacker signs.
         let payload = PairingRequestPayload(sessionID: qr.sessionID, card: phoneCard, commitment: Data(repeating: 0, count: 32),
                                             displayName: "Pocket Phone").encoded
         let sentAt = UnixTime.seconds(harness.clock.now())
-        let forged = try MessageCodec.seal(kind: .pairingRequest, payload: payload, identity: attacker, recipient: mac.id,
-                                           recipientKey: qr.initiatorAgreementKey, preSharedKey: qr.preSharedKey,
+        let forged = try MessageCodec.seal(kind: .pairingRequest, payload: payload, identity: attacker, to: mac.card,
+                                           scope: qr.sessionID.rawValue, preSharedKey: qr.preSharedKey,
                                            sentAt: sentAt, expiresAt: sentAt + 300)
         harness.transport.insert(forged.envelope, intoInboxOf: mac.id)
         await XCTAssertEqualAsync(try await mac.poll().refusals, [.routingMismatch])
 
         // A card of the attacker's own that claims the phone's key-agreement key: the Mac's
         // challenge is addressed to the attacker, and the phone cannot take it.
-        let claimant = harness.makeDevice(.iOS, identity: SoftwareDeviceIdentity(
+        let claimant = try harness.makeDevice(.iOS, identity: SoftwareDeviceIdentity(
             messageKey: P256.Signing.PrivateKey(), agreementKey: phoneAgreementKey,
             approvalKey: P256.Signing.PrivateKey()))
         try await claimant.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
@@ -256,10 +316,9 @@ final class ReviewFixTests: XCTestCase {
 
     func testCraftedQRExpiryIsRefusedInsteadOfCrashing() throws {
         let mac = SoftwareDeviceIdentity()
-        var bytes = PairingQRPayload(sessionID: PairingSessionID(rawValue: Data(count: 16))!, secret: Data(count: 32),
+        var bytes = try PairingQRPayload(sessionID: PairingSessionID(rawValue: Data(count: 16))!, secret: Data(count: 32),
                                      qrExpiry: Date(timeIntervalSince1970: 1_800_000_000),
-                                     initiatorMessageKey: mac.messagePublicKey,
-                                     initiatorAgreementKey: mac.agreementPublicKey).bytes
+                                     initiatorID: mac.deviceID, cardCommitment: Data(repeating: 0x4d, count: 32)).bytes
         bytes.replaceSubrange(49..<57, with: Data([0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]))
         XCTAssertThrowsError(try PairingQRPayload(text: PairingQRPayload.prefix + Base64URL.encode(bytes))) {
             XCTAssertEqual($0 as? PairingQRPayloadError, .malformed)

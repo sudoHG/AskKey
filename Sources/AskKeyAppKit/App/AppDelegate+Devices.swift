@@ -7,8 +7,9 @@ extension AppDelegate {
     /// from the executable, the CloudKit backend exists only when
     /// `CloudKitGate` allows it; otherwise Devices reports "not configured"
     /// and no CloudKit object is created.
-    func setupDeviceServices() {
-        guard !ManagementAuthenticationSubprocess.isActive, DeviceServicesHost.coordinator == nil else { return }
+    func setupDeviceServices(osMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                             deviceVault: @autoclosure () -> Vault = Vault.shared) {
+        guard osMajorVersion >= 26, #available(macOS 26, *), !ManagementAuthenticationSubprocess.isActive, DeviceServicesHost.coordinator == nil else { return }
         let backend: (any DeviceServicesBackend)?
         if let makeDeviceServices = AppRuntimeState.configuration.makeDeviceServices {
             backend = makeDeviceServices()
@@ -16,14 +17,15 @@ extension AppDelegate {
             backend = CloudKitGate.currentProcessDecision().containerIdentifier
                 .map { CloudKitDeviceServicesBackend(containerIdentifier: $0) }
         }
+        let store = deviceVault()
         let model = vault
         let registersForPushes = backend?.registersForRemoteNotifications == true
         let coordinator = DeviceCoordinator(environment: DeviceCoordinatorEnvironment(
-            vault: .shared,
+            vault: store,
             backend: backend,
-            inboxState: VaultDeviceInboxStateStore(vault: .shared),
-            authenticate: { [weak model] reason in
-                await model?.deviceOwnerAuthentication(reason: reason) ?? .cancelled
+            inboxState: VaultDeviceInboxStateStore(vault: store),
+            authenticate: { [weak model] reason, arguments in
+                await model?.deviceOwnerAuthentication(reason: reason, arguments: arguments) ?? .cancelled
             },
             isManagementSessionActive: { [weak model] in
                 guard let model else { return false }
@@ -40,7 +42,7 @@ extension AppDelegate {
         ))
         DeviceServicesHost.install(coordinator)
         guard backend != nil else { return }
-        Vault.shared.setDeviceServicesStopHandler { [weak coordinator] in
+        store.setDeviceServicesStopHandler { [weak coordinator] in
             // The Vault already refuses every later write of these services.
             if Thread.isMainThread {
                 MainActor.assumeIsolated { coordinator?.stopForLocalErase() }
@@ -71,7 +73,7 @@ extension AppDelegate {
         ]
         for (center, name) in observations {
             let token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { DeviceServicesHost.coordinator?.screenDidLock() }
+                MainActor.assumeIsolated { DeviceServicesHost.receive(.screenLock) }
             }
             RemoteApprovalScreenObservers.tokens.append((center, token))
         }
@@ -99,7 +101,7 @@ extension AppDelegate {
     /// trusted or shown.
     func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
         let hint = Dictionary(uniqueKeysWithValues: userInfo.map { (AnyHashable($0.key), $0.value) })
-        DeviceServicesHost.coordinator?.handleRemoteNotification(hint)
+        DeviceServicesHost.receive(.push(hint))
     }
 
     func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {

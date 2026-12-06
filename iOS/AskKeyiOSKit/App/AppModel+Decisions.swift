@@ -20,12 +20,11 @@ extension AppModel {
     /// and the Mac's approval flag are checked before, and for Allow again
     /// after the prompt. A cancelled or failed prompt sends nothing, and
     /// the person may decide again while time is left. The decision's
-    /// sealed bytes are stored before the first send and are the only
-    /// bytes ever sent for this request.
+    /// sealed bytes are stored before the first send. Retries require the original permit.
     public func decide(_ code: ApprovalDecisionCode, requestID: String) async {
         guard stage == .ready, let services, decidingRequest == nil, let message = openedContent[requestID],
               case .request(let request) = message.message, request.offers.contains(code),
-              let index = approvals.index(of: requestID), approvals.requests[index].decision == nil,
+              let index = approvals.index(of: requestID),
               !approvals.requests[index].isFinished(at: environment.clock.now()),
               !uncheckedRequests.contains(requestID) else { return }
         decidingRequest = requestID
@@ -38,6 +37,12 @@ extension AppModel {
             if approvals.index(of: requestID) != nil { decisionProblems[requestID] = problem }
             return
         }
+        guard let current = approvals.index(of: requestID), approvals.requests[current].decision == nil,
+              approvals.requests[current].requestDigest == message.digest, !uncheckedRequests.contains(requestID) else { return }
+        guard let permit = try? deviceAccess.permit(for: message.pairingID) else {
+            decisionProblems[requestID] = .account
+            return
+        }
         let sealed: SealedDeviceMessage
         do {
             isAuthenticating = code != .deny
@@ -45,6 +50,7 @@ extension AppModel {
                                                                     approvalReason: allowReason(message, request))
             isAuthenticating = false
         } catch let error as DeviceIdentityError {
+            guard self.services === services else { return }
             isAuthenticating = false
             switch error {
             case .authenticationCancelled: decisionProblems[requestID] = .cancelled
@@ -63,23 +69,24 @@ extension AppModel {
             return
         }
         guard self.services === services, let current = approvals.index(of: requestID),
-              approvals.requests[current].decision == nil,
+              approvals.requests[current].decision == nil, approvals.requests[current].requestDigest == message.digest,
               !approvals.requests[current].isFinished(at: environment.clock.now()) else { return }
         var state = approvals
         state.requests[current].decision = StoredDecision(code: code.rawValue,
                                                           durationCeiling: code == .timedAllowance ? request.timedDuration : 0,
-                                                          envelope: StoredEnvelope(sealed.envelope))
+                                                          envelope: StoredEnvelope(sealed.envelope), mayHaveSubmitted: false)
         do {
-            try persist(state)
+            try permit.checked { try persist(state) }
         } catch {
             AppLog.failure("Storing a decision", error)
-            decisionProblems[requestID] = .storage
+            decisionProblems[requestID] = permit.isValid ? .storage : .account
             return
         }
+        decisionPermits[requestID] = permit
         approvals = state
         rebuildRequests()
         await sendDueMessages()
-        historyDecided(state.requests[current])
+        if permit.mayHaveSubmitted { historyDecided(state.requests[current]) }
     }
 
     /// Nil when a decision may be sent now: time is left, the identity is
@@ -88,7 +95,7 @@ extension AppModel {
     private func sendingProblem(_ requestID: String, message: VerifiedApprovalMessage,
                                 services: DeviceServices) async -> DecisionProblem? {
         guard hasTimeLeft(requestID) else { return .timeUp }
-        guard await accountAllowsSending(services) else { return .account }
+        guard await checkAccount(services) != nil else { return .account }
         guard let list = try? await services.registry.list(), self.services === services, stage == .ready else {
             return .other
         }
@@ -100,27 +107,6 @@ extension AppModel {
     private func hasTimeLeft(_ requestID: String) -> Bool {
         guard let index = approvals.index(of: requestID) else { return false }
         return !approvals.requests[index].isFinished(at: environment.clock.now())
-    }
-
-    /// Whether no other iCloud account than the stored one is signed in.
-    /// iCloud that cannot answer now, for example offline, does not stop
-    /// storing a decision, which is then sent once it answers. A change, a
-    /// sign-out or a restriction goes through the account refresh, which
-    /// shows the notice and drops what it drops.
-    func accountAllowsSending(_ services: DeviceServices) async -> Bool {
-        let stored = environment.localState.inboxPosition?.userRecordName
-        let state = await services.transport.accountState(storedUserRecordName: stored)
-        guard self.services === services else { return false }
-        switch state {
-        case .available:
-            if accountNotice != nil { await refreshAccount() }
-            return accountNotice == nil && self.services === services
-        case .temporarilyUnavailable:
-            return true
-        case .accountChanged, .noAccount, .restricted:
-            await refreshAccount()
-            return false
-        }
     }
 
     /// The Face ID prompt's reason, in the card's words.
@@ -163,6 +149,7 @@ extension AppModel {
     /// and the services and the account are the ones it was made under.
     private func sendOnce() async {
         guard let services else { return }
+        restoreUnsubmittedChoices()
         for recordName in approvals.requests.map(\.recordName) {
             guard mayStillSend(services) else { return }
             let now = environment.clock.now()
@@ -173,14 +160,32 @@ extension AppModel {
                 continue
             }
             if let last = entry.lastSentAt, now.timeIntervalSince(last) < Self.resendInterval { continue }
-            let saved = await send(envelope, retryKey: recordName, services: services)
+            guard let permit = decisionPermits[recordName], permit.isValid else { continue }
+            if decision.mayHaveSubmitted == false {
+                var state = approvals
+                state.requests[index].decision?.mayHaveSubmitted = true
+                do {
+                    try permit.checked { try persist(state) }
+                    approvals = state
+                } catch { continue }
+            }
+            let saved = await send(envelope, retryKey: recordName, services: services, permit: permit)
             guard self.services === services else { return }
-            guard saved, let current = approvals.index(of: recordName), approvals.requests[current].decision == decision else {
+            if !permit.mayHaveSubmitted, let current = approvals.index(of: recordName),
+               approvals.requests[current].decision?.envelope == decision.envelope {
+                // The transport returned without reaching submission. Preserve that proof
+                // even when the account is still suspended and the app now exits.
+                var state = approvals
+                state.requests[current].decision?.mayHaveSubmitted = false
+                commitApprovals(state)
+            }
+            restoreUnsubmittedChoices()
+            guard saved, let current = approvals.index(of: recordName), approvals.requests[current].decision?.envelope == decision.envelope else {
                 continue
             }
             var state = approvals
             state.requests[current].lastSentAt = environment.clock.now()
-            commitApprovals(state)
+            try? permit.checked { commitApprovals(state) }
             rebuildRequests()
         }
         for name in outbox.keys.sorted() {
@@ -195,10 +200,39 @@ extension AppModel {
                 continue
             }
             if uncheckedRequests.contains(message.request) { continue }
-            let saved = await send(message.envelope, retryKey: name, services: services)
+            let permit = message.permit
+            guard permit.isValid else { outbox[name] = nil; continue }
+            let saved = await send(message.envelope, retryKey: name, services: services, permit: permit)
             guard self.services === services else { return }
             if saved { outbox[name] = nil }
         }
+    }
+
+    /// Losing the original permit ends retries. A live permit records entry to the
+    /// submission boundary. Across launches only the durable write-ahead mark survives.
+    func restoreUnsubmittedChoices() {
+        guard approvalsReadable, accountChecked, accountNotice == nil, let accountPermit = try? deviceAccess.permit() else { return }
+        var state = approvals
+        var restored: [String] = []
+        for i in state.requests.indices {
+            let entry = state.requests[i]
+            guard let decision = entry.decision, entry.lastSentAt == nil, !entry.isFinished(at: environment.clock.now()),
+                  openedContent[entry.recordName] != nil, macApproves(entry) else { continue }
+            let original = decisionPermits[entry.recordName]
+            guard original?.isValid != true, (original?.mayHaveSubmitted ?? decision.mayHaveSubmitted) == false else { continue }
+            state.requests[i].decision = nil
+            restored.append(entry.recordName)
+        }
+        guard !restored.isEmpty else { return }
+        do {
+            try accountPermit.checked { try persist(state) }
+            approvals = state
+            for name in restored {
+                decisionPermits[name] = nil
+                nextAttempts[name] = nil
+            }
+            rebuildRequests()
+        } catch { AppLog.failure("Restoring an unsubmitted choice", error) }
     }
 
     private func mayStillSend(_ services: DeviceServices) -> Bool {
@@ -213,12 +247,17 @@ extension AppModel {
         return approves(mac, pairingID: pairing, in: list)
     }
 
-    private func send(_ envelope: DeviceEnvelope, retryKey: String, services: DeviceServices) async -> Bool {
+    private func send(_ envelope: DeviceEnvelope, retryKey: String, services: DeviceServices, permit: DeviceSendPermit) async -> Bool {
         do {
-            try await services.transport.send(envelope)
+            try await services.transport.send(envelope, permit: permit)
+            try permit.checked {}
             nextAttempts[retryKey] = nil
             return true
+        } catch DeviceTransportError.notAuthenticated {
+            if invalidateUnauthenticatedAccount(permit, services: services) { await refreshAccount() }
+            return false
         } catch {
+            guard permit.isValid else { return false }
             var wait = Self.sendRetryInterval
             if let transportError = error as? DeviceTransportError, case .rateLimited(let retryAfter?) = transportError {
                 wait = max(wait, retryAfter)

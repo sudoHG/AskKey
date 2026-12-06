@@ -1,6 +1,78 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Upgrade pairing with %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upgrade pairing with %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "升级与%@的配对。"
+          }
+        },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Upgrade pairing with %@.!!]" } }
+      }
+    },
+    "Confirm Upgrade": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm Upgrade"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认升级"
+          }
+        },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Confirm Upgrade!!]" } }
+      }
+    },
+    "Confirm this pairing upgrade.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm this pairing upgrade."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认升级此配对。"
+          }
+        },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Confirm this pairing upgrade.!!]" } }
+      }
+    },
+    "Waiting for the iPhone app to finish upgrading.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for the iPhone app to finish upgrading."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待 iPhone App 完成配对升级。"
+          }
+        },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Waiting for the iPhone app to finish upgrading.!!]" } }
+      }
+    },
     "Ask Key Can't Verify an Erase Request": {
       "extractionState": "manual",
       "localizations": {

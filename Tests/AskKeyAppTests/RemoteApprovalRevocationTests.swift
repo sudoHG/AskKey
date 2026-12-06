@@ -23,7 +23,7 @@ final class RemoteApprovalRevocationTests: AskKeyAppTestCase {
     }
 
     override func tearDown() async throws {
-        try harness.close()
+        try harness?.close()
         harness = nil
     }
 
@@ -95,7 +95,7 @@ final class RemoteApprovalRevocationTests: AskKeyAppTestCase {
         harness.backend.restoreFails = true
         await harness.relaunch()
         XCTAssertEqual(harness.coordinator.availability, .identityUnusable)
-        XCTAssertNotNil(generation, "this test's Broker outlives the relaunch")
+        XCTAssertNil(generation, "an unusable identity revokes even a Broker that outlives the relaunch")
         let reset = await harness.coordinator.resetIdentity()
         XCTAssertTrue(reset)
         XCTAssertNil(generation)

@@ -95,18 +95,20 @@ struct ByteReader {
 /// Every domain label in ADR 0013 and ADR 0014 is ASCII followed by one NUL byte.
 enum DomainLabel {
     static let deviceID = label("AskKey device id v1")
-    static let deviceCard = label("AskKey device card v1")
-    static let message = label("AskKey message v1")
-    static let hpkeInfo = label("AskKey HPKE v1")
-    static let pairingPreSharedKey = label("AskKey pairing psk v1")
-    static let pairingCommitment = label("AskKey pairing commitment v1")
-    static let pairingTranscript = label("AskKey pairing transcript v1")
-    static let comparisonCode = label("AskKey comparison code v1")
-    static let pairingConfirmation = label("AskKey pairing confirmation v1")
-    static let pairingID = label("AskKey pairing id v1")
-    static let approvalBinding = label("AskKey approval binding v1")
-    static let approvalDecision = label("AskKey approval decision v1")
-    static let approvalReceiptID = label("AskKey approval receipt id v1")
+    static let deviceCard = label("AskKey device card v2")
+    static let message = label("AskKey message v2")
+    static let hpkeInfo = label("AskKey HPKE v2")
+    static let pairingPreSharedKey = label("AskKey pairing psk v2")
+    static let pairingCommitment = label("AskKey pairing commitment v2")
+    static let pairingTranscript = label("AskKey pairing transcript v2")
+    static let comparisonCode = label("AskKey comparison code v2")
+    static let pairingConfirmation = label("AskKey pairing confirmation v2")
+    static let pairingID = label("AskKey pairing id v2")
+    static let approvalBinding = label("AskKey approval binding v2")
+    static let approvalDecision = label("AskKey approval decision v2")
+    static let approvalReceiptID = label("AskKey approval receipt id v2")
+
+    static func v2(_ name: String) -> Data { label("AskKey " + name + " v2") }
 
     private static func label(_ text: String) -> Data {
         precondition(text.allSatisfy(\.isASCII))

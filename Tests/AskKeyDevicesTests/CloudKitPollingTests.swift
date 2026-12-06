@@ -19,7 +19,7 @@ final class CloudKitPollingTests: XCTestCase {
 
     /// A device whose inbox and subscriptions exist.
     private func makeDevice(_ platform: DevicePlatform) async throws -> SimulatedDevice {
-        let device = harness.makeDevice(platform)
+        let device = try harness.makeDevice(platform)
         let transport = CloudKitDeviceTransport(service: service, deviceID: device.id, platform: platform,
                                                 clock: harness.clock, log: log.sink)
         let report = try await transport.prepareInbox()
@@ -29,6 +29,48 @@ final class CloudKitPollingTests: XCTestCase {
 
     private func inbox(_ device: SimulatedDevice) -> [String] {
         service.records(inZone: "inbox_" + device.id.text).map(\.recordID.recordName)
+    }
+
+    func testInvalidPermitCannotStartACloudKitFetchOrRepair() async throws {
+        let device = try harness.makeDevice(.macOS)
+        let access = device.messenger.upgradeAccess
+        let permit = try access.permit()
+        access.invalidateAccount()
+        let service = FakeCloudKitService(beforeMessageFetch: { XCTFail("queried CloudKit") })
+        let transport = CloudKitDeviceTransport(service: service, deviceID: device.id, platform: .macOS)
+        await XCTAssertThrowsErrorAsync(try await transport.fetchInboxChanges(of: device.id, since: nil, permit: permit))
+        await XCTAssertThrowsErrorAsync(try await transport.fetchMessages(named: [MessageID.random().text], from: device.id, permit: permit))
+        XCTAssertTrue(service.savedZoneNames.isEmpty)
+        XCTAssertTrue(service.recordFetchBatches.isEmpty)
+    }
+
+    func testNamedFetchChecksThePermitAgainBeforeEachCloudKitBatch() async throws {
+        let mac = try harness.makeDevice(.macOS)
+        let access = mac.messenger.upgradeAccess
+        let service = FakeCloudKitService(beforeMessageFetch: { access.invalidateAccount() })
+        let transport = CloudKitDeviceTransport(service: service, deviceID: mac.id, platform: .macOS)
+        let names = (0...CloudKitDeviceTransport.namedFetchBatchSize).map { _ in MessageID.random().text }
+        let permit = try access.permit()
+        await XCTAssertThrowsErrorAsync(try await transport.fetchMessages(named: names, from: mac.id, permit: permit))
+        XCTAssertEqual(service.recordFetchBatches.count, 1)
+        XCTAssertTrue(service.savedZoneNames.isEmpty)
+    }
+
+    func testRevocationInsideTheReadServicePreventsEvenTheFirstSubmission() async throws {
+        let mac = try harness.makeDevice(.macOS), access = mac.messenger.upgradeAccess
+        let service = FakeCloudKitService(beforeReadSubmission: { access.invalidateAccount() })
+        let transport = CloudKitDeviceTransport(service: service, deviceID: mac.id, platform: .macOS)
+        let permit = try access.permit()
+        await XCTAssertThrowsErrorAsync(try await transport.fetchMessages(named: [MessageID.random().text], from: mac.id, permit: permit))
+        XCTAssertTrue(service.recordFetchBatches.isEmpty)
+        access.finishRecheck(access.beginRecheck(), account: "a") { true }
+        let zonePermit = try access.permit()
+        await XCTAssertThrowsErrorAsync(try await transport.fetchInboxChanges(of: SoftwareDeviceIdentity().deviceID,
+                                                                              since: nil, permit: zonePermit)) {
+            XCTAssertEqual($0 as? DeviceMessageRefusal, .bindingMismatch)
+        }
+        XCTAssertFalse(zonePermit.mayHaveSubmitted)
+        XCTAssertTrue(service.savedZoneNames.isEmpty)
     }
 
     func testPairingAndADeliveryCheckLeaveEveryInboxEmpty() async throws {
@@ -113,21 +155,21 @@ final class CloudKitPollingTests: XCTestCase {
     func testAMessageKeptForAnOpenSessionIsNeitherDeletedNorCountedAndIsDroppedWhenTheSessionEnds() async throws {
         let mac = try await makeDevice(.macOS)
         let phone = try await makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
         // A writer to the account deletes the phone's reveal.
-        let reveal = try XCTUnwrap(inbox(mac).first)
+        let reveal = try XCTUnwrap(inbox(mac).first { $0 != qr.sessionID.description })
         service.removeRecord(named: reveal, fromZone: "inbox_" + mac.id.text)
         try await phone.confirm()
-        let confirmation = try XCTUnwrap(inbox(mac).first)
+        let confirmation = try XCTUnwrap(inbox(mac).first { $0 != qr.sessionID.description })
         let token = await mac.messenger.inboxToken
         for poll in 1...5 {
             let report = try await mac.poll()
             XCTAssertEqual(report.outcomes, [confirmation: .keptForSession], "poll \(poll)")
             XCTAssertEqual(report.failed, 0, "poll \(poll)")
-            XCTAssertEqual(inbox(mac), [confirmation], "poll \(poll)")
+            XCTAssertEqual(Set(inbox(mac)), [confirmation, qr.sessionID.description], "poll \(poll)")
             await XCTAssertEqualAsync(await mac.messenger.inboxToken, token)
         }
         await mac.messenger.cancelPairing()

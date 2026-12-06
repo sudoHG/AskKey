@@ -147,6 +147,10 @@ Claude Code、Codex、Cursor 和 Grok CLI。在应用的 **Agent 接入**页面�
 
 ## 在 iPhone 上审批
 
+设备配对和远程审批需要 macOS 26 和 iOS 26 或更高版本。在 macOS 14–25 上，你仍可管理凭证并在 Mac 本机审批，设备服务保持离线。要继续使用已有配对，请更新并打开两端 App，在 iPhone 和 Mac 的「设备」中确认升级。等待期间仍可在 Mac 上审批。
+
+配对和审批消息使用 P-256 与 ML-KEM-768 组合加密。设备收到消息后，会同时验证 ECDSA 和 ML-DSA-65 签名。
+
 请旨 iPhone 版让你不在 Mac 前时也能决定 Agent 的读取请求。两台设备需要登录同一个 Apple 账户并使用 iCloud。在“设置 → 设备”中选择“配对设备…”，用 iPhone 相机扫描二维码。iPhone 上没装请旨的话，扫码后会引导[安装](https://askkey.sudohg.com/iphone)，装好后再扫一次。然后在 Mac 上输入 iPhone 显示的配对码，在 Mac 上通过系统验证、在 iPhone 上用面容 ID 或触控 ID 确认。配对本身就让这台 iPhone 可以审批：确认之前两台设备都会说明这一点，没有单独的开关。要让某台 iPhone 不再审批，在 Mac 的“设置 → 设备”中移除它；在 iPhone 的请旨里移除这台 Mac 会让 iPhone 立即停止审批并通知 Mac，Mac 收到通知后才不再信任它。
 
 配对之后，等你处理的读取请求也会发到 iPhone：Mac 锁屏或请旨无法确定是否锁屏时立即发送，否则在已解锁的 Mac 上等待 20 秒后或 Mac 锁屏时发送。Mac 和 iPhone 上谁先做出决定，就以谁为准。在 iPhone 上允许需要面容 ID 或触控 ID，拒绝不需要。开启“锁屏时结束限时允许”时，iPhone 不会提供限时允许；关闭时，即使 Mac 已锁屏，iPhone 也可以授予限时允许。写入、分组修改和分组限时允许仍只能在 Mac 上处理。

@@ -19,7 +19,7 @@ final class ApprovalRaceTests: XCTestCase {
     }
 
     private var macID: String { world.macIdentity.deviceID.text }
-    private static let decisionKind = Int64(MessageKind.approvalDecision.rawValue)
+    private nonisolated static let decisionKind = Int64(MessageKind.approvalDecision.rawValue)
 
     private func receive() async throws -> String {
         let sealed = try await world.sendRequest()
@@ -28,6 +28,14 @@ final class ApprovalRaceTests: XCTestCase {
     }
 
     func testRemovingTheMacDuringASendKeepsTheNextStoredDecisionFromLeaving() async throws {
+        try await removeDuringDecisionRetry(afterSubmission: false)
+    }
+
+    func testRemovalAfterSubmissionLeavesOnlyTheAlreadySubmittedDecisionInTheInbox() async throws {
+        try await removeDuringDecisionRetry(afterSubmission: true)
+    }
+
+    private func removeDuringDecisionRetry(afterSubmission: Bool) async throws {
         let first = try await receive()
         let second = try await receive()
         world.cloud.failSends { $0.kind == Self.decisionKind }
@@ -36,15 +44,19 @@ final class ApprovalRaceTests: XCTestCase {
         XCTAssertEqual(try world.decisionAttempts().count, 2)
         world.cloud.failSends(where: nil)
         let fired = Box(false)
-        world.cloud.sendHook = { [model = world.model, macID] envelope in
+        let remove: @Sendable (DeviceEnvelope) async -> Void = { [model = world.model, macID] envelope in
             guard envelope.kind == Self.decisionKind, !fired.value else { return }
             fired.value = true
             await model.removeMac(id: macID)
         }
+        if afterSubmission { world.cloud.afterSubmission = remove } else { world.cloud.sendHook = remove }
         world.clock.advance(by: 2)
         await world.model.processInbox()
         XCTAssertTrue(fired.value)
-        XCTAssertEqual(try world.decisionAttempts().count, 3, "only the decision already being sent left")
+        XCTAssertEqual(try world.decisionAttempts().count, afterSubmission ? 3 : 2,
+                       "only a retry already handed to the database can leave")
+        let delivered = world.cloud.records(in: world.macIdentity.deviceID).filter { $0.kind == Self.decisionKind }
+        XCTAssertEqual(delivered.count, afterSubmission ? 1 : 0)
         XCTAssertTrue(world.model.requests.isEmpty)
     }
 
@@ -59,12 +71,16 @@ final class ApprovalRaceTests: XCTestCase {
         let removed = await world.model.removeMac(id: macID)
         XCTAssertFalse(removed, "the messenger could not read the list")
         XCTAssertTrue(world.model.requests.isEmpty)
+        XCTAssertEqual(try world.model.listStore.revokedPairings(), [try XCTUnwrap(world.model.knownList?.devices.first?.pairingID)])
         world.keychain.unreadableAccounts = []
         world.cloud.failSends(where: nil)
         world.clock.advance(by: 2)
         await world.model.processInbox()
         XCTAssertEqual(try world.decisionAttempts().count, 1, "the stored decision is never sent again")
         XCTAssertEqual(world.model.pairedMacs.map(\.isApprover), [false])
+        let retried = await world.model.removeMac(id: macID)
+        XCTAssertTrue(retried)
+        XCTAssertTrue(try world.model.listStore.revokedPairings().isEmpty)
     }
 
     func testRemovingTheMacDropsItsUnsentReceipts() async throws {
@@ -92,6 +108,48 @@ final class ApprovalRaceTests: XCTestCase {
         XCTAssertEqual(storedAtSend.value, true)
     }
 
+    func testAuthenticationFailureClosesTheGateWhileThePhoneRechecks() async throws {
+        let access = world.model.deviceAccess, cloud = world.cloud
+        let permit = try access.permit()
+        let entered = expectation(description: "authentication failure started account recheck")
+        let (wait, release) = AsyncStream<Void>.makeStream()
+        cloud.zoneFetchError = .notAuthenticated
+        cloud.callHook = { call in
+            if call.kind == .accountState {
+                entered.fulfill()
+                for await _ in wait {}
+            }
+        }
+        let poll = Task { await world.model.processInbox() }
+        await fulfillment(of: [entered], timeout: 2)
+        XCTAssertFalse(permit.isValid)
+        XCTAssertThrowsError(try access.permit())
+        release.finish()
+        await poll.value
+        await fulfillmentOfAccountRecovery(access)
+        XCTAssertTrue(try access.permit().isValid)
+        XCTAssertFalse(permit.invalidateFailingAccount())
+    }
+
+    func testUnauthenticatedDecisionRechecksTheAccountAndStopsTheSealedRetry() async throws {
+        let id = try await receive()
+        let original = try world.model.deviceAccess.permit()
+        world.cloud.failSends(with: .notAuthenticated) { $0.kind == Self.decisionKind }
+        await world.model.decide(.deny, requestID: id)
+        XCTAssertFalse(original.isValid)
+        XCTAssertTrue(try world.model.deviceAccess.permit().isValid)
+        XCTAssertEqual(try world.decisionAttempts().count, 1)
+        world.cloud.failSends(where: nil)
+        world.clock.advance(by: 2)
+        await world.model.processInbox()
+        XCTAssertEqual(try world.decisionAttempts().count, 1)
+    }
+
+    private func fulfillmentOfAccountRecovery(_ access: DeviceUpgradeAccess) async {
+        let deadline = Date().addingTimeInterval(2)
+        while (try? access.token()) == nil, Date() < deadline { await Task.yield() }
+    }
+
     func testAStaleMessengerCannotStoreARequestAfterAnAccountChange() async throws {
         let services = try XCTUnwrap(world.model.services)
         let sealed = try await world.sealRequest()
@@ -101,10 +159,20 @@ final class ApprovalRaceTests: XCTestCase {
         world.cloud.accountState = .available(userRecordName: "_user-b")
         await world.model.refreshAccount()
         XCTAssertEqual(services.generation, 1)
-        let stale = await world.model.handleApproval(message, generation: 0)
+        let stale = await world.model.handleApproval(message, permit: try DeviceUpgradeAccess(enabled: true).permit(), generation: 0)
         XCTAssertEqual(stale, .failed)
+        let foreign = await world.model.handleApproval(message, permit: try DeviceUpgradeAccess(enabled: true).permit(), generation: 1)
+        XCTAssertEqual(foreign, .failed)
         XCTAssertTrue(world.model.requests.isEmpty)
-        let current = await world.model.handleApproval(message, generation: 1)
+        world.cloud.accountState = .available(userRecordName: "_user-a")
+        await world.model.refreshAccount()
+        let replaced = await world.model.handleApproval(message, permit: try DeviceUpgradeAccess(enabled: true).permit(), generation: 0)
+        XCTAssertEqual(replaced, .failed)
+        let foreignPermit = try DeviceUpgradeAccess(enabled: true).permit(for: message.pairingID)
+        let wrongGate = await world.model.handleApproval(message, permit: foreignPermit, generation: 1)
+        XCTAssertEqual(wrongGate, .failed)
+        let permit = try world.model.deviceAccess.permit(for: message.pairingID)
+        let current = await world.model.handleApproval(message, permit: permit, generation: 1)
         XCTAssertEqual(current, .processed)
     }
 
@@ -112,11 +180,22 @@ final class ApprovalRaceTests: XCTestCase {
         _ = try await receive()
         XCTAssertNotNil(world.approvalStore.storedData)
         // The account changed, and deleting the stored state failed.
-        world.localState.inboxPosition = InboxPosition(userRecordName: "_user-b", token: nil)
+        var old = world.approvalStore.stored
+        old.account = "_user-b"
+        try world.approvalStore.save(old)
         let relaunched = AppModel(environment: world.environment)
         await relaunched.start()
         XCTAssertTrue(relaunched.requests.isEmpty)
         XCTAssertNil(world.approvalStore.storedData)
+    }
+
+    func testConflictingCachedAccountCannotDiscardAPairedMacsStoredRequest() async throws {
+        let id = try await receive()
+        world.localState.inboxPosition = InboxPosition(userRecordName: "_user-b", token: Data([1]))
+        let relaunched = AppModel(environment: world.environment)
+        await relaunched.start()
+        XCTAssertEqual(relaunched.requests.map(\.id), [id])
+        XCTAssertEqual(world.localState.inboxPosition, InboxPosition(userRecordName: "_user-a", token: nil))
     }
 
     func testAStoreThatCannotBeReadIsNeverOverwritten() async throws {
@@ -148,17 +227,18 @@ final class ApprovalRaceTests: XCTestCase {
         XCTAssertEqual(world.card?.phase(at: world.clock.now()), .waiting(.deny))
     }
 
-    func testADenyMadeWhileICloudCannotAnswerIsStoredAndSentLater() async throws {
+    func testADenyRequiresVerifiedAccountBeforeItCanBeStoredAndSent() async throws {
         let id = try await receive()
         world.cloud.accountState = .temporarilyUnavailable
         world.cloud.failSends { $0.kind == Self.decisionKind }
         await world.model.decide(.deny, requestID: id)
-        XCTAssertNil(world.model.decisionProblems[id])
-        XCTAssertEqual(world.card?.phase(at: world.clock.now()), .sending(.deny))
+        XCTAssertEqual(world.model.decisionProblems[id], .account)
+        XCTAssertTrue(try world.decisionAttempts().isEmpty)
         world.cloud.accountState = .available(userRecordName: "_user-a")
         world.cloud.failSends(where: nil)
         world.clock.advance(by: 2)
         await world.model.processInbox()
+        await world.model.decide(.deny, requestID: id)
         XCTAssertEqual(world.card?.phase(at: world.clock.now()), .waiting(.deny))
     }
 

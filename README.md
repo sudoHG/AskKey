@@ -147,6 +147,10 @@ Ask Key 0.6.0 and earlier have no backup, so keep the originals of your credenti
 
 ## Approve from your iPhone
 
+Device pairing and remote approval require macOS 26 and iOS 26 or later. On macOS 14–25 you can manage credentials and approve on the Mac. Device services stay offline. To keep an existing pairing, update and open both apps, then confirm the upgrade on the iPhone and in **Devices** on the Mac. You can approve locally while either side is waiting.
+
+Pairing and approval messages combine P-256 and ML-KEM-768 encryption. Devices verify both ECDSA and ML-DSA-65 signatures before accepting a message.
+
 Ask Key for iPhone lets you decide an agent's read request while you are away from the Mac. Both devices must be signed in to the same Apple Account with iCloud. In Settings → **Devices**, choose **Pair a Device…** and scan the QR code with the iPhone Camera. Without Ask Key on the iPhone, the code leads to [installing it](https://askkey.sudohg.com/iphone); then scan again. Type the code the iPhone shows on the Mac, and confirm with system authentication on the Mac and Face ID or Touch ID on the iPhone. Pairing is what lets that iPhone approve: both devices say so before you confirm, and there is no separate switch. To stop an iPhone from approving, remove it in Settings → **Devices** on the Mac. Removing the Mac in Ask Key on the iPhone stops the iPhone and tells the Mac, which stops trusting it once that message arrives.
 
 Once the iPhone is paired, a read request that waits for you also goes to it: at once while the Mac is locked or Ask Key can't tell whether it is, otherwise once it has waited 20 seconds on the unlocked Mac or the Mac locks. The first decision, on the Mac or the iPhone, counts. Allowing on the iPhone needs Face ID or Touch ID; denying does not. With **End Timed Allow on Lock** on, the iPhone never offers a timed allowance; with it off, the iPhone can grant one even while the Mac is locked. Writes, group changes and group allowances stay on the Mac.

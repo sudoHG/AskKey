@@ -208,7 +208,7 @@ struct PairingConfirmationPayload {
                 throw MalformedEncoding()
             }
             let transcriptHash = try reader.readBytes(32)
-            let signature = try reader.readBytes(64)
+            let signature = try reader.readBytes(HybridSignature.byteCount)
             return PairingConfirmationPayload(role: role, signer: signer, transcriptHash: transcriptHash,
                                               signature: signature,
                                               signedFields: Data(payload.prefix(Self.signedFieldsByteCount)))

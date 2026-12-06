@@ -6,97 +6,64 @@ public enum PairingQRPayloadError: Error, Equatable, Sendable {
     /// exactly `https://askkey.sudohg.com/pair#`.
     case notAPairingCode
     /// The text starts with the link's prefix, but its fragment does not
-    /// decode to a version 1 payload with valid keys.
+    /// decode to a canonical v2 invitation.
     case malformed
     /// The code's expiry has passed.
     case expired
 }
 
-/// The QR code the initiator shows (ADR 0013 → Pairing, step 1, amended by
-/// #304): the pairing link `https://askkey.sudohg.com/pair#` followed by
-/// unpadded Base64url of the binary payload, 123 bytes:
-///
-///     version (1) || session ID (16) || pairing secret (32) || QR expiry (8)
-///     || the initiator's message and key-agreement public keys (33 bytes each, compressed)
-///
-/// The payload is only in the link's fragment, which a browser never sends
-/// to the site, and holds no names. The text is 195 characters. Only the
-/// text wrapper is a link: the transcript hash covers the binary payload.
+/// The v2 QR commits to a card published in the initiator's inbox.
 public struct PairingQRPayload: Hashable, Sendable {
-    /// Scheme, host, path and the fragment's `#`: no user, port or query.
     public static let prefix = "https://askkey.sudohg.com/pair#"
-    public static let version: UInt8 = 1
-    public static let byteCount = 123
-    public static let textLength = 195
+    public static let version: UInt8 = 2
+    public static let byteCount = 105
+    public static let textLength = 171
     public static let maximumTextLength = 200
 
     public let sessionID: PairingSessionID
     let secret: Data
     public let qrExpiry: Date
-    public let initiatorMessageKey: P256.Signing.PublicKey
-    public let initiatorAgreementKey: P256.KeyAgreement.PublicKey
-    /// The exact binary payload, which the transcript hash covers.
+    public let initiatorID: DeviceID
+    public let cardCommitment: Data
     public let bytes: Data
 
-    /// Builds a payload from its fields. The pairing secret must be 32 bytes.
-    public init(sessionID: PairingSessionID, secret: Data, qrExpiry: Date,
-                initiatorMessageKey: P256.Signing.PublicKey, initiatorAgreementKey: P256.KeyAgreement.PublicKey) {
-        precondition(secret.count == 32, "the pairing secret is 32 bytes")
+    public init(sessionID: PairingSessionID, secret: Data, qrExpiry: Date, initiatorID: DeviceID, cardCommitment: Data) throws {
+        guard secret.count == 32, cardCommitment.count == 32 else { throw PairingQRPayloadError.malformed }
         var writer = ByteWriter()
         writer.append(Self.version)
         writer.append(sessionID.rawValue)
         writer.append(secret)
         writer.appendTime(UnixTime.seconds(qrExpiry))
-        writer.append(initiatorMessageKey.compressedRepresentation)
-        writer.append(initiatorAgreementKey.compressedRepresentation)
+        writer.append(initiatorID.rawValue)
+        writer.append(cardCommitment)
         self.sessionID = sessionID
-        self.secret = Data(secret)
+        self.secret = secret
         self.qrExpiry = UnixTime.date(UnixTime.seconds(qrExpiry))
-        self.initiatorMessageKey = initiatorMessageKey
-        self.initiatorAgreementKey = initiatorAgreementKey
+        self.initiatorID = initiatorID
+        self.cardCommitment = cardCommitment
         bytes = writer.data
     }
 
-    /// Decodes scanned text or an opened link strictly, byte for byte:
-    /// exactly the prefix's scheme, host and path with no user, port or
-    /// query, then a fragment that decodes to exactly 123 bytes. Anything
-    /// without the exact prefix is not a pairing code. It does not check
-    /// the expiry.
     public init(text: String) throws {
-        let utf8 = Array(text.utf8)
-        let prefix = Array(Self.prefix.utf8)
-        guard utf8.starts(with: prefix) else { throw PairingQRPayloadError.notAPairingCode }
-        guard utf8.count == Self.textLength,
-              let fragment = String(bytes: utf8.dropFirst(prefix.count), encoding: .utf8),
-              let binary = Base64URL.decode(fragment),
-              binary.count == Self.byteCount else {
-            throw PairingQRPayloadError.malformed
-        }
-        var reader = ByteReader(binary)
+        guard text.hasPrefix(Self.prefix) else { throw PairingQRPayloadError.notAPairingCode }
+        guard text.utf8.count == Self.textLength, let data = Base64URL.decode(String(text.dropFirst(Self.prefix.count))),
+              data.count == Self.byteCount, Self.prefix + Base64URL.encode(data) == text else { throw PairingQRPayloadError.malformed }
+        var reader = ByteReader(data)
         do {
-            guard try reader.readByte() == Self.version,
-                  let sessionID = PairingSessionID(rawValue: try reader.readBytes(16)) else {
-                throw MalformedEncoding()
-            }
+            guard try reader.readByte() == Self.version, let session = PairingSessionID(rawValue: try reader.readBytes(16))
+            else { throw MalformedEncoding() }
             let secret = try reader.readBytes(32)
-            let expiry = try reader.readTime()
-            let messageKey = try P256.Signing.PublicKey(compressedRepresentation: try reader.readBytes(33))
-            let agreementKey = try P256.KeyAgreement.PublicKey(compressedRepresentation: try reader.readBytes(33))
+            let time = try reader.readTime()
+            guard let id = DeviceID(rawValue: try reader.readBytes(16)) else { throw MalformedEncoding() }
+            try self.init(sessionID: session, secret: secret, qrExpiry: UnixTime.date(time), initiatorID: id,
+                          cardCommitment: reader.readBytes(32))
             try reader.finish()
-            guard messageKey.compressedRepresentation != agreementKey.compressedRepresentation else {
-                throw MalformedEncoding()
-            }
-            self.init(sessionID: sessionID, secret: secret, qrExpiry: UnixTime.date(expiry),
-                      initiatorMessageKey: messageKey, initiatorAgreementKey: agreementKey)
-        } catch {
-            throw PairingQRPayloadError.malformed
-        }
+        } catch { throw PairingQRPayloadError.malformed }
     }
 
     public var text: String { Self.prefix + Base64URL.encode(bytes) }
 
-    /// The initiator's device ID, derived from its message key.
-    public var initiatorID: DeviceID { DeviceID(messagePublicKey: initiatorMessageKey) }
+    static func commitment(to bytes: Data) -> Data { Data(SHA256.hash(data: DomainLabel.v2("QR card") + bytes)) }
 
     var preSharedKey: HPKEPreSharedKey {
         HPKEPreSharedKey(key: PairingDerivation.preSharedKey(secret: secret, sessionID: sessionID),
@@ -111,20 +78,20 @@ public struct PairingQRPayload: Hashable, Sendable {
 /// public so that their fixed test vectors can be checked.
 public enum PairingDerivation {
     /// HKDF-SHA256 over the pairing secret, with the session ID as salt and
-    /// `AskKey pairing psk v1\0` as info, 32 bytes.
+    /// `AskKey pairing psk v2\0` as info, 32 bytes.
     public static func preSharedKey(secret: Data, sessionID: PairingSessionID) -> SymmetricKey {
         HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: secret), salt: sessionID.rawValue,
                                info: DomainLabel.pairingPreSharedKey, outputByteCount: 32)
     }
 
     /// The responder's commitment: SHA-256 over
-    /// `AskKey pairing commitment v1\0`, the session ID and the 32-byte
+    /// `AskKey pairing commitment v2\0`, the session ID and the 32-byte
     /// secret it reveals after the challenge.
     public static func commitment(sessionID: PairingSessionID, secret: Data) -> Data {
         Data(SHA256.hash(data: DomainLabel.pairingCommitment + sessionID.rawValue + secret))
     }
 
-    /// SHA-256 over `AskKey pairing transcript v1\0`, the binary QR payload,
+    /// SHA-256 over `AskKey pairing transcript v2\0`, the binary QR payload,
     /// the responder's card, its commitment, the initiator's card, the nonce
     /// and the revealed secret.
     public static func transcriptHash(qrPayload: Data, responderCard: Data, commitment: Data, initiatorCard: Data,
@@ -141,7 +108,7 @@ public enum PairingDerivation {
     }
 
     /// The first 4 bytes of HKDF-SHA256 over the pairing secret, with the
-    /// transcript hash as salt and `AskKey comparison code v1\0` as info,
+    /// transcript hash as salt and `AskKey comparison code v2\0` as info,
     /// read as a big-endian integer modulo 1,000,000.
     public static func comparisonCode(secret: Data, transcriptHash: Data) -> PairingCode {
         let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: secret), salt: transcriptHash,
@@ -150,7 +117,7 @@ public enum PairingDerivation {
         return PairingCode(value: value % 1_000_000)
     }
 
-    /// The first 16 bytes of SHA-256 over `AskKey pairing id v1\0` and the
+    /// The first 16 bytes of SHA-256 over `AskKey pairing id v2\0` and the
     /// transcript hash.
     public static func pairingID(transcriptHash: Data) -> PairingID {
         PairingID(rawValue: Data(SHA256.hash(data: DomainLabel.pairingID + transcriptHash).prefix(16)))!

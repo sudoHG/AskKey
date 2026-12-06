@@ -115,9 +115,9 @@ public enum ApprovalMessageError: Error, Equatable, Sendable {
 /// each starts with the pairing ID and the layout version, and text fields
 /// are length-prefixed UTF-8 without control or line-break characters.
 enum ApprovalLayout {
-    static let version: UInt8 = 1
+    static let version: UInt8 = 2
     static let digestByteCount = 32
-    static let signatureByteCount = 64
+    static let signatureByteCount = HybridSignature.byteCount
     /// The Broker's maximum timed allowance.
     static let maximumTimedDuration: UInt64 = 7_200
     /// A request's deadline is at most this long after its sent time.

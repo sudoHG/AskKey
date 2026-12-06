@@ -126,10 +126,10 @@ final class CodeEntryTests: XCTestCase {
 
     func testTheMacNeverExposesTheCodeAndPrintingNeverRevealsIt() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         var macPhases: [PairingPhase?] = []
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         macPhases.append(await mac.phase())
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
@@ -241,8 +241,8 @@ final class CodeEntryTests: XCTestCase {
 
     func testMacConfirmationNeedsAnOpenSessionWithAnAcceptedCode() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         for attempt in ["enter", "confirm"] {
             do {
                 if attempt == "enter" {
@@ -253,7 +253,7 @@ final class CodeEntryTests: XCTestCase {
                 XCTFail("no session: \(attempt)")
             } catch DeviceMessengerError.notAwaitingConfirmation {}
         }
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         do {
             try await mac.messenger.enterPairingCode("123456")
@@ -320,12 +320,15 @@ final class CodeEntryTests: XCTestCase {
     }
 
     func testCodeEnteredForAReplacedSessionCountsNothingInTheNewOne() async throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         let harness = DeviceHarness()
         let transport = SuspendingTransport(harness.transport)
-        let mac = DeviceMessenger(identity: SoftwareDeviceIdentity(), platform: .macOS,
+        let identity = SoftwareDeviceIdentity()
+        try identity.freeze(platform: .macOS, date: harness.clock.now())
+        let mac = DeviceMessenger(identity: identity, platform: .macOS,
                                   registry: PairedDeviceRegistry(store: InMemoryPairedDeviceListStore()),
-                                  transport: transport, clock: harness.clock)
-        let phone = harness.makeDevice(.iOS)
+                                  transport: transport, clock: harness.clock, upgradeAccess: .init(enabled: true))
+        let phone = try harness.makeDevice(.iOS)
         let first = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: first.text, displayName: "Pocket Phone")
         _ = try await mac.poll()
@@ -343,7 +346,7 @@ final class CodeEntryTests: XCTestCase {
         XCTAssertTrue(transport.isHolding)
         // Meanwhile the person starts over and a phone joins the new session.
         let second = try await mac.startPairing(displayName: "Studio Mac")
-        let tablet = harness.makeDevice(.iOS)
+        let tablet = try harness.makeDevice(.iOS)
         try await tablet.messenger.joinPairing(scannedText: second.text, displayName: "Tablet")
         _ = try await mac.poll()
         try await tablet.poll()
@@ -404,9 +407,9 @@ final class CodeEntryTests: XCTestCase {
     /// challenge, reveal.
     private func startedSession() async throws -> (DeviceHarness, SimulatedDevice, SimulatedDevice) {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -521,7 +524,7 @@ private final class SuspendingTransport: DeviceTransport, @unchecked Sendable {
         continuation?.resume()
     }
 
-    func send(_ envelope: DeviceEnvelope) async throws {
+    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws {
         let mustHold = lock.withLock { () -> Bool in
             defer { holdsNext = false }
             return holdsNext
@@ -529,14 +532,14 @@ private final class SuspendingTransport: DeviceTransport, @unchecked Sendable {
         if mustHold {
             await withCheckedContinuation { continuation in lock.withLock { held = continuation } }
         }
-        try await inner.send(envelope)
+        try await inner.send(envelope, permit: permit)
     }
 
-    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {
+    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
         try await inner.fetchInboxChanges(of: device, since: token)
     }
 
-    func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {
-        try await inner.deleteMessages(recordNames, from: device)
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws {
+        try await inner.deleteMessages(recordNames, from: device, permit: permit)
     }
 }

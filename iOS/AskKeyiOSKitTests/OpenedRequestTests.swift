@@ -395,6 +395,31 @@ final class OpenedRequestTests: XCTestCase {
         XCTAssertEqual(model.opening?.phase(at: world.clock.now()), .loading, "due again for the next pass")
     }
 
+    func testZoneFailureDuringAccountCheckKeepsUncheckedRequestsAndSkipsPushFetch() async throws {
+        let phone = try world.phone.deviceID, model = world.model
+        let name = MessageID.random().text
+        model.pushHints[name] = PushHint(recordName: name, arrivedAt: world.clock.now(), notificationIdentifier: nil)
+        model.uncheckedRequests.insert(name)
+        let zone = Gate(), account = Gate()
+        world.cloud.zoneFetchesFail = true
+        world.cloud.callHook = { call in
+            guard call.device == phone.text else { return }
+            if call.kind == .zoneFetch { await zone.wait() }
+            if call.kind == .accountState { await account.wait() }
+        }
+        world.cloud.clearCalls()
+        let pass = Task { await model.processInbox() }
+        await waitUntil { self.world.cloud.calls(by: phone).contains(.zoneFetch) }
+        let check = Task { await model.refreshAccount() }
+        await waitUntil { self.world.cloud.calls(by: phone).contains(.accountState) }
+        zone.open()
+        await pass.value
+        XCTAssertTrue(model.uncheckedRequests.contains(name))
+        XCTAssertFalse(world.cloud.calls(by: phone).contains(.namedFetch([name])))
+        account.open()
+        await check.value
+    }
+
     func testATappedRequestWhoseClosedMessageWaitsInTheZoneIsNeverDecidable() async throws {
         let phone = try world.phone.deviceID
         let sealed = try await world.sealRequest()

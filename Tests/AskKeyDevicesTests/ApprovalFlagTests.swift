@@ -9,7 +9,8 @@ final class ApprovalFlagTests: XCTestCase {
 
     private func entry(_ identity: SoftwareDeviceIdentity = SoftwareDeviceIdentity(), pairing: UInt8 = 1,
                        name: String = "Phone") throws -> PairedDevice {
-        PairedDevice(card: try DeviceCard.make(identity: identity, platform: .iOS, createdAt: now),
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
+        return PairedDevice(card: try DeviceCard.make(identity: identity, platform: .iOS, createdAt: now),
                      pairingID: PairingID(rawValue: Data(repeating: pairing, count: 16))!, displayName: name, pairedAt: now)
     }
 
@@ -21,7 +22,7 @@ final class ApprovalFlagTests: XCTestCase {
         let changes: [PairedDeviceChange] = [
             .rename(id, pairingID: device.pairingID, displayName: "Renamed"),
             .recordReached(id, pairingID: device.pairingID, at: now.addingTimeInterval(5)),
-            .recordDeliveryCheck(id, pairingID: device.pairingID, result: .replied(at: now.addingTimeInterval(7))),
+            .recordDeliveryCheck(id, pairingID: device.pairingID, messageID: .random(), result: .replied(at: now.addingTimeInterval(7))),
             .add(device),
         ]
         for change in changes {
@@ -37,12 +38,13 @@ final class ApprovalFlagTests: XCTestCase {
         var flagged = device
         flagged.isApprover = true
         var list = try PairedDeviceList(devices: [flagged, try entry(pairing: 2, name: "Other")])
+        let check = MessageID.random()
         let changes: [PairedDeviceChange] = [
             .rename(id, pairingID: device.pairingID, displayName: "Renamed"),
             .recordReached(id, pairingID: device.pairingID, at: now.addingTimeInterval(5)),
-            .recordDeliveryCheck(id, pairingID: device.pairingID, result: .pending(sentAt: now.addingTimeInterval(6))),
-            .recordDeliveryCheck(id, pairingID: device.pairingID, result: .noReply(sentAt: now.addingTimeInterval(6))),
-            .recordDeliveryCheck(id, pairingID: device.pairingID, result: .replied(at: now.addingTimeInterval(7))),
+            .recordDeliveryCheck(id, pairingID: device.pairingID, messageID: check, result: .pending(sentAt: now.addingTimeInterval(6))),
+            .recordDeliveryCheck(id, pairingID: device.pairingID, messageID: check, result: .noReply(sentAt: now.addingTimeInterval(6))),
+            .recordDeliveryCheck(id, pairingID: device.pairingID, messageID: check, result: .replied(at: now.addingTimeInterval(7))),
             .add(flagged),
             .remove(list.devices[1].deviceID, pairingID: list.devices[1].pairingID),
         ]
@@ -62,28 +64,35 @@ final class ApprovalFlagTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(list.device(id)).isApprover, "pairing again stores the new entry's flag")
     }
 
-    func testSerializationVersionTwoCarriesTheFlag() throws {
+    func testSerializationVersionThreeCarriesTheFlag() throws {
         var second = try entry(pairing: 2, name: "Two")
         second.isApprover = true
         let list = try PairedDeviceList(devices: [try entry(name: "One"), second])
-        let data = try list.serialized()
-        let decoded = try PairedDeviceList(serialized: data)
+        let owner = try DeviceCard.make(identity: SoftwareDeviceIdentity(), platform: .macOS, createdAt: now)
+        let data = try list.serialized(owner: owner)
+        let decoded = try PairedDeviceList(serialized: data, owner: owner)
         XCTAssertEqual(decoded, list)
         XCTAssertEqual(decoded.devices.map(\.isApprover), [false, true])
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(json["version"] as? Int, 2)
+        XCTAssertEqual(json["version"] as? Int, 3)
         let entries = try XCTUnwrap(json["devices"] as? [[String: Any]])
         XCTAssertEqual(entries.map { $0["approver"] as? Bool }, [false, true])
-        XCTAssertEqual(PairedDeviceList.serializationVersion, 2)
+        XCTAssertEqual(PairedDeviceList.serializationVersion, 3)
     }
 
     func testVersionOneDecodesWithEveryFlagOffAndVersionTwoRequiresIt() throws {
         var first = try entry(name: "One")
         first.isApprover = true
         let list = try PairedDeviceList(devices: [first, try entry(pairing: 2, name: "Two")])
-        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: try list.serialized()) as? [String: Any])
+        let owner = try DeviceCard.make(identity: SoftwareDeviceIdentity(), platform: .macOS, createdAt: now)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: try list.serialized(owner: owner)) as? [String: Any])
+        json["owner"] = nil
         var entries = try XCTUnwrap(json["devices"] as? [[String: Any]])
 
+        for index in entries.indices {
+            entries[index]["phase"] = nil
+            entries[index]["card"] = try SoftwareDeviceIdentity().legacyCardBytes(platform: .iOS, at: 1_800_000_000).base64EncodedString()
+        }
         json["version"] = 1
         json["devices"] = entries.map { var entry = $0; entry["approver"] = nil; return entry }
         let versionOne = try PairedDeviceList(serialized: try JSONSerialization.data(withJSONObject: json))
@@ -111,6 +120,45 @@ final class ApprovalFlagTests: XCTestCase {
 
     // MARK: The removal hook
 
+    func testExpiredConfirmationCannotRevokeThePairItWouldReplace() async throws {
+        let peer = SoftwareDeviceIdentity()
+        let old = try entry(peer), replacement = try entry(peer, pairing: 2)
+        let list = try PairedDeviceList(devices: [old])
+        let mac = try DeviceHarness().makeDevice(.macOS, list: list, removalHook: { _ in XCTFail("unexpected removal") })
+        let access = mac.messenger.upgradeAccess
+        access.observed(list)
+        let confirmation = try access.permit()
+        access.invalidateAccount()
+        access.finishRecheck(access.beginRecheck(), account: "synthetic-account") { true }
+        await XCTAssertThrowsErrorAsync(try await mac.messenger.commit(.add(replacement), permit: confirmation))
+        XCTAssertEqual(try mac.store.loadPairedDeviceList(), list)
+        XCTAssertTrue(try access.permit(for: old.pairingID).isValid)
+    }
+
+    func testAccountInterruptionDuringReplacementCleanupPreservesCommittedPairing() async throws {
+        let harness = DeviceHarness(), cleanup = Gate()
+        let mac = try harness.makeDevice(.macOS, removalHook: { _ in await cleanup.wait() })
+        let phone = try harness.makeDevice(.iOS)
+        try await harness.pair(mac, phone)
+        let old = try await XCTUnwrapAsync(try await mac.entry(for: phone))
+        harness.clock.advance(by: 11 * 60)
+        let replacement = Task { try await harness.pair(mac, phone) }
+        try await cleanup.waitForArrivals(1)
+        let new = try await XCTUnwrapAsync(try await mac.entry(for: phone))
+        let access = mac.messenger.upgradeAccess
+        XCTAssertNotEqual(old.pairingID, new.pairingID)
+        await XCTAssertNilAsync(await mac.pairingID(), "the sheet waits for cleanup after the pin commits")
+        XCTAssertTrue(access.isRevoked(old.pairingID))
+        access.invalidateAccount()
+        await mac.messenger.abandonPairingForAccountChange()
+        cleanup.open()
+        _ = try await replacement.value
+        access.finishRecheck(access.beginRecheck(), account: "synthetic-account") { true }
+        try await mac.messenger.advanceTimers()
+        await XCTAssertEqualAsync(try await mac.entry(for: phone)?.pairingID, new.pairingID)
+        XCTAssertTrue(try access.permit(for: new.pairingID).isValid)
+    }
+
     func testTheHookRunsBeforeARemovalOnThisDeviceCommits() async throws {
         let fixture = try await ApprovalFixture.make()
         let entry = try await fixture.macEntryForPhone()
@@ -127,19 +175,23 @@ final class ApprovalFlagTests: XCTestCase {
         try await fixture.phone.messenger.removeDevice(fixture.mac.id)
         XCTAssertTrue(fixture.removals.entries.isEmpty)
         let report = try await fixture.mac.poll()
-        XCTAssertEqual(report.processed, 1)
+        XCTAssertEqual(report.failed, 1, "revocation keeps the notice for another batch")
         XCTAssertEqual(fixture.removals.entries.map(\.deviceID), [entry.deviceID])
         XCTAssertEqual(fixture.removals.entries.map(\.pairingID), [entry.pairingID])
         XCTAssertTrue(fixture.removals.allBeforeCommit)
         await XCTAssertNilAsync(try await fixture.mac.entry(for: fixture.phone))
     }
 
-    func testTheHookRunsBeforePairingAgainReplacesTheEntryAndBeforeAnUndo() async throws {
+    func testTheHookRunsAfterAtomicReplacementAndBeforeAnUndo() async throws {
         let fixture = try await ApprovalFixture.make()
         let (mac, phone, harness) = (fixture.mac!, fixture.phone!, fixture.harness)
         let old = try await fixture.macEntryForPhone()
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
+        let onlooker = try harness.makeDevice(.iOS)
+        harness.transport.delaying(.pairingRequest, from: onlooker.id)
+        try await onlooker.messenger.joinPairing(scannedText: qr.text, displayName: "Onlooker")
+        harness.transport.interceptor = nil
         try await mac.poll()
         try await phone.poll()
         try await mac.poll()
@@ -150,37 +202,36 @@ final class ApprovalFlagTests: XCTestCase {
         XCTAssertNotEqual(new.pairingID, old.pairingID)
         XCTAssertTrue(new.isApprover, "pairing again flags the new entry (#336)")
         XCTAssertEqual(fixture.removals.entries.map(\.pairingID), [old.pairingID], "the replaced entry was announced")
-        XCTAssertTrue(fixture.removals.allBeforeCommit)
+        XCTAssertEqual(fixture.removals.storedAtCall, [false])
 
         // A QR holder withdraws within the new session, which undoes its result.
-        let onlooker = harness.makeDevice(.iOS)
-        try await onlooker.messenger.joinPairing(scannedText: qr.text, displayName: "Onlooker")
+        harness.transport.releaseDelayed()
         await onlooker.messenger.cancelPairing()
         try await mac.poll()
         XCTAssertEqual(fixture.removals.entries.map(\.pairingID), [old.pairingID, new.pairingID])
-        XCTAssertTrue(fixture.removals.allBeforeCommit)
+        XCTAssertEqual(fixture.removals.storedAtCall, [false, true])
         await XCTAssertNilAsync(try await mac.entry(for: phone))
     }
 
-    func testTheHookRunsBeforeTheRollbackOfAnAddWhoseSessionEndedDuringTheWrite() async throws {
+    func testClosingDuringReplacementCleanupPreservesThePinWithoutCancellingThePeer() async throws {
         let harness = DeviceHarness()
         let store = InMemoryPairedDeviceListStore()
         let log = RemovalLog()
         let record = log.hook(store: store)
         let canceller = Canceller()
-        let mac = SimulatedDevice(identity: SoftwareDeviceIdentity(), store: store, platform: .macOS, harness: harness,
+        let mac = try SimulatedDevice(identity: SoftwareDeviceIdentity(), store: store, platform: .macOS, harness: harness,
                                   options: .init(removalHook: { entry in
                                       await record(entry)
                                       await canceller.cancel(onRemovalOf: entry)
                                   }))
-        let phone = harness.makeDevice(.iOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
         let old = try await XCTUnwrapAsync(try await mac.entry(for: phone))
         canceller.arm(mac.messenger, cancellingOn: old.pairingID)
 
-        // Pairing again; Cancel arrives while the replacing write waits for the hook.
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        // The user closes the sheet while cleanup is handling the superseded entry.
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -189,46 +240,49 @@ final class ApprovalFlagTests: XCTestCase {
         try await phone.confirm()
         try await mac.poll()
 
-        XCTAssertEqual(log.entries.count, 2, "the replaced entry, then the rolled-back new one")
-        XCTAssertEqual(log.entries.first?.pairingID, old.pairingID)
-        XCTAssertNotEqual(log.entries.last?.pairingID, old.pairingID)
-        XCTAssertTrue(log.allBeforeCommit)
-        await XCTAssertNilAsync(try await mac.entry(for: phone), "the ended session stores nothing")
+        try await phone.poll()
+        let new = try await XCTUnwrapAsync(await mac.pairingID())
+        XCTAssertNotEqual(new, old.pairingID)
+        XCTAssertEqual(log.entries.map(\.pairingID), [old.pairingID])
+        XCTAssertEqual(log.storedAtCall, [false])
+        await XCTAssertEqualAsync(try await mac.entry(for: phone)?.pairingID, new)
+        await XCTAssertEqualAsync(try await phone.entry(for: mac)?.pairingID, new)
+        XCTAssertNil(harness.transport.lastSent(.pairingCancellation, from: mac.id))
     }
 
-    /// The rollback of an add whose session ended fails to write: the
-    /// flagged entry is removed at the next timer pass, not left behind.
-    func testAFailedRollbackOfAFlaggedAddIsRetriedUntilItCommits() async throws {
+    func testFailedPeerUndoAfterSameAccountRecoveryIsRetriedUntilItCommits() async throws {
         let harness = DeviceHarness()
         let store = InMemoryPairedDeviceListStore()
-        let canceller = Canceller()
         let failer = FailFirstRollback()
-        let mac = SimulatedDevice(identity: SoftwareDeviceIdentity(), store: store, platform: .macOS, harness: harness,
+        let mac = try SimulatedDevice(identity: SoftwareDeviceIdentity(), store: store, platform: .macOS, harness: harness,
                                   options: .init(removalHook: { entry in
-                                      await canceller.cancel(onRemovalOf: entry)
                                       if failer.shouldFail(entry) { store.failNextSaves(1) }
                                   }))
-        let phone = harness.makeDevice(.iOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
         let old = try await XCTUnwrapAsync(try await mac.entry(for: phone))
-        canceller.arm(mac.messenger, cancellingOn: old.pairingID)
         failer.arm(keeping: old.pairingID)
 
-        // Pairing again; Cancel arrives while the replacing write waits for
-        // the hook, and the rollback's own write then fails.
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        // The phone cancels before it receives the Mac's confirmation.
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
         try await mac.poll()
+        harness.transport.delaying(.pairingConfirmation, from: mac.id)
         try await mac.confirm()
         try await phone.confirm()
         try await mac.poll()
-        if try await mac.entry(for: phone) != nil {
-            // The poll's own timer pass had not run yet.
-            await mac.messenger.advanceTimers()
-        }
+        let new = try await XCTUnwrapAsync(try await mac.entry(for: phone))
+        let access = mac.messenger.upgradeAccess
+        access.invalidateAccount()
+        await phone.messenger.cancelPairing()
+        access.finishRecheck(access.beginRecheck(), account: "synthetic-account") { true }
+        try await mac.poll()
+        await XCTAssertEqualAsync(try await mac.entry(for: phone)?.pairingID, new.pairingID)
+        XCTAssertTrue(access.isRevoked(new.pairingID))
+        try await mac.poll()
         XCTAssertEqual(failer.rollbackAttempts, 2, "the failed rollback, then its retry")
         await XCTAssertNilAsync(try await mac.entry(for: phone), "the retried rollback removed the flagged entry")
     }

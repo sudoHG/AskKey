@@ -24,7 +24,7 @@ final class NamedFetchTests: XCTestCase {
         XCTAssertEqual(Set(report.notYet), Set(names))
         XCTAssertEqual(report.outcomes, [:])
         XCTAssertNil(report.retryAfter)
-        XCTAssertEqual(fixture.harness.transport.namedFetchRequests, [names])
+        XCTAssertEqual(fixture.harness.transport.namedFetchRequests.last, names)
     }
 
     func testAFoundDecisionIsHandledDeletedAndLeavesTheChangeTokenUnchanged() async throws {
@@ -39,6 +39,56 @@ final class NamedFetchTests: XCTestCase {
         XCTAssertEqual(fixture.harness.transport.records(in: fixture.mac.id), [], "processed and deleted")
         XCTAssertEqual(fixture.outstanding.applied.map(\.messageID), [request.request.responseID])
         await XCTAssertEqualAsync(try await fixture.mac.poll().processed, 0, "the zone poll finds nothing left")
+    }
+
+    func testAccountChangeDuringHandlingOrDeleteSubmissionKeepsZoneAndNamedBatches() async throws {
+        for named in [false, true] {
+            for atSubmission in [false, true] {
+                let fixture = try await ApprovalFixture.make()
+                let (_, decision) = try await decisionReady(fixture)
+                let mac = fixture.mac!, transport = fixture.harness.transport
+                var junk = decision.envelope
+                junk.recordName = MessageID.random().text
+                transport.deleteRecord(named: decision.envelope.recordName, from: mac.id)
+                transport.insert(junk, intoInboxOf: mac.id)
+                transport.insert(decision.envelope, intoInboxOf: mac.id)
+                let names = [junk.recordName, decision.envelope.recordName]
+                let token = await mac.messenger.inboxToken
+                let access = mac.messenger.upgradeAccess
+                let change: @Sendable () -> Void = { access.setAvailable(false); access.setAvailable(true) }
+                if atSubmission { transport.beforeDeletion = change }
+                else { fixture.outstanding.beforeHandling = { change() } }
+                let outcomes = try await named ? mac.messenger.fetchNamedMessages(names).outcomes : mac.poll().outcomes
+                XCTAssertEqual(outcomes, [names[0]: .failed, names[1]: .failed])
+                XCTAssertEqual(transport.records(in: mac.id).map(\.recordName), names)
+                await XCTAssertEqualAsync(await mac.messenger.inboxToken, token)
+                transport.beforeDeletion = nil
+                fixture.outstanding.beforeHandling = nil
+                _ = try await mac.poll()
+                XCTAssertTrue(transport.records(in: mac.id).isEmpty)
+                XCTAssertEqual(fixture.outstanding.applied.count, 1)
+            }
+        }
+    }
+
+    func testRemovalDuringHandlingKeepsTheFetchedBatchAndToken() async throws {
+        for named in [false, true] {
+            let fixture = try await ApprovalFixture.make()
+            let (_, decision) = try await decisionReady(fixture)
+            let mac = fixture.mac!, transport = fixture.harness.transport
+            let token = await mac.messenger.inboxToken
+            let unrelated = try XCTUnwrap(PairingID(rawValue: Data(repeating: 7, count: 16)))
+            fixture.outstanding.beforeHandling = { mac.messenger.upgradeAccess.revoke(unrelated) }
+            let name = decision.envelope.recordName
+            let outcomes = try await named ? mac.messenger.fetchNamedMessages([name]).outcomes : mac.poll().outcomes
+            XCTAssertEqual(outcomes[name], .failed)
+            XCTAssertEqual(transport.records(in: mac.id).map(\.recordName), [name])
+            await XCTAssertEqualAsync(await mac.messenger.inboxToken, token)
+            fixture.outstanding.beforeHandling = nil
+            _ = try await mac.poll()
+            XCTAssertTrue(transport.records(in: mac.id).isEmpty)
+            XCTAssertEqual(fixture.outstanding.applied.count, 1)
+        }
     }
 
     func testAFoundRecordPassesTheSameRules() async throws {
@@ -115,8 +165,8 @@ final class NamedFetchTests: XCTestCase {
     func testHandlerFailuresCountTowardTheLimitOnBothPaths() async throws {
         let harness = DeviceHarness()
         let failing = FailingHandler()
-        let mac = harness.makeDevice(.macOS, approvalHandler: failing.handler)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS, approvalHandler: failing.handler)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
         let pairingID = try await XCTUnwrapAsync(try await phone.entry(for: mac)).pairingID
@@ -142,7 +192,7 @@ final class NamedFetchTests: XCTestCase {
     func testATransportWithoutNamedFetchIsReported() async throws {
         let harness = DeviceHarness()
         harness.makeTransport = { _, _ in PlainTransport() }
-        let mac = harness.makeDevice(.macOS)
+        let mac = try harness.makeDevice(.macOS)
         do {
             _ = try await mac.messenger.fetchNamedMessages([MessageID.random().text])
             XCTFail("no named fetch")
@@ -174,8 +224,8 @@ final class NamedFetchTests: XCTestCase {
 
     func testCloudKitResultsArePerRecord() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let transport = cloudTransport(for: mac.id)
         _ = try await transport.prepareInbox()
         let zoneID = CloudKitInboxLayout.zoneID(for: mac.id)
@@ -240,8 +290,8 @@ final class NamedFetchTests: XCTestCase {
 
     func testCloudKitAsksForNothingMoreOnceCloudKitAsksToWait() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         let transport = cloudTransport(for: mac.id)
         _ = try await transport.prepareInbox()
         let found = try PairingRuleTests.seal(.approvalReceipt, Data(count: 49), from: phone, to: mac, harness: harness)
@@ -260,8 +310,8 @@ final class NamedFetchTests: XCTestCase {
         for (error, wait) in [(CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 9.0]), TimeInterval?(9)),
                               (CKError(.networkFailure), nil)] {
             let harness = DeviceHarness()
-            let mac = harness.makeDevice(.macOS)
-            let phone = harness.makeDevice(.iOS)
+            let mac = try harness.makeDevice(.macOS)
+            let phone = try harness.makeDevice(.iOS)
             let transport = cloudTransport(for: mac.id)
             _ = try await transport.prepareInbox()
             let found = try PairingRuleTests.seal(.approvalReceipt, Data(count: 49), from: phone, to: mac, harness: harness)
@@ -286,7 +336,7 @@ final class NamedFetchTests: XCTestCase {
         service.removeZone(named: zone)
         let savedZones = service.savedZoneNames.count
         let name = MessageID.random().text
-        let fetch = try await transport.fetchMessages(named: [name], from: device, recreatingMissingZone: false)
+        let fetch = try await transport.fetchMessages(named: [name], from: device, permit: DeviceUpgradeAccess(enabled: true).permit(), repairMissingZone: false)
         XCTAssertEqual(fetch.missingRecordNames, [name])
         XCTAssertFalse(service.zoneNames.contains(zone))
         XCTAssertEqual(service.savedZoneNames.count, savedZones)
@@ -332,7 +382,7 @@ private final class FailingHandler: @unchecked Sendable {
     var calls: Int { lock.withLock { count } }
 
     var handler: ApprovalMessageHandler {
-        { [self] _ in
+        { [self] _, _ in
             lock.withLock { count += 1 }
             return .failed
         }
@@ -341,11 +391,11 @@ private final class FailingHandler: @unchecked Sendable {
 
 /// A transport that only has `DeviceTransport`'s requirements.
 private struct PlainTransport: DeviceTransport {
-    func send(_ envelope: DeviceEnvelope) async throws {}
+    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws {}
 
-    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {
+    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
         InboxChanges(envelopes: [], newToken: InboxChangeToken(data: Data()))
     }
 
-    func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {}
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws {}
 }

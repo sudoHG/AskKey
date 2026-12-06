@@ -67,7 +67,7 @@ final class CloudKitGateTests: AskKeyAppTestCase {
         try library.vault.beginManagementSession(using: .allow)
         let coordinator = DeviceCoordinator(environment: DeviceCoordinatorEnvironment(
             vault: library.vault, backend: nil, inboxState: VaultDeviceInboxStateStore(vault: library.vault),
-            authenticate: { _ in .authenticated(.allow) }, isManagementSessionActive: { true },
+            authenticate: { _, _ in .authenticated(.allow) }, isManagementSessionActive: { true },
             automaticPolling: false
         ))
         coordinator.start()

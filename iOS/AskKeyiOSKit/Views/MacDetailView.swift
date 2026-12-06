@@ -21,6 +21,7 @@ struct MacDetailView: View {
                 MacDetailContent(row: row, now: context.date, renameProblem: renameProblem,
                                  removalFailed: removalFailed, historyCount: model.historyCount(forMac: macID),
                                  onShowHistory: { model.showHistory(forMac: macID, name: row.name) },
+                                 onUpgrade: { Task { await model.consentToUpgrade(mac: macID) } },
                                  onRename: {
                                      newName = row.name
                                      renaming = true
@@ -86,6 +87,7 @@ struct MacDetailContent: View {
     /// The Mac's History entries; nil hides the row.
     var historyCount: Int?
     var onShowHistory: () -> Void = {}
+    var onUpgrade: () -> Void = {}
     let onRename: () -> Void
     let onRemove: () -> Void
     @Environment(\.locale) private var locale
@@ -94,6 +96,10 @@ struct MacDetailContent: View {
     var body: some View {
         VStack(spacing: 24) {
             header
+            if row.phase == .answering {
+                Button(action: onUpgrade) { Text("mac.upgrade.confirm", bundle: .kit) }
+                    .buttonStyle(.borderedProminent)
+            }
             GroupedSection {
                 ValueRow {
                     Text("mac.detail.paired", bundle: .kit)
@@ -178,7 +184,8 @@ struct MacDetailContent: View {
                     .font(.title3)
                     .foregroundStyle(row.isApprover ? Color.green : Color.orange)
                     .accessibilityHidden(true)
-                Text(row.isApprover ? "mac.status.approving" : "mac.status.notApproving", bundle: .kit)
+                Text(row.phase == .answering ? "mac.upgrade.consent" : row.phase != .active ? "mac.upgrade.waiting" :
+                        row.isApprover ? "mac.status.approving" : "mac.status.notApproving", bundle: .kit)
                     .font(.subheadline)
                     .foregroundStyle(row.isApprover ? Color.secondary : Color.orange)
                     .multilineTextAlignment(.center)

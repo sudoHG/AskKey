@@ -18,7 +18,7 @@ final class DeviceCoordinatorPairingTests: AskKeyAppTestCase {
     }
 
     override func tearDown() async throws {
-        try harness.close()
+        try harness?.close()
         harness = nil
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld, "no test leaves idle expiry held")
     }
@@ -98,6 +98,64 @@ final class DeviceCoordinatorPairingTests: AskKeyAppTestCase {
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
     }
 
+    func testUndoFindsThePublishedReplacementAfterAnUnreadableWriteOutcome() async throws {
+        try await harness.pairPhone()
+        let coordinator = harness.coordinator
+        let old = try XCTUnwrap(coordinator.devices.first?.pairingID)
+        let code = try await harness.reachCodeEntry()
+        await coordinator.enterPairingCode(code)
+        await coordinator.confirmPairing()
+        try await harness.phone.confirm()
+        let keys = harness.library.keys
+        keys.afterDeviceSave = { account in
+            if account == .pairedDevices {
+                keys.deviceLoadFailure = CancellationError()
+                throw CancellationError()
+            }
+        }
+        await coordinator.refresh()
+        XCTAssertNil(coordinator.services)
+        XCTAssertNotNil(keys.deviceItems[.writeIntent])
+        keys.afterDeviceSave = nil
+        keys.deviceLoadFailure = nil
+        await coordinator.devicesOpened()
+        XCTAssertNotEqual(try XCTUnwrap(coordinator.devices.first?.pairingID), old)
+        await harness.phone.cancel()
+        await coordinator.refresh()
+        XCTAssertTrue(try harness.library.vault.storedPairedDeviceList().devices.isEmpty)
+    }
+
+    func testCommittedApproverCanBeUndoneAfterALaterReadAndAFailedRemovalWrite() async throws {
+        let coordinator = harness.coordinator
+        let code = try await harness.reachCodeEntry()
+        try await harness.phone.confirm()
+        await coordinator.enterPairingCode(code)
+        await coordinator.confirmPairing()
+        await coordinator.refresh()
+        let vault = harness.library.vault
+        let pin = try XCTUnwrap(vault.storedPairedDeviceList().devices.first)
+        XCTAssertTrue(pin.activeApprover)
+        let keys = harness.library.keys
+        keys.deviceLoadFailure = CancellationError()
+        XCTAssertThrowsError(try vault.storedPairedDeviceList())
+        keys.deviceLoadFailure = nil
+        await coordinator.refresh()
+        await coordinator.devicesOpened()
+        XCTAssertEqual(try vault.storedPairedDeviceList().devices.first?.pairingID, pin.pairingID)
+
+        await harness.phone.cancel()
+        keys.deviceSaveFailure = CancellationError()
+        keys.failingDeviceSaveAccount = .writeIntent
+        await coordinator.refresh()
+        XCTAssertTrue(vault.deviceAccess.isRevoked(pin.pairingID), "the recovered window authenticated the cancellation")
+        XCTAssertNil(keys.deviceItems[.writeIntent])
+        keys.deviceSaveFailure = nil
+        XCTAssertEqual(try vault.storedPairedDeviceList().devices.first?.pairingID, pin.pairingID)
+        await coordinator.devicesOpened()
+        XCTAssertTrue(try vault.storedPairedDeviceList().devices.isEmpty)
+        XCTAssertNil(vault.approvalRequests.activeApproverGeneration(pairingID: pin.pairingID.rawValue))
+    }
+
     func testAnExpiryDuringALoopTurnsPollEndsPollingAndTheHold() async throws {
         try await harness.pairPhoneLeavingSheetOpen()
         XCTAssertTrue(SessionPolicy.isIdleExpiryHeld)
@@ -150,21 +208,23 @@ final class DeviceCoordinatorPairingTests: AskKeyAppTestCase {
         let challengeEnvelope = try XCTUnwrap(harness.transport.sentEnvelopes.last {
             $0.kind == Int64(MessageKind.pairingChallenge.rawValue) && $0.sender == mac.text
         })
-        let challenge = try DeviceCoordinatorHarness.open(challengeEnvelope, by: harness.phone.identity, now: harness.clock.now())
+        let qr = try XCTUnwrap(harness.phone.scannedQR)
+        let challenge = try DeviceCoordinatorHarness.open(challengeEnvelope, by: harness.phone.identity, qr: qr, now: harness.clock.now())
         let challengePayload = try PairingChallengePayload(decoding: challenge.payload)
         let card = challengePayload.card
         let forged = PairingRevealPayload(sessionID: challengePayload.sessionID, challengeDigest: challenge.digest,
                                           secret: RandomBytes.make(32))
         let sentAt = UnixTime.seconds(harness.clock.now())
         let sealed = try MessageCodec.seal(kind: .pairingReveal, payload: forged.encoded, identity: harness.phone.identity,
-                                           recipient: mac, recipientKey: card.agreementPublicKey, preSharedKey: nil,
+                                           to: card, scope: qr.sessionID.rawValue, preSharedKey: qr.preSharedKey,
                                            sentAt: sentAt, expiresAt: sentAt + 300)
         harness.transport.insert(sealed.envelope, intoInboxOf: mac)
         await coordinator.refresh()
 
         XCTAssertEqual(coordinator.pairing, .ended(.commitmentMismatch))
         XCTAssertTrue(coordinator.devices.isEmpty)
-        XCTAssertNil(harness.library.keys.deviceItems[.pairedDevices], "nothing is stored")
+        let remainingPeers = try await harness.library.vault.pairedDeviceRegistry().list().devices
+        XCTAssertTrue(remainingPeers.isEmpty)
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
         XCTAssertTrue(harness.macConfirmations().isEmpty)
     }
@@ -205,7 +265,8 @@ final class DeviceCoordinatorPairingTests: AskKeyAppTestCase {
         try? await harness.phone.confirm()
         await coordinator.refresh()
         XCTAssertTrue(coordinator.devices.isEmpty)
-        XCTAssertNil(harness.library.keys.deviceItems[.pairedDevices])
+        let remainingPeers = try await harness.library.vault.pairedDeviceRegistry().list().devices
+        XCTAssertTrue(remainingPeers.isEmpty)
     }
 
     func testAuthenticationThatCompletesAfterCancelSendsNothing() async throws {
@@ -239,7 +300,8 @@ final class DeviceCoordinatorPairingTests: AskKeyAppTestCase {
         XCTAssertEqual(harness.macSent(.pairingCancellation).count, 1)
         XCTAssertTrue(harness.script.authenticationReasons.isEmpty)
         XCTAssertTrue(harness.macConfirmations().isEmpty)
-        XCTAssertNil(harness.library.keys.deviceItems[.pairedDevices])
+        let remainingPeers = try await harness.library.vault.pairedDeviceRegistry().list().devices
+        XCTAssertTrue(remainingPeers.isEmpty)
         XCTAssertFalse(harness.publishedState().contains(digits))
     }
 
@@ -265,14 +327,15 @@ final class DeviceCoordinatorPairingTests: AskKeyAppTestCase {
         // A second request for the same QR code.
         await coordinator.startPairing()
         guard case .showingQRCode(let text, _) = coordinator.pairing else { return XCTFail("a new QR code") }
-        let other = SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
+        let other = try SimulatedPairingPhone(transport: harness.transport, clock: harness.clock)
         try await harness.phone.scan(text)
         try await other.scan(text, name: "Synthetic Other Phone")
         await coordinator.refresh()
         XCTAssertEqual(coordinator.pairing, .ended(.secondRequest))
 
         XCTAssertTrue(coordinator.devices.isEmpty)
-        XCTAssertNil(harness.library.keys.deviceItems[.pairedDevices])
+        let remainingPeers = try await harness.library.vault.pairedDeviceRegistry().list().devices
+        XCTAssertTrue(remainingPeers.isEmpty)
         XCTAssertTrue(harness.script.authenticationReasons.isEmpty)
     }
 
@@ -289,7 +352,8 @@ final class DeviceCoordinatorPairingTests: AskKeyAppTestCase {
         harness.transport.interceptor = nil
         await coordinator.refresh()
         XCTAssertEqual(coordinator.pairing, .ended(.cancelledByPeer))
-        XCTAssertNil(harness.library.keys.deviceItems[.pairedDevices])
+        let remainingPeers = try await harness.library.vault.pairedDeviceRegistry().list().devices
+        XCTAssertTrue(remainingPeers.isEmpty)
     }
 
     func testCancellationAfterTheMacAddedTheDeviceRemovesIt() async throws {
@@ -327,7 +391,8 @@ final class DeviceCoordinatorPairingTests: AskKeyAppTestCase {
         try await harness.phone.confirm()
         await coordinator.refresh()
         XCTAssertTrue(coordinator.devices.isEmpty, "the authorization did not outlive the management session")
-        XCTAssertNil(harness.library.keys.deviceItems[.pairedDevices])
+        let remainingPeers = try await harness.library.vault.pairedDeviceRegistry().list().devices
+        XCTAssertTrue(remainingPeers.isEmpty)
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
     }
 

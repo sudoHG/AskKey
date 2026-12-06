@@ -11,12 +11,9 @@ final class PairingQRPayloadTests: XCTestCase {
     private static let secret = Data(0xB0...0xCF)
     private static let qrExpiry = Date(timeIntervalSince1970: 1_800_000_300)
     /// The binary payload, as before #304: only the text around it changed.
-    private static let payloadHex = "01a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7"
-        + "c8c9cacbcccdcecf000000006b49d32c02515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f031f1401"
-        + "46bfb1b251f84f4ddbe0d4cdcfd77afd984a9520e35794021f8312bb9e"
+    private static let payloadHex = "02a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf000000006b49d32cf4c941a4ad734f6b7e187b7acd3c52014d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
     /// The fragment is the Base64url text that followed the old text prefix before #304.
-    private static let fragment = "AaChoqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3OzwAAAABrSdMsAlFcPW6545a5"
-        + "BNP-yn9U_c0MwemXvzddylFa0KbDtANfAx8UAUa_sbJR-E9N2-DUzc_Xev2YSpUg41eUAh-DErue"
+    private static let fragment = "AqChoqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3OzwAAAABrSdMs9MlBpK1zT2t-GHt6zTxSAU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1N"
     private static let linkText = "https://askkey.sudohg.com/pair#" + fragment
     /// The text prefix before #304, which neither side shipped; built in
     /// parts so the retired identifier appears nowhere in the sources.
@@ -26,13 +23,13 @@ final class PairingQRPayloadTests: XCTestCase {
         let mac = SoftwareDeviceIdentity(messageKey: try P256.Signing.PrivateKey(rawRepresentation: Data(1...32)),
                                          agreementKey: try P256.KeyAgreement.PrivateKey(rawRepresentation: Data(0x21...0x40)),
                                          approvalKey: P256.Signing.PrivateKey())
-        return PairingQRPayload(sessionID: sessionID, secret: secret, qrExpiry: qrExpiry,
-                                initiatorMessageKey: mac.messagePublicKey, initiatorAgreementKey: mac.agreementPublicKey)
+        return try PairingQRPayload(sessionID: sessionID, secret: secret, qrExpiry: qrExpiry,
+                                initiatorID: mac.deviceID, cardCommitment: Data(repeating: 0x4d, count: 32))
     }
 
     func testBinaryPayloadVectorIsUnchanged() throws {
         let payload = try Self.payload()
-        XCTAssertEqual(payload.bytes.count, 123)
+        XCTAssertEqual(payload.bytes.count, 105)
         XCTAssertEqual(payload.bytes.hex, Self.payloadHex)
         XCTAssertEqual(payload.initiatorID.text, "6teudjfnonhww7qypn5m2pcsae")
     }
@@ -41,8 +38,8 @@ final class PairingQRPayloadTests: XCTestCase {
         let payload = try Self.payload()
         XCTAssertEqual(PairingQRPayload.prefix, "https://askkey.sudohg.com/pair#")
         XCTAssertEqual(payload.text, Self.linkText)
-        XCTAssertEqual(payload.text.count, 195)
-        XCTAssertEqual(PairingQRPayload.textLength, 195)
+        XCTAssertEqual(payload.text.count, 171)
+        XCTAssertEqual(PairingQRPayload.textLength, 171)
         let url = try XCTUnwrap(URL(string: payload.text))
         XCTAssertEqual(url.scheme, "https")
         XCTAssertEqual(url.host, "askkey.sudohg.com")
@@ -59,8 +56,8 @@ final class PairingQRPayloadTests: XCTestCase {
 
     func testPairingQRPayloadHoldsNoNameAndStaysWithinTheStatedSize() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let qr = try await mac.messenger.startPairing(displayName: "Hogan's Studio Mac")
+        let mac = try harness.makeDevice(.macOS)
+        let qr = try await mac.startPairing(displayName: "Hogan's Studio Mac")
         XCTAssertEqual(qr.text.count, PairingQRPayload.textLength)
         XCTAssertLessThanOrEqual(qr.text.count, PairingQRPayload.maximumTextLength)
         XCTAssertTrue(qr.text.hasPrefix("https://askkey.sudohg.com/pair#"))
@@ -108,7 +105,7 @@ final class PairingQRPayloadTests: XCTestCase {
             "https://askkey.sudohg.com/pair#",
             "https://askkey.sudohg.com/pair#" + body.replacingOccurrences(of: "-", with: "+"),
             String(Self.linkText.dropLast()) + "=",
-            "https://askkey.sudohg.com/pair#Ag" + String(body.dropFirst(2)),
+            "https://askkey.sudohg.com/pair#AQ" + String(body.dropFirst(2)),
             "https://askkey.sudohg.com/pair##" + String(body.dropFirst()),
             "https://askkey.sudohg.com/pair#" + String(body.dropLast()) + "?",
             Self.linkText + "\n",
@@ -129,7 +126,7 @@ final class PairingQRPayloadTests: XCTestCase {
     /// are refused even when they are valid Base64url.
     func testPairingQRPayloadRefusesAWrongFragmentLength() throws {
         let bytes = try Self.payload().bytes
-        for count in [0, 1, 120, 122, 124, 126, 150] {
+        for count in [0, 1, 104, 106, 123, 150] {
             var data = bytes.prefix(count)
             if count > bytes.count { data += Data(repeating: 0x41, count: count - bytes.count) }
             let text = PairingQRPayload.prefix + Base64URL.encode(Data(data))

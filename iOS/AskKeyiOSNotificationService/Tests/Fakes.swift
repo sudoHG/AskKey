@@ -1,4 +1,11 @@
 import AskKeyDevices
+
+extension DeviceUpgradeAccess {
+    convenience init(enabled: Bool) {
+        self.init()
+        if enabled { finishRecheck(beginRecheck(), account: "synthetic-account") { true } }
+    }
+}
 import CloudKit
 import CryptoKit
 import Foundation
@@ -14,6 +21,29 @@ final class TestIdentity: DeviceIdentity, @unchecked Sendable {
     private var approvalUses = 0
     private var broken = false
 
+    private let latticeMessage = try! MLDSA65.PrivateKey()
+    private let latticeApproval = try! MLDSA65.PrivateKey()
+    private let latticeRecipient = try! MLKEM768.PrivateKey()
+    var frozenCard: DeviceCard?
+    var latticeKeys: DeviceLatticeKeys? {
+        try? DeviceLatticeKeys(message: latticeMessage.publicKey.rawRepresentation, recipient: latticeRecipient.publicKey.rawRepresentation,
+                               approval: latticeApproval.publicKey.rawRepresentation)
+    }
+    func decapsulate(_ encapsulation: Data) throws -> SymmetricKey { try latticeRecipient.decapsulate(encapsulation) }
+    func publicationKey(peer: P256.KeyAgreement.PublicKey, salt: Data, info: Data) throws -> SymmetricKey {
+        try agreementKey.sharedSecretFromKeyAgreement(with: peer).hkdfDerivedSymmetricKey(using: SHA256.self, salt: salt,
+                                                                                         sharedInfo: info, outputByteCount: 32)
+    }
+
+    func makeBlobs(platform: DevicePlatform) throws -> DeviceIdentityKeyBlobs {
+        let card = try frozenCard ?? DeviceCard.make(identity: self, platform: platform, createdAt: Date())
+        frozenCard = card
+        return DeviceIdentityKeyBlobs(message: messageKey.rawRepresentation, agreement: agreementKey.rawRepresentation,
+                                      approval: approvalKey.rawRepresentation,
+                                      hybrid: HybridDeviceKeyBlobs(message: latticeMessage.seedRepresentation,
+                                                                   recipient: latticeRecipient.seedRepresentation,
+                                                                   approval: latticeApproval.seedRepresentation, card: card))
+    }
     var messagePublicKey: P256.Signing.PublicKey { messageKey.publicKey }
     var agreementPublicKey: P256.KeyAgreement.PublicKey { agreementKey.publicKey }
     var approvalPublicKey: P256.Signing.PublicKey { approvalKey.publicKey }
@@ -28,19 +58,17 @@ final class TestIdentity: DeviceIdentity, @unchecked Sendable {
 
     /// Stand-in key blobs: the extension only checks that all three exist.
     var blobs: DeviceIdentityKeyBlobs {
-        DeviceIdentityKeyBlobs(message: messagePublicKey.compressedRepresentation,
-                               agreement: agreementPublicKey.compressedRepresentation,
-                               approval: approvalPublicKey.compressedRepresentation)
+        try! makeBlobs(platform: .iOS)
     }
 
     func signWithMessageKey(_ data: Data) throws -> Data {
         guard !isUnusable else { throw DeviceIdentityError.unusable }
-        return try messageKey.signature(for: data).rawRepresentation
+        return try messageKey.signature(for: data).rawRepresentation + latticeMessage.signature(for: data)
     }
 
     func signWithApprovalKey(_ data: Data, reason: String) async throws -> Data {
         lock.withLock { approvalUses += 1 }
-        return try approvalKey.signature(for: data).rawRepresentation
+        return try approvalKey.signature(for: data).rawRepresentation + latticeApproval.signature(for: data)
     }
 
     func openHPKE(_ ciphertext: Data, encapsulatedKey: Data, info: Data,
@@ -79,6 +107,11 @@ final class TestKeychain: SecureItemStore, @unchecked Sendable {
     private var deleted: [String] = []
     private var failingReads = false
     private var failingWrites = false
+    private var afterListRead: (() throws -> Void)?
+
+    func afterNextListRead(_ body: @escaping () throws -> Void) {
+        lock.withLock { afterListRead = body }
+    }
 
     /// Accounts written, in order, setup excluded.
     var writes: [String] { lock.withLock { written } }
@@ -102,10 +135,14 @@ final class TestKeychain: SecureItemStore, @unchecked Sendable {
     func stored(_ account: String) -> Data? { lock.withLock { items[account] } }
 
     func data(for account: String) throws -> Data? {
-        try lock.withLock {
+        let (data, hook): (Data?, (() throws -> Void)?) = try lock.withLock {
             if failingReads { throw KeychainError(status: errSecInteractionNotAllowed) }
-            return items[account]
+            guard account == DeviceKeychainAccount.pairedDevices else { return (items[account], nil) }
+            defer { afterListRead = nil }
+            return (items[account], afterListRead)
         }
+        try hook?()
+        return data
     }
 
     func setData(_ data: Data, for account: String) throws {
@@ -128,17 +165,20 @@ final class TestListStore: PairedDeviceListStore, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Data?
 
-    init(_ list: PairedDeviceList) throws {
-        stored = try list.serialized()
+    let owner: DeviceCard
+
+    init(_ list: PairedDeviceList, owner: DeviceCard) throws {
+        self.owner = owner
+        stored = try list.serialized(owner: owner)
     }
 
     func loadPairedDeviceList() throws -> PairedDeviceList {
         guard let data = lock.withLock({ stored }) else { return PairedDeviceList() }
-        return try PairedDeviceList(serialized: data)
+        return try PairedDeviceList(serialized: data, owner: owner)
     }
 
     func savePairedDeviceList(_ list: PairedDeviceList) throws {
-        let data = try list.serialized()
+        let data = try list.serialized(owner: owner)
         lock.withLock { stored = data }
     }
 }
@@ -188,6 +228,9 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
     private var failingSends = false
     private var gate: Gate?
     private var createGate: Gate?
+    private var user = "_synthetic_user"
+
+    func switchUser(to name: String) { lock.withLock { user = name } }
 
     var calls: [String] { lock.withLock { log } }
 
@@ -248,43 +291,49 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
 
     func userRecordName() async throws -> String {
         note("userRecordName")
-        return "_synthetic_user"
+        return lock.withLock { user }
     }
 
-    func zoneExists(_ zoneID: CKRecordZone.ID) async throws -> Bool {
-        note("zoneExists", zoneID.zoneName)
+    func zoneExists(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws -> Bool {
+        try submission.submit { note("zoneExists", zoneID.zoneName) }
         return true
     }
 
-    func saveZone(_ zoneID: CKRecordZone.ID) async throws { note("saveZone", zoneID.zoneName) }
+    func saveZone(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws { note("saveZone", zoneID.zoneName) }
 
-    func deleteZone(_ zoneID: CKRecordZone.ID) async throws { note("deleteZone", zoneID.zoneName) }
+    func deleteZone(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws { note("deleteZone", zoneID.zoneName) }
 
-    func fetchSubscriptions(_ ids: [CKSubscription.ID]) async throws -> [CKSubscription.ID: Result<CKSubscription, Error>] {
-        note("fetchSubscriptions")
+    func fetchSubscriptions(_ ids: [CKSubscription.ID], submission: CloudKitRecordSubmission) async throws -> [CKSubscription.ID: Result<CKSubscription, Error>] {
+        try submission.submit { note("fetchSubscriptions") }
         return [:]
     }
 
-    func saveSubscription(_ subscription: CKSubscription) async throws { note("saveSubscription") }
+    func saveSubscription(_ subscription: CKSubscription, submission: CloudKitRecordSubmission) async throws { note("saveSubscription") }
 
-    func deleteSubscriptions(_ ids: [CKSubscription.ID]) async throws -> [CKSubscription.ID: Result<Void, Error>] {
+    func deleteSubscriptions(_ ids: [CKSubscription.ID], submission: CloudKitRecordSubmission) async throws -> [CKSubscription.ID: Result<Void, Error>] {
         note("deleteSubscriptions")
         return [:]
     }
 
-    func createRecord(_ record: CKRecord) async throws {
+    func createRecord(_ record: CKRecord, submission: CloudKitRecordSubmission) async throws {
         note("createRecord", record.recordID.zoneID.zoneName)
         await sendGate?.wait()
-        try lock.withLock {
-            if failingSends { throw CKError(.networkFailure) }
-            if records[record.recordID] != nil { throw CKError(.serverRecordChanged) }
-            records[record.recordID] = record
+        try submission.submit {
+            try lock.withLock {
+                if failingSends { throw CKError(.networkFailure) }
+                if records[record.recordID] != nil { throw CKError(.serverRecordChanged) }
+                records[record.recordID] = record
+            }
         }
     }
 
-    func deleteRecords(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<Void, Error>] {
+    func deleteRecords(_ ids: [CKRecord.ID], submission: CloudKitRecordSubmission) async throws -> [CKRecord.ID: Result<Void, Error>] {
         note("deleteRecords", ids.first?.zoneID.zoneName ?? "")
-        return lock.withLock {
+        return try submission.submit { deleteRecords(ids) }
+    }
+
+    private func deleteRecords(_ ids: [CKRecord.ID]) -> [CKRecord.ID: Result<Void, Error>] {
+        lock.withLock {
             var results: [CKRecord.ID: Result<Void, Error>] = [:]
             for id in ids {
                 records[id] = nil
@@ -294,9 +343,10 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
         }
     }
 
-    func fetchRecords(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
+    func fetchRecords(_ ids: [CKRecord.ID], submission: CloudKitRecordSubmission) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
         note("fetchRecords", ids.first?.zoneID.zoneName ?? "")
         await fetchGate?.wait()
+        try submission.submit {}
         return try lock.withLock {
             if missingZone { throw CKError(.zoneNotFound) }
             if failingFetches { throw CKError(.networkUnavailable) }
@@ -312,8 +362,8 @@ final class TestCloudKit: CloudKitInboxService, @unchecked Sendable {
         }
     }
 
-    func fetchChanges(in zoneID: CKRecordZone.ID, since token: Data?) async throws -> CloudKitZoneChanges {
-        note("fetchChanges", zoneID.zoneName)
+    func fetchChanges(in zoneID: CKRecordZone.ID, since token: Data?, submission: CloudKitRecordSubmission) async throws -> CloudKitZoneChanges {
+        try submission.submit { note("fetchChanges", zoneID.zoneName) }
         let found = lock.withLock { records.values.filter { $0.recordID.zoneID == zoneID } }
         return CloudKitZoneChanges(records: found.sorted { $0.recordID.recordName < $1.recordID.recordName },
                                    token: Data([1]))

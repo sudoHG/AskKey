@@ -257,6 +257,7 @@ private struct ThisIPhoneSection: View {
         case nil: Text("list.iCloud.signedIn", bundle: .kit).foregroundStyle(.secondary)
         case .signedOut: Text("list.iCloud.signedOut", bundle: .kit).foregroundStyle(.orange)
         case .restricted: Text("list.iCloud.restricted", bundle: .kit).foregroundStyle(.orange)
+        case .previousAccount: Text("list.account.previousAccount", bundle: .kit).foregroundStyle(.orange)
         case .unavailable: Text("list.iCloud.unavailable", bundle: .kit).foregroundStyle(.orange)
         }
     }

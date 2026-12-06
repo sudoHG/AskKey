@@ -75,7 +75,12 @@ public final class UserDefaultsLocalState: LocalStateStore {
     }
 
     public var inboxPosition: InboxPosition? {
-        get { decode(InboxPosition.self, Key.inboxPosition) }
+        get {
+            guard let data = defaults.data(forKey: Key.inboxPosition), data.count <= 64 * 1024,
+                  let position = try? JSONDecoder().decode(InboxPosition.self, from: data),
+                  PairedDeviceList.validAccount(position.userRecordName) else { return nil }
+            return position
+        }
         set { encode(newValue, Key.inboxPosition) }
     }
 

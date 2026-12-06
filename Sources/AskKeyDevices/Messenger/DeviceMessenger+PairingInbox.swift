@@ -1,24 +1,44 @@
 import Foundation
 
 extension DeviceMessenger {
+    /// Finish previously authorized local removals before fetching through a reopened account.
+    public func resumePairingUndos(permit: DeviceSendPermit) async throws {
+        guard platform == .iOS, let owner = identity.frozenCard else { return }
+        guard permit.belongs(to: upgradeAccess) else { throw DeviceMessageRefusal.bindingMismatch }
+        let completed = try await registry.resumePairingUndos(owner: owner, permit: permit)
+        guard !completed.isEmpty else { return }
+        recoveredUndoRecords = (permit.epoch, Set(completed.keys))
+        for peer in completed.values {
+            undoWindows.remove { $0.pairingID == peer.pairingID && $0.peerID == peer.deviceID }
+            if session?.pairingID == peer.pairingID { session?.close(.undoneByPeer) }
+            if case .paired(_, peer.pairingID)? = expiredPhase { expiredPhase = .ended(.undoneByPeer) }
+            await removalHook?(peer)
+        }
+    }
+
     /// Kinds 1–5 and 9 belong to a session, which verifies the sender.
     /// Requests, challenges, reveals and confirmations go to the current
     /// session; cancellations and withdrawals go to the session they name,
     /// which may be a retired one that can still undo its result.
     func handlePairingMessage(_ inner: InnerMessage, recordName: String, pskSession: PairingSessionID?,
-                              now: Date) async throws -> Outcome {
+                              now: Date, epoch: UInt64) async throws -> Outcome {
+        let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch)
         let list = try await registry.list()
-        if let retiredID = retiredSessionID(for: inner, pskSession: pskSession, now: now),
-           let index = retiredSessions.firstIndex(where: { $0.qr.sessionID == retiredID }) {
+        guard permit.isValid else { return .busy }
+        if sessionSendPermit?.isValid == false { abandonPairingForAccountChange() }
+        let undo = inner.kind == .pairingWithdrawal || inner.kind == .pairingCancellation
+        if undo, let pskSession,
+           var committed = undoWindows.live(at: clock.now(), permit: permit, owner: identity.frozenCard).first(where: { $0.qr.sessionID == pskSession }) {
             let outcome = inner.kind == .pairingWithdrawal
-                ? retiredSessions[index].handleWithdrawal(inner, now: now)
-                : try retiredSessions[index].handlePeerMessage(inner, now: now, list: list)
-            return try await finish(outcome, sessionID: retiredID, retired: true)
+                ? committed.handleWithdrawal(inner, now: now)
+                : try committed.handlePeerMessage(inner, now: now, list: list)
+            return await finish(outcome, sessionID: pskSession, record: recordName, permit: permit)
         }
-        guard let current = session, current.isOpen(at: now),
-              pskSession == nil || pskSession == current.qr.sessionID else {
+        guard let current = session, undo || !current.added, current.isOpen(at: clock.now()),
+              pskSession == current.qr.sessionID else {
             return .refused(.noSession, authenticated: false)
         }
+        guard sessionSendPermit?.isValid == true else { return .busy }
         let outcome: PairingOutcome
         do {
             switch inner.kind {
@@ -34,30 +54,13 @@ extension DeviceMessenger {
             session?.close(.identityUnusable)
             throw DeviceIdentityError.unusable
         }
-        return try await finish(outcome, sessionID: current.qr.sessionID, retired: false)
-    }
-
-    /// The retired session a cancellation or withdrawal belongs to, if it
-    /// does not belong to the current session.
-    private func retiredSessionID(for inner: InnerMessage, pskSession: PairingSessionID?, now: Date) -> PairingSessionID? {
-        switch inner.kind {
-        case .pairingWithdrawal:
-            guard let pskSession, pskSession != session?.qr.sessionID else { return nil }
-            return pskSession
-        case .pairingCancellation:
-            guard let named = try? PairingCancellationPayload(decoding: inner.payload).sessionID,
-                  named != session?.qr.sessionID else { return nil }
-            return retiredSessions.first { $0.qr.sessionID == named && $0.peerID == inner.sender && $0.isOpen(at: now) }?
-                .qr.sessionID
-        default:
-            return nil
-        }
+        return await finish(outcome, sessionID: current.qr.sessionID, record: recordName, permit: permit)
     }
 
     /// Commits an undo before the session that asked for it closes, so a
     /// failed removal leaves the message to be retried and the session able
     /// to undo again; then performs the remaining effects.
-    private func finish(_ outcome: PairingOutcome, sessionID: PairingSessionID, retired: Bool) async throws -> Outcome {
+    private func finish(_ outcome: PairingOutcome, sessionID: PairingSessionID, record: String, permit: DeviceSendPermit) async -> Outcome {
         switch outcome {
         case .accepted(let effects):
             var remaining: [PairingEffect] = []
@@ -66,15 +69,23 @@ extension DeviceMessenger {
                     remaining.append(effect)
                     continue
                 }
-                dropChecks(for: id)
-                try await commit(.remove(id, pairingID: pairingID))
-                if retired {
-                    retiredSessions.removeAll { $0.qr.sessionID == sessionID }
-                } else if session?.qr.sessionID == sessionID {
+                let currentGeneration = session?.qr.sessionID == sessionID ? sessionGeneration : nil
+                do {
+                    guard let owner = identity.frozenCard else { return .busy }
+                    if try await commit(.remove(id, pairingID: pairingID), permit: permit, undo: (owner, record)) == .applied {
+                        pendingChecks = pendingChecks.filter { $0.value.pairingID != pairingID || $0.value.peer != id }
+                    }
+                } catch { return .busy }
+                undoWindows.remove { $0.qr.sessionID == sessionID }
+                if session?.qr.sessionID == sessionID {
                     session?.close(.undoneByPeer)
+                } else if session == nil, currentGeneration == sessionGeneration {
+                    expiredPhase = .ended(.undoneByPeer)
                 }
             }
-            if !retired { await perform(remaining) }
+            if session?.qr.sessionID == sessionID, session?.endReason == nil || !remaining.isEmpty {
+                await perform(remaining)
+            }
             return .processed
         case .refused(let refusal, let authenticated):
             return .refused(refusal, authenticated: authenticated)

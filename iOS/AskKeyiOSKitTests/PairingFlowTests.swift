@@ -15,7 +15,110 @@ final class PairingFlowTests: XCTestCase {
         world = nil
     }
 
+    func testSameAccountNotificationEndsTheJoinedSession() async throws {
+        let flow = try await world.scanMacCode()
+        XCTAssertEqual(flow.stage, .waitingForCode)
+        let old = try world.model.deviceAccess.permit()
+        world.factory.signalAccountChange()
+        XCTAssertFalse(old.isValid)
+        for _ in 0..<200 where flow.stage != .failed(.ended) { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(flow.stage, .failed(.ended))
+        await world.model.refreshAccount()
+        XCTAssertTrue(try world.model.deviceAccess.permit().isValid)
+        XCTAssertFalse(old.isValid)
+    }
+
+    func testNotificationDuringAccountRecheckDiscardsTheEarlierAnswer() async throws {
+        let phone = try world.phone.deviceID
+        let cloud = world.cloud
+        let first = expectation(description: "first account check")
+        let second = expectation(description: "notification started another check")
+        let (waitingFirst, resumeFirst) = AsyncStream<Void>.makeStream()
+        let (waitingSecond, resumeSecond) = AsyncStream<Void>.makeStream()
+        defer { resumeFirst.finish(); resumeSecond.finish(); cloud.callHook = nil }
+        cloud.clearCalls()
+        cloud.callHook = { call in
+            guard call.kind == .accountState else { return }
+            if cloud.calls(by: phone).filter({ $0 == .accountState }).count == 1 {
+                first.fulfill()
+                for await _ in waitingFirst {}
+            } else {
+                second.fulfill()
+                for await _ in waitingSecond {}
+            }
+        }
+        let earlier = Task { await world.model.refreshAccount() }
+        await fulfillment(of: [first], timeout: 2)
+        let permit = try world.model.deviceAccess.permit()
+        world.factory.signalAccountChange()
+        XCTAssertFalse(permit.isValid)
+        await fulfillment(of: [second], timeout: 2)
+        resumeFirst.finish()
+        await earlier.value
+        XCTAssertThrowsError(try world.model.deviceAccess.permit())
+        XCTAssertFalse(cloud.calls(by: phone).contains(.prepareInbox))
+        resumeSecond.finish()
+        for _ in 0..<200 where !cloud.calls(by: phone).contains(.prepareInbox) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(try world.model.deviceAccess.permit().isValid)
+        XCTAssertFalse(permit.isValid)
+    }
+
     // MARK: Scanner
+
+    func testUndoStorageFailureDuringAccountCheckShowsUnavailableUntilRecovery() async throws {
+        let model = world.model
+        let services = try XCTUnwrap(model.services)
+        model.deviceAccess.invalidateStorage()
+        world.keychain.unreadableAccounts = [DeviceKeychainAccount.pairingUndos]
+        let failed = await model.checkAccount(services)
+        XCTAssertNil(failed)
+        XCTAssertThrowsError(try model.deviceAccess.token())
+        XCTAssertFalse(model.accountChecked)
+        XCTAssertEqual(model.accountNotice, .unavailable)
+
+        world.keychain.unreadableAccounts = []
+        let flow = try await world.scanMacCode()
+        XCTAssertTrue(model.accountChecked)
+        XCTAssertNil(model.accountNotice)
+        XCTAssertEqual(flow.stage, .waitingForCode)
+    }
+
+    func testOlderUndoRecoveryCannotOverwriteANewerAccountNotice() async throws {
+        try await world.pair()
+        let model = world.model, services = try XCTUnwrap(model.services)
+        let cases: [(CloudKitAccountState, AccountNotice)] = [
+            (.noAccount, .signedOut), (.restricted, .restricted), (.accountChanged(userRecordName: "_user-b"), .previousAccount),
+        ]
+        for (state, notice) in cases {
+            model.deviceAccess.invalidateAccount()
+            world.cloud.accountState = .available(userRecordName: "_user-a")
+            let held = expectation(description: "registry held before undo recovery")
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            let holding = Task { await services.registry.holdForAccountCheck(held, release: release) }
+            await fulfillment(of: [held], timeout: 2)
+            let earlier = Task { await model.checkAccount(services) }
+            let deadline = ContinuousClock.now + .seconds(2)
+            while (try? model.deviceAccess.token()) == nil {
+                guard .now < deadline else { return XCTFail("the earlier check never opened traffic") }
+                await Task.yield()
+            }
+
+            world.cloud.accountState = state
+            let newer = await model.checkAccount(services)
+            XCTAssertNil(newer)
+            XCTAssertEqual(model.accountNotice, notice)
+            release.signal()
+            await holding.value
+            let stale = await earlier.value
+            XCTAssertNil(stale)
+            XCTAssertTrue(model.accountChecked)
+            XCTAssertEqual(model.accountNotice, notice)
+            XCTAssertThrowsError(try model.deviceAccess.token())
+        }
+    }
 
     func testScannerRefusesInvalidForeignAndExpiredCodesWithTheirOwnMessages() async throws {
         world.model.startPairing()
@@ -47,6 +150,46 @@ final class PairingFlowTests: XCTestCase {
         flow.dismissScanProblem()
         await flow.handleScanned("not a pairing code")
         XCTAssertEqual(flow.scanProblem, .notAPairingCode)
+    }
+
+    func testSupersededScanCannotFetchCardBeforeTheInboxChecksTheAccount() async throws {
+        let phone = try world.phone.deviceID
+        let qr = try await world.mac.startPairing(displayName: TestWorld.macName)
+        world.model.startPairing()
+        let flow = try XCTUnwrap(world.model.pairing)
+        world.model.accountChecked = false
+        let (scanGate, releaseScan) = AsyncStream<Void>.makeStream()
+        let (pollGate, releasePoll) = AsyncStream<Void>.makeStream()
+        defer { releaseScan.finish(); releasePoll.finish() }
+        let scanChecking = expectation(description: "scan checking account")
+        let pollChecking = expectation(description: "inbox checking account")
+        let cloud = world.cloud
+        cloud.clearCalls()
+        cloud.callHook = { call in
+            guard call.kind == .accountState else { return }
+            if cloud.calls(by: phone).filter({ $0 == .accountState }).count == 1 {
+                scanChecking.fulfill()
+                for await _ in scanGate {}
+            } else {
+                pollChecking.fulfill()
+                for await _ in pollGate {}
+            }
+        }
+        let scan = Task { await flow.handleScanned(qr.text) }
+        await fulfillment(of: [scanChecking], timeout: 2)
+        let poll = Task { await world.model.processInbox() }
+        await fulfillment(of: [pollChecking], timeout: 2)
+        releaseScan.finish()
+        await scan.value
+        XCTAssertEqual(flow.stage, .scanning)
+        XCTAssertEqual(cloud.calls(by: phone), [.accountState, .accountState])
+        releasePoll.finish()
+        await poll.value
+        cloud.callHook = nil
+        flow.dismissScanProblem()
+        await flow.handleScanned(qr.text)
+        XCTAssertEqual(flow.stage, .waitingForCode)
+        XCTAssertEqual(cloud.sent(.pairingRequest, from: phone).count, 1)
     }
 
     func testCameraIsRequestedOnceWhenNotDetermined() async throws {
@@ -113,6 +256,56 @@ final class PairingFlowTests: XCTestCase {
         _ = try await world.mac.poll()
         let macList = try await world.mac.pairedDevices()
         XCTAssertEqual(macList.map(\.deviceID), [phone.deviceID])
+    }
+
+    func testCommittedPhoneHonorsMacCancellationAfterOriginalAccountReturns() async throws {
+        let (flow, display) = try await world.reachCode()
+        _ = try await world.mac.poll()
+        try await world.mac.enterPairingCode(display.digits)
+        try await world.mac.confirmPairing(approvalReason: "Pair")
+        await flow.refresh()
+        await flow.confirm()
+        XCTAssertEqual(flow.stage, .paired(macName: TestWorld.macName))
+        await world.model.closePairingAndWait()
+        let services = try XCTUnwrap(world.model.services)
+        let original = services.messenger
+        await world.mac.cancelPairing()
+        world.cloud.accountState = .available(userRecordName: "_user-b")
+        await world.model.refreshAccount()
+        XCTAssertFalse(services.messenger === original)
+        let stored = try await services.registry.list()
+        XCTAssertEqual(stored.devices.count, 1)
+        world.cloud.accountState = .available(userRecordName: "_user-a")
+        await world.model.processInbox()
+        let undone = try await services.registry.list()
+        XCTAssertTrue(undone.devices.isEmpty)
+        XCTAssertTrue(world.cloud.sent(.pairingCancellation, from: try world.phone.deviceID).isEmpty)
+    }
+
+    func testCommittedPhoneRetriesCancellationAfterReadFailureAndFailedFirstUndoIntent() async throws {
+        let (flow, display) = try await world.reachCode()
+        _ = try await world.mac.poll()
+        try await world.mac.enterPairingCode(display.digits)
+        try await world.mac.confirmPairing(approvalReason: "Pair")
+        await flow.confirm()
+        await flow.refresh()
+        XCTAssertEqual(flow.stage, .paired(macName: TestWorld.macName))
+        let store = world.model.listStore
+        let pin = try XCTUnwrap(store.loadPairedDeviceList().devices.first)
+        world.keychain.unreadableAccounts = [DeviceKeychainAccount.pairedDevices]
+        XCTAssertThrowsError(try store.loadPairedDeviceList())
+        world.keychain.unreadableAccounts = []
+        await world.model.refreshAccount()
+        await world.mac.cancelPairing()
+        world.keychain.rejectWrite = { account, _ in account == DeviceKeychainAccount.pairingUndos }
+        await world.model.processInbox()
+        XCTAssertThrowsError(try world.model.deviceAccess.token())
+        XCTAssertNil(try world.keychain.data(for: DeviceKeychainAccount.pairingUndos))
+        XCTAssertTrue(try store.revokedPairings().isEmpty)
+        XCTAssertEqual(try store.loadPairedDeviceList().devices.first?.pairingID, pin.pairingID)
+        world.keychain.rejectWrite = nil
+        await world.model.processInbox()
+        XCTAssertTrue(try store.loadPairedDeviceList().devices.isEmpty)
     }
 
     /// The Face ID that confirms pairing is the consent (#336): its reason
@@ -211,6 +404,13 @@ final class PairingFlowTests: XCTestCase {
         await world.model.closePairingAndWait()
         let (codeFlow, _) = try await world.reachCode()
         XCTAssertTrue(codeFlow.isSessionOpen)
+    }
+}
+
+private extension PairedDeviceRegistry {
+    func holdForAccountCheck(_ held: XCTestExpectation, release: DispatchSemaphore) {
+        held.fulfill()
+        XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
     }
 }
 

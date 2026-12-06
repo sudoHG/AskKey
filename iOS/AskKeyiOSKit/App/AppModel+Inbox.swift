@@ -10,8 +10,6 @@ extension AppModel {
     static let earlyPushLimit = 20
     /// The most push hints kept.
     static let pushHintLimit = 100
-    /// How long a reset waits for CloudKit to delete the inbox.
-    static let inboxRemovalTimeout: TimeInterval = 10
 
     /// The app became active: settle the history, collect the pushes still
     /// in Notification Center, process the inbox, then write the history,
@@ -121,19 +119,20 @@ extension AppModel {
     /// zone poll did not settle; then it sends what is due. Calls made while
     /// a fetch runs wait for it and fetch once more afterwards.
     public func processInbox() async {
+        guard stage == .ready, let current = services else { return }
         if let running = inboxWork {
             pollAgain = true
             await running.value
             return
         }
         let work = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.services === current else { return }
             repeat {
                 self.pollAgain = false
                 await self.pollOnce()
-            } while self.pollAgain && self.stage == .ready
+            } while self.pollAgain && self.services === current && self.stage == .ready
             // Cleared in the same step as the last check, so no call is lost.
-            self.inboxWork = nil
+            if self.services === current { self.inboxWork = nil }
         }
         inboxWork = work
         await work.value
@@ -141,16 +140,25 @@ extension AppModel {
 
     private func pollOnce() async {
         guard stage == .ready, let services else { return }
-        var preparing = false
-        if !accountChecked || accountNotice != nil { preparing = await checkAccount(services) }
-        guard accountNotice == nil, self.services === services else { return }
+        var preparing: DeviceSendPermit?
+        if !accountChecked || accountNotice != nil || (try? deviceAccess.token()) == nil {
+            guard let verified = await checkAccount(services) else { return }
+            preparing = verified
+        }
+        let messenger = services.messenger
+        guard let permit = try? preparing ?? messenger.upgradeAccess.permit() else { return }
+        func accountIsCurrent() -> Bool {
+            self.services === services && services.messenger === messenger && accountChecked && accountNotice == nil
+                && permit.isValid
+        }
+        guard accountIsCurrent() else { return }
         // The tapped record goes before the inbox preparation and the zone
         // poll: one fetch by name shows its card (#337).
         await fetchOpenedRecord(services)
-        guard accountNotice == nil, self.services === services, stage == .ready else { return }
-        if preparing {
-            await prepareInbox(services)
-            guard accountNotice == nil, self.services === services else { return }
+        guard accountIsCurrent(), stage == .ready else { return }
+        if let preparing {
+            await prepareInbox(services, permit: preparing)
+            guard accountIsCurrent() else { return }
         }
         let before = try? await services.registry.list()
         var outcomes: [String: InboxMessageOutcome] = [:]
@@ -165,26 +173,35 @@ extension AppModel {
             // The zone poll goes before the other pushed names: within one
             // fetch a closed message is handled before its request, so it
             // keeps the request hidden.
-            let report = try await services.messenger.poll()
-            guard self.services === services else { return }
-            if let token = await services.messenger.inboxToken, var position = environment.localState.inboxPosition {
-                position.token = token.data
-                environment.localState.inboxPosition = position
+            guard accountIsCurrent() else { return }
+            let report = try await messenger.poll(permit: permit)
+            let token = await messenger.inboxToken
+            guard accountIsCurrent() else { return }
+            try permit.checked {
+                if let token, var position = environment.localState.inboxPosition {
+                    position.token = token.data
+                    environment.localState.inboxPosition = position
+                }
             }
             outcomes = report.outcomes
             AppLog.refusals(report.refusals)
-        } catch is DeviceIdentityError {
+        } catch DeviceIdentityError.unusable, DeviceIdentityError.secureEnclaveUnavailable {
             guard self.services === services else { return }
             identityBecameUnusable()
+            return
+        } catch DeviceTransportError.notAuthenticated {
+            if invalidateUnauthenticatedAccount(permit, services: services) { await refreshAccount() }
             return
         } catch {
             AppLog.failure("Fetching the inbox", error)
         }
-        guard self.services === services else { return }
+        guard accountIsCurrent() else { return }
         uncheckedRequests.subtract(checking)
-        guard await fetchPushedRecords(services, skipping: outcomes, into: &outcomes) else { return }
+        guard await fetchPushedRecords(services, permit: permit, skipping: outcomes, into: &outcomes) else { return }
+        guard accountIsCurrent() else { return }
         recordDeliveries(outcomes, kinds: services.transport.takeKinds())
         await refreshList(previous: before)
+        guard self.services === services else { return }
         settleOpening(after: outcomes, failedAttempt: failedAttempt)
         // Sends and local expiry go on even when the inbox could not be read.
         await serviceApprovals()
@@ -194,7 +211,7 @@ extension AppModel {
     /// poll did not report and that are not requests stored already, waiting
     /// as long as CloudKit asked. Returns false when this iPhone's own key
     /// failed.
-    private func fetchPushedRecords(_ services: DeviceServices, skipping polled: [String: InboxMessageOutcome],
+    private func fetchPushedRecords(_ services: DeviceServices, permit: DeviceSendPermit, skipping polled: [String: InboxMessageOutcome],
                                     into outcomes: inout [String: InboxMessageOutcome]) async -> Bool {
         let now = environment.clock.now()
         if let notBefore = namedFetchNotBefore, now < notBefore { return true }
@@ -204,12 +221,16 @@ extension AppModel {
         guard !names.isEmpty else { return true }
         namedFetched.formUnion(names)
         do {
-            let report = try await services.messenger.fetchNamedMessages(names)
+            let report = try await services.messenger.fetchNamedMessages(names, permit: permit)
+            guard self.services === services else { return false }
             outcomes.merge(report.outcomes) { polled, _ in polled }
             if let wait = report.retryAfter { postponeNamedFetches(by: wait) }
-        } catch is DeviceIdentityError {
+        } catch DeviceIdentityError.unusable, DeviceIdentityError.secureEnclaveUnavailable {
             guard self.services === services else { return false }
             identityBecameUnusable()
+            return false
+        } catch DeviceTransportError.notAuthenticated {
+            if invalidateUnauthenticatedAccount(permit, services: services) { await refreshAccount() }
             return false
         } catch {
             if let transportError = error as? DeviceTransportError, case .rateLimited(let retryAfter?) = transportError {
@@ -266,17 +287,23 @@ extension AppModel {
     /// answers in time, and returns to the welcome screen.
     public func resetIdentity() async {
         guard stage == .unusableIdentity, !isResetting else { return }
+        deviceAccess.invalidateStorage(discardPairingSessions: true)
         isResetting = true
         resetFailed = false
         defer { isResetting = false }
         pairing = nil
         let services = self.services
+        resetInbox = services?.transport ?? pendingSetup?.transport ?? resetInbox
+        resetInbox?.retireInbox()
         self.services = nil
-        await inboxWork?.value
-        for work in openingWork.values { await work.value }
-        let transport: (any InboxTransport)? = services?.transport
-            ?? environment.localState.deviceID.flatMap(DeviceID.init(text:)).flatMap(environment.cloud.makeTransport(for:))
+        services?.listStore.invalidate()
+        inboxWork?.cancel()
+        inboxWork = nil
+        for work in openingWork.values { work.cancel() }
+        openingWork.removeAll()
+        let oldDeviceID: DeviceID?
         do {
+            oldDeviceID = try keychain.latchReset(fallback: environment.localState.deviceID.flatMap(DeviceID.init(text:)))
             try keychain.deleteEverything()
         } catch {
             AppLog.failure("Deleting the keys", error)
@@ -284,6 +311,7 @@ extension AppModel {
             return
         }
         environment.localState.removeAll()
+        restoreAccount(nil)
         do {
             try environment.approvals.removeApprovals()
         } catch {
@@ -291,7 +319,26 @@ extension AppModel {
         }
         dropAllApprovals()
         deleteHistory()
-        revokedPairings = []
+        do {
+            try environment.approvals.removeApprovals()
+            let transport = resetInbox ?? oldDeviceID.flatMap(environment.cloud.makeTransport(for:))
+            transport?.retireInbox()
+            if let transport, let id = oldDeviceID, let probe = environment.cloud.makeTransport(for: id) {
+                let check = deviceAccess.beginRecheck()
+                let access = deviceAccess, store = environment.keychain
+                await transport.removeInboxBestEffort {
+                    guard case .available = await probe.accountState(storedUserRecordName: nil, onAuthenticationFailure: access.accountProbeFailure(for: check)) else { return nil }
+                    return try? access.removalPermit(for: id, check: check) {
+                        try DeviceKeychainAccount.all.allSatisfy { try store.data(for: $0) == nil }
+                    }
+                }
+            }
+            resetInbox = nil
+            try environment.keychain.deleteData(for: DeviceKeychainAccount.deletion)
+        } catch {
+            resetFailed = true
+            return
+        }
         deliveryRecords = []
         pairedMacs = []
         pushHints = [:]
@@ -310,44 +357,7 @@ extension AppModel {
         accountNotice = nil
         accountChecked = false
         pendingSetup = nil
-        if let transport {
-            await Self.waitAtMost(Self.inboxRemovalTimeout) {
-                do {
-                    try await transport.removeInbox()
-                } catch {
-                    AppLog.failure("Deleting the inbox", error)
-                }
-            }
-        }
         welcomeStep = .intro
         stage = .welcome
-    }
-
-    /// Waits for `operation`, but no longer than `seconds`; the operation
-    /// keeps running in the background after that.
-    static func waitAtMost(_ seconds: TimeInterval, _ operation: @escaping @Sendable () async -> Void) async {
-        let gate = ResumeOnce()
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            Task {
-                await operation()
-                if gate.claim() { continuation.resume() }
-            }
-            Task {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                if gate.claim() { continuation.resume() }
-            }
-        }
-    }
-}
-
-private final class ResumeOnce: @unchecked Sendable {
-    private let lock = NSLock()
-    private var claimed = false
-
-    func claim() -> Bool {
-        lock.withLock {
-            defer { claimed = true }
-            return !claimed
-        }
     }
 }

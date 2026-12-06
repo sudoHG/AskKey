@@ -99,9 +99,10 @@ private final class E2EPolicyStore: AppKeyStore {
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         return try Data(contentsOf: file)
     }
-    func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount) throws {
+    func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount, onPublication: () -> Void) throws {
         let file = deviceURL(account)
         try data.write(to: file, options: .atomic)
+        onPublication()
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
     func deleteDeviceItem(_ account: DeviceKeychainAccount) throws {

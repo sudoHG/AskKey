@@ -14,7 +14,7 @@ public protocol NamedInboxFetching: Sendable {
     /// the first request fails as a whole, for example
     /// `rateLimited(retryAfter:)`. The caller waits at least `retryAfter`
     /// before the next fetch.
-    func fetchMessages(named recordNames: [String], from device: DeviceID) async throws -> NamedInboxFetch
+    func fetchMessages(named recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws -> NamedInboxFetch
 }
 
 public struct NamedInboxFetch: Sendable {

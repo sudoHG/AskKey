@@ -19,14 +19,18 @@ struct ExtensionKeychain: Sendable {
     /// Nil when this iPhone has no identity. Throws when the keychain cannot
     /// be read, for example before the first unlock since the phone started.
     func identityBlobs() throws -> DeviceIdentityKeyBlobs? {
-        try IdentityKeychain(store: store).loadBlobs()
+        guard let item = try IdentityKeychain(store: store).installedItem(), item.installed else { return nil }
+        return item.blobs
     }
 
     /// Throws when the list cannot be read or does not decode; the
     /// extension never repairs it.
     func pairedDeviceList() throws -> PairedDeviceList {
-        guard let data = try store.data(for: DeviceKeychainAccount.pairedDevices) else { return PairedDeviceList() }
-        return try PairedDeviceList(serialized: data)
+        try PairedDeviceListKeychainStore(store: store).loadPairedDeviceList()
+    }
+
+    func stillPaired(_ sender: PairedDevice, account: String) throws -> Bool {
+        try PairedDeviceListKeychainStore(store: store).stillPaired(sender, account: account)
     }
 
     func stateData() throws -> Data? {

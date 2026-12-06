@@ -4,6 +4,13 @@ import AskKeyDevicesTestSupport
 import CryptoKit
 import Foundation
 import XCTest
+
+private extension Vault {
+    func activateStoredApprovers(only pairing: PairingID? = nil) throws -> [PairingID: UInt64] {
+        deviceAccess.finishRecheck(deviceAccess.beginRecheck(), account: "synthetic-account") { true }
+        return try activateStoredApprovers(only: pairing, permit: deviceAccess.permit())
+    }
+}
 @testable import AskKeyVault
 
 /// The approval flag's write rule on the Mac and the remote entry with the
@@ -91,9 +98,10 @@ final class DeviceApproverFlagTests: RemoteApprovalVaultTestCase {
         await assertRefused(.approverNotAuthorized, library, "only an iOS card may carry the flag") {
             try await self.pairApprover(mac, in: library)
         }
-        try await pair(mac, in: library)
-        let flag = try await isApprover(mac, in: library)
-        XCTAssertFalse(flag, "a Mac pairs without the flag")
+        do {
+            try await pair(mac, in: library)
+            XCTFail("a v2 peer must have the opposite role")
+        } catch DeviceStorageError.listRefused {}
     }
 
     func testAFlaggedAddStillNeedsThePairingAuthorizationAndTheManagementSession() async throws {
@@ -221,11 +229,17 @@ final class DeviceApproverFlagTests: RemoteApprovalVaultTestCase {
     func testAStoredListWithASharedPairingIDCanStillBeRenamedAndEmptied() async throws {
         let library = try makeLibrary()
         let secondKey = P256.Signing.PrivateKey()
-        let first = flagged(try entry(SoftwareDeviceIdentity(), pairingID: 0x3C))
-        let second = try entry(sameDeviceID(as: secondKey), pairingID: 0x3C)
+        func legacy(_ identity: SoftwareDeviceIdentity) throws -> PairedDevice {
+            let old = try DeviceCard(bytes: identity.legacyCardBytes(platform: .iOS, at: 1_800_000_000), legacy: true)
+            return PairedDevice(card: old, pairingID: PairingID(rawValue: Data(repeating: 0x3C, count: 16))!,
+                                displayName: "Pending", pairedAt: Date(timeIntervalSince1970: 1_800_000_000))
+        }
+        let first = flagged(try legacy(SoftwareDeviceIdentity()))
+        let second = try legacy(sameDeviceID(as: secondKey))
+        let owner = try XCTUnwrap(library.vault.storedDeviceIdentityKeyBlobs()?.hybrid?.card)
         library.keys.deviceItems[.pairedDevices] = try PairedDeviceListAuthentication.seal(
-            try PairedDeviceList(devices: [first, second]), using: library.key)
-        _ = try activate(first, in: library.vault)
+            try PairedDeviceList(devices: [first, second]), owner: owner, using: library.key)
+        XCTAssertFalse(first.activeApprover)
         let registry = try library.vault.pairedDeviceRegistry()
         let third = try entry(SoftwareDeviceIdentity(), pairingID: 0x3C)
         try library.vault.authorizeDevicePairing(with: third.deviceID, using: .allow)
@@ -394,6 +408,60 @@ final class DeviceApproverFlagTests: RemoteApprovalVaultTestCase {
     }
 
     // MARK: Remote entry with the flag
+
+    func testReplacementDuringPolicyRevalidationRefusesTheOldAllow() async throws {
+        let library = try makeLibrary()
+        let vault = library.vault
+        let old = try syntheticDevice()
+        try await pairApprover(old, in: library)
+        let generation = try activate(old, in: vault)
+        let permit = try vault.deviceAccess.permit(for: old.pairingID)
+        let pending = try pendingRead(in: vault)
+        let replacement = PairedDevice(card: old.card, pairingID: try syntheticDevice().pairingID,
+                                       displayName: old.displayName, pairedAt: old.pairedAt)
+        let revalidating = expectation(description: "old Allow passed the stored flag and Broker preflight")
+        let resume = DispatchSemaphore(value: 0)
+        var reads = 0
+        library.keys.onPolicyLoad = {
+            reads += 1
+            if reads == 2 {
+                revalidating.fulfill()
+                XCTAssertEqual(resume.wait(timeout: .now() + 5), .success)
+            }
+        }
+        let decision = Task.detached {
+            try self.decide(vault, pending, by: old, generation: generation, .allowOnce, permit: permit)
+        }
+        await fulfillment(of: [revalidating], timeout: 5)
+        // The synthetic Keychain calls this after the list add, before verification returns.
+        library.keys.afterDeviceMutation = { account in
+            if account == .pairedDevices, library.keys.deviceItems[account] != nil {
+                XCTAssertNil(vault.approvalRequests.activeApproverGeneration(pairingID: old.pairingID.rawValue))
+                resume.signal()
+            }
+        }
+        defer { resume.signal(); library.keys.afterDeviceMutation = nil; library.keys.onPolicyLoad = nil }
+        try await pairApprover(replacement, in: library)
+        let result = try await decision.value
+        XCTAssertEqual(result, .approverInactive)
+        XCTAssertEqual(try state(vault, pending), .pending)
+    }
+
+    func testFinalDecisionRechecksItsOriginalPermitWhileTheBrokerGenerationIsActive() async throws {
+        let library = try makeLibrary()
+        let vault = library.vault
+        let phone = try syntheticDevice()
+        try await pairApprover(phone, in: library)
+        let generation = try activate(phone, in: vault)
+        let pending = try pendingRead(in: vault)
+        let permit = try vault.deviceAccess.permit(for: phone.pairingID)
+        library.keys.onPolicyLoad = { permit.invalidate() }
+        defer { library.keys.onPolicyLoad = nil }
+        XCTAssertEqual(try decide(vault, pending, by: phone, generation: generation, .allowOnce, permit: permit),
+                       .approverInactive)
+        XCTAssertEqual(vault.approvalRequests.activeApproverGeneration(pairingID: phone.pairingID.rawValue), generation)
+        XCTAssertEqual(try state(vault, pending), .pending)
+    }
 
     func testRemoteAllowOnceFromAFlaggedApproverApprovesAndRecordsTheDevice() async throws {
         let library = try makeLibrary()

@@ -5,11 +5,13 @@ import Foundation
 /// serialization, as the keychain stores do.
 public final class InMemoryPairedDeviceListStore: PairedDeviceListStore, @unchecked Sendable {
     private let lock = NSLock()
+    public var owner: DeviceCard?
+    private var initial: PairedDeviceList
     private var stored: Data?
     private var failures = 0
 
     public init(_ list: PairedDeviceList = PairedDeviceList()) {
-        stored = list.devices.isEmpty ? nil : try? list.serialized()
+        initial = list
     }
 
     /// Makes the next `count` saves throw.
@@ -20,18 +22,19 @@ public final class InMemoryPairedDeviceListStore: PairedDeviceListStore, @unchec
     public var storedBytes: Data? { lock.withLock { stored } }
 
     public func loadPairedDeviceList() throws -> PairedDeviceList {
-        guard let data = lock.withLock({ stored }) else { return PairedDeviceList() }
-        return try PairedDeviceList(serialized: data)
+        guard let data = lock.withLock({ stored }) else { return lock.withLock { initial } }
+        return try PairedDeviceList(serialized: data, owner: owner)
     }
 
     public func savePairedDeviceList(_ list: PairedDeviceList) throws {
-        let data = try list.serialized()
+        let data = try owner.map { try list.serialized(owner: $0) }
         try lock.withLock {
             if failures > 0 {
                 failures -= 1
                 throw CocoaError(.fileWriteUnknown)
             }
             stored = data
+            initial = list
         }
     }
 }

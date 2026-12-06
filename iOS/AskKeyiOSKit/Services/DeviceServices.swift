@@ -44,39 +44,43 @@ final class KindRecordingTransport: InboxTransport, NamedInboxFetching, @uncheck
         }
     }
 
-    func send(_ envelope: DeviceEnvelope) async throws {
-        try await base.send(envelope)
+    func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws {
+        try await base.send(envelope, permit: permit)
     }
 
-    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?) async throws -> InboxChanges {
-        let changes = try await base.fetchInboxChanges(of: device, since: token)
+    func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
+        let changes = try await base.fetchInboxChanges(of: device, since: token, permit: permit)
         record(changes.envelopes)
         return changes
     }
 
-    func deleteMessages(_ recordNames: [String], from device: DeviceID) async throws {
-        try await base.deleteMessages(recordNames, from: device)
+    func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws {
+        try await base.deleteMessages(recordNames, from: device, permit: permit)
     }
 
     /// Throws `DeviceMessengerError.namedFetchUnavailable` when the
     /// transport cannot fetch by name.
-    func fetchMessages(named recordNames: [String], from device: DeviceID) async throws -> NamedInboxFetch {
+    func fetchMessages(named recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws -> NamedInboxFetch {
         guard let fetcher = base as? any NamedInboxFetching else { throw DeviceMessengerError.namedFetchUnavailable }
-        let fetch = try await fetcher.fetchMessages(named: recordNames, from: device)
+        let fetch = try await fetcher.fetchMessages(named: recordNames, from: device, permit: permit)
         record(fetch.envelopes)
         return fetch
     }
 
-    func accountState(storedUserRecordName: String?) async -> CloudKitAccountState {
-        await base.accountState(storedUserRecordName: storedUserRecordName)
+    func accountState(storedUserRecordName: String?, onAuthenticationFailure: @escaping @Sendable () -> Void) async -> CloudKitAccountState {
+        await base.accountState(storedUserRecordName: storedUserRecordName, onAuthenticationFailure: onAuthenticationFailure)
     }
 
-    func prepareInbox() async throws -> InboxPreparation {
-        try await base.prepareInbox()
+    func prepareInbox(permit: DeviceSendPermit) async throws -> InboxPreparation {
+        try await base.prepareInbox(permit: permit)
     }
 
-    func removeInbox() async throws {
-        try await base.removeInbox()
+    func retireInbox() {
+        base.retireInbox()
+    }
+
+    func removeInbox(permit: DeviceSendPermit) async throws {
+        try await base.removeInbox(permit: permit)
     }
 }
 
@@ -88,6 +92,7 @@ final class DeviceServices {
     let deviceID: DeviceID
     let transport: KindRecordingTransport
     let registry: PairedDeviceRegistry
+    let listStore: PairedDeviceListKeychainStore
     private(set) var messenger: DeviceMessenger
     /// Grows whenever the messenger is replaced; a handler call carries the
     /// generation of the messenger that made it.
@@ -96,12 +101,11 @@ final class DeviceServices {
     private let approvalHandler: Handler?
     private let removalHook: PairedDeviceRemovalHook?
 
-    typealias Handler = @Sendable (VerifiedApprovalMessage, _ generation: Int) async -> ApprovalMessageHandling
+    typealias Handler = @Sendable (VerifiedApprovalMessage, DeviceSendPermit, _ generation: Int) async -> ApprovalMessageHandling
 
     /// `approvalHandler` receives verified approval messages (kinds 10–13)
-    /// with the messenger's generation, and `removalHook` runs before any
-    /// removal of a Mac commits.
-    init(identity: any DeviceIdentity, transport: any InboxTransport, listStore: any PairedDeviceListStore,
+    /// with the messenger's generation. The removal hook cleans up a revoked Mac.
+    init(identity: any DeviceIdentity, transport: any InboxTransport, listStore: PairedDeviceListKeychainStore,
          clock: any DeviceClock, inboxToken: InboxChangeToken?, approvalHandler: Handler? = nil,
          removalHook: PairedDeviceRemovalHook? = nil) {
         self.identity = identity
@@ -110,25 +114,26 @@ final class DeviceServices {
         self.removalHook = removalHook
         deviceID = DeviceID(messagePublicKey: identity.messagePublicKey)
         self.transport = KindRecordingTransport(base: transport)
+        self.listStore = listStore
         registry = PairedDeviceRegistry(store: listStore)
         messenger = DeviceMessenger(identity: identity, platform: .iOS, registry: registry,
-                                    transport: self.transport, clock: clock, inboxToken: inboxToken,
+                                    transport: self.transport, clock: clock, upgradeAccess: listStore.access, inboxToken: inboxToken,
                                     approvalHandler: Self.bind(approvalHandler, to: 0), removalHook: removalHook)
     }
 
     /// After an account change: the old account's token and in-memory
-    /// sessions are dropped; the list is kept. Calls from the old
+    /// session ends; its account-bound undo window and the list survive. Calls from the old
     /// messenger, which may still be fetching, carry the old generation.
     func restartMessenger() {
         generation += 1
         messenger = DeviceMessenger(identity: identity, platform: .iOS, registry: registry, transport: transport,
-                                    clock: clock, inboxToken: nil, approvalHandler: Self.bind(approvalHandler, to: generation),
-                                    removalHook: removalHook)
+                                    clock: clock, upgradeAccess: listStore.access, inboxToken: nil, approvalHandler: Self.bind(approvalHandler, to: generation),
+                                    removalHook: removalHook, retainingUndoFrom: messenger)
     }
 
     private static func bind(_ handler: Handler?, to generation: Int) -> ApprovalMessageHandler? {
         guard let handler else { return nil }
-        return { message in await handler(message, generation) }
+        return { message, permit in await handler(message, permit, generation) }
     }
 
     /// Seals approval messages with this identity and clock.

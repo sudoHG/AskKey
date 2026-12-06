@@ -50,9 +50,12 @@ public final class PairingFlowModel: Identifiable {
     @ObservationIgnored private let messenger: DeviceMessenger
     /// The link waiting for **Continue**, in memory only.
     @ObservationIgnored private var linkText: String?
+    @ObservationIgnored private var linkExpiry: Task<Void, Never>?
     @ObservationIgnored private let cameraAccess: any CameraAccessChecking
     @ObservationIgnored private let deviceName: String
     @ObservationIgnored private weak var host: AppModel?
+    @ObservationIgnored private var attempt: UUID?
+    @ObservationIgnored private var permit: DeviceSendPermit?
     @ObservationIgnored private var joined = false
     /// The last refused text, so a code that stays in view is not handled again.
     @ObservationIgnored private var rejectedText: String?
@@ -109,21 +112,27 @@ public final class PairingFlowModel: Identifiable {
     /// Checks the code and sends the pairing request, as a scan does; a
     /// refused code goes to `refused` with its explanation.
     private func send(_ text: String, refused: (ScanProblem) -> Void) async {
+        let attempt = UUID()
+        self.attempt = attempt
         stage = .sending
         scanProblem = nil
         do {
-            try await messenger.joinPairing(scannedText: text, displayName: deviceName)
-            joined = true
-            // Cancel was chosen while the request was being created. A newer
-            // pairing whose own request is under way replaces (and cancels)
-            // this session; otherwise this session is still current.
-            guard !finished else {
-                if host?.pairing?.isSessionOpen != true { await messenger.cancelPairing() }
-                return
+            guard let host else { throw DeviceTransportError.notAuthenticated }
+            if !host.accountChecked || host.accountNotice != nil { await host.refreshAccount() }
+            guard !finished, self.attempt == attempt else { return }
+            guard host.accountChecked, host.accountNotice == nil, host.services?.messenger === messenger else {
+                throw DeviceTransportError.notAuthenticated
             }
+            let permit = try messenger.upgradeAccess.permit()
+            self.permit = permit
+            try await messenger.joinPairing(scannedText: text, displayName: deviceName, attempt: attempt, permit: permit)
+            guard self.attempt == attempt, !finished else { return }
+            joined = true
             stage = .waitingForCode
             await refresh()
         } catch {
+            guard self.attempt == attempt, !finished else { return }
+            if permit?.isValid == false { return abandonForAccountChange() }
             if error as? DeviceIdentityError == .unusable {
                 stage = .scanning
                 host?.identityBecameUnusable()
@@ -140,12 +149,27 @@ public final class PairingFlowModel: Identifiable {
     /// A pairing link that decoded and has not expired (#304): the
     /// confirmation, in place of the scanner, a confirmation or a finished
     /// pairing's result. Never while a session is open.
-    func showLink(_ text: String) {
+    func showLink(_ text: String, until deadline: Date, clock: any DeviceClock) {
         guard !isSessionOpen else { return refuseLink() }
         startOver()
         linkText = text
         stage = .confirmingLink
+        linkExpiry = Task { [weak self] in
+            do {
+                while clock.now() < deadline { try await clock.sleep(until: deadline) }
+            } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.showLinkProblem(.expired)
+        }
     }
+
+    private func clearLink() {
+        linkExpiry?.cancel()
+        linkExpiry = nil
+        linkText = nil
+    }
+
+    deinit { linkExpiry?.cancel() }
 
     /// A pairing link that does not decode or has expired: the scanner's
     /// explanation, without turning the camera on.
@@ -168,14 +192,14 @@ public final class PairingFlowModel: Identifiable {
     /// Whether the confirmation already shows this link, which arrives
     /// twice when the system delivers it both as a URL and as an activity.
     func showsLink(_ text: String) -> Bool {
-        stage == .confirmingLink && linkText == text
+        linkText == text
     }
 
     /// **Continue**: exactly what a scan does with the link, including the
     /// expiry check. A refused code shows its explanation.
     public func continueWithLink() async {
         guard stage == .confirmingLink, let text = linkText, !finished else { return }
-        linkText = nil
+        clearLink()
         await send(text) { problem in self.stage = .linkProblem(problem) }
     }
 
@@ -185,7 +209,7 @@ public final class PairingFlowModel: Identifiable {
         if finished { runGeneration += 1 }
         finished = false
         joined = false
-        linkText = nil
+        clearLink()
         rejectedText = nil
         scanProblem = nil
         confirmProblem = nil
@@ -215,13 +239,14 @@ public final class PairingFlowModel: Identifiable {
         }
         // The timers also run when no fetch could, for example while iCloud
         // is unavailable, so a request without a challenge is still withdrawn.
-        await messenger.advanceTimers()
+        try? await messenger.advanceTimers()
         await followPhase()
     }
 
     private func followPhase() async {
         guard joined, !finished else { return }
         let phase = await messenger.pairingPhase
+        guard permit?.isValid == true else { return abandonForAccountChange() }
         switch phase {
         case nil, .waitingForChallenge?:
             stage = .waitingForCode
@@ -287,13 +312,21 @@ public final class PairingFlowModel: Identifiable {
 
     /// Cancel: ends the session and tells the Mac, by a withdrawal when no
     /// challenge has arrived. It changes nothing once the Mac is on the list.
-    func cancelIfOpen() async {
-        guard joined, !finished else {
-            finished = true
-            return
-        }
+    func abandonForAccountChange() {
+        guard !finished else { return }
+        clearLink()
+        stage = .failed(.ended)
         finished = true
-        await messenger.cancelPairing()
+        if let attempt { Task { await messenger.abandonPairingForAccountChange(attempt: attempt) } }
+        attempt = nil
+    }
+
+    func cancelIfOpen() async {
+        guard !finished else { return }
+        clearLink()
+        finished = true
+        if let attempt { await messenger.cancelPairingAttempt(attempt) }
+        attempt = nil
     }
 }
 

@@ -63,6 +63,7 @@ package struct PairedDeviceRow: Identifiable, Equatable, Sendable {
     package let reachability: DeviceReachability
     /// Whether this device may decide agent requests (ADR 0014 → Approvers).
     package var isApprover = false
+    package var phase: UpgradePhase = .active
 }
 
 /// What the pairing sheet shows. The Mac never shows the pairing code: no

@@ -1,4 +1,4 @@
-import AskKeyDevices
+@testable import AskKeyDevices
 import CloudKit
 import XCTest
 
@@ -122,7 +122,7 @@ final class NotificationProcessorTests: XCTestCase {
                                                 clock: world.clock, log: { _ in })
         let messenger = DeviceMessenger(identity: world.mac.identity, platform: .macOS,
                                         registry: PairedDeviceRegistry(store: world.mac.listStore), transport: transport,
-                                        clock: world.clock, inboxToken: nil)
+                                        clock: world.clock, upgradeAccess: .init(enabled: true), inboxToken: nil)
         let check = try await messenger.sendDeliveryCheck(to: world.phone.id)
 
         let decision = try await world.process(world.push(for: check.text))
@@ -149,7 +149,7 @@ final class NotificationProcessorTests: XCTestCase {
                                                 clock: world.clock, log: { _ in })
         let messenger = DeviceMessenger(identity: world.mac.identity, platform: .macOS,
                                         registry: PairedDeviceRegistry(store: world.mac.listStore), transport: transport,
-                                        clock: world.clock, inboxToken: nil)
+                                        clock: world.clock, upgradeAccess: .init(enabled: true), inboxToken: nil)
         let check = try await messenger.sendDeliveryCheck(to: world.phone.id)
         world.cloud.sendsFail = true
 
@@ -212,10 +212,176 @@ final class NotificationProcessorTests: XCTestCase {
         world.restoreFails = false
         world.phone.isUnusable = true
         try await assertGeneric(world, push, .keysUnavailable)
-        world.keychain.seed(nil, for: DeviceKeychainAccount.messageKey)
-        world.keychain.seed(nil, for: DeviceKeychainAccount.agreementKey)
-        world.keychain.seed(nil, for: DeviceKeychainAccount.approvalKey)
+        world.keychain.seed(nil, for: DeviceKeychainAccount.identity)
         try await assertGeneric(world, push, .noIdentity)
+    }
+
+    func testOlderAppAndUnfinishedInstallationLeaveTheNotificationGeneric() async throws {
+        let world = try NotificationWorld()
+        let push = try world.sendRequest().push
+        let blobs = try world.phone.makeBlobs(platform: .iOS)
+        world.keychain.seed(nil, for: DeviceKeychainAccount.identity)
+        world.keychain.seed(blobs.message, for: DeviceKeychainAccount.messageKey)
+        world.keychain.seed(blobs.agreement, for: DeviceKeychainAccount.agreementKey)
+        world.keychain.seed(blobs.approval, for: DeviceKeychainAccount.approvalKey)
+        try await assertGeneric(world, push, .noIdentity)
+        let pending = try DeviceIdentityItem(blobs: blobs, installed: false, importSource: Data(count: 32))
+        world.keychain.seed(pending.bytes, for: DeviceKeychainAccount.identity)
+        try await assertGeneric(world, push, .noIdentity)
+        XCTAssertTrue(world.cloud.calls.isEmpty)
+    }
+
+    func testV1AndEveryUpgradeKindLeaveTheNotificationGeneric() async throws {
+        let world = try NotificationWorld()
+        var old = try world.sealRequest().sealed.envelope
+        old.body[0] = 1
+        try world.cloud.insert(old)
+        try await assertGeneric(world, world.push(for: old.recordName), .refused(.malformed))
+        let now = UnixTime.seconds(world.clock.now())
+        let publication = try CardPublication.seal(card: XCTUnwrap(world.mac.identity.frozenCard), to: world.phone.id,
+                                                  id: .random(), scope: world.mac.pairingID.rawValue, purpose: 2,
+                                                  key: .init(size: .bits256), sentAt: now, expiresAt: now + 600)
+        try world.cloud.insert(publication)
+        try await assertGeneric(world, world.push(for: publication.recordName), .refused(.unexpectedKind))
+        for kind in 15...19 {
+            var record = try world.sealRequest().sealed.envelope
+            record.recordType = .quiet
+            record.kind = Int64(kind)
+            try world.cloud.insert(record)
+            // Relabeling a request as a publication also fails its fixed-size routing check.
+            try await assertGeneric(world, world.push(for: record.recordName),
+                                    .refused(kind == 15 ? .malformed : .unexpectedKind))
+        }
+    }
+
+    func testOnlyTheAccountBoundToTheListCanGetDetailsOrAReceipt() async throws {
+        for binding in [nil, "previous-user"] as [String?] {
+            let world = try NotificationWorld()
+            let push = try world.sendRequest().push
+            let keys = ExtensionKeychain(store: world.keychain)
+            var list = try keys.pairedDeviceList()
+            list.listAccount = binding
+            world.keychain.seed(try list.serialized(owner: world.phone.frozenCard), for: DeviceKeychainAccount.pairedDevices)
+            try await assertGeneric(world, push, .listUnavailable)
+        }
+    }
+
+    func testAccountChangeDuringFetchOrReceiptKeepsDetailsHidden() async throws {
+        for duringReceipt in [false, true] {
+            let world = try NotificationWorld()
+            let push = PushInfo(userInfo: try world.sendRequest().push)
+            let gate = Gate()
+            if duringReceipt { world.cloud.sendGate = gate } else { world.cloud.fetchGate = gate }
+            let processor = try NotificationProcessor(environment: world.environment())
+            let running = Task { await processor.process(push) }
+            let deadline = Date().addingTimeInterval(3)
+            while gate.arrived == 0, Date() < deadline { await Task.yield() }
+            world.cloud.switchUser(to: "other-user")
+            gate.open()
+            let decision = await running.value
+            XCTAssertGreaterThan(gate.arrived, 0)
+            XCTAssertEqual(decision, .generic(.listUnavailable))
+            XCTAssertEqual(world.sent.count, duringReceipt ? 1 : 0)
+        }
+    }
+
+    func testRevocationLatchIsReadAtSubmissionWhileOldListIsStillDurable() async throws {
+        for check in [false, true] {
+            let world = try NotificationWorld()
+            let name = check ? try await world.sendDeliveryCheck().text : try world.sendRequest().request.sealed.envelope.recordName
+            let push = PushInfo(userInfo: world.push(for: name)), gate = Gate()
+            world.cloud.sendGate = gate
+            let processor = try NotificationProcessor(environment: world.environment())
+            let running = Task { await processor.process(push) }
+            let deadline = Date().addingTimeInterval(3)
+            while gate.arrived == 0, Date() < deadline { await Task.yield() }
+            let writer = PairedDeviceListKeychainStore(store: world.keychain)
+            try writer.latchRemoval(world.mac.pairingID)
+            XCTAssertNotNil(try writer.loadPairedDeviceList().device(world.mac.identity.id))
+            gate.open()
+            let result = await running.value
+            XCTAssertEqual(gate.arrived, 1)
+            guard case .generic = result else { return XCTFail("revoked pairing received details") }
+            XCTAssertTrue(world.sent.isEmpty)
+        }
+    }
+
+    func testACompleteRemovalAndPruneCannotHideBetweenTheExtensionsReads() async throws {
+        let world = try NotificationWorld()
+        let push = PushInfo(userInfo: try world.sendRequest().push)
+        let gate = Gate()
+        world.cloud.sendGate = gate
+        let processor = try NotificationProcessor(environment: world.environment())
+        let running = Task { await processor.process(push) }
+        let deadline = Date().addingTimeInterval(3)
+        while gate.arrived == 0, Date() < deadline { await Task.yield() }
+        let writer = PairedDeviceListKeychainStore(store: world.keychain)
+        var next = try writer.loadPairedDeviceList()
+        try next.apply(.remove(world.mac.identity.id, pairingID: world.mac.pairingID))
+        world.keychain.afterNextListRead { try writer.savePairedDeviceList(next) }
+        gate.open()
+        let result = await running.value
+        XCTAssertEqual(gate.arrived, 1)
+        XCTAssertTrue(try writer.revokedPairings().isEmpty)
+        XCTAssertNil(try writer.loadPairedDeviceList().device(world.mac.identity.id))
+        XCTAssertEqual(result, .generic(.listUnavailable))
+        XCTAssertTrue(world.sent.isEmpty)
+    }
+
+    func testRemovalLatchedDuringTheFinalPinReadSuppressesReceiptAndDeliveryReply() async throws {
+        for delivery in [false, true] {
+            let world = try NotificationWorld()
+            let name = delivery ? try await world.sendDeliveryCheck().text : try world.sendRequest().request.sealed.envelope.recordName
+            let push = PushInfo(userInfo: world.push(for: name))
+            let gate = Gate()
+            world.cloud.sendGate = gate
+            let processor = try NotificationProcessor(environment: world.environment())
+            let running = Task { await processor.process(push) }
+            let deadline = Date().addingTimeInterval(3)
+            while gate.arrived == 0, Date() < deadline { await Task.yield() }
+            let writer = PairedDeviceListKeychainStore(store: world.keychain)
+            world.keychain.afterNextListRead {
+                world.keychain.afterNextListRead { try writer.latchRemoval(world.mac.pairingID) }
+            }
+            gate.open()
+            let result = await running.value
+            XCTAssertEqual(gate.arrived, 1)
+            guard case .generic = result else { return XCTFail("revocation must suppress the response") }
+            XCTAssertTrue(try writer.revokedPairings().contains(world.mac.pairingID))
+            XCTAssertNotNil(try writer.loadPairedDeviceList().device(world.mac.identity.id))
+            XCTAssertTrue(world.sent.isEmpty)
+        }
+    }
+
+    func testMalformedRevocationLatchFailsClosed() async throws {
+        let world = try NotificationWorld()
+        let push = try world.sendRequest().push
+        world.keychain.seed(Data([1]), for: DeviceKeychainAccount.revokedPairings)
+        try await assertGeneric(world, push, .listUnavailable)
+    }
+
+    func testReplacementDuringFinalPinReadSuppressesReceiptWithoutALatch() async throws {
+        let world = try NotificationWorld()
+        let push = PushInfo(userInfo: try world.sendRequest().push)
+        let gate = Gate()
+        world.cloud.sendGate = gate
+        let processor = try NotificationProcessor(environment: world.environment())
+        let running = Task { await processor.process(push) }
+        let deadline = Date().addingTimeInterval(3)
+        while gate.arrived == 0, Date() < deadline { await Task.yield() }
+        let writer = PairedDeviceListKeychainStore(store: world.keychain)
+        var next = try writer.loadPairedDeviceList()
+        let old = try XCTUnwrap(next.devices.first)
+        let newID = try XCTUnwrap(PairingID(rawValue: Data(repeating: 23, count: 16)))
+        let replacement = PairedDevice(card: old.card, pairingID: newID, displayName: old.displayName, pairedAt: old.pairedAt)
+        try next.apply(.add(replacement))
+        world.keychain.afterNextListRead { try writer.savePairedDeviceList(next) }
+        gate.open()
+        let result = await running.value
+        XCTAssertEqual(result, .generic(.listUnavailable))
+        XCTAssertTrue(world.sent.isEmpty)
+        XCTAssertTrue(try writer.revokedPairings().isEmpty)
+        XCTAssertEqual(try writer.loadPairedDeviceList().device(old.deviceID)?.pairingID, replacement.pairingID)
     }
 
     func testAnUnreadableListStaysGeneric() async throws {
@@ -227,13 +393,13 @@ final class NotificationProcessorTests: XCTestCase {
 
     func testARequestFromAMacWithoutTheApprovalFlagStaysGeneric() async throws {
         let world = try NotificationWorld(approver: false)
-        try await assertGeneric(world, try world.sendRequest().push, .notApprover)
+        try await assertGeneric(world, try world.sendRequest().push, .refused(.unexpectedKind))
     }
 
     func testARequestFromADeviceThatIsNotAMacStaysGeneric() async throws {
         let world = try NotificationWorld()
         let phoneLike = try world.addMac(named: "Other iPhone", platform: .iOS)
-        try await assertGeneric(world, try world.sendRequest(from: phoneLike).push, .notFromMac)
+        try await assertGeneric(world, try world.sendRequest(from: phoneLike).push, .listUnavailable)
     }
 
     func testAClosedMessageStaysGeneric() async throws {

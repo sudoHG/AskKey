@@ -25,8 +25,13 @@ extension CloudKitDeviceTransport {
     /// Call it at launch and whenever `accountChanges` yields. When it finds
     /// another account signed in than an earlier call found, the next
     /// `prepareInbox()` prepares the inbox again, in the new account.
-    public func accountState(storedUserRecordName: String?) async -> CloudKitAccountState {
-        let state = await currentAccountState(storedUserRecordName: storedUserRecordName)
+    public func accountState(storedUserRecordName: String?, onAuthenticationFailure: @escaping @Sendable () -> Void = {}) async -> CloudKitAccountState {
+        guard !isRetired else { return .temporarilyUnavailable }
+        accountQuery &+= 1
+        let query = accountQuery
+        let state = await currentAccountState(storedUserRecordName: storedUserRecordName, onAuthenticationFailure: onAuthenticationFailure)
+        guard !isRetired else { return .temporarilyUnavailable }
+        guard query == accountQuery else { return .temporarilyUnavailable }
         switch state {
         case .available(let userRecordName), .accountChanged(let userRecordName):
             accountIsSignedIn(userRecordName)
@@ -36,12 +41,12 @@ extension CloudKitDeviceTransport {
         return state
     }
 
-    private nonisolated func currentAccountState(storedUserRecordName: String?) async -> CloudKitAccountState {
+    private nonisolated func currentAccountState(storedUserRecordName: String?, onAuthenticationFailure: @Sendable () -> Void) async -> CloudKitAccountState {
         let status: CKAccountStatus
         do {
             status = try await service.accountStatus()
         } catch {
-            return Self.unavailableState(for: error)
+            return Self.unavailableState(for: error, onAuthenticationFailure: onAuthenticationFailure)
         }
         switch status {
         case .available:
@@ -49,7 +54,7 @@ extension CloudKitDeviceTransport {
             do {
                 current = try await service.userRecordName()
             } catch {
-                return Self.unavailableState(for: error)
+                return Self.unavailableState(for: error, onAuthenticationFailure: onAuthenticationFailure)
             }
             if let storedUserRecordName, storedUserRecordName != current {
                 return .accountChanged(userRecordName: current)
@@ -68,16 +73,19 @@ extension CloudKitDeviceTransport {
 
     /// Yields whenever the system reports that the iCloud account changed
     /// (`CKAccountChanged`); the caller then asks for `accountState` again.
-    public nonisolated static func accountChanges(notificationCenter: NotificationCenter = .default) -> AsyncStream<Void> {
+    public nonisolated static func accountChanges(notificationCenter: NotificationCenter = .default,
+                                                  invalidate: @escaping @Sendable () -> Void = {}) -> AsyncStream<Void> {
         AsyncStream { continuation in
             let observer = notificationCenter.addObserver(forName: .CKAccountChanged, object: nil, queue: nil) { _ in
+                invalidate()
                 continuation.yield()
             }
             continuation.onTermination = { _ in notificationCenter.removeObserver(observer) }
         }
     }
 
-    private static func unavailableState(for error: Error) -> CloudKitAccountState {
-        CloudKitErrorMapping.cloudKitError(error)?.code == .notAuthenticated ? .noAccount : .temporarilyUnavailable
+    private static func unavailableState(for error: Error, onAuthenticationFailure: @Sendable () -> Void) -> CloudKitAccountState {
+        if CloudKitErrorMapping.isAuthenticationFailure(error) { onAuthenticationFailure() }
+        return CloudKitErrorMapping.cloudKitError(error)?.code == .notAuthenticated ? .noAccount : .temporarilyUnavailable
     }
 }

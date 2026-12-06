@@ -1,3 +1,5 @@
+import AskKeyDevices
+import AskKeyVault
 import Foundation
 import Network
 import os
@@ -23,6 +25,132 @@ struct AccountRecheck {
 }
 
 extension DeviceCoordinator {
+    // MARK: Account
+
+    func accountMayHaveChanged() async {
+        vault.deviceAccess.invalidateAccount()
+        accountInvalidated()
+        guard services != nil else { return }
+        await refreshAccount()
+        await refresh()
+    }
+
+    func accountInvalidated() {
+        account = .unknown
+        suspendRemoteApproval()
+        if pairing?.isActive == true {
+            pairingGeneration += 1
+            failPairing(.iCloudUnavailable)
+        }
+    }
+
+    /// Asks CloudKit for the account and compares it with the one the list
+    /// belongs to.
+    func refreshAccount() async {
+        guard let services, availability == .ready else { return }
+        accountCheck = vault.deviceAccess.beginRecheck()
+        let check = accountCheck
+        let lifecycle = self.lifecycle
+        let stored: DeviceInboxState
+        do { stored = try environment.inboxState.load() }
+        catch {
+            suspendRemoteApproval()
+            stopServices(remoteApprovalSuspended: true)
+            storageUnavailable(error)
+            return
+        }
+        let answer = await services.inbox.accountState(storedUserRecordName: services.listAccount, onAuthenticationFailure: vault.deviceAccess.accountProbeFailure(for: check))
+        // A check that started earlier and answered later describes an older account.
+        guard lifecycle == self.lifecycle, check == accountCheck, deviceStorageIsCurrent() else { return }
+        await apply(answer, stored: stored, check: check)
+    }
+
+    func apply(_ answer: CloudKitAccountState, stored: DeviceInboxState, check: UInt64) async {
+        guard let services else { return }
+        let access = vault.deviceAccess
+        var prepare: (String, DeviceSendPermit)?
+        do {
+            try access.serialized {
+                guard access.isCurrentCheck(check) else { return }
+                switch answer {
+                case .available(let name), .accountChanged(let name):
+                    let wasSuspended = (try? access.token()) == nil
+                    if wasSuspended || services.listAccount != name { suspendRemoteApproval() }
+                    if wasSuspended, pairing?.isActive == true, pairing != .preparing {
+                        pairingGeneration += 1
+                        failPairing(.iCloudUnavailable)
+                    }
+                    if try access.finishRecheck(check, account: name, verify: { try vault.adoptDeviceListAccount(name) }) {
+                        services.listAccount = name
+                        account = .available
+                        prepare = (name, try access.permit())
+                    } else {
+                        if account != .accountChanged { environment.log(.accountChanged) }
+                        account = .accountChanged
+                    }
+                case .noAccount, .restricted, .temporarilyUnavailable:
+                    access.invalidateAccount()
+                    account = Self.status(of: answer)
+                }
+            }
+        } catch {
+            _ = deviceStorageIsCurrent(error)
+            return
+        }
+        if let (name, permit) = prepare {
+            await use(account: name, state: stored, check: check, permit: permit)
+            guard self.services === services, access.isCurrentCheck(check), permit.isValid else { return }
+            await services.messenger.reconcileDeliveryChecks(permit: permit)
+            do {
+                let devices = try await services.messenger.pairedDevices()
+                guard self.services === services, access.isCurrentCheck(check), permit.isValid else { return }
+                listedDevices = devices
+                activateApproversIfNeeded()
+            } catch {
+                guard deviceStorageIsCurrent(error) else { return }
+            }
+        }
+        guard self.services === services, check == accountCheck else { return }
+        if prepare != nil, !access.isCurrentCheck(check) { return }
+        if account != .available {
+            suspendRemoteApproval()
+            if pairing?.isActive == true { failPairing(.accountUnavailable(account)) }
+        }
+        publishRows()
+        accountCheckApplied()
+    }
+
+    /// Starts a fresh fetch in `name`'s inbox. A pairing session started under
+    /// another account ends: its messages are in the other account.
+    private func use(account name: String, state: DeviceInboxState, check: UInt64, permit: DeviceSendPermit) async {
+        guard let services, services.messengerAccount != name, let backend = environment.backend else { return }
+        if services.messengerAccount != nil, pairing?.isActive == true {
+            let lifecycle = self.lifecycle
+            await cancelPairing()
+            // A newer account check may have switched the messenger, and a new
+            // session started on it, while the cancellation was sent.
+            guard lifecycle == self.lifecycle, check == accountCheck, permit.isValid,
+                  self.services === services, services.messengerAccount != name else { return }
+        }
+        if state.pendingPublications != nil, services.listAccount == name {
+            // QR secrets died with the old session. Rediscover its records through normal inbox validation.
+            var rewind = state
+            rewind.pendingPublications = nil
+            rewind.inboxToken = nil
+            try? permit.checked { try environment.inboxState.save(rewind) }
+        }
+        services.messenger = makeMessenger(identity: services.identity, registry: services.registry, inbox: services.inbox,
+                                           clock: backend.clock, account: name)
+        services.messengerAccount = name
+        let lifecycle = self.lifecycle
+        do {
+            _ = try await services.inbox.prepareInbox(permit: permit)
+        } catch {
+            guard lifecycle == self.lifecycle else { return }
+            environment.log(.inboxPreparationFailed)
+        }
+    }
+
     /// With the services: a network path that becomes satisfied re-checks an
     /// account that is not available.
     func startNetworkPathTrigger() {

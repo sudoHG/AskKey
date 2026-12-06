@@ -1,3 +1,4 @@
+import Accelerate
 import AppKit
 import AskKeyDevices
 import CoreImage.CIFilterBuiltins
@@ -24,8 +25,6 @@ final class DevicesSettingsModel {
     /// **Pair Again** or **New QR Code** is replacing the session; the sheet
     /// stays open meanwhile.
     private(set) var isRestarting = false
-
-    @ObservationIgnored private var qrCache: (text: String, image: NSImage)?
 
     init(coordinator: DeviceCoordinator) {
         self.coordinator = coordinator
@@ -122,7 +121,6 @@ final class DevicesSettingsModel {
     /// not added the device ends with nothing stored; an added one stays.
     func closeSheet() async {
         codeEntry = ""
-        qrCache = nil
         await coordinator.cancelPairing()
     }
 
@@ -136,7 +134,6 @@ final class DevicesSettingsModel {
         isRestarting = true
         defer { isRestarting = false }
         codeEntry = ""
-        qrCache = nil
         if coordinator.pairing?.isActive == true { await coordinator.cancelPairing() }
         guard DevicesPresentation.canPair(availability: availability, account: coordinator.account,
                                           deviceCount: coordinator.devices.count, isPairing: false) else {
@@ -146,28 +143,42 @@ final class DevicesSettingsModel {
         await coordinator.startPairing()
     }
 
-    /// The QR code image, drawn once per session with Core Image.
-    func qrImage(for text: String) -> NSImage? {
-        if let qrCache, qrCache.text == text { return qrCache.image }
-        guard let image = Self.makeQRImage(text) else { return nil }
-        qrCache = (text, image)
-        return image
-    }
-
     /// `blurSigma` blurs the bitmap itself, in pixels of the 8× image.
     static func makeQRImage(_ text: String, blurSigma: Double = 0) -> NSImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
         filter.correctionLevel = "M"
-        guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        let drawn = blurSigma > 0
-            ? scaled.clampedToExtent().applyingGaussianBlur(sigma: blurSigma).cropped(to: scaled.extent)
-            : scaled
-        // The software renderer needs no GPU and the image is a few hundred points.
-        let context = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
-        guard let image = context.createCGImage(drawn, from: scaled.extent) else { return nil }
-        return NSImage(cgImage: image, size: scaled.extent.size)
+        guard let outputImage = filter.outputImage,
+              let grid = outputImage.cgImage ?? CIContext(options: [.useSoftwareRenderer: true])
+                .createCGImage(outputImage, from: outputImage.extent) else { return nil }
+        let width = grid.width * 8, height = grid.height * 8
+        let gray = CGColorSpaceCreateDeviceGray()
+        func bitmap() -> CGContext? {
+            CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                      space: gray, bitmapInfo: CGImageAlphaInfo.none.rawValue)
+        }
+        guard let raster = bitmap() else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        raster.setFillColor(gray: 1, alpha: 1)
+        raster.fill(rect)
+        raster.interpolationQuality = .none
+        raster.draw(grid, in: rect)
+        let output: CGContext
+        if blurSigma > 0 {
+            guard let blurred = bitmap() else { return nil }
+            var src = vImage_Buffer(data: raster.data, height: vImagePixelCount(height), width: vImagePixelCount(width),
+                                    rowBytes: raster.bytesPerRow)
+            var dst = vImage_Buffer(data: blurred.data, height: src.height, width: src.width, rowBytes: blurred.bytesPerRow)
+            // A triangular kernel of radius r has variance r² / 6.
+            let diameter = UInt32(2 * Int((sqrt(6) * blurSigma).rounded()) + 1)
+            guard vImageTentConvolve_Planar8(&src, &dst, nil, 0, 0, diameter, diameter, 0,
+                                             vImage_Flags(kvImageEdgeExtend)) == kvImageNoError else { return nil }
+            output = blurred
+        } else {
+            output = raster
+        }
+        guard let image = output.makeImage() else { return nil }
+        return NSImage(cgImage: image, size: rect.size)
     }
 
     /// What an expired QR code's frame shows (#304): a QR code of text that
@@ -175,7 +186,7 @@ final class DevicesSettingsModel {
     /// blurred in the bitmap itself (almost two modules' worth) so that no camera
     /// reads it, however the sheet is drawn. The expired payload is never
     /// drawn again.
-    static let expiredQRImage = makeQRImage(String(String(repeating: "Ask Key expired QR code. ", count: 8).prefix(195)),
+    static let expiredQRImage = makeQRImage(String(String(repeating: "Ask Key expired QR code. ", count: 8).prefix(171)),
                                             blurSigma: 14)
 
     // MARK: Rows

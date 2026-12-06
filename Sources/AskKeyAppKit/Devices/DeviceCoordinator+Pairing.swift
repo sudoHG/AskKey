@@ -13,7 +13,7 @@ extension DeviceCoordinator {
     package func startPairing() async {
         guard environment.backend != nil, pairing?.isActive != true else { return }
         if services == nil, availability == .loading || availability == .storageUnavailable {
-            _ = openStoredServices()
+            _ = await openStoredServices()
         }
         switch availability {
         case .ready:
@@ -41,19 +41,20 @@ extension DeviceCoordinator {
             if account != .available { await refreshAccount() }
             guard generation == pairingGeneration else { return }
             guard account == .available else { return failPairing(.accountUnavailable(account)) }
+            let permit = try vault.deviceAccess.permit()
             do {
-                _ = try await services.inbox.prepareInbox()
+                _ = try await services.inbox.prepareInbox(permit: permit)
             } catch {
                 guard generation == pairingGeneration else { return }
                 return failPairing(.iCloudUnavailable)
             }
             guard generation == pairingGeneration, self.services === services else { return }
-            let qr = try await services.messenger.startPairing(displayName: environment.displayName())
+            let qr = try await services.messenger.startPairing(displayName: environment.displayName(), permit: permit)
             guard generation == pairingGeneration, self.services === services else {
                 await services.messenger.cancelPairing()
                 return
             }
-            pairing = .showingQRCode(text: qr.text, expiresAt: qr.qrExpiry)
+            try permit.checked { pairing = .showingQRCode(text: qr.text, expiresAt: qr.qrExpiry) }
             pairingExpiresAt = qr.qrExpiry.addingTimeInterval(Self.sessionExtension)
             startPairingPolling()
         } catch DeviceIdentityError.secureEnclaveUnavailable {
@@ -78,7 +79,7 @@ extension DeviceCoordinator {
     /// available account are the key blobs stored. Returns false when the
     /// session cannot start; `pairing` says why.
     private func openServicesForPairing(generation: Int) async throws -> Bool {
-        if openStoredServices() { return true }
+        if await openStoredServices() { return true }
         guard availability == .ready, let backend = environment.backend else {
             failPairing(availability == .identityUnusable ? .identityUnusable : .storageUnavailable)
             return false
@@ -86,7 +87,9 @@ extension DeviceCoordinator {
         guard backend.isSecureEnclaveAvailable else { throw DeviceIdentityError.secureEnclaveUnavailable }
         let created = try backend.createIdentity()
         let inbox = backend.makeInbox(for: DeviceID(messagePublicKey: created.identity.messagePublicKey))
-        let answer = await inbox.accountState(storedUserRecordName: nil)
+        let access = vault.deviceAccess
+        let check = access.beginRecheck()
+        let answer = await inbox.accountState(storedUserRecordName: nil, onAuthenticationFailure: access.accountProbeFailure(for: check))
         guard generation == pairingGeneration else { return false }
         guard case .available(let name) = answer else {
             account = Self.status(of: answer)
@@ -97,17 +100,25 @@ extension DeviceCoordinator {
             failPairing(.managementRequired)
             return false
         }
-        try vault.saveDeviceIdentityKeyBlobs(created.blobs)
-        let state = DeviceInboxState(listAccount: name)
-        try environment.inboxState.save(state)
+        let saved = try access.serialized {
+            guard access.isCurrentCheck(check) else { throw DeviceMessageRefusal.bindingMismatch }
+            return try vault.saveDeviceIdentityKeyBlobs(created.blobs) { _ = try backend.restoreIdentity(from: $0) }
+        }
+        if saved != created.blobs {
+            guard await openStoredServices() else { throw DeviceStorageError.identityRefused }
+            await refreshAccount()
+            return account == .available
+        }
+        guard try access.finishRecheck(check, account: name, verify: { try vault.adoptDeviceListAccount(name) }) else {
+            failPairing(.accountUnavailable(.accountChanged))
+            return false
+        }
         guard openServices(identity: created.identity, inbox: inbox) else {
             failPairing(.storageUnavailable)
             return false
         }
-        account = .available
-        await use(account: name, state: state)
-        activateApproversIfNeeded()
-        return true
+        await refreshAccount()
+        return account == .available
     }
 
     /// The person typed the code the iPhone shows. Nothing here signs or
@@ -159,14 +170,17 @@ extension DeviceCoordinator {
     /// window. Ends a session that has not added the device and tells the
     /// iPhone; a device already added stays.
     package func cancelPairing() async {
-        guard pairing != nil else { return }
+        guard let dismissed = pairing else { return }
         pairingGeneration += 1
         finishPairingSession()
         pairing = nil
         pairingExpiresAt = nil
         pairingFeedback = nil
         guard let services else { return }
-        await services.messenger.cancelPairing()
+        switch dismissed {
+        case .paired: break
+        default: await services.messenger.cancelPairing()
+        }
         await publish()
     }
 
@@ -197,7 +211,7 @@ extension DeviceCoordinator {
         let generation = pairingGeneration
         isAuthenticatingPairing = true
         let authenticate = environment.authenticate
-        let prompt = Task { @MainActor in await authenticate(reason) }
+        let prompt = Task { @MainActor in await authenticate(reason, []) }
         pairingAuthentication = prompt
         let result = await prompt.value
         if generation == pairingGeneration {
@@ -220,6 +234,29 @@ extension DeviceCoordinator {
         case .failed:
             throw DeviceIdentityError.authenticationFailed
         }
+    }
+
+    func consentToUpgrade(_ row: PairedDeviceRow) async {
+        guard row.phase == .authorizing, let services, account == .available else { return }
+        guard managementSessionIsOpen() else { lastIssue = .managementRequired; return }
+        lastIssue = nil
+        do {
+            try await services.messenger.consentToUpgrade(peer: row.id, pairingID: row.pairingID,
+                                                         reason: row.displayName)
+        } catch DeviceIdentityError.unusable {
+            if self.services?.messenger === services.messenger { identityBecameUnusable() }
+        } catch { environment.log(.pollFailed) }
+        await publish()
+    }
+
+    func authorizeUpgrade(statement: Data, peerName: String) async throws {
+        guard let services, account == .available, managementSessionIsOpen() else { throw DeviceIdentityError.authenticationCancelled }
+        let messenger = services.messenger
+        let generation = try vault.beginDeviceUpgradeConsent()
+        let result = await environment.authenticate(ManagementAuthenticationAction.upgradeDevice.reasonKey, [peerName])
+        guard self.services?.messenger === messenger, account == .available, managementSessionIsOpen(),
+              case .authenticated(let authenticator) = result else { throw DeviceIdentityError.authenticationCancelled }
+        try vault.authenticateDeviceUpgrade(statement: statement, generation: generation, using: authenticator)
     }
 
     // MARK: Phase

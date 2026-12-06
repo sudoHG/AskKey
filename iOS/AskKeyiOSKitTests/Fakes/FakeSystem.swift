@@ -8,6 +8,9 @@ final class InMemoryKeychain: SecureItemStore, @unchecked Sendable {
     private var failWrites = false
     private var failReads: Set<String> = []
 
+    var afterMutation: (() throws -> Void)?
+    var rejectWrite: ((String, Data) -> Bool)?
+
     var accounts: Set<String> { lock.withLock { Set(items.keys) } }
 
     /// Reading these accounts fails, as when the keychain cannot answer.
@@ -30,13 +33,17 @@ final class InMemoryKeychain: SecureItemStore, @unchecked Sendable {
 
     func setData(_ data: Data, for account: String) throws {
         try lock.withLock {
-            if failWrites { throw KeychainError(status: errSecIO) }
+            if failWrites || rejectWrite?(account, data) == true { throw KeychainError(status: errSecIO) }
             items[account] = data
+            try afterMutation?()
         }
     }
 
     func deleteData(for account: String) throws {
-        lock.withLock { items[account] = nil }
+        try lock.withLock {
+            items[account] = nil
+            try afterMutation?()
+        }
     }
 }
 
@@ -120,6 +127,8 @@ final class ManualClock: DeviceClock, @unchecked Sendable {
 
     func now() -> Date { lock.withLock { current } }
 
+    func sleep(for interval: TimeInterval) async throws { advance(by: interval) }
+
     func advance(by interval: TimeInterval) {
         lock.withLock { current = current.addingTimeInterval(interval) }
     }
@@ -128,15 +137,18 @@ final class ManualClock: DeviceClock, @unchecked Sendable {
 /// A list store in memory, through the list's serialization like the keychain store.
 final class InMemoryListStore: PairedDeviceListStore, @unchecked Sendable {
     private let lock = NSLock()
+    let owner: DeviceCard
     private var stored: Data?
+
+    init(owner: DeviceCard) { self.owner = owner }
 
     func loadPairedDeviceList() throws -> PairedDeviceList {
         guard let data = lock.withLock({ stored }) else { return PairedDeviceList() }
-        return try PairedDeviceList(serialized: data)
+        return try PairedDeviceList(serialized: data, owner: owner)
     }
 
     func savePairedDeviceList(_ list: PairedDeviceList) throws {
-        let data = try list.serialized()
+        let data = try list.serialized(owner: owner)
         lock.withLock { stored = data }
     }
 }

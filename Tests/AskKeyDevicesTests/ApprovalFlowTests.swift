@@ -6,6 +6,42 @@ import XCTest
 /// Two simulated devices with software keys over the in-memory transport:
 /// each kind 10–13 message round-trips (ADR 0014; #310 acceptance 2).
 final class ApprovalFlowTests: XCTestCase {
+    func testStalledLegacyPublicationAllowsSuccessiveApprovalPolls() async throws {
+        let fixture = try await ApprovalFixture.make()
+        let phone = fixture.phone!, h = fixture.harness
+        let peer = try h.makeDevice(.macOS)
+        let old = try DeviceCard(bytes: peer.identity.legacyCardBytes(platform: .macOS, at: 1_800_000_000), legacy: true)
+        let pairing = try XCTUnwrap(PairingID(rawValue: Data(repeating: 3, count: 16)))
+        var list = try phone.store.loadPairedDeviceList()
+        try list.apply(.add(PairedDevice(card: old, pairingID: pairing, displayName: "Old Mac", pairedAt: h.clock.now())))
+        try phone.store.savePairedDeviceList(list)
+        let gate = Gate()
+        defer { gate.open() }
+        h.transport.beforeSubmission = { envelope in
+            if envelope.recipient == peer.id.text { await gate.wait() }
+        }
+        let completed = expectation(description: "both polls completed while CloudKit held the retry")
+        let polls = Task {
+            for _ in 0..<2 {
+                let request = try await fixture.sendRequest()
+                let report = try await phone.messenger.poll()
+                XCTAssertEqual(report.outcomes[request.sealed.envelope.recordName], .processed)
+                h.clock.advance(by: 31)
+            }
+            completed.fulfill()
+        }
+        try await gate.waitForArrivals(1)
+        await fulfillment(of: [completed], timeout: 2)
+        XCTAssertEqual(gate.arrived, 1)
+        let saved = try XCTUnwrap(phone.store.loadPairedDeviceList().device(peer.id)?.legacyPublication)
+        XCTAssertFalse(h.transport.sentEnvelopes.contains(saved))
+        let retries = await phone.messenger.upgradeRetryTasks
+        gate.open()
+        try await polls.value
+        for retry in retries.values { await retry.value }
+        XCTAssertEqual(h.transport.records(in: peer.id), [saved])
+    }
+
     func testKindsUseTheirRecordTypesLifetimesAndBaseMode() {
         let approval: [MessageKind] = [.approvalRequest, .approvalDecision, .approvalClosed, .approvalReceipt]
         XCTAssertEqual(approval.map(\.rawValue), [10, 11, 12, 13])
@@ -82,16 +118,16 @@ final class ApprovalFlowTests: XCTestCase {
 
             let inner = try PairingRuleTests.open(decision.envelope, with: fixture.mac)
             XCTAssertEqual(inner.payload.count, ApprovalDecision.byteCount)
-            let slot = inner.payload.suffix(64)
+            let slot = inner.payload.suffix(3373)
             let ceiling: UInt64 = code == .timedAllowance ? 1_800 : 0
             if code == .deny {
-                XCTAssertEqual(slot, Data(count: 64), "Deny carries a zero slot")
+                XCTAssertEqual(slot, Data(count: HybridSignature.byteCount), "Deny carries a zero slot")
             } else {
                 let statement = ApprovalDecision.statement(approver: fixture.phone.id, requester: fixture.mac.id,
-                                                           pairingID: try await fixture.macEntryForPhone().pairingID,
+                                                           pairingID: try await fixture.macEntryForPhone().pairingID, responseID: request.request.responseID,
                                                            requestDigest: request.requestDigest, code: code,
                                                            durationCeiling: ceiling)
-                let signature = try P256.Signing.ECDSASignature(rawRepresentation: slot)
+                let signature = try P256.Signing.ECDSASignature(rawRepresentation: slot.prefix(64))
                 XCTAssertTrue(fixture.phone.identity.approvalPublicKey.isValidSignature(signature, for: statement))
                 XCTAssertFalse(fixture.phone.identity.messagePublicKey.isValidSignature(signature, for: statement))
             }
@@ -202,7 +238,7 @@ final class ApprovalFlowTests: XCTestCase {
         let (mac, phone, harness) = (fixture.mac!, fixture.phone!, fixture.harness)
         let old = try await fixture.macEntryForPhone()
         // Pairing again: the phone adds the Mac under the new pairing before the Mac adds the phone.
-        let qr = try await mac.messenger.startPairing(displayName: "Studio Mac")
+        let qr = try await mac.startPairing(displayName: "Studio Mac")
         try await phone.messenger.joinPairing(scannedText: qr.text, displayName: "Pocket Phone")
         try await mac.poll()
         try await phone.poll()
@@ -230,9 +266,11 @@ final class ApprovalFlowTests: XCTestCase {
         let early = try await mac.poll()
         XCTAssertEqual(early.outcomes[receipt.envelope.recordName], .keptForSession)
         XCTAssertTrue(fixture.outstanding.messages.isEmpty, "the handler has not seen it")
-        XCTAssertEqual(harness.transport.records(in: mac.id).map(\.recordName), [receipt.envelope.recordName])
+        XCTAssertEqual(harness.transport.records(in: mac.id).filter { $0.kind != 15 }.map(\.recordName), [receipt.envelope.recordName])
 
         harness.transport.releaseDelayed()
+        let replaced = try await mac.poll()
+        XCTAssertEqual(replaced.outcomes[receipt.envelope.recordName], .failed)
         let later = try await mac.poll()
         XCTAssertEqual(later.outcomes[receipt.envelope.recordName], .processed)
         XCTAssertEqual(fixture.outstanding.messages.map(\.pairingID), [new.pairingID])
@@ -242,8 +280,8 @@ final class ApprovalFlowTests: XCTestCase {
 
     func testWithoutAHandlerApprovalMessagesAreRefused() async throws {
         let harness = DeviceHarness()
-        let mac = harness.makeDevice(.macOS)
-        let phone = harness.makeDevice(.iOS)
+        let mac = try harness.makeDevice(.macOS)
+        let phone = try harness.makeDevice(.iOS)
         try await harness.pair(mac, phone)
         harness.clock.advance(by: 11 * 60)
         let entry = try await XCTUnwrapAsync(try await mac.entry(for: phone))

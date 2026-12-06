@@ -50,6 +50,27 @@ final class HistoryStoreTests: XCTestCase {
 
     // MARK: Encryption and binding
 
+    func testMigrationWaitsForAccountAndRetriesWithoutLosingFinishedHistory() throws {
+        let world = TestWorld()
+        let account = "_user-a"
+        let finished = TestWorld.historyEntry(endedAt: world.clock.now(), closed: .fixture(.decidedOnMac))
+        var open = TestWorld.historyEntry(endedAt: world.clock.now())
+        open.endedAt = nil
+        let storage = world.historyStorage
+        try world.storeHistory([open, finished], account: account)
+        try storage.discardUnfinishedOnNextRead()
+        let marked = try XCTUnwrap(world.historyFiles.storedData)
+        try storage.discardUnfinishedOnNextRead()
+        XCTAssertEqual(world.historyFiles.storedData, marked)
+        world.historyFiles.writesFail = true
+        XCTAssertNil(storage.load(account: account))
+        XCTAssertEqual(world.historyFiles.storedData, marked)
+        world.historyFiles.writesFail = false
+        XCTAssertEqual(storage.load(account: account)?.entries, [finished])
+        try storage.save(StoredHistory(entries: [finished, open]), account: account)
+        XCTAssertEqual(storage.load(account: account)?.entries, [finished, open])
+    }
+
     func testAFileBoundToAnotherAccountIsDeletedUnread() async throws {
         let world = TestWorld()
         await world.setUpPhone()
