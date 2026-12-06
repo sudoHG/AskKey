@@ -12,7 +12,7 @@ extension AppModel {
     func watchAccount() {
         guard accountWatch == nil else { return }
         let access = deviceAccess
-        let changes = environment.cloud.accountChanges { access.invalidateAccount() }
+        let changes = environment.cloud.accountChanges { access.invalidateAccount(.accountChanged) }
         accountWatch = Task { [weak self] in
             for await _ in changes {
                 guard let self else { return }
@@ -89,21 +89,21 @@ extension AppModel {
                 return false
             }
         case .noAccount:
-            deviceAccess.invalidateAccount()
+            deviceAccess.invalidateAccount(.accountUnavailable)
             pairing?.abandonForAccountChange()
             accountNotice = .signedOut
             dropAllApprovals()
             deleteHistory()
             return false
         case .restricted:
-            deviceAccess.invalidateAccount()
+            deviceAccess.invalidateAccount(.accountUnavailable)
             pairing?.abandonForAccountChange()
             accountNotice = .restricted
             dropAllApprovals()
             deleteHistory()
             return false
         case .temporarilyUnavailable:
-            deviceAccess.invalidateAccount()
+            deviceAccess.invalidateAccount(.accountUnavailable)
             pairing?.abandonForAccountChange()
             accountNotice = .unavailable
             return false

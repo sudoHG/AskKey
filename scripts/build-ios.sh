@@ -268,6 +268,11 @@ export|upload)
       || { echo "Cannot read the $target's embedded profile." >&2; exit 1; }
   done
   check_packaging "$APP" "$APPEX" "${BUILD_NUMBER:-}"
+  # App Store Connect refuses the qps-ploc pseudo-locale's folder (ITMS-90176); release builds leave it out.
+  if [[ -n "$(find "$APP" -type d -iname 'qps-*.lproj' -print -quit)" ]]; then
+    echo 'The app carries the qps-ploc pseudo-locale, which App Store Connect refuses.' >&2
+    exit 1
+  fi
   python3 - "$MODE" "$CHECK" "$APP" "$APPEX" "$TEAM" "$BUNDLE_ID" "$EXTENSION_BUNDLE_ID" "$CONTAINER" "$ACCESS_GROUP_SUFFIX" <<'PY'
 import plistlib, sys
 mode, check, app, appex, team, bundle_id, extension_id, container, group_suffix = sys.argv[1:]

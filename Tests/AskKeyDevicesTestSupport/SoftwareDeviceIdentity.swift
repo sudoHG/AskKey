@@ -19,6 +19,8 @@ public final class SoftwareDeviceIdentity: DeviceIdentity, @unchecked Sendable {
     private var unusable = false
     public var messageSigningError: DeviceIdentityError?
     public var beforePublicationKey: (@Sendable () -> Void)?
+    /// Runs before each ML-KEM decapsulation, while a received message is being opened.
+    public var beforeDecapsulation: (@Sendable () -> Void)?
     private var behavior = ApprovalBehavior.sign
     private var reasons: [String] = []
     private var promptHook: (@Sendable () async -> Void)?
@@ -83,6 +85,7 @@ public final class SoftwareDeviceIdentity: DeviceIdentity, @unchecked Sendable {
     }
 
     public func decapsulate(_ encapsulation: Data) throws -> SymmetricKey {
+        beforeDecapsulation?()
         guard #available(macOS 26, iOS 26, *), !isUnusable else { throw DeviceIdentityError.unusable }
         return try MLKEM768.PrivateKey(seedRepresentation: recipientSeed, publicKey: nil).decapsulate(encapsulation)
     }

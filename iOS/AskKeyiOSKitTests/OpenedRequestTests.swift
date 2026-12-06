@@ -140,7 +140,7 @@ final class OpenedRequestTests: XCTestCase {
         XCTAssertEqual(model.openedRequest, OpenedRequest(id: name))
         XCTAssertEqual(model.card(name)?.isChecking, true, "that zone poll started before the fetch")
         gate.open()
-        await pass.value
+        _ = await pass.value
         try await tapped.value
         XCTAssertEqual(model.card(name)?.isChecking, false, "the next pass's zone poll checked it")
         XCTAssertEqual(world.cloud.sent(.approvalReceipt, from: phone).count, 1)
@@ -413,7 +413,7 @@ final class OpenedRequestTests: XCTestCase {
         let check = Task { await model.refreshAccount() }
         await waitUntil { self.world.cloud.calls(by: phone).contains(.accountState) }
         zone.open()
-        await pass.value
+        _ = await pass.value
         XCTAssertTrue(model.uncheckedRequests.contains(name))
         XCTAssertFalse(world.cloud.calls(by: phone).contains(.namedFetch([name])))
         account.open()
@@ -482,7 +482,7 @@ final class OpenedRequestTests: XCTestCase {
         let tapped = Task { try await self.tap(name) }
         await waitUntil { self.world.cloud.calls(by: phone).contains(.namedFetch([name])) && model.opening?.step == .fetchDue }
         gate.open()
-        await pass.value
+        _ = await pass.value
         try await tapped.value
         XCTAssertNil(model.openedRequest)
         XCTAssertNil(model.opening)

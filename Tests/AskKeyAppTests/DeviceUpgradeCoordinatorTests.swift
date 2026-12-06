@@ -8,84 +8,45 @@ import XCTest
 
 @MainActor
 final class DeviceUpgradeCoordinatorTests: XCTestCase {
-    func testAuthenticationPromptUsesTheLocalNameAsAnArgumentInBothLanguages() {
-        let key = ManagementAuthenticationAction.upgradeDevice.reasonKey
-        let name = "Pocket %@"
-        XCTAssertTrue(ManagementAuthenticationSubprocess.accepts(reasonKey: key, argumentCount: 1))
-        XCTAssertFalse(ManagementAuthenticationSubprocess.accepts(reasonKey: key, argumentCount: 0))
-        XCTAssertFalse(ManagementAuthenticationSubprocess.accepts(reasonKey: name, argumentCount: 0))
-        let chinese = "升级与Pocket %@的配对。" // i18n-literal: Verify the translated prompt preserves the device name.
-        for (language, expected) in [("en", "Upgrade pairing with Pocket %@."), ("zh-Hans", chinese)] {
-            let prompt = ManagementAuthenticationPresentation(reasonKey: key, reasonArguments: [name], language: language)
-            XCTAssertEqual(prompt.reason, expected)
-        }
-    }
-
-    func testImportedApproverRequiresBothConsentsAndAcknowledgement() async throws {
+    func testImportedApproverUpgradesWithoutAnyPromptAndActivatesOnAcknowledgement() async throws {
         let h = try DeviceCoordinatorHarness()
         defer { try? h.close() }
-        let mac = SoftwareDeviceIdentity()
         let phone = h.phone
-        let key = try SymmetricKey(data: h.library.keys.loadAppKey())
-        let blobs = try mac.storedBlobs(platform: .macOS)
-        let handles: [(DeviceKeychainAccount, Data)] = [(.messageKey, blobs.message), (.agreementKey, blobs.agreement),
-                                                        (.approvalKey, blobs.approval)]
-        for (account, handle) in handles {
-            h.library.keys.deviceItems[account] = DeviceKeyBlobAuthentication.seal(handle, account: account, using: key)
-        }
         let pair = PairingID(rawValue: Data(repeating: 12, count: 16))!
-        func oldPeer(_ identity: SoftwareDeviceIdentity, _ platform: DevicePlatform, name: String) throws -> PairedDevice {
-            let old = try DeviceCard(bytes: identity.legacyCardBytes(platform: platform, at: 1800000000), legacy: true)
-            var entry = PairedDevice(card: old, pairingID: pair, displayName: name, pairedAt: h.clock.now())
-            entry.isApprover = true
-            return entry
-        }
-        let phones = try PairedDeviceList(devices: [oldPeer(phone.identity, .iOS, name: "Pocket phone")])
-        h.library.keys.deviceItems[.pairedDevices] = try PairedDeviceListAuthentication.seal(phones, using: key)
-        let cache = h.library.vault.libraryDirectory.appendingPathComponent("device-inbox.json")
-        try Data(#"{"listAccount":"_synthetic-account-1"}"#.utf8).write(to: cache)
-        try phone.store.savePairedDeviceList(PairedDeviceList(devices: [oldPeer(mac, .macOS, name: "Studio Mac")]))
+        try h.seedLegacyPairing(pair)
         func pollPhone() async throws {
             _ = try await phone.messenger.poll()
-            for task in await phone.messenger.upgradeRetryTasks.values { await task.value }
+            _ = await phone.messenger.settleUpgradeSends(until: .distantFuture)
         }
         func pollMac() async throws {
             await h.coordinator.refresh()
             let messenger = try XCTUnwrap(h.coordinator.services?.messenger)
-            for task in await messenger.upgradeRetryTasks.values { await task.value }
+            _ = await messenger.settleUpgradeSends(until: .distantFuture)
         }
         await h.coordinator.launch()
         XCTAssertNil(h.library.vault.approvalRequests.activeApproverGeneration(pairingID: pair.rawValue))
-        try await pollPhone()
-        try await pollMac()
-        try await pollPhone()
-        try await phone.messenger.consentToUpgrade(peer: mac.deviceID, pairingID: pair, reason: "Upgrade")
-        h.clock.advance(by: 31)
-        try await pollPhone()
-        try await pollMac()
-        let row = try XCTUnwrap(h.coordinator.devices.first)
-        XCTAssertEqual(row.phase, .authorizing)
+        XCTAssertEqual(h.coordinator.devices.first?.phase, .legacy)
+        // Neither a management session nor any authentication takes part.
         h.script.managementActive = false
-        await h.coordinator.consentToUpgrade(row)
-        XCTAssertEqual(h.coordinator.lastIssue, .managementRequired)
-        XCTAssertEqual(h.coordinator.devices.first?.phase, .authorizing)
-        h.script.managementActive = true
-        h.script.authenticationResults = [.cancelled]
-        await h.coordinator.consentToUpgrade(row)
-        XCTAssertEqual(h.coordinator.devices.first?.phase, .authorizing)
-        await h.coordinator.consentToUpgrade(row)
+        h.library.vault.endManagementSession()
+        try await pollPhone()
+        try await pollMac()
+        XCTAssertEqual(h.coordinator.devices.first?.phase, .offered)
+        try await pollPhone()
+        try await pollMac()
         XCTAssertEqual(h.coordinator.devices.first?.phase, .committing)
         XCTAssertNil(h.library.vault.approvalRequests.activeApproverGeneration(pairingID: pair.rawValue))
-        h.clock.advance(by: 31)
-        try await pollMac()
-        try await pollPhone()
-        try await pollMac()
-        // The previous Ready and its acknowledgement share the per-peer retry budget.
-        h.clock.advance(by: 31)
         try await pollPhone()
         try await pollMac()
         XCTAssertEqual(h.coordinator.devices.first?.phase, .active)
         XCTAssertNotNil(h.library.vault.approvalRequests.activeApproverGeneration(pairingID: pair.rawValue))
+        XCTAssertTrue(h.script.authenticationReasons.isEmpty)
+        XCTAssertTrue(phone.identity.approvalReasons.isEmpty)
+        XCTAssertEqual(h.script.loggedEvents.filter {
+            if case .upgradePhaseChanged = $0 { return true }
+            return false
+        }, [.upgradePhaseChanged(from: .legacy, to: .offered), .upgradePhaseChanged(from: .offered, to: .committing),
+            .upgradePhaseChanged(from: .committing, to: .active)])
     }
 
     func testPhaseZeroWithDamagedInboxFinishesAndKeepsUnboundPeersPaused() async throws {

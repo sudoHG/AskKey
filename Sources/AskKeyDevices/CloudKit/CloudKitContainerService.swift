@@ -14,6 +14,28 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
         container = CKContainer(identifier: containerIdentifier)
     }
 
+    /// At CloudKit's default quality of service an operation is discretionary: the system may
+    /// hold it for minutes, with a resource timeout of seven days, while the poll that waits
+    /// for it blocks every later fetch. Device messages are user-visible, so every operation
+    /// runs at user-initiated priority and fails after a bounded wait; the next poll retries.
+    static let requestTimeout: TimeInterval = 30
+    static let resourceTimeout: TimeInterval = 60
+
+    static func configure(_ operation: CKOperation) {
+        let configuration: CKOperation.Configuration = operation.configuration ?? CKOperation.Configuration()
+        configuration.qualityOfService = .userInitiated
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = resourceTimeout
+        operation.configuration = configuration
+        operation.qualityOfService = .userInitiated
+    }
+
+    /// `CKDatabase.add` also sets the operation's container to this database's.
+    private func add(_ operation: CKDatabaseOperation) {
+        Self.configure(operation)
+        database.add(operation)
+    }
+
     func accountStatus() async throws -> CKAccountStatus {
         try await container.accountStatus()
     }
@@ -55,7 +77,7 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
                     (error as? CKError)?.partialErrorsByItemID?.values.first ?? error
                 })
             }
-            do { try submission.submit { database.add(operation) } }
+            do { try submission.submit { add(operation) } }
             catch { continuation.resume(throwing: error) }
         }
     }
@@ -78,7 +100,7 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
                     (error as? CKError)?.partialErrorsByItemID?[subscription.subscriptionID] ?? error
                 })
             }
-            do { try submission.submit { database.add(operation) } }
+            do { try submission.submit { add(operation) } }
             catch { continuation.resume(throwing: error) }
         }
     }
@@ -103,7 +125,7 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
                     (error as? CKError)?.partialErrorsByItemID?[record.recordID] ?? error
                 })
             }
-            do { try submission.submit { database.add(operation) } }
+            do { try submission.submit { add(operation) } }
             catch { continuation.resume(throwing: error) }
         }
     }
@@ -119,7 +141,6 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
 
     func fetchRecords(_ ids: [CKRecord.ID], submission: CloudKitRecordSubmission) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
         let op = CKFetchRecordsOperation(recordIDs: ids)
-        op.qualityOfService = .userInitiated
         return try await collect(op, submission: submission) { item, done in
             op.perRecordResultBlock = item
             op.fetchRecordsResultBlock = done
@@ -150,7 +171,7 @@ final class CloudKitContainerService: CloudKitInboxService, @unchecked Sendable 
                 }
                 continuation.resume(returning: results.withLock { $0 })
             })
-            do { try submission.submit { database.add(operation) } }
+            do { try submission.submit { add(operation) } }
             catch { continuation.resume(throwing: error) }
         }
     }

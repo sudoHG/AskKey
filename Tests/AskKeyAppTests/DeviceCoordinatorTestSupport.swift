@@ -1,4 +1,5 @@
 import AskKeyBroker
+import CryptoKit
 import AskKeyDevicesTestSupport
 import AskKeyTestSupport
 import Foundation
@@ -20,15 +21,19 @@ final class DeviceCoordinatorHarness {
     let phone: SimulatedPairingPhone
     private(set) var coordinator: DeviceCoordinator
 
-    init() throws {
+    let automaticPolling: Bool
+
+    init(automaticPolling: Bool = false) throws {
         guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
+        self.automaticPolling = automaticPolling
         let clock = self.clock
         // The Broker shares the manual clock, so request deadlines and expiry follow it.
         library = try AgentAccessPolicyTestLibrary(approvalRequests: BrokerApprovalStateMachine(clock: { clock.now() }))
         try library.vault.beginManagementSession(using: .allow)
         backend = FakeDeviceServicesBackend(transport: transport, clock: clock)
         phone = try SimulatedPairingPhone(transport: transport, clock: clock)
-        coordinator = Self.makeCoordinator(vault: library.vault, backend: backend, script: script)
+        coordinator = Self.makeCoordinator(vault: library.vault, backend: backend, script: script,
+                                           automaticPolling: automaticPolling)
     }
 
     func close() throws {
@@ -39,12 +44,13 @@ final class DeviceCoordinatorHarness {
     /// The same keychain, library and inbox state in a new App process.
     func relaunch() async {
         coordinator.stop()
-        coordinator = Self.makeCoordinator(vault: library.vault, backend: backend, script: script)
+        coordinator = Self.makeCoordinator(vault: library.vault, backend: backend, script: script,
+                                           automaticPolling: automaticPolling)
         await coordinator.launch()
     }
 
     private static func makeCoordinator(vault: Vault, backend: FakeDeviceServicesBackend,
-                                        script: DeviceTestScript) -> DeviceCoordinator {
+                                        script: DeviceTestScript, automaticPolling: Bool) -> DeviceCoordinator {
         DeviceCoordinator(environment: DeviceCoordinatorEnvironment(
             vault: vault,
             backend: backend,
@@ -57,8 +63,8 @@ final class DeviceCoordinatorHarness {
             isManagementSessionActive: { script.managementActive },
             displayName: { "Synthetic Mac" },
             log: { script.record($0) },
-            automaticPolling: false,
-            sleep: { _ in },
+            automaticPolling: automaticPolling,
+            sleep: { seconds in if automaticPolling { try await script.pollSleep.wait(seconds) } },
             deliveryCheckWait: { try await script.deliveryCheckWait.wait($0) },
             isScreenUnlocked: { script.screenUnlocked },
             registerForRemoteNotifications: { script.pushRegistrations += 1 },
@@ -76,6 +82,33 @@ final class DeviceCoordinatorHarness {
     }
 
     var macDeviceID: DeviceID? { coordinator.services?.deviceID }
+
+    /// A Mac and the simulated iPhone as an earlier build left them: the Mac's
+    /// three P-256 key items and a v1 list with the flagged iPhone, and the
+    /// iPhone's legacy entry for the Mac. The next launch migrates the Mac.
+    @discardableResult
+    func seedLegacyPairing(_ pair: PairingID) throws -> SoftwareDeviceIdentity {
+        let mac = SoftwareDeviceIdentity()
+        let key = try SymmetricKey(data: library.keys.loadAppKey())
+        let blobs = try mac.storedBlobs(platform: .macOS)
+        let handles: [(DeviceKeychainAccount, Data)] = [(.messageKey, blobs.message), (.agreementKey, blobs.agreement),
+                                                        (.approvalKey, blobs.approval)]
+        for (account, handle) in handles {
+            library.keys.deviceItems[account] = DeviceKeyBlobAuthentication.seal(handle, account: account, using: key)
+        }
+        func oldPeer(_ identity: SoftwareDeviceIdentity, _ platform: DevicePlatform, name: String) throws -> PairedDevice {
+            let old = try DeviceCard(bytes: identity.legacyCardBytes(platform: platform, at: 1800000000), legacy: true)
+            var entry = PairedDevice(card: old, pairingID: pair, displayName: name, pairedAt: clock.now())
+            entry.isApprover = true
+            return entry
+        }
+        let phones = try PairedDeviceList(devices: [oldPeer(phone.identity, .iOS, name: "Pocket phone")])
+        library.keys.deviceItems[.pairedDevices] = try PairedDeviceListAuthentication.seal(phones, using: key)
+        let cache = library.vault.libraryDirectory.appendingPathComponent("device-inbox.json")
+        try Data(#"{"listAccount":"_synthetic-account-1"}"#.utf8).write(to: cache)
+        try phone.store.savePairedDeviceList(PairedDeviceList(devices: [oldPeer(mac, .macOS, name: "Studio Mac")]))
+        return mac
+    }
 
     /// Starts pairing and has the iPhone scan the QR code; the Mac then
     /// freezes the request and sends its challenge.
@@ -181,6 +214,8 @@ final class DeviceTestScript {
     /// The waits of the account re-check's backoff, which pass only when the test says so.
     let accountRetry = ManualAccountRetryWait()
     let deliveryCheckWait = ManualAccountRetryWait()
+    /// The automatic polling schedules' waits, when a harness runs them.
+    let pollSleep = ManualAccountRetryWait()
     /// The network path, which becomes satisfied only when the test says so.
     let network = FakeNetworkPath()
     /// Each prompt's answer, in order; afterwards every prompt succeeds.

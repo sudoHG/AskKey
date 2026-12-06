@@ -1,6 +1,7 @@
 @testable import AskKeyDevices
 import AskKeyDevicesTestSupport
 import CloudKit
+import os
 import XCTest
 
 /// `DeviceMessenger` over the CloudKit transport, with a stand-in for the
@@ -67,10 +68,40 @@ final class CloudKitPollingTests: XCTestCase {
         let zonePermit = try access.permit()
         await XCTAssertThrowsErrorAsync(try await transport.fetchInboxChanges(of: SoftwareDeviceIdentity().deviceID,
                                                                               since: nil, permit: zonePermit)) {
-            XCTAssertEqual($0 as? DeviceMessageRefusal, .bindingMismatch)
+            XCTAssertEqual($0 as? DeviceTrafficClosedBeforeFetch, DeviceTrafficClosedBeforeFetch(),
+                           "traffic closed before the zone fetch was submitted")
         }
         XCTAssertFalse(zonePermit.mayHaveSubmitted)
         XCTAssertTrue(service.savedZoneNames.isEmpty)
+    }
+
+    /// Review round 4: traffic that closes while the transport is still preparing the inbox, before the
+    /// zone fetch is submitted, is a skipped poll, not a failure; a revoked pairing is still refused.
+    func testTrafficClosedDuringPreparationReportsASkippedPoll() async throws {
+        let phone = try harness.makeDevice(.iOS), access = phone.messenger.upgradeAccess
+        service.duringSubscriptionFetch = { access.setAvailable(false) }
+        let skipped = try await phone.messenger.poll()
+        XCTAssertTrue(skipped.gateClosedBeforeFetch)
+        XCTAssertTrue(skipped.outcomes.isEmpty)
+        service.duringSubscriptionFetch = nil
+        access.setAvailable(true)
+        let polled = try await phone.messenger.poll()
+        XCTAssertFalse(polled.gateClosedBeforeFetch)
+    }
+
+    /// Review round 5: an authentication failure while the inbox is prepared closes traffic before the
+    /// zone fetch. The poll reports that skip instead of throwing, and the gate's authentication recovery
+    /// still runs, once.
+    func testAnAuthenticationFailureDuringPreparationReportsASkippedPoll() async throws {
+        let phone = try harness.makeDevice(.iOS), access = phone.messenger.upgradeAccess
+        let recoveries = OSAllocatedUnfairLock(initialState: 0)
+        access.onAuthenticationFailure { _ in recoveries.withLock { $0 += 1 } }
+        service.subscriptionFetchError = CKError(.notAuthenticated)
+        let skipped = try await phone.messenger.poll()
+        XCTAssertTrue(skipped.gateClosedBeforeFetch)
+        XCTAssertTrue(skipped.outcomes.isEmpty)
+        XCTAssertEqual(recoveries.withLock { $0 }, 1)
+        XCTAssertNil(try? access.token(), "traffic stays closed until the platform checks the account again")
     }
 
     func testPairingAndADeliveryCheckLeaveEveryInboxEmpty() async throws {

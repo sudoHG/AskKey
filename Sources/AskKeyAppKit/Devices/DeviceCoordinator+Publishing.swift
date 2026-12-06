@@ -34,7 +34,6 @@ extension DeviceCoordinator {
         guard lifecycle == self.lifecycle, deviceStorageIsCurrent() else { return }
         if let list {
             listedDevices = list.devices
-            scheduleUpgradePoll(for: list)
             unreachableDevices = unreachableDevices.filter { id in list.device(id) != nil }
             reconcileActiveApprovers(with: list.devices)
             publishRows()
@@ -46,8 +45,12 @@ extension DeviceCoordinator {
         }
     }
 
-    private func scheduleUpgradePoll(for list: PairedDeviceList) {
-        guard environment.automaticPolling, account == .available, list.needsUpgradePoll(on: .macOS) else {
+    /// Polls every 30 seconds while an existing pairing waits for its automatic
+    /// upgrade and the account is available. Every row update decides again,
+    /// so an account that returns after a check restarts it without a fetch.
+    private func scheduleUpgradePoll() {
+        guard environment.automaticPolling, services != nil, account == .available,
+              PairedDeviceList.needsUpgradePoll(listedDevices, on: .macOS) else {
             upgradePollTask?.cancel()
             upgradePollTask = nil
             return
@@ -63,8 +66,18 @@ extension DeviceCoordinator {
         }
     }
 
+    /// Logs each step an existing pairing's automatic upgrade took, by phase only.
+    func logUpgradeProgress(from previous: [PairedDevice]) {
+        for entry in listedDevices {
+            guard let before = previous.first(where: { $0.deviceID == entry.deviceID && $0.pairingID == entry.pairingID }),
+                  before.phase != entry.phase else { continue }
+            environment.log(.upgradePhaseChanged(from: before.phase, to: entry.phase))
+        }
+    }
+
     func publishRows() {
         scheduleDeliveryExpiry()
+        scheduleUpgradePoll()
         let reachable = account == .available
         devices = listedDevices.map { device in
             let reachability: DeviceReachability

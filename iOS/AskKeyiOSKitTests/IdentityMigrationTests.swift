@@ -4,7 +4,7 @@ import XCTest
 
 final class IdentityMigrationTests: XCTestCase {
     @MainActor
-    func testPhoneImportsOldPairAndWaitsForExplicitBiometricConsent() async throws {
+    func testPhoneImportsOldPairAndUpgradesWithoutAnyPrompt() async throws {
         let w = TestWorld(), mac = SoftwareIdentity()
         let made = try w.identities.create()
         let phone = try XCTUnwrap(made.identity as? SoftwareIdentity)
@@ -30,46 +30,39 @@ final class IdentityMigrationTests: XCTestCase {
         func pollPhone() async {
             await w.model.processInbox()
             if let current = w.model.services?.messenger {
-                for task in await current.upgradeRetryTasks.values { await task.value }
+                _ = await current.settleUpgradeSends(until: .distantFuture)
             }
         }
         func pollMac() async throws {
             _ = try await messenger.poll()
-            for task in await messenger.upgradeRetryTasks.values { await task.value }
+            _ = await messenger.settleUpgradeSends(until: .distantFuture)
         }
+        // Any Face ID prompt would fail: the upgrade must not ask for one.
+        phone.approvalBehavior = .cancel
         await w.model.start()
         XCTAssertEqual(try w.model.listStore.loadPairedDeviceList().listAccount, "_user-a")
         XCTAssertEqual(w.localState.inboxPosition, InboxPosition(userRecordName: "_user-a", token: nil))
         await pollPhone()
+        XCTAssertEqual(w.model.pairedMacs.first?.upgradeStatus, .updateMac)
         try await pollMac()
         await pollPhone()
-        XCTAssertEqual(w.model.pairedMacs.first?.phase, .answering)
+        XCTAssertEqual(w.model.pairedMacs.first?.phase, .ready)
+        XCTAssertEqual(w.model.pairedMacs.first?.upgradeStatus, .finishing)
         XCTAssertFalse(try XCTUnwrap(w.model.pairedMacs.first).isApprover)
-        XCTAssertTrue(phone.approvalReasons.isEmpty)
-        phone.duringApprovalPrompt = { @MainActor in
-            XCTAssertTrue(w.model.isAuthenticating)
-            w.model.openPairingLink(URL(string: "https://askkey.sudohg.com/pair#pending")!)
-            XCTAssertNil(w.model.pairing)
-            await w.model.consentToUpgrade(mac: mac.deviceID.text)
-            XCTAssertEqual(phone.approvalReasons.count, 1)
+        let firstReady = try XCTUnwrap(w.cloud.sent(.upgradeReady, from: phone.deviceID).last)
+        // The Mac does not fetch within the Ready's ten minutes; the next foreground reseals it.
+        w.clock.advance(by: 601)
+        await w.model.becameActive()
+        if let current = w.model.services?.messenger {
+            _ = await current.settleUpgradeSends(until: .distantFuture)
         }
-        phone.approvalBehavior = .cancel
-        await w.model.consentToUpgrade(mac: mac.deviceID.text)
-        XCTAssertEqual(w.model.pairedMacs.first?.phase, .answering)
-        XCTAssertFalse(w.model.isAuthenticating)
-        XCTAssertNotNil(w.model.pairing)
-        phone.duringApprovalPrompt = nil
-        phone.approvalBehavior = .sign
-        await w.model.consentToUpgrade(mac: mac.deviceID.text)
-        w.clock.advance(by: 31)
-        await pollPhone()
+        let resealed = try XCTUnwrap(w.cloud.sent(.upgradeReady, from: phone.deviceID).last)
+        XCTAssertNotEqual(resealed.recordName, firstReady.recordName)
         try await pollMac()
-        try await messenger.consentToUpgrade(peer: phone.deviceID, pairingID: pair, reason: "Upgrade")
         w.cloud.failSends { $0.kind == Int64(MessageKind.upgradeAcknowledgement.rawValue) }
-        w.clock.advance(by: 31)
-        try await pollMac()
         await pollPhone()
         XCTAssertEqual(w.model.pairedMacs.first?.phase, .active)
+        XCTAssertNil(w.model.pairedMacs.first?.upgradeStatus)
         XCTAssertNotNil(w.model.upgradePollTask, "the last active peer still owes an acknowledgement")
         // No duplicate Commit or creation push arrives to drive the retry.
         let commits = w.cloud.records(in: phone.deviceID).filter { $0.kind == Int64(MessageKind.upgradeCommit.rawValue) }
@@ -86,6 +79,36 @@ final class IdentityMigrationTests: XCTestCase {
         try await pollMac()
         XCTAssertTrue(try XCTUnwrap(w.model.pairedMacs.first).isApprover)
         XCTAssertEqual(try store.loadPairedDeviceList().device(phone.deviceID)?.phase, .active)
+        XCTAssertTrue(phone.approvalReasons.isEmpty)
+        XCTAssertFalse(w.model.isAuthenticating)
+        let steps = w.traffic.all.filter {
+            if case .upgradePhaseChanged = $0 { return true }
+            return false
+        }
+        XCTAssertEqual(steps, [.upgradePhaseChanged(from: .legacy, to: .ready), .upgradePhaseChanged(from: .ready, to: .active)])
+    }
+
+    /// ADR 0015: a poll that finds device traffic closed checks the account, and logs
+    /// by reason only when that leaves traffic closed and the inbox unfetched.
+    @MainActor
+    func testAPollThatFindsTrafficClosedChecksTheAccountAndLogsTheSkip() async throws {
+        let w = TestWorld()
+        await w.setUpPhone()
+        await w.model.processInbox()
+        XCTAssertFalse(w.traffic.all.contains(.pollSkippedGateClosed))
+        // Traffic closes behind the model while iCloud cannot answer.
+        w.cloud.accountState = .temporarilyUnavailable
+        w.model.deviceAccess.invalidateAccount()
+        XCTAssertEqual(w.traffic.all.last, .gateClosed(.accountCheck))
+        await w.model.processInbox()
+        XCTAssertEqual(w.traffic.all.filter { $0 == .pollSkippedGateClosed }.count, 1)
+        await w.model.processInbox()
+        XCTAssertEqual(w.traffic.all.filter { $0 == .pollSkippedGateClosed }.count, 2, "each skipped poll says so")
+        w.cloud.accountState = .available(userRecordName: "_user-a")
+        await w.model.processInbox()
+        XCTAssertEqual(w.traffic.all.last, .gateReopened)
+        XCTAssertNil(w.model.accountNotice)
+        XCTAssertEqual(w.traffic.all.filter { $0 == .pollSkippedGateClosed }.count, 2)
     }
 
     @MainActor
@@ -96,7 +119,7 @@ final class IdentityMigrationTests: XCTestCase {
         let phone = try w.phone
         await w.model.processInbox()
         let messenger = try XCTUnwrap(w.model.services?.messenger)
-        for task in await messenger.upgradeRetryTasks.values { await task.value }
+        _ = await messenger.settleUpgradeSends(until: .distantFuture)
         XCTAssertEqual(w.cloud.sent(.cardPublication, from: phone.deviceID).count, 1)
         XCTAssertEqual(w.model.stage, .ready)
     }

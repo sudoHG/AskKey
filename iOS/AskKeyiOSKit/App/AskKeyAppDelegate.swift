@@ -23,10 +23,20 @@ public final class AskKeyAppDelegate: NSObject, UIApplicationDelegate, UNUserNot
     public func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
                             fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
         let arrivedAt = Date()
+        // One deadline from arrival covers launch, the inbox pass and its upgrade sends. The system
+        // hears back exactly once: with the handling's outcome, or with `.failed` from a timer that
+        // does not wait for the main actor.
+        nonisolated(unsafe) let complete = completionHandler
+        let completion = BackgroundPushCompletion(budget: AppModel.backgroundPushBudget) { complete($0.fetchResult) }
         Task { @MainActor in
-            await model.receivedPush(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil)
-            completionHandler(.newData)
+            completion.finish(await model.handleBackgroundPush(userInfo: userInfo, arrivedAt: arrivedAt))
         }
+    }
+
+    /// The keychain may have been unreadable when the app launched before the first unlock; a launch
+    /// that failed that way tries again now.
+    public func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
+        Task { @MainActor in await model.start() }
     }
 
     /// How a notification shows while the app is in front: the system
@@ -79,6 +89,16 @@ public final class AskKeyAppDelegate: NSObject, UIApplicationDelegate, UNUserNot
         Task { @MainActor in
             await model.receivedPush(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: identifier,
                                      opened: true)
+        }
+    }
+}
+
+private extension BackgroundPushOutcome {
+    var fetchResult: UIBackgroundFetchResult {
+        switch self {
+        case .newData: .newData
+        case .noData: .noData
+        case .failed: .failed
         }
     }
 }

@@ -69,8 +69,6 @@ final class VaultDeviceState: @unchecked Sendable {
     }
     private var registry: (epoch: UInt64, value: PairedDeviceRegistry)?
     private var authorizedPeer: DeviceID?
-    private(set) var consentGeneration: UInt64 = 0
-    var upgradeConsents = Set<Data>()
     private var stopHandler: (@Sendable () -> Void)?
 
     func withLock<T>(_ body: () throws -> T) rethrows -> T {
@@ -96,11 +94,7 @@ final class VaultDeviceState: @unchecked Sendable {
 
     /// Drops the pairing authorization, when the management session has ended.
     func dropAuthorizations() {
-        withLock {
-            authorizedPeer = nil
-            consentGeneration &+= 1
-            upgradeConsents.removeAll()
-        }
+        withLock { authorizedPeer = nil }
     }
 
     /// Closes the current epoch: its store refuses every later operation and
@@ -299,22 +293,6 @@ extension Vault {
         deviceState.authorize(peer)
     }
 
-    public func beginDeviceUpgradeConsent() throws -> UInt64 {
-        try deviceState.withLock {
-            try requireDeviceManagementSessionDroppingAuthorization()
-            return deviceState.consentGeneration
-        }
-    }
-
-    public func authenticateDeviceUpgrade(statement: Data, generation: UInt64, using authenticator: ManagementAuthenticator) throws {
-        try deviceState.withLock {
-            try requireDeviceManagementSessionDroppingAuthorization()
-            guard generation == deviceState.consentGeneration else { throw DeviceStorageError.pairingNotAuthorized }
-            try authorizeManagement(authenticator, reason: Self.devicePairingReason)
-            deviceState.upgradeConsents.insert(statement)
-        }
-    }
-
     /// The pairing session ended, was cancelled, or management closed.
     public func endDevicePairingAuthorization() {
         deviceState.authorize(nil)
@@ -336,16 +314,12 @@ extension Vault {
         }
     }
 
+    /// The automatic upgrade needs no management session: the old pins and new message keys authorize it.
     func applyVerifiedUpgrade(_ change: VerifiedUpgradeChange, epoch: UInt64) throws {
         try withDeviceStorage(epoch: epoch) { keys in
             let key = try requireKey()
             let current = try storedPairedDevices(keys: keys, vaultKey: key)
-            if let statement = change.macConsentStatement {
-                try requireDeviceManagementSessionDroppingAuthorization()
-                guard deviceState.upgradeConsents.contains(statement) else { throw DeviceStorageError.pairingNotAuthorized }
-            }
             try change.commit(to: current) { try replaceDeviceList($0, keys: keys, key: key) }
-            if let statement = change.macConsentStatement { deviceState.upgradeConsents.remove(statement) }
         }
     }
 

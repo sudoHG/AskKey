@@ -62,6 +62,12 @@ final class CloudKitTransportTests: XCTestCase {
         try await sender.send(sent)
         try await sender.send(sent)
         XCTAssertEqual(service.records(inZone: "inbox_" + phone.text).count, 1)
+        // Only the first save of a message ID creates its record; a resend is delivered, not created.
+        let fresh = envelope(.pairingReveal), permit = try DeviceUpgradeAccess(enabled: true).permit()
+        let created = try await sender.sendCreatingRecord(fresh, permit: permit)
+        let resent = try await sender.sendCreatingRecord(fresh, permit: permit)
+        XCTAssertTrue(created)
+        XCTAssertFalse(resent)
     }
 
     // MARK: Fetch and delete
@@ -369,6 +375,121 @@ final class CloudKitTransportTests: XCTestCase {
         XCTAssertTrue(access.isCurrentCheck(current), "the platform can still apply this probe's account answer")
     }
 
+    func testAStalledAccountProbeEndsAtItsDeadlineAndItsLateAnswerIsDropped() async throws {
+        let access = DeviceUpgradeAccess(enabled: true), inbox = transport(phone, .iOS)
+        let stale = access.beginRecheck()
+        let held = Gate(), lateFailure = Gate()
+        lateFailure.open()
+        service.duringAccountStatus = { await held.wait() }
+        service.statusError = CKError(.notAuthenticated)
+        let failure = access.accountProbeFailure(for: stale)
+        let probe = Task { await inbox.accountState(storedUserRecordName: nil) { failure(); Task { await lateFailure.wait() } } }
+        try await held.waitForArrivals(1)
+        clock.advance(by: CloudKitDeviceTransport.accountProbeDeadline)
+        await XCTAssertEqualAsync(await probe.value, .temporarilyUnavailable)
+        // The platform checks again and reopens traffic before the stalled call answers.
+        let newer = access.beginRecheck()
+        access.finishRecheck(newer, account: "_first") { true }
+        let permit = try access.permit()
+        held.open()
+        try await waitForNoAccountProbe(inbox)
+        XCTAssertEqual(lateFailure.arrived, 0, "a caller that gave up gets no late answer")
+        XCTAssertTrue(permit.isValid)
+        service.duringAccountStatus = nil
+        service.statusError = nil
+        service.userRecordNameValue = "_first"
+        await XCTAssertEqualAsync(await inbox.accountState(storedUserRecordName: "_first"), .available(userRecordName: "_first"))
+    }
+
+    /// During a stall one probe stays out per transport. A caller that asked after it started waits on the
+    /// transport for a fresh probe, is removed at its own deadline and leaves nothing behind, and a status
+    /// that arrives after every caller gave up asks for no user record.
+    func testAStalledProbeLeavesNoWaitersAndAnExpiredOneStopsAtTheStatus() async throws {
+        let inbox = transport(phone, .iOS), held = Gate()
+        service.duringAccountStatus = { await held.wait() }
+        let first = Task { await inbox.accountState(storedUserRecordName: nil) }
+        try await held.waitForArrivals(1)
+        clock.advance(by: 10)
+        let second = Task { await inbox.accountState(storedUserRecordName: nil) }
+        try await waitForAccountWaiters(inbox, count: 2)
+        clock.advance(by: 20)
+        await XCTAssertEqualAsync(await first.value, .temporarilyUnavailable)
+        await XCTAssertEqualAsync(await inbox.accountWaiters.count, 1)
+        clock.advance(by: 10)
+        await XCTAssertEqualAsync(await second.value, .temporarilyUnavailable)
+        await XCTAssertEqualAsync(await inbox.accountWaiters.count, 0)
+        XCTAssertEqual(held.arrived, 1, "no second probe while the first is out")
+        XCTAssertEqual(service.accountCalls.status, 1)
+        service.userRecordNameValue = "_late"
+        held.open()
+        try await waitForNoAccountProbe(inbox)
+        XCTAssertEqual(service.accountCalls.userRecord, 0, "nobody waited for the user record any more")
+        XCTAssertEqual(service.accountCalls.status, 1, "no caller left that needs a fresh probe")
+        await XCTAssertEqualAsync(await inbox.accountState(storedUserRecordName: nil), .available(userRecordName: "_late"))
+        XCTAssertEqual(service.accountCalls.status, 2)
+        XCTAssertEqual(service.accountCalls.userRecord, 1)
+    }
+
+    /// Review round 3: an account change while a probe is out. The check that follows it must not take
+    /// that probe's answer for the old account; a fresh probe answers it with the new one.
+    func testAnAccountChangeDuringAProbeIsAnsweredByAFreshProbe() async throws {
+        let inbox = transport(phone, .iOS), held = Gate()
+        service.userRecordNameValue = "_A"
+        service.duringUserRecordName = { await held.wait() }
+        let before = Task { await inbox.accountState(storedUserRecordName: "_A") }
+        try await held.waitForArrivals(1)
+        // The account changes; the platform closes traffic and checks again.
+        service.userRecordNameValue = "_B"
+        let after = Task { await inbox.accountState(storedUserRecordName: "_A") }
+        try await waitForAccountWaiters(inbox, count: 2)
+        held.open()
+        await XCTAssertEqualAsync(await after.value, .accountChanged(userRecordName: "_B"))
+        await XCTAssertEqualAsync(await before.value, .temporarilyUnavailable, "an older check's answer is dropped")
+        XCTAssertEqual(service.accountCalls.status, 2)
+        XCTAssertEqual(service.accountCalls.userRecord, 2)
+    }
+
+    /// Review round 4: a deadline timer that is due but has not run yet. A status that comes after the
+    /// deadline asks for no user record, and a user record that comes after it is not delivered.
+    func testAnOverdueAccountTimerDropsALateAnswer() async throws {
+        let clock = OverdueTimerClock()
+        let inbox = CloudKitDeviceTransport(service: service, deviceID: phone, platform: .iOS, clock: clock, log: log.sink)
+        let status = Gate(), record = Gate()
+        service.userRecordNameValue = "_late"
+        service.duringAccountStatus = { await status.wait() }
+        let afterStatus = Task { await inbox.accountState(storedUserRecordName: nil) }
+        try await status.waitForArrivals(1)
+        clock.advance(by: CloudKitDeviceTransport.accountProbeDeadline)
+        status.open()
+        await XCTAssertEqualAsync(await afterStatus.value, .temporarilyUnavailable)
+        XCTAssertEqual(service.accountCalls.userRecord, 0, "no user record after the last deadline")
+        service.duringAccountStatus = nil
+        service.duringUserRecordName = { await record.wait() }
+        let afterRecord = Task { await inbox.accountState(storedUserRecordName: nil) }
+        try await record.waitForArrivals(1)
+        clock.advance(by: CloudKitDeviceTransport.accountProbeDeadline)
+        record.open()
+        await XCTAssertEqualAsync(await afterRecord.value, .temporarilyUnavailable, "the late answer is not delivered")
+        XCTAssertEqual(service.accountCalls.userRecord, 1)
+        await XCTAssertEqualAsync(await inbox.accountWaiters.count, 0)
+    }
+
+    private func waitForAccountWaiters(_ inbox: CloudKitDeviceTransport, count: Int) async throws {
+        for _ in 0..<400 {
+            if await inbox.accountWaiters.count == count { return }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTFail("the callers did not wait")
+    }
+
+    private func waitForNoAccountProbe(_ inbox: CloudKitDeviceTransport) async throws {
+        for _ in 0..<400 {
+            if await inbox.accountProbe == nil { return }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTFail("the account probe did not finish")
+    }
+
     func testAccountStates() async {
         let inbox = transport(phone, .iOS)
         service.userRecordNameValue = "_first"
@@ -420,4 +541,16 @@ final class CloudKitTransportTests: XCTestCase {
         }
         XCTAssertEqual(creations, ["container = CKContainer(identifier: containerIdentifier)"])
     }
+}
+
+/// A clock whose deadline timers are overdue: time moves when the test moves it, but a sleep until a
+/// deadline ends only when cancelled, as when the timer's task has not run yet.
+private final class OverdueTimerClock: DeviceClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func now() -> Date { lock.withLock { current } }
+    func sleep(for interval: TimeInterval) async throws { advance(by: interval) }
+    func sleep(until deadline: Date) async throws { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
+    func advance(by interval: TimeInterval) { lock.withLock { current = current.addingTimeInterval(interval) } }
 }

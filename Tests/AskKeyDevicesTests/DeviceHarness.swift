@@ -156,8 +156,9 @@ final class SimulatedDevice {
     @discardableResult
     func poll() async throws -> InboxReport {
         let report = try await messenger.poll()
-        // Protocol step tests deliver all scheduled saves before stepping the other device.
-        for task in await messenger.upgradeRetryTasks.values { await task.value }
+        // Protocol step tests deliver all scheduled saves, and any step queued behind one,
+        // before stepping the other device.
+        _ = await messenger.settleUpgradeSends(until: .distantFuture)
         return report
     }
 

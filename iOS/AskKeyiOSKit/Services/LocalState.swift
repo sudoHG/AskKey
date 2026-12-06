@@ -111,6 +111,17 @@ public final class UserDefaultsLocalState: LocalStateStore {
     }
 }
 
+/// What the app logs about device traffic (ADR 0015), by reason and phase
+/// only: never an account, device, pairing or record.
+public enum DeviceTrafficEvent: Hashable, Sendable {
+    case gateClosed(DeviceGateReason)
+    case gateReopened
+    /// An inbox poll found device traffic closed, checked the account, and fetched nothing.
+    case pollSkippedGateClosed
+    /// An existing pairing's automatic upgrade moved on.
+    case upgradePhaseChanged(from: UpgradePhase, to: UpgradePhase)
+}
+
 /// The unified log, without content: no code, no name, no payload. Record
 /// names, times and refusal reasons are not secret.
 enum AppLog {
@@ -124,6 +135,10 @@ enum AppLog {
         for refusal in refusals {
             logger.notice("Refused a message: \(String(describing: refusal), privacy: .public)")
         }
+    }
+
+    static let traffic: @Sendable (DeviceTrafficEvent) -> Void = { event in
+        logger.notice("\(String(describing: event), privacy: .public)")
     }
 
     static func failure(_ operation: StaticString, _ error: Error) {

@@ -67,6 +67,15 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     var userRecordNameValue: String { get { locked { _userRecordName } } set { locked { _userRecordName = newValue } } }
     /// Runs at the start of each subscription fetch, for example to let time pass.
     var duringSubscriptionFetch: (@Sendable () async -> Void)? { get { locked { _duringSubscriptionFetch } } set { locked { _duringSubscriptionFetch = newValue } } }
+    /// Runs before each account status answer, for example to hold it.
+    var duringAccountStatus: (@Sendable () async -> Void)? { get { locked { _duringAccountStatus } } set { locked { _duringAccountStatus = newValue } } }
+    private var _duringAccountStatus: (@Sendable () async -> Void)?
+    /// Runs before each user record answer, for example to hold it.
+    var duringUserRecordName: (@Sendable () async -> Void)? { get { locked { _duringUserRecordName } } set { locked { _duringUserRecordName = newValue } } }
+    private var _duringUserRecordName: (@Sendable () async -> Void)?
+    /// How many account status and user record calls the transport started.
+    var accountCalls: (status: Int, userRecord: Int) { locked { _accountCalls } }
+    private var _accountCalls = (status: 0, userRecord: 0)
 
     private var _subscriptionFetchError: Error?
     private var _subscriptionAnswers: [CKSubscription.ID: Error] = [:]
@@ -147,14 +156,22 @@ final class FakeCloudKitService: CloudKitInboxService, @unchecked Sendable {
     // MARK: CloudKitInboxService
 
     func accountStatus() async throws -> CKAccountStatus {
-        try locked {
+        locked { _accountCalls.status += 1 }
+        await duringAccountStatus?()
+        return try locked {
             if let _statusError { throw _statusError }
             return _status
         }
     }
 
+    /// Answers with the account signed in when the call started, even if it is held.
     func userRecordName() async throws -> String {
-        locked { _userRecordName }
+        let name = locked {
+            _accountCalls.userRecord += 1
+            return _userRecordName
+        }
+        await duringUserRecordName?()
+        return name
     }
 
     func zoneExists(_ zoneID: CKRecordZone.ID, submission: CloudKitRecordSubmission) async throws -> Bool {

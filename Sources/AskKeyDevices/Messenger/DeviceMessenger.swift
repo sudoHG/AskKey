@@ -61,7 +61,8 @@ public struct InboxReport: Hashable, Sendable {
     public var refusals: [DeviceMessageRefusal] = []
     /// Each fetched message's last outcome in this poll, by record name.
     public var outcomes: [String: InboxMessageOutcome] = [:]
-
+    /// Device traffic closed before the first fetch, so nothing was fetched.
+    public var gateClosedBeforeFetch = false
     public init() {}
 }
 
@@ -94,8 +95,16 @@ public actor DeviceMessenger {
     let removalHook: PairedDeviceRemovalHook?
 
     public nonisolated let upgradeAccess: DeviceUpgradeAccess
+    /// When an upgrade step may be sent again, and when CloudKit's retry-after ends.
     var upgradeRetry: [PairingID: Date] = [:]
+    var upgradeBackoff: [PairingID: Date] = [:]
     var upgradeRetryTasks: [PairingID: Task<Void, Never>] = [:]
+    /// Phases that advanced while an earlier step's save was still out; their first step follows it.
+    var queuedAdvances: Set<PairingID> = []
+    /// Upgrade sends being prepared or saved, the callers waiting until none are, and the steps saved.
+    var upgradeActivity = 0
+    var upgradeSaves: UInt64 = 0
+    var upgradeIdleWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     var upgradeInFlight: Set<PairingID> = []
     var sendPermits: [DeviceID: DeviceSendPermit] = [:]
     var changingPeers: [DeviceID: Int] = [:]

@@ -10,6 +10,10 @@ public protocol DeviceTransport: Sendable {
     /// failed send is never retried without the caller.
     func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws
 
+    /// `send`, also saying whether this call created the record: false when an earlier save of the same
+    /// message ID already had, which still counts as delivered. A transport that cannot tell answers true.
+    func sendCreatingRecord(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws -> Bool
+
     /// The changes in `device`'s own inbox since `token`, or all of it when
     /// `token` is nil. An expired token throws
     /// `DeviceTransportError.changeTokenExpired`.
@@ -17,6 +21,13 @@ public protocol DeviceTransport: Sendable {
 
     /// Deletes processed or refused messages from `device`'s own inbox.
     func deleteMessages(_ recordNames: [String], from device: DeviceID, permit: DeviceSendPermit) async throws
+}
+
+public extension DeviceTransport {
+    func sendCreatingRecord(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws -> Bool {
+        try await send(envelope, permit: permit)
+        return true
+    }
 }
 
 /// Authority for a single unit of work, including its retries and result.
@@ -45,7 +56,7 @@ public final class DeviceSendPermit: @unchecked Sendable {
     public func invalidateFailingAccount() -> Bool {
         access.serialized {
             guard (try? access.token()) == epoch else { return false }
-            access.invalidateAccount()
+            access.invalidateAccount(.authenticationFailure)
             return true
         }
     }
@@ -160,6 +171,25 @@ public enum DeviceTransportError: Error, Equatable, Sendable {
     case quotaExceeded
     case notAuthenticated
     case serviceUnavailable
+}
+
+/// Device traffic closed before an inbox fetch reached the service, for example while the
+/// transport was still preparing the inbox. Nothing was fetched; the messenger reports a skipped poll.
+public struct DeviceTrafficClosedBeforeFetch: Error, Equatable, Sendable {
+    public init() {}
+
+    /// The refusal a closed gate gives a permit, or an authentication failure that closed the gate,
+    /// as this error; any other error unchanged. Authentication recovery runs from the gate's failure
+    /// report, which is made here too, so the caller needs only to learn that the fetch never ran.
+    public static func refining(_ error: Error, permit: DeviceSendPermit) -> Error {
+        switch error {
+        case DeviceMessageRefusal.bindingMismatch: break
+        case DeviceTransportError.notAuthenticated: permit.access.reportAuthenticationFailure(in: permit.epoch)
+        default: return error
+        }
+        guard (try? permit.access.token()) == nil else { return error }
+        return DeviceTrafficClosedBeforeFetch()
+    }
 }
 
 /// Every time-dependent path takes an injected clock.

@@ -134,7 +134,9 @@ private struct MacRow: View {
                         Text("list.notReached", bundle: .kit)
                             .foregroundStyle(.orange)
                     }
-                    if !row.isApprover {
+                    if let upgrade = row.upgradeStatus {
+                        MacUpgradeLabel(status: upgrade)
+                    } else if !row.isApprover {
                         Label { Text("list.notApprover", bundle: .kit) } icon: {
                             Image(systemName: "exclamationmark.shield.fill")
                         }
@@ -151,6 +153,29 @@ private struct MacRow: View {
             .frame(minHeight: GroupedMetrics.rowMinHeight)
         }
         .buttonStyle(GroupedRowButtonStyle())
+    }
+}
+
+/// One line for a Mac whose pairing is finishing its automatic upgrade
+/// (ADR 0015): update the Mac's app, or nothing to do.
+struct MacUpgradeLabel: View {
+    let status: PairedMacRow.UpgradeStatus
+
+    var body: some View {
+        Label { Self.text(status) } icon: { Image(systemName: Self.symbol(status)) }
+            .foregroundStyle(status == .updateMac ? Color.orange : Color.secondary)
+            .multilineTextAlignment(.leading)
+    }
+
+    static func text(_ status: PairedMacRow.UpgradeStatus) -> Text {
+        switch status {
+        case .updateMac: Text("mac.upgrade.updateMac", bundle: .kit)
+        case .finishing: Text("mac.upgrade.finishing", bundle: .kit)
+        }
+    }
+
+    static func symbol(_ status: PairedMacRow.UpgradeStatus) -> String {
+        status == .updateMac ? "exclamationmark.arrow.triangle.2.circlepath" : "arrow.triangle.2.circlepath"
     }
 }
 

@@ -147,7 +147,7 @@ Ask Key 0.6.0 and earlier have no backup, so keep the originals of your credenti
 
 ## Approve from your iPhone
 
-Device pairing and remote approval require macOS 26 and iOS 26 or later. On macOS 14–25 you can manage credentials and approve on the Mac. Device services stay offline. To keep an existing pairing, update and open both apps, then confirm the upgrade on the iPhone and in **Devices** on the Mac. You can approve locally while either side is waiting.
+Device pairing and remote approval require macOS 26 and iOS 26 or later. On macOS 14–25 you can manage credentials and approve on the Mac. Device services stay offline. To keep an existing pairing, update and open both apps; the pairing upgrades on its own, with nothing to confirm. You can approve locally until it finishes.
 
 Pairing and approval messages combine P-256 and ML-KEM-768 encryption. Devices verify both ECDSA and ML-DSA-65 signatures before accepting a message.
 

@@ -93,9 +93,12 @@ final class LocalizationRemediationTests: AskKeyAppTestCase {
         let english = AppLanguage.table(language: "en")
         let qps = AppLanguage.table(language: "qps-ploc")
         XCTAssertEqual(qps.count, english.count, "pseudo-locale must cover the whole catalog, not 3 chrome keys")
-        for key in ["Confirm Upgrade", "Confirm this pairing upgrade.", "Upgrade pairing with %@.",
-                    "Waiting for the iPhone app to finish upgrading."] {
+        for key in ["Update and open Ask Key on this iPhone.", "Finishing the update automatically."] {
             XCTAssertEqual(qps[key], "[!!\(key)!!]")
+        }
+        for retired in ["Confirm Upgrade", "Confirm this pairing upgrade.", "Upgrade pairing with %@.",
+                        "Waiting for the iPhone app to finish upgrading."] {
+            XCTAssertNil(english[retired], "the automatic upgrade asks for no consent")
         }
         XCTAssertEqual(qps["Settings"], "[!!Settings!!]")
         XCTAssertEqual(qps["Credential Library"], "[!!Credential Library!!]")

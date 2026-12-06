@@ -125,7 +125,7 @@ final class ApprovalRaceTests: XCTestCase {
         XCTAssertFalse(permit.isValid)
         XCTAssertThrowsError(try access.permit())
         release.finish()
-        await poll.value
+        _ = await poll.value
         await fulfillmentOfAccountRecovery(access)
         XCTAssertTrue(try access.permit().isValid)
         XCTAssertFalse(permit.invalidateFailingAccount())

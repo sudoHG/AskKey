@@ -26,6 +26,7 @@ final class FakeCloud: @unchecked Sendable {
     private var hook: (@Sendable (DeviceEnvelope) async -> Void)?
     var afterSubmission: (@Sendable (DeviceEnvelope) async -> Void)?
     private var fetchFailure: DeviceTransportError?
+    private var unreadable: Set<String> = []
     private var namedError: DeviceTransportError?
     private var namedRetryAfter: TimeInterval?
     private var recordRetryAfter: TimeInterval?
@@ -120,6 +121,12 @@ final class FakeCloud: @unchecked Sendable {
         set { zoneFetchError = newValue ? .networkUnavailable : nil }
     }
 
+    /// Zone-change fetches return these records as failed to read, as CloudKit does per record.
+    var unreadableRecordNames: Set<String> {
+        get { lock.withLock { unreadable } }
+        set { lock.withLock { unreadable = newValue } }
+    }
+
     var zoneFetchError: DeviceTransportError? {
         get { lock.withLock { fetchFailure } }
         set { lock.withLock { fetchFailure = newValue } }
@@ -157,12 +164,16 @@ final class FakeCloud: @unchecked Sendable {
         }
     }
 
-    fileprivate func send(_ envelope: DeviceEnvelope) throws {
+    /// Returns whether the record was new under its name.
+    @discardableResult
+    fileprivate func send(_ envelope: DeviceEnvelope) throws -> Bool {
         try lock.withLock {
             sent.append(envelope)
             if sendFilter?(envelope) == true { throw sendFailure }
             sequence += 1
+            let created = inboxes[envelope.recipient]?[envelope.recordName] == nil
             inboxes[envelope.recipient, default: [:]][envelope.recordName] = Record(envelope: envelope, sequence: sequence)
+            return created
         }
     }
 
@@ -171,7 +182,10 @@ final class FakeCloud: @unchecked Sendable {
             if let fetchFailure { throw fetchFailure }
             let after = token.map { Int(String(decoding: $0.data, as: UTF8.self)) ?? 0 } ?? 0
             let changed = (inboxes[device.text] ?? [:]).values.filter { $0.sequence > after }.sorted { $0.sequence < $1.sequence }
-            return InboxChanges(envelopes: changed.map(\.envelope), newToken: InboxChangeToken(data: Data(String(sequence).utf8)))
+            let readable = changed.map(\.envelope).filter { !unreadable.contains($0.recordName) }
+            let failed = changed.map(\.envelope.recordName).filter { unreadable.contains($0) }
+            return InboxChanges(envelopes: readable, failedRecordNames: failed,
+                                newToken: InboxChangeToken(data: Data(String(sequence).utf8)))
         }
     }
 
@@ -222,10 +236,15 @@ final class FakeInboxTransport: InboxTransport, NamedInboxFetching, @unchecked S
     }
 
     func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws {
+        _ = try await sendCreatingRecord(envelope, permit: permit)
+    }
+
+    func sendCreatingRecord(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws -> Bool {
         await cloud.record(.send(envelope.kind), by: device)
         await cloud.sendHook?(envelope)
-        try DeviceSendPermit.submit(with: permit) { try cloud.send(envelope) }
+        let created = try DeviceSendPermit.submit(with: permit) { try cloud.send(envelope) }
         await cloud.afterSubmission?(envelope)
+        return created
     }
 
     func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {

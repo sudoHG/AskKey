@@ -173,6 +173,13 @@ package enum DeviceServicesEvent: Hashable, Sendable {
     /// OSStatus of a keychain failure, never a value or name.
     case renameFailed(String)
     case removalFailed(String)
+    /// Device traffic stopped or resumed (ADR 0015 → Device-state gate).
+    case gateClosed(DeviceGateReason)
+    case gateReopened
+    /// A scheduled or requested poll found the gate closed and asked for an account check instead.
+    case pollSkippedGateClosed
+    /// An existing pairing's automatic upgrade moved on.
+    case upgradePhaseChanged(from: UpgradePhase, to: UpgradePhase)
 
     package static let systemLog: @Sendable (DeviceServicesEvent) -> Void = { event in
         let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "AskKeyAppKit", category: "Devices")

@@ -165,7 +165,9 @@ package final class DeviceCoordinator {
     @ObservationIgnored var launchTask: Task<Void, Never>?
     /// Devices whose inbox a send found missing, until they are reached again.
     @ObservationIgnored var unreachableDevices: Set<DeviceID> = []
-    @ObservationIgnored var listedDevices: [PairedDevice] = []
+    @ObservationIgnored var listedDevices: [PairedDevice] = [] {
+        didSet { logUpgradeProgress(from: oldValue) }
+    }
     /// The device a pairing just added, which gets a delivery check.
     @ObservationIgnored var deliveryCheckAfterPairing: DeviceID?
     /// The open system authentication prompt for the pairing confirmation;
@@ -205,6 +207,13 @@ package final class DeviceCoordinator {
         self.environment = environment
         availability = environment.backend == nil ? .notConfigured : .loading
         launchTime = environment.launchTime ?? environment.backend?.clock.now() ?? Date()
+        let log = environment.log
+        vault.deviceAccess.onGateChange { change in
+            switch change {
+            case .closed(let reason): log(.gateClosed(reason))
+            case .reopened: log(.gateReopened)
+            }
+        }
         vault.deviceAccess.onAuthenticationFailure { [weak self] epoch in
             Task { @MainActor in
                 guard let self, self.vault.deviceAccess.generation == epoch else { return }
@@ -225,7 +234,7 @@ package final class DeviceCoordinator {
     package func start() {
         guard let backend = environment.backend, launchTask == nil else { return }
         let access = vault.deviceAccess
-        let changes = backend.accountChanges { access.invalidateAccount() }
+        let changes = backend.accountChanges { access.invalidateAccount(.accountChanged) }
         accountTask = Task { [weak self] in
             for await _ in changes {
                 guard let self else { return }
@@ -291,7 +300,7 @@ package final class DeviceCoordinator {
         vault.endDevicePairingAuthorization()
         if !remoteApprovalSuspended { stopRemoteApproval() }
         stopAccountRecheck()
-        vault.deviceAccess.invalidateAccount()
+        vault.deviceAccess.invalidateAccount(.servicesStopped)
         services = nil
         hasIdentity = false
         pairing = nil
@@ -383,13 +392,9 @@ package final class DeviceCoordinator {
             storageUnavailable(error)
             return false
         }
-        let identity = PairingAuthorizingIdentity(base: base) { [weak self] data, reason in
+        let identity = PairingAuthorizingIdentity(base: base) { [weak self] _, reason in
             guard let self else { throw DeviceIdentityError.authenticationCancelled }
-            if data.starts(with: Data("AskKey upgrade consent v2\0".utf8)) {
-                try await self.authorizeUpgrade(statement: data, peerName: reason)
-            } else {
-                try await self.authorizePairingSignature(reason: reason)
-            }
+            try await self.authorizePairingSignature(reason: reason)
         }
         let messenger = makeMessenger(identity: identity, registry: registry, inbox: inbox, clock: backend.clock)
         services = DeviceServices(identity: identity, inbox: inbox, registry: registry, messenger: messenger,
@@ -452,13 +457,22 @@ package final class DeviceCoordinator {
             await publish()
             return
         }
-        guard let permit = try? vault.deviceAccess.permit() else { return }
+        guard let permit = try? vault.deviceAccess.permit() else {
+            // The gate closed while the account still shows as available. Check the
+            // account again instead of skipping every later poll in silence.
+            environment.log(.pollSkippedGateClosed)
+            accountInvalidated()
+            recheckAccountIfUnavailable()
+            await publish()
+            return
+        }
         let messenger = services.messenger
         let lifecycle = self.lifecycle
         do {
             let report = try await messenger.poll(permit: permit)
             let token = await messenger.inboxToken
             guard lifecycle == self.lifecycle else { return }
+            if report.gateClosedBeforeFetch { environment.log(.pollSkippedGateClosed) }
             for refusal in report.refusals { environment.log(.messageRefused(refusal)) }
             if services.messenger === messenger, let token { try? permit.checked { saveToken(token, account: account) } }
         } catch DeviceIdentityError.unusable {

@@ -89,7 +89,7 @@ extension DeviceCoordinator {
                         account = .accountChanged
                     }
                 case .noAccount, .restricted, .temporarilyUnavailable:
-                    access.invalidateAccount()
+                    access.invalidateAccount(.accountUnavailable)
                     account = Self.status(of: answer)
                 }
             }

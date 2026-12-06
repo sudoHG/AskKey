@@ -104,12 +104,13 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
         let row = try XCTUnwrap(harness.coordinator.devices.first)
         XCTAssertTrue(row.isApprover, "pairing made the iPhone an approver")
         try section("01-\(tag)-devices-iphone-approves")
-        for phase in [UpgradePhase.legacy, .authorizing] {
+        // An iPhone paired before the post-quantum protocol: its app is still old, then both finish on their own.
+        for (phase, state) in [(UpgradePhase.legacy, "update-iphone"), (.committing, "finishing")] {
             var pending = row
             pending.phase = phase
             pending.isApprover = false
             harness.coordinator.devices = [pending]
-            try section("upgrade-\(tag)-\(phase.rawValue)")
+            try section("upgrade-\(tag)-\(state)")
         }
         harness.coordinator.devices = [row]
         model.requestRemoval(row)

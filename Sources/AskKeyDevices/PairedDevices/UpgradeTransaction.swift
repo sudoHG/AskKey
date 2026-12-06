@@ -1,8 +1,10 @@
 import CryptoKit
 import Foundation
 
+/// Where an existing pairing stands in its one-time automatic upgrade (ADR 0015).
+/// The Mac passes through `offered` and `committing`, the iPhone through `ready`.
 public enum UpgradePhase: String, Codable, Sendable {
-    case legacy, offered, answering, ready, authorizing, committing, active
+    case legacy, offered, ready, committing, active
 }
 
 struct UpgradeTransaction: Hashable, Sendable, Codable {
@@ -15,7 +17,12 @@ struct UpgradeTransaction: Hashable, Sendable, Codable {
 }
 
 /// All durable proof validation uses the original pins and exact signed candidate bytes.
+/// The sealed message that carries each step is signed by the sender's pinned P-256
+/// message key and its new ML-DSA message key; the steps carry no other signature.
 struct UpgradeProof {
+    static let readyCount = 210
+    static let commitCount = 146
+
     let base: Data
     let mac: DeviceCard
     let phone: DeviceCard
@@ -42,14 +49,9 @@ struct UpgradeProof {
         hash(DomainLabel.v2("upgrade transcript") + base + macNonce + phoneNonce + hash(macCard) + hash(phoneCard))
     }
 
-    static func statement(_ role: DevicePlatform, transcript: Data) -> Data {
-        DomainLabel.v2("upgrade consent") + [role.rawValue] + transcript
-    }
-
-    func verify(_ signature: Data, role: DevicePlatform, transcript: Data) -> Bool {
-        let card = role == .macOS ? mac : phone
-        return HybridSignature.verify(signature, data: Self.statement(role, transcript: transcript),
-                                      curve: card.approvalPublicKey, lattice: card.latticeKeys?.approval)
+    /// `B ‖ m ‖ p ‖ T`.
+    func ready(macNonce: Data, phoneNonce: Data) -> Data {
+        base + macNonce + phoneNonce + transcript(macNonce: macNonce, phoneNonce: phoneNonce)
     }
 
     func checkOffer(_ offer: Data) throws -> Data {
@@ -59,21 +61,20 @@ struct UpgradeProof {
         return nonce
     }
 
+    /// Returns the transcript `T` of a Ready that answers this offer's nonce.
     func checkReady(_ ready: Data, macNonce: Data, phoneNonce: Data? = nil) throws -> Data {
-        guard ready.count == 3583 else { throw DeviceMessageRefusal.malformed }
+        guard ready.count == Self.readyCount else { throw DeviceMessageRefusal.malformed }
         let nonce = Data(ready.dropFirst(146).prefix(32))
-        let t = transcript(macNonce: macNonce, phoneNonce: nonce)
-        guard phoneNonce == nil || phoneNonce == nonce, ready.dropLast(3373) == base + macNonce + nonce + t,
-              verify(Data(ready.suffix(3373)), role: .iOS, transcript: t) else { throw DeviceMessageRefusal.badSignature }
-        return t
+        guard phoneNonce == nil || phoneNonce == nonce, ready == self.ready(macNonce: macNonce, phoneNonce: nonce) else {
+            throw DeviceMessageRefusal.bindingMismatch
+        }
+        return Data(ready.suffix(32))
     }
 
+    /// A Commit and an acknowledgement both carry exactly the receipt `B ‖ T`.
     func checkCommit(_ commit: Data, receipt: Data) throws {
-        guard commit.count == 3519, receipt.count == 146, receipt.prefix(114) == base,
-              commit.dropLast(3373) == receipt,
-              verify(Data(commit.suffix(3373)), role: .macOS, transcript: Data(receipt.suffix(32))) else {
-            throw DeviceMessageRefusal.badSignature
-        }
+        guard commit.count == Self.commitCount, receipt.count == Self.commitCount, receipt.prefix(114) == base,
+              commit == receipt else { throw DeviceMessageRefusal.bindingMismatch }
     }
 }
 
@@ -104,10 +105,10 @@ extension PairedDevice {
         let candidate = try DeviceCard(bytes: transaction.candidate)
         let proof = try UpgradeProof(owner: owner, peer: self, candidate: candidate)
         let m = try proof.checkOffer(transaction.offer)
-        let phone = phase == .answering || phase == .ready
+        let phone = phase == .ready
         guard phone == (owner.platform == .iOS),
               phone ? transaction.phoneNonce?.count == 32 : transaction.phoneNonce == nil,
-              (transaction.ready != nil) == [.ready, .authorizing, .committing].contains(phase),
+              (transaction.ready != nil) == (phase != .offered),
               (transaction.commit != nil) == (phase == .committing) else { throw PairedDeviceListError.malformed }
         if let ready = transaction.ready {
             let t = try proof.checkReady(ready, macNonce: m, phoneNonce: transaction.phoneNonce)
@@ -115,13 +116,48 @@ extension PairedDevice {
         }
         if let outbox = transaction.outbox {
             let kind: MessageKind? = [.offered: .upgradeOffer, .ready: .upgradeReady, .committing: .upgradeCommit][phase]
-            guard let kind, outbox.kind == Int64(kind.rawValue), outbox.recordType == .quiet,
+            let payload = [UpgradePhase.offered: 8748, .ready: UpgradeProof.readyCount, .committing: UpgradeProof.commitCount][phase]
+            guard let kind, let payload, outbox.kind == Int64(kind.rawValue), outbox.recordType == .quiet,
                   outbox.sender == owner.deviceID.text, outbox.recipient == deviceID.text,
-                  MessageID(text: outbox.recordName) != nil, outbox.body.first == 2,
-                  outbox.body.count == 4613 + (phase == .offered ? 8748 : phase == .ready ? 3583 : 3519),
+                  MessageID(text: outbox.recordName) != nil, outbox.body.first == 2, outbox.body.count == 4613 + payload,
                   UnixTime.exactSeconds(outbox.sentAt) != nil, UnixTime.exactSeconds(outbox.expiresAt) != nil,
                   (1...600).contains(outbox.expiresAt.timeIntervalSince(outbox.sentAt)) else { throw PairedDeviceListError.malformed }
         }
         return candidate.compressedPublicKeys
+    }
+
+    /// A build before the automatic upgrade stored the steps that waited for a person's consent, and
+    /// appended approval signatures to Ready and Commit. Their message signatures verified when they
+    /// arrived, which is all the automatic upgrade asks of them. Finish the waiting step and drop the
+    /// signatures with any envelope that carried them. `waitingForConsent` marks the two retired phases.
+    mutating func finishPreReleaseConsent(owner: DeviceCard, waitingForConsent: Bool) throws -> Bool {
+        guard var tx = transaction else {
+            if waitingForConsent { throw PairedDeviceListError.malformed }
+            return false
+        }
+        let signatures = 3373
+        var changed = waitingForConsent
+        if let ready = tx.ready, ready.count == UpgradeProof.readyCount + signatures {
+            tx.ready = Data(ready.prefix(UpgradeProof.readyCount))
+            changed = true
+        }
+        if let commit = tx.commit, commit.count == UpgradeProof.commitCount + signatures {
+            tx.commit = Data(commit.prefix(UpgradeProof.commitCount))
+            changed = true
+        }
+        guard changed else { return false }
+        if waitingForConsent {
+            let proof = try UpgradeProof(owner: owner, peer: self, candidate: DeviceCard(bytes: tx.candidate))
+            if phase == .ready, tx.ready == nil, let p = tx.phoneNonce {
+                tx.ready = try proof.ready(macNonce: proof.checkOffer(tx.offer), phoneNonce: p)
+            } else if phase == .committing, tx.commit == nil, let ready = tx.ready {
+                tx.commit = proof.base + ready.suffix(32)
+            } else {
+                throw PairedDeviceListError.malformed
+            }
+        }
+        tx.outbox = nil
+        transaction = tx
+        return true
     }
 }

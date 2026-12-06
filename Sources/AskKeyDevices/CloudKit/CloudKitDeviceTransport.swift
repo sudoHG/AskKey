@@ -52,6 +52,10 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     /// The account the last `accountState` call found signed in.
     private var observedUserRecordName: String?
     var accountQuery: UInt64 = 0
+    /// The account probe that is out, the number of probes started, and the callers waiting.
+    var accountProbe: UInt64?
+    var accountProbes: UInt64 = 0
+    var accountWaiters: [UUID: AccountWaiter] = [:]
 
     /// A transport on the private database of the container `containerIdentifier`.
     /// Create it only in a build whose signed entitlements contain that
@@ -262,6 +266,11 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     /// message ID counts as sent, because the caller resends a message with
     /// the same ID after a save whose outcome it could not see.
     public func send(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws {
+        _ = try await sendCreatingRecord(envelope, permit: permit)
+    }
+
+    /// `send`; false when the record already existed under the message ID.
+    public func sendCreatingRecord(_ envelope: DeviceEnvelope, permit: DeviceSendPermit) async throws -> Bool {
         try requireActive()
         let record: CKRecord
         do {
@@ -279,10 +288,11 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
             try permit.checked {}
             try requireActive()
             if envelope.kind == 15 && envelope.sender == envelope.recipient { throw CardPublicationError.collision }
-            return
+            return false
         } catch {
             throw CloudKitErrorMapping.transportError(for: error, permit: permit)
         }
+        return true
     }
 
     /// One batch of the inbox's changes. For this device's own inbox it
@@ -293,15 +303,24 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     /// return as failed, so the messenger keeps the token behind them.
     public func fetchInboxChanges(of device: DeviceID, since token: InboxChangeToken?, permit: DeviceSendPermit) async throws -> InboxChanges {
         try requireActive()
-        try permit.checked {}
         let isOwnInbox = device == deviceID
-        if isOwnInbox { try await prepareIfDue(permit) }
-        try requireActive()
+        // A gate that closes before the zone fetch is submitted, even during preparation,
+        // is reported as such rather than as a refused permit.
+        do {
+            try permit.checked {}
+            if isOwnInbox { try await prepareIfDue(permit) }
+            try requireActive()
+            try permit.checked {}
+        } catch {
+            throw DeviceTrafficClosedBeforeFetch.refining(error, permit: permit)
+        }
         let zoneID = CloudKitInboxLayout.zoneID(for: device)
-        try permit.checked {}
+        let fetch = submission(permit)
         let changes: CloudKitZoneChanges
         do {
-            changes = try await service.fetchChanges(in: zoneID, since: token?.data, submission: submission(permit))
+            changes = try await service.fetchChanges(in: zoneID, since: token?.data, submission: fetch)
+        } catch let error where !fetch.wasSubmitted && error is DeviceMessageRefusal {
+            throw DeviceTrafficClosedBeforeFetch.refining(error, permit: permit)
         } catch let error where isOwnInbox && CloudKitErrorMapping.isZoneMissing(error) {
             try await recreateOwnZone(permit)
             try requireActive()

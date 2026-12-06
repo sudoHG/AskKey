@@ -1,5 +1,6 @@
 import AskKeyDevices
 import Foundation
+import os
 
 extension AppModel {
     /// The most delivery records kept.
@@ -27,9 +28,11 @@ extension AppModel {
     /// what it verifies, never on the notification's text, category or
     /// action. Opening one opens its request's sheet at once: the card when
     /// the app holds that request, otherwise a loading state while the app
-    /// fetches the named record first (#337).
+    /// fetches the named record first (#337). Returns what the inbox pass
+    /// found (`processInbox()`), or `.noData` for a push it kept or ignored.
+    @discardableResult
     public func receivedPush(userInfo: [AnyHashable: Any], arrivedAt: Date, notificationIdentifier: String?,
-                             opened: Bool = false) async {
+                             opened: Bool = false) async -> BackgroundPushOutcome {
         guard let services else {
             // Opening a notification launched the app, and the identity is
             // not restored yet: keep the push until it is.
@@ -37,13 +40,13 @@ extension AppModel {
                 earlyPushes.append(EarlyPush(userInfo: userInfo, arrivedAt: arrivedAt, identifier: notificationIdentifier,
                                              opened: opened))
             }
-            return
+            return .noData
         }
         guard let hint = PushHintReader.hint(userInfo: userInfo, arrivedAt: arrivedAt,
                                              notificationIdentifier: notificationIdentifier,
                                              for: services.deviceID) else {
             if opened { openUnreadable(userInfo) }
-            return
+            return .noData
         }
         remember([hint])
         if opened {
@@ -52,7 +55,61 @@ extension AppModel {
             // otherwise the next pass fetches it right after the account check.
             await fetchOpenedRecord(services)
         }
-        await processInbox()
+        return await processInbox()
+    }
+
+    /// How long after a background push arrives its handling may run, well within the roughly
+    /// 30 seconds iOS allows before the push's completion handler must run.
+    static let backgroundPushBudget: TimeInterval = 20
+
+    /// A background push woke the app, possibly from a cold launch. One deadline, `backgroundPushBudget`
+    /// after `arrivedAt`, covers all of its handling: restoring the identity (or joining the launch
+    /// already running), the inbox pass, and the upgrade sends that pass started or queued. Returns once,
+    /// when that work is done or at the deadline, whichever comes first, with the result
+    /// `backgroundPushOutcome(pass:settled:createdRecord:)` states; `.failed` also when the identity
+    /// could not be restored yet. A push this device ignores, such as a hint for another device, is
+    /// `.noData` at once, without waiting for this device's sends. Work still running at the deadline
+    /// is durable and retried at the next wake. The app delegate also completes the push from its own
+    /// timer (`BackgroundPushCompletion`), in case this actor is still busy at the deadline.
+    public func handleBackgroundPush(userInfo: [AnyHashable: Any], arrivedAt: Date) async -> BackgroundPushOutcome {
+        let deadline = arrivedAt.addingTimeInterval(Self.backgroundPushBudget)
+        let work = Task { () -> BackgroundPushOutcome in
+            await start()
+            guard let services else { return launchMayRecover ? .failed : .noData }
+            guard PushHintReader.hint(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil,
+                                      for: services.deviceID) != nil else { return .noData }
+            let messenger = services.messenger, createdBefore = await messenger.savedUpgradeSends
+            let pass = await receivedPush(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil)
+            let settled = await messenger.settleUpgradeSends(until: deadline)
+            let created = await messenger.savedUpgradeSends != createdBefore
+            return Self.backgroundPushOutcome(pass: pass, settled: settled, createdRecord: created)
+        }
+        let clock = environment.clock
+        return await withCheckedContinuation { (continuation: CheckedContinuation<BackgroundPushOutcome, Never>) in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            let resume: @Sendable (BackgroundPushOutcome) -> Void = { outcome in
+                if resumed.withLock({ done in defer { done = true }; return !done }) { continuation.resume(returning: outcome) }
+            }
+            let timer = Task {
+                do { try await clock.sleep(until: deadline) } catch { return }
+                resume(.failed)
+            }
+            Task {
+                let outcome = await work.value
+                timer.cancel()
+                resume(outcome)
+            }
+        }
+    }
+
+    /// The one rule for a background push's result (ADR 0015). `.failed` when any fetch in the wake
+    /// failed (`pass`, which a failed pass decides) or work was still out at the deadline (`settled` is
+    /// false); `.newData` when the wake processed at least one inbox record or CloudKit created a record
+    /// (a resend that found its record already saved counts as delivered, not as created); otherwise
+    /// `.noData`.
+    static func backgroundPushOutcome(pass: BackgroundPushOutcome, settled: Bool, createdRecord: Bool) -> BackgroundPushOutcome {
+        if pass == .failed || !settled { return .failed }
+        return pass == .newData || createdRecord ? .newData : .noData
     }
 
     /// Turns the pushes kept during launch into hints for this device.
@@ -117,48 +174,71 @@ extension AppModel {
     /// the message key, without a prompt), unpair notices, approval requests
     /// and closed messages; then by name the records pushes named that the
     /// zone poll did not settle; then it sends what is due. Calls made while
-    /// a fetch runs wait for it and fetch once more afterwards.
-    public func processInbox() async {
-        guard stage == .ready, let current = services else { return }
+    /// a fetch runs wait for it and fetch once more afterwards. Returns
+    /// `.failed` when any of its passes failed, even after an earlier pass
+    /// processed a record; otherwise `.newData` when a pass processed at
+    /// least one record, and `.noData` when nothing was processed.
+    @discardableResult
+    public func processInbox() async -> BackgroundPushOutcome {
+        guard stage == .ready, let current = services else { return .failed }
         if let running = inboxWork {
             pollAgain = true
-            await running.value
-            return
+            return await running.value
         }
-        let work = Task { [weak self] in
-            guard let self, self.services === current else { return }
+        let work = Task { [weak self] () -> BackgroundPushOutcome in
+            guard let self, self.services === current else { return .failed }
+            var outcome = BackgroundPushOutcome.noData
             repeat {
                 self.pollAgain = false
-                await self.pollOnce()
+                let pass = await self.pollOnce()
+                if outcome != .failed, pass != .noData { outcome = pass }
             } while self.pollAgain && self.services === current && self.stage == .ready
             // Cleared in the same step as the last check, so no call is lost.
             if self.services === current { self.inboxWork = nil }
+            return outcome
         }
         inboxWork = work
-        await work.value
+        return await work.value
     }
 
-    private func pollOnce() async {
-        guard stage == .ready, let services else { return }
+    /// One pass: `.failed` when it could not fetch the inbox (also when traffic closed first) or a record
+    /// could not be read or processed, `.newData` when it processed a record, otherwise `.noData`.
+    private func pollOnce() async -> BackgroundPushOutcome {
+        guard stage == .ready, let services else { return .failed }
         var preparing: DeviceSendPermit?
         if !accountChecked || accountNotice != nil || (try? deviceAccess.token()) == nil {
-            guard let verified = await checkAccount(services) else { return }
+            // Traffic is closed: check the account, and say so when that leaves it closed.
+            guard let verified = await checkAccount(services) else {
+                if self.services === services { environment.log(.pollSkippedGateClosed) }
+                return .failed
+            }
             preparing = verified
         }
         let messenger = services.messenger
-        guard let permit = try? preparing ?? messenger.upgradeAccess.permit() else { return }
+        guard let permit = try? preparing ?? messenger.upgradeAccess.permit() else {
+            environment.log(.pollSkippedGateClosed)
+            return .failed
+        }
         func accountIsCurrent() -> Bool {
             self.services === services && services.messenger === messenger && accountChecked && accountNotice == nil
                 && permit.isValid
         }
-        guard accountIsCurrent() else { return }
+        /// Every exit before the zone fetch: a pass that loses traffic on the way says so once.
+        func mayFetch() -> Bool {
+            guard accountIsCurrent() else {
+                if self.services === services, (try? deviceAccess.token()) == nil { environment.log(.pollSkippedGateClosed) }
+                return false
+            }
+            return true
+        }
+        guard mayFetch() else { return .failed }
         // The tapped record goes before the inbox preparation and the zone
         // poll: one fetch by name shows its card (#337).
         await fetchOpenedRecord(services)
-        guard accountIsCurrent(), stage == .ready else { return }
+        guard stage == .ready, mayFetch() else { return .failed }
         if let preparing {
             await prepareInbox(services, permit: preparing)
-            guard accountIsCurrent() else { return }
+            guard mayFetch() else { return .failed }
         }
         let before = try? await services.registry.list()
         var outcomes: [String: InboxMessageOutcome] = [:]
@@ -169,14 +249,19 @@ extension AppModel {
         // A tapped fetch that failed before this zone poll shows the failed
         // page if this pass finds no card either (#348).
         let failedAttempt = opening?.fetchFailed == true ? opening?.attempt : nil
+        var fetchFailed = false
         do {
             // The zone poll goes before the other pushed names: within one
             // fetch a closed message is handled before its request, so it
             // keeps the request hidden.
-            guard accountIsCurrent() else { return }
+            guard mayFetch() else { return .failed }
             let report = try await messenger.poll(permit: permit)
             let token = await messenger.inboxToken
-            guard accountIsCurrent() else { return }
+            if report.gateClosedBeforeFetch, self.services === services {
+                environment.log(.pollSkippedGateClosed)
+                return .failed
+            }
+            guard accountIsCurrent() else { return .failed }
             try permit.checked {
                 if let token, var position = environment.localState.inboxPosition {
                     position.token = token.data
@@ -186,25 +271,28 @@ extension AppModel {
             outcomes = report.outcomes
             AppLog.refusals(report.refusals)
         } catch DeviceIdentityError.unusable, DeviceIdentityError.secureEnclaveUnavailable {
-            guard self.services === services else { return }
+            guard self.services === services else { return .failed }
             identityBecameUnusable()
-            return
+            return .failed
         } catch DeviceTransportError.notAuthenticated {
             if invalidateUnauthenticatedAccount(permit, services: services) { await refreshAccount() }
-            return
+            return .failed
         } catch {
             AppLog.failure("Fetching the inbox", error)
+            fetchFailed = true
         }
-        guard accountIsCurrent() else { return }
+        guard accountIsCurrent() else { return .failed }
         uncheckedRequests.subtract(checking)
-        guard await fetchPushedRecords(services, permit: permit, skipping: outcomes, into: &outcomes) else { return }
-        guard accountIsCurrent() else { return }
+        guard await fetchPushedRecords(services, permit: permit, skipping: outcomes, into: &outcomes) else { return .failed }
+        guard accountIsCurrent() else { return .failed }
         recordDeliveries(outcomes, kinds: services.transport.takeKinds())
         await refreshList(previous: before)
-        guard self.services === services else { return }
+        guard self.services === services else { return .failed }
         settleOpening(after: outcomes, failedAttempt: failedAttempt)
         // Sends and local expiry go on even when the inbox could not be read.
         await serviceApprovals()
+        if fetchFailed || outcomes.values.contains(.failed) { return .failed }
+        return outcomes.values.contains(.processed) ? .newData : .noData
     }
 
     /// Fetches by name, once each, the records pushes named that the zone

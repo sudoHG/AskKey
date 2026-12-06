@@ -32,6 +32,8 @@ final class TestWorld {
     let macClock: OffsetClock
     /// What every Mac's messenger verified: decisions and receipts.
     let macInbox = MacInbox()
+    /// Every device traffic notice the app logged, in order.
+    let traffic = TrafficLog()
     private(set) lazy var model = AppModel(environment: environment)
 
     let macIdentity = SoftwareIdentity()
@@ -44,10 +46,11 @@ final class TestWorld {
     }
 
     var environment: AppEnvironment {
-        AppEnvironment(identities: identities, keychain: keychain, localState: localState, biometry: biometry,
-                       camera: camera, notifications: notifications, cloud: factory, clock: clock,
-                       approvals: approvalStore, historyFiles: historyFiles, historyKeys: historyKeys,
-                       deviceName: { "iPhone" })
+        let traffic = self.traffic
+        return AppEnvironment(identities: identities, keychain: keychain, localState: localState, biometry: biometry,
+                              camera: camera, notifications: notifications, cloud: factory, clock: clock,
+                              approvals: approvalStore, historyFiles: historyFiles, historyKeys: historyKeys,
+                              deviceName: { "iPhone" }, log: { traffic.append($0) })
     }
 
     /// The Mac most tests pair with.
@@ -134,4 +137,13 @@ final class TestWorld {
         XCTAssertEqual(flow.stage, .paired(macName: peer.name))
         await model.closePairingAndWait()
     }
+}
+
+/// The app's device traffic notices, as a test reads them.
+final class TrafficLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [DeviceTrafficEvent] = []
+
+    func append(_ event: DeviceTrafficEvent) { lock.withLock { events.append(event) } }
+    var all: [DeviceTrafficEvent] { lock.withLock { events } }
 }

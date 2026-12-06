@@ -115,12 +115,16 @@ public struct AppEnvironment {
     public var historyKeys: any HistoryKeyStore
     /// The name proposed to the Mac, which can rename the device.
     public var deviceName: @MainActor () -> String
+    /// Device traffic notices; the unified log unless a caller supplies its own.
+    public var log: @Sendable (DeviceTrafficEvent) -> Void
 
     public init(identities: any DeviceIdentityFactory, keychain: any SecureItemStore, localState: any LocalStateStore,
                 biometry: any BiometryChecking, camera: any CameraAccessChecking,
                 notifications: any NotificationCenterAccess, cloud: any InboxTransportFactory,
                 clock: any DeviceClock, approvals: any ApprovalStateStore, historyFiles: any HistoryFileStore,
-                historyKeys: any HistoryKeyStore, deviceName: @escaping @MainActor () -> String) {
+                historyKeys: any HistoryKeyStore, deviceName: @escaping @MainActor () -> String,
+                log: (@Sendable (DeviceTrafficEvent) -> Void)? = nil) {
+        self.log = log ?? AppLog.traffic
         self.identities = identities
         self.keychain = keychain
         self.localState = localState

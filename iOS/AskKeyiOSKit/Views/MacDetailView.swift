@@ -21,7 +21,6 @@ struct MacDetailView: View {
                 MacDetailContent(row: row, now: context.date, renameProblem: renameProblem,
                                  removalFailed: removalFailed, historyCount: model.historyCount(forMac: macID),
                                  onShowHistory: { model.showHistory(forMac: macID, name: row.name) },
-                                 onUpgrade: { Task { await model.consentToUpgrade(mac: macID) } },
                                  onRename: {
                                      newName = row.name
                                      renaming = true
@@ -87,7 +86,6 @@ struct MacDetailContent: View {
     /// The Mac's History entries; nil hides the row.
     var historyCount: Int?
     var onShowHistory: () -> Void = {}
-    var onUpgrade: () -> Void = {}
     let onRename: () -> Void
     let onRemove: () -> Void
     @Environment(\.locale) private var locale
@@ -96,10 +94,6 @@ struct MacDetailContent: View {
     var body: some View {
         VStack(spacing: 24) {
             header
-            if row.phase == .answering {
-                Button(action: onUpgrade) { Text("mac.upgrade.confirm", bundle: .kit) }
-                    .buttonStyle(.borderedProminent)
-            }
             GroupedSection {
                 ValueRow {
                     Text("mac.detail.paired", bundle: .kit)
@@ -165,7 +159,7 @@ struct MacDetailContent: View {
     /// The Mac, its name and the status line. Pairing sets the flag; only a
     /// Mac paired before #336 without approval lacks it, and only pairing
     /// again can set it. A Mac whose removal failed is refused here too
-    /// (`PairedMacRow`).
+    /// (`PairedMacRow`). A Mac finishing its automatic upgrade says only that.
     private var header: some View {
         VStack(spacing: 10) {
             Image(systemName: "laptopcomputer")
@@ -179,19 +173,32 @@ struct MacDetailContent: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 6) {
-                Image(systemName: row.isApprover ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                    .font(.title3)
-                    .foregroundStyle(row.isApprover ? Color.green : Color.orange)
-                    .accessibilityHidden(true)
-                Text(row.phase == .answering ? "mac.upgrade.consent" : row.phase != .active ? "mac.upgrade.waiting" :
-                        row.isApprover ? "mac.status.approving" : "mac.status.notApproving", bundle: .kit)
-                    .font(.subheadline)
-                    .foregroundStyle(row.isApprover ? Color.secondary : Color.orange)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let upgrade = row.upgradeStatus {
+                VStack(spacing: 6) {
+                    Image(systemName: MacUpgradeLabel.symbol(upgrade))
+                        .font(.title3)
+                        .accessibilityHidden(true)
+                    MacUpgradeLabel.text(upgrade)
+                        .font(.subheadline)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(upgrade == .updateMac ? Color.orange : Color.secondary)
+                .padding(.horizontal, 8)
+            } else {
+                VStack(spacing: 6) {
+                    Image(systemName: row.isApprover ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                        .font(.title3)
+                        .foregroundStyle(row.isApprover ? Color.green : Color.orange)
+                        .accessibilityHidden(true)
+                    Text(row.isApprover ? "mac.status.approving" : "mac.status.notApproving", bundle: .kit)
+                        .font(.subheadline)
+                        .foregroundStyle(row.isApprover ? Color.secondary : Color.orange)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 8)
             }
-            .padding(.horizontal, 8)
         }
         .frame(maxWidth: .infinity)
     }

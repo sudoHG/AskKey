@@ -236,29 +236,6 @@ extension DeviceCoordinator {
         }
     }
 
-    func consentToUpgrade(_ row: PairedDeviceRow) async {
-        guard row.phase == .authorizing, let services, account == .available else { return }
-        guard managementSessionIsOpen() else { lastIssue = .managementRequired; return }
-        lastIssue = nil
-        do {
-            try await services.messenger.consentToUpgrade(peer: row.id, pairingID: row.pairingID,
-                                                         reason: row.displayName)
-        } catch DeviceIdentityError.unusable {
-            if self.services?.messenger === services.messenger { identityBecameUnusable() }
-        } catch { environment.log(.pollFailed) }
-        await publish()
-    }
-
-    func authorizeUpgrade(statement: Data, peerName: String) async throws {
-        guard let services, account == .available, managementSessionIsOpen() else { throw DeviceIdentityError.authenticationCancelled }
-        let messenger = services.messenger
-        let generation = try vault.beginDeviceUpgradeConsent()
-        let result = await environment.authenticate(ManagementAuthenticationAction.upgradeDevice.reasonKey, [peerName])
-        guard self.services?.messenger === messenger, account == .available, managementSessionIsOpen(),
-              case .authenticated(let authenticator) = result else { throw DeviceIdentityError.authenticationCancelled }
-        try vault.authenticateDeviceUpgrade(statement: statement, generation: generation, using: authenticator)
-    }
-
     // MARK: Phase
 
     func applyPairingPhase(_ phase: PairingPhase?) {

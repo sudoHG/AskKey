@@ -1,4 +1,5 @@
 import AskKeyDevices
+import AskKeyDevicesTestSupport
 import XCTest
 
 final class DeviceStateGateTests: XCTestCase {
@@ -62,5 +63,25 @@ final class DeviceStateGateTests: XCTestCase {
         XCTAssertFalse(notice.isValid)
         XCTAssertTrue(access.finishRecheck(access.beginRecheck(), account: "a") { true })
         XCTAssertThrowsError(try access.permit(for: id))
+    }
+
+    /// Review round 3: a poll that finds traffic closed before its first fetch says so, and a stale
+    /// caller permit while traffic is open is not reported as a closed gate.
+    func testAPollStoppedBeforeItsFetchReportsAClosedGateOnly() async throws {
+        let harness = DeviceHarness()
+        let phone = try harness.makeDevice(.iOS)
+        let access = phone.messenger.upgradeAccess
+        access.setAvailable(false)
+        let closed = try await phone.messenger.poll()
+        XCTAssertTrue(closed.gateClosedBeforeFetch)
+        access.setAvailable(true)
+        let open = try await phone.messenger.poll()
+        XCTAssertFalse(open.gateClosedBeforeFetch)
+        let stale = try access.permit()
+        access.setAvailable(false)
+        access.setAvailable(true)
+        let reopened = try await phone.messenger.poll(permit: stale)
+        XCTAssertFalse(reopened.gateClosedBeforeFetch)
+        XCTAssertTrue(reopened.outcomes.isEmpty)
     }
 }

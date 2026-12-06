@@ -57,7 +57,7 @@ public final class AppModel {
         willSet {
             upgradePollTask?.cancel()
             upgradePollTask = nil
-            if services != nil { deviceAccess.invalidateAccount() }
+            if services != nil { deviceAccess.invalidateAccount(.servicesStopped) }
         }
     }
     @ObservationIgnored var pendingSetup: PendingSetup?
@@ -74,7 +74,7 @@ public final class AppModel {
     /// Macs removed on this iPhone, so their disappearance is not reported
     /// as a removal by the Mac.
     @ObservationIgnored var locallyRemoved: Set<DeviceID> = []
-    @ObservationIgnored var inboxWork: Task<Void, Never>?
+    @ObservationIgnored var inboxWork: Task<BackgroundPushOutcome, Never>?
     @ObservationIgnored var pollAgain = false
     /// The stored requests, decisions and markers, as last saved.
     @ObservationIgnored var approvals = StoredApprovals()
@@ -143,11 +143,18 @@ public final class AppModel {
     /// The key and the file are known to be deleted, and nothing was written since.
     @ObservationIgnored var historyErased = false
     @ObservationIgnored var accountWatch: Task<Void, Never>?
-    @ObservationIgnored private var started = false
+    @ObservationIgnored private var launch: Task<Void, Never>?
 
     public init(environment: AppEnvironment) {
         self.environment = environment
         deliveryRecords = environment.localState.deliveryRecords
+        let log = environment.log
+        deviceAccess.onGateChange { change in
+            switch change {
+            case .closed(let reason): log(.gateClosed(reason))
+            case .reopened: log(.gateReopened)
+            }
+        }
         deviceAccess.onAuthenticationFailure { [weak self] epoch in
             Task { @MainActor in
                 guard let self, let services = self.services, self.deviceAccess.generation == epoch else { return }
@@ -175,10 +182,35 @@ public final class AppModel {
 
     /// Restores a stored identity, or shows the welcome screen. Nothing here
     /// creates a CloudKit container unless an identity exists, which only
-    /// the welcome checks create.
+    /// the welcome checks create. Later callers, such as a background push
+    /// that launched the app, join the launch already running. A launch that
+    /// could not read the keychain (`launchMayRecover`) is tried again by the
+    /// next caller: the next push, or protected data becoming available.
     public func start() async {
-        guard !started else { return }
-        started = true
+        if let launch { return await launch.value }
+        guard stage == .starting || launchMayRecover else { return }
+        await relaunch()
+    }
+
+    /// The last launch could not read the keychain, for example before the first unlock;
+    /// nothing says the stored identity is bad, so a later launch may restore it.
+    var launchMayRecover: Bool { stage == .welcome && welcomeStep == .failed(.keychainFailed) }
+
+    /// Runs a launch that later callers join. Only called with no launch running: a running
+    /// launch keeps the stage at `.starting`, set before anything suspends, where the welcome
+    /// checks do not run and a push is kept until the identity is restored.
+    private func relaunch() async {
+        stage = .starting
+        welcomeStep = .intro
+        let launch = Task {
+            await launchOnce()
+            if launchMayRecover { self.launch = nil }
+        }
+        self.launch = launch
+        await launch.value
+    }
+
+    private func launchOnce() async {
         watchAccount()
         do {
             if try environment.keychain.data(for: DeviceKeychainAccount.deletion) != nil {
@@ -293,8 +325,7 @@ public final class AppModel {
             do {
                 if try keychain.loadBlobs() != nil {
                     welcomeStep = .intro
-                    started = false
-                    await start()
+                    await relaunch()
                     return
                 }
             } catch {
@@ -511,7 +542,12 @@ public final class AppModel {
                 listNotice = .removedByMac(name: device.displayName)
             }
             guard self.services === services else { return }
-            pairedMacs = list.devices.map { PairedMacRow($0, revoked: revokedPairings.contains($0.pairingID)) }
+            let rows = list.devices.map { PairedMacRow($0, revoked: revokedPairings.contains($0.pairingID)) }
+            for row in rows {
+                guard let before = pairedMacs.first(where: { $0.id == row.id }), before.phase != row.phase else { continue }
+                environment.log(.upgradePhaseChanged(from: before.phase, to: row.phase))
+            }
+            pairedMacs = rows
             scheduleUpgradePoll(needed: list.needsUpgradePoll(on: .iOS))
             rebuildRequests(list: list)
         } catch PairedDeviceListError.malformed {
