@@ -91,10 +91,12 @@ final class DeviceUpgradePollingTests: XCTestCase {
         try await h.waitUntil { h.script.pollSleep.isWaiting }
         h.script.pollSleep.pass()
         try await h.waitUntil { h.script.loggedEvents.contains(.pollSkippedGateClosed) }
-        try await h.waitUntil { h.coordinator.account == .available && h.coordinator.pollTask == nil }
+        // The recheck reopens traffic and restarts the 30-second poll.
+        try await h.waitUntil {
+            h.coordinator.account == .available && h.coordinator.upgradePollTask != nil && h.coordinator.pollTask == nil
+        }
         XCTAssertTrue(h.script.loggedEvents.contains(.gateClosed(.accountCheck)))
         XCTAssertTrue(h.script.loggedEvents.contains(.gateReopened))
-        XCTAssertNotNil(h.coordinator.upgradePollTask)
 
         // Five minutes after the Offer the iPhone answers, then each side finishes on its own.
         h.clock.advance(by: 180)
