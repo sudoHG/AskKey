@@ -406,7 +406,7 @@ extension Vault {
             var list = try storedPairedDevices(keys: keys, vaultKey: key)
             if list.listAccount == name { return true }
             guard list.devices.isEmpty else { return false }
-            list.listAccount = name
+            list.adopt(account: name)
             try replaceDeviceList(list, keys: keys, key: key)
             return true
         }

@@ -158,11 +158,25 @@ final class PairedMacsTests: XCTestCase {
         XCTAssertTrue(try store.revokedPairings().isEmpty)
     }
 
-    func testRemovalWhenTheNoticeCannotBeSentSaysSo() async throws {
+    /// The banner stays while the kept notice is unsent; a later inbox pass sends it and clears the banner (#384).
+    func testRemovalWhenTheNoticeCannotBeSentSaysSoUntilALaterPassSendsIt() async throws {
+        let phoneID = try world.phone.deviceID
         world.cloud.failSends { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }
         await world.model.removeMac(id: macRowID)
         XCTAssertTrue(world.model.pairedMacs.isEmpty)
         XCTAssertEqual(world.model.listNotice, .removed(name: TestWorld.macName, macWasTold: false))
+        XCTAssertTrue(world.traffic.all.contains(.unpairNotice(.deferred(.sendFailed))))
+        world.cloud.failSends(where: nil)
+        await world.model.processInbox()
+        XCTAssertEqual(world.model.listNotice, .removed(name: TestWorld.macName, macWasTold: false), "a failed send waits 30 seconds")
+        world.clock.advance(by: 31)
+        await world.model.processInbox()
+        XCTAssertNil(world.model.listNotice)
+        XCTAssertTrue(world.traffic.all.contains(.unpairNotice(.sent)))
+        XCTAssertEqual(world.cloud.sent(.unpairNotice, from: phoneID).count, 2)
+        _ = try await world.mac.poll()
+        let macList = try await world.mac.pairedDevices()
+        XCTAssertTrue(macList.isEmpty, "the Mac removes this iPhone when the retried notice arrives")
     }
 
     func testDeliveryCheckIsAnsweredAtOnceWithoutAPromptAndRecordedAsPolling() async throws {

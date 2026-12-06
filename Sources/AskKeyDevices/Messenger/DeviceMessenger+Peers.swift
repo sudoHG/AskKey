@@ -72,36 +72,6 @@ extension DeviceMessenger {
         }
     }
 
-    /// Removes a paired device at once, ends any pairing session or delivery
-    /// check with it, then sends it an unpair notice. Returns whether the
-    /// notice was sent; the local removal holds either way.
-    @discardableResult
-    public func removeDevice(_ id: DeviceID) async throws -> Bool {
-        // End the sessions first, so that none can add the device back while
-        // the list is being written.
-        let noticePermit = try? upgradeAccess.permit()
-        try upgradeAccess.revokePeer(id, latch: registry.latchRemoval)
-        beginChangingPeer(id)
-        defer { endChangingPeer(id) }
-        let effects = endSessions(with: id)
-        var removed: PairedDevice?
-        while let entry = try await registry.list().device(id) {
-            if try await commit(.remove(id, pairingID: entry.pairingID)) == .applied { removed = entry }
-        }
-        await perform(effects)
-        guard let entry = removed else { throw DeviceMessengerError.unknownDevice }
-        guard entry.card.isHybrid || entry.phase == .committing else { return false }
-        do {
-            let sealed = try seal(.unpairNotice, PairingIDPayload(pairingID: entry.pairingID).encoded, to: entry.unpairCard(),
-                                  lifetime: MessageKind.unpairNoticeLifetime, now: clock.now())
-            guard let noticePermit else { return false }
-            try await transport.send(sealed.envelope, permit: noticePermit.removalNotice(for: entry.pairingID))
-            return noticePermit.isValid
-        } catch {
-            return false
-        }
-    }
-
     func beginChangingPeer(_ id: DeviceID) {
         changingPeers[id, default: 0] += 1
         sendPermits.removeValue(forKey: id)?.invalidate()
@@ -121,9 +91,13 @@ extension DeviceMessenger {
 
     func seal(_ kind: MessageKind, _ payload: Data, to card: DeviceCard, lifetime: TimeInterval,
               now: Date) throws -> MessageCodec.Sealed {
-        let sentAt = UnixTime.seconds(now)
-        return try MessageCodec.seal(kind: kind, payload: payload, identity: identity, to: card,
-                                     scope: Data(payload.prefix(16)), preSharedKey: nil, sentAt: sentAt,
-                                     expiresAt: sentAt + Int64(lifetime))
+        try seal(kind, payload, to: card, expiresAt: now.addingTimeInterval(lifetime), now: now)
+    }
+
+    func seal(_ kind: MessageKind, _ payload: Data, to card: DeviceCard, expiresAt: Date,
+              now: Date) throws -> MessageCodec.Sealed {
+        try MessageCodec.seal(kind: kind, payload: payload, identity: identity, to: card,
+                              scope: Data(payload.prefix(16)), preSharedKey: nil, sentAt: UnixTime.seconds(now),
+                              expiresAt: UnixTime.seconds(expiresAt))
     }
 }

@@ -33,6 +33,7 @@ extension DeviceCoordinator {
         let phase = await messenger.pairingPhase
         guard lifecycle == self.lifecycle, deviceStorageIsCurrent() else { return }
         if let list {
+            owedUnpairNotices = Set(list.unpairNotices.map(\.pairingID))
             listedDevices = list.devices
             unreachableDevices = unreachableDevices.filter { id in list.device(id) != nil }
             reconcileActiveApprovers(with: list.devices)
@@ -46,11 +47,12 @@ extension DeviceCoordinator {
     }
 
     /// Polls every 30 seconds while an existing pairing waits for its automatic
-    /// upgrade and the account is available. Every row update decides again,
-    /// so an account that returns after a check restarts it without a fetch.
+    /// upgrade, or a removal's unpair notice waits to be sent, and the account is
+    /// available. Every row update decides again, so an account that returns
+    /// after a check restarts it without a fetch.
     private func scheduleUpgradePoll() {
         guard environment.automaticPolling, services != nil, account == .available,
-              PairedDeviceList.needsUpgradePoll(listedDevices, on: .macOS) else {
+              PairedDeviceList.needsUpgradePoll(listedDevices, on: .macOS) || !owedUnpairNotices.isEmpty else {
             upgradePollTask?.cancel()
             upgradePollTask = nil
             return

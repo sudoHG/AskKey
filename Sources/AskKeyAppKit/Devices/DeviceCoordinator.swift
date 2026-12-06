@@ -168,6 +168,10 @@ package final class DeviceCoordinator {
     @ObservationIgnored var listedDevices: [PairedDevice] = [] {
         didSet { logUpgradeProgress(from: oldValue) }
     }
+    /// Unpair notices still owed to removed devices, as last read, and the removal whose unsent notice
+    /// `lastIssue` reports, which a later poll's successful retry clears.
+    @ObservationIgnored var owedUnpairNotices: Set<PairingID> = []
+    @ObservationIgnored var untoldRemoval: PairingID?
     /// The device a pairing just added, which gets a delivery check.
     @ObservationIgnored var deliveryCheckAfterPairing: DeviceID?
     /// The open system authentication prompt for the pairing confirmation;
@@ -309,6 +313,8 @@ package final class DeviceCoordinator {
         isAuthenticatingPairing = false
         account = .unknown
         listedDevices = []
+        owedUnpairNotices = []
+        untoldRemoval = nil
         unreachableDevices = []
         deliveryCheckAfterPairing = nil
         devices = []
@@ -474,6 +480,7 @@ package final class DeviceCoordinator {
             guard lifecycle == self.lifecycle else { return }
             if report.gateClosedBeforeFetch { environment.log(.pollSkippedGateClosed) }
             for refusal in report.refusals { environment.log(.messageRefused(refusal)) }
+            noteUnpairNotices(report)
             if services.messenger === messenger, let token { try? permit.checked { saveToken(token, account: account) } }
         } catch DeviceIdentityError.unusable {
             guard lifecycle == self.lifecycle else { return }

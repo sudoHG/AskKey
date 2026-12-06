@@ -327,10 +327,13 @@ extension DeviceMessenger {
             if try await transport.sendCreatingRecord(envelope, permit: permit) { upgradeSaves &+= 1 }
             // An inbound reply or removal can supersede a save while CloudKit is answering.
             guard permit.isValid, sendPermits[expected.deviceID] === permit else { return }
-            if expected.acknowledgement != nil {
-                var delivered = expected
+            // A delivery check or a rename may have changed the entry's other fields while CloudKit
+            // answered; the saved acknowledgement still settles, or it would be sent again every 30 seconds.
+            if expected.acknowledgement != nil, let current = try await registry.list().device(expected.deviceID),
+               current.pairingID == expected.pairingID, current.sameProtocolState(as: expected) {
+                var delivered = current
                 delivered.acknowledgementPending = false
-                try await persist(delivered, after: expected, epoch: epoch)
+                try await persist(delivered, after: current, epoch: epoch)
             }
             upgradeRetry[expected.pairingID] = clock.now().addingTimeInterval(30)
         } catch DeviceTransportError.rateLimited(let wait) {

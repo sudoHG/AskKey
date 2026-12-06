@@ -71,6 +71,28 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         XCTAssertTrue(phoneList.isEmpty, "the iPhone removed the Mac after the notice")
     }
 
+    /// A notice that cannot go out is logged by reason, kept, and sent by a later poll, which clears the issue.
+    func testAnUnsentUnpairNoticeIsLoggedRetriedAndThenClearsTheIssue() async throws {
+        try await harness.pairPhone()
+        let coordinator = harness.coordinator
+        harness.transport.failNextSends(with: [.networkUnavailable])
+        let removed = await coordinator.removeDevice(harness.phone.deviceID)
+        XCTAssertTrue(removed)
+        XCTAssertEqual(coordinator.lastIssue, .unpairNoticeNotSent)
+        XCTAssertTrue(harness.script.loggedEvents.contains(.unpairNotice(.deferred(.sendFailed))))
+        XCTAssertEqual(try harness.library.vault.storedPairedDeviceList().unpairNotices.count, 1)
+        await coordinator.refresh()
+        XCTAssertEqual(coordinator.lastIssue, .unpairNoticeNotSent, "a failed send waits 30 seconds")
+        harness.clock.advance(by: 31)
+        await coordinator.refresh()
+        XCTAssertNil(coordinator.lastIssue)
+        XCTAssertTrue(harness.script.loggedEvents.contains(.unpairNotice(.sent)))
+        XCTAssertEqual(try harness.library.vault.storedPairedDeviceList().unpairNotices, [])
+        try await harness.phone.poll()
+        let phoneList = try await harness.phone.pairedDevices()
+        XCTAssertTrue(phoneList.isEmpty, "the iPhone removed the Mac after the retried notice")
+    }
+
     func testRemovalAndRenamingNeedTheManagementSession() async throws {
         try await harness.pairPhone()
         let coordinator = harness.coordinator

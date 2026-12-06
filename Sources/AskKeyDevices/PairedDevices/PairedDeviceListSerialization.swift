@@ -18,6 +18,14 @@ extension PairedDeviceList {
         var owner: Data?
         var listAccount: String?
         let devices: [Entry]
+        /// Absent when no unpair notice is owed, so earlier lists keep their exact bytes.
+        var unpairNotices: [StoredNotice]?
+    }
+
+    private struct StoredNotice: Codable {
+        let card: Data
+        let pairingID: Data
+        let expiresAt: Int64
     }
 
     private struct Entry: Codable {
@@ -68,7 +76,7 @@ extension PairedDeviceList {
     }
 
     public func serialized(owner: DeviceCard? = nil) throws -> Data {
-        guard owner != nil || (listAccount == nil && devices.allSatisfy({
+        guard owner != nil || (listAccount == nil && unpairNotices.isEmpty && devices.allSatisfy({
             $0.phase == .legacy && !$0.card.isHybrid && $0.legacyPublication == nil
         })) else {
             throw PairedDeviceListError.malformed
@@ -82,8 +90,11 @@ extension PairedDeviceList {
                   acknowledgement: device.acknowledgement, acknowledgementPending: device.acknowledgement.map { _ in device.acknowledgementPending },
                   legacyPublication: device.legacyPublication)
         }
+        let notices = unpairNotices.map {
+            StoredNotice(card: $0.card.bytes, pairingID: $0.pairingID.rawValue, expiresAt: UnixTime.seconds($0.expiresAt))
+        }
         return try Self.encode(Document(version: owner == nil ? 2 : 3, owner: owner.map { UpgradeProof.hash($0.bytes) },
-                                        listAccount: listAccount, devices: entries))
+                                        listAccount: listAccount, devices: entries, unpairNotices: notices.isEmpty ? nil : notices))
     }
 
     public init(serialized data: Data, owner: DeviceCard? = nil) throws {
@@ -137,6 +148,7 @@ extension PairedDeviceList {
         do {
             try self.init(devices: devices)
             listAccount = document.listAccount
+            unpairNotices = try Self.decode(document.unpairNotices, owner: owner, devices: devices)
             if let owner {
                 // A finished pre-release step re-encodes differently; its stored form must still be canonical.
                 guard try (finishedConsent ? Self.encode(document) : serialized(owner: owner)) == data,
@@ -147,6 +159,24 @@ extension PairedDeviceList {
         } catch {
             throw PairedDeviceListError.malformed
         }
+    }
+
+    /// Each notice names a removed pairing: an upgraded card that is neither this device's nor an entry's
+    /// device, a pairing ID no entry holds, and no two notices for one device or pairing.
+    private static func decode(_ stored: [StoredNotice]?, owner: DeviceCard?, devices: [PairedDevice]) throws -> [PendingUnpairNotice] {
+        guard let stored else { return [] }
+        guard let owner, !stored.isEmpty, stored.count <= maximumCount else { throw PairedDeviceListError.malformed }
+        var notices: [PendingUnpairNotice] = []
+        for item in stored {
+            guard let card = try? DeviceCard(bytes: item.card), card.isHybrid, let pairingID = PairingID(rawValue: item.pairingID),
+                  isValidTime(item.expiresAt), card.compressedPublicKeys.isDisjoint(with: owner.compressedPublicKeys),
+                  !devices.contains(where: { $0.deviceID == card.deviceID || $0.pairingID == pairingID }),
+                  !notices.contains(where: { $0.deviceID == card.deviceID || $0.pairingID == pairingID }) else {
+                throw PairedDeviceListError.malformed
+            }
+            notices.append(PendingUnpairNotice(card: card, pairingID: pairingID, expiresAt: UnixTime.date(item.expiresAt)))
+        }
+        return notices
     }
 
     private static func isValidTime(_ seconds: Int64) -> Bool {

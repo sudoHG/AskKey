@@ -270,6 +270,7 @@ extension AppModel {
             }
             outcomes = report.outcomes
             AppLog.refusals(report.refusals)
+            noteUnpairNotices(report)
         } catch DeviceIdentityError.unusable, DeviceIdentityError.secureEnclaveUnavailable {
             guard self.services === services else { return .failed }
             identityBecameUnusable()
@@ -293,6 +294,15 @@ extension AppModel {
         await serviceApprovals()
         if fetchFailed || outcomes.values.contains(.failed) { return .failed }
         return outcomes.values.contains(.processed) ? .newData : .noData
+    }
+
+    /// Logs what became of kept unpair notices, and clears the banner of the
+    /// removal whose notice has now gone out.
+    private func noteUnpairNotices(_ report: InboxReport) {
+        for event in report.unpairNotices { environment.log(.unpairNotice(event)) }
+        guard let untold = untoldRemoval, report.sentUnpairNotices.contains(untold) else { return }
+        untoldRemoval = nil
+        if case .removed(_, false)? = listNotice { listNotice = nil }
     }
 
     /// Fetches by name, once each, the records pushes named that the zone

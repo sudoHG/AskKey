@@ -74,6 +74,9 @@ public final class AppModel {
     /// Macs removed on this iPhone, so their disappearance is not reported
     /// as a removal by the Mac.
     @ObservationIgnored var locallyRemoved: Set<DeviceID> = []
+    /// The removal whose unsent unpair notice `listNotice` reports; its banner
+    /// clears once a later inbox pass sends the kept notice.
+    @ObservationIgnored var untoldRemoval: PairingID?
     @ObservationIgnored var inboxWork: Task<BackgroundPushOutcome, Never>?
     @ObservationIgnored var pollAgain = false
     /// The stored requests, decisions and markers, as last saved.
@@ -491,8 +494,10 @@ public final class AppModel {
         do {
             try services.listStore.latchRemoval(entry.pairingID)
             revoke(entry)
-            let told = try await services.messenger.removeDevice(deviceID)
-            listNotice = .removed(name: row.name, macWasTold: told)
+            let notice = try await services.messenger.removeDevice(deviceID)
+            if notice != .sent { environment.log(.unpairNotice(notice)) }
+            listNotice = .removed(name: row.name, macWasTold: notice == .sent)
+            if case .deferred = notice { untoldRemoval = entry.pairingID } else { untoldRemoval = nil }
         } catch DeviceMessengerError.unknownDevice {
             // Already gone, for example because the Mac removed this iPhone first.
         } catch {
@@ -548,7 +553,7 @@ public final class AppModel {
                 environment.log(.upgradePhaseChanged(from: before.phase, to: row.phase))
             }
             pairedMacs = rows
-            scheduleUpgradePoll(needed: list.needsUpgradePoll(on: .iOS))
+            scheduleUpgradePoll(needed: list.needsUpgradePoll(on: .iOS) || !list.unpairNotices.isEmpty)
             rebuildRequests(list: list)
         } catch PairedDeviceListError.malformed {
             if self.services === services { identityBecameUnusable() }

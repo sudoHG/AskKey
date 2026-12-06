@@ -53,6 +53,30 @@ final class UpgradePushTests: XCTestCase {
         TestWorld.alertPush(for: pair.phone.deviceID, record: "hint")
     }
 
+    /// #384: a pairing an earlier release created, upgraded by this build with the app's own list store,
+    /// then removed on the iPhone, tells the Mac, which removes the iPhone.
+    func testRemovingAnUpgradedMacTellsIt() async throws {
+        let pair = try await offeredPair(), w = pair.world
+        for _ in 0..<2 {
+            await w.model.processInbox()
+            try await drain(w.model.services?.messenger)
+            _ = try await pair.mac.poll()
+            try await drain(pair.mac)
+        }
+        XCTAssertEqual(w.model.pairedMacs.first?.phase, .active)
+        let macEntry = try await pair.mac.pairedDevices().first
+        XCTAssertEqual(macEntry?.phase, .active)
+        let removed = await w.model.removeMac(id: pair.mac.deviceID.text)
+        XCTAssertTrue(removed)
+        guard case .removed(_, true)? = w.model.listNotice else {
+            return XCTFail("the Mac was not told: \(String(describing: w.model.listNotice))")
+        }
+        XCTAssertEqual(w.cloud.sent(.unpairNotice, from: pair.phone.deviceID).count, 1)
+        _ = try await pair.mac.poll()
+        let macList = try await pair.mac.pairedDevices()
+        XCTAssertTrue(macList.isEmpty)
+    }
+
     /// The push's pass resends the card publication, which CloudKit holds, and queues Ready behind it.
     func testABackgroundPushReturnsOnlyOnceItsQueuedReadyReachedCloudKit() async throws {
         let pair = try await offeredPair(), w = pair.world, gate = PushGate()

@@ -472,6 +472,40 @@ final class NotificationProcessorTests: XCTestCase {
         XCTAssertEqual(world.sent, [])
     }
 
+    /// #384: the app removed a Mac whose pairing went through the automatic upgrade and still owes it the
+    /// unpair notice, so that Mac keeps sending. Neither its delivery check nor its request gets a reply,
+    /// also when the removal had only latched its pairing.
+    func testAnUpgradedMacRemovedWithItsNoticeStillOwedGetsNoReply() async throws {
+        for latchedOnly in [true, false] {
+            for delivery in [false, true] {
+                let world = try NotificationWorld()
+                let writer = PairedDeviceListKeychainStore(store: world.keychain)
+                let owner = try XCTUnwrap(world.phone.frozenCard)
+                var list = try writer.loadPairedDeviceList()
+                var upgraded = try XCTUnwrap(list.device(world.mac.identity.id))
+                upgraded.receipt = try UpgradeProof(owner: owner, peer: upgraded, candidate: upgraded.card).base + Data(repeating: 7, count: 32)
+                try list.apply(.add(upgraded))
+                world.keychain.seed(try list.serialized(owner: owner), for: DeviceKeychainAccount.pairedDevices)
+                if latchedOnly {
+                    try writer.latchRemoval(world.mac.pairingID)
+                } else {
+                    var removed = try writer.loadPairedDeviceList()
+                    try removed.apply(.removeNotifying(world.mac.identity.id, pairingID: world.mac.pairingID,
+                                                       expiresAt: world.clock.now().addingTimeInterval(MessageKind.unpairNoticeLifetime)))
+                    try writer.savePairedDeviceList(removed)
+                    XCTAssertEqual(try writer.loadPairedDeviceList().unpairNotices.map(\.pairingID), [world.mac.pairingID])
+                }
+                let name = delivery ? try await world.sendDeliveryCheck().text : try world.sendRequest().request.sealed.envelope.recordName
+
+                let decision = try await world.process(world.push(for: name))
+
+                XCTAssertEqual(decision, latchedOnly ? .generic(.listUnavailable) : .generic(.refused(.unknownSender)),
+                               "latched only: \(latchedOnly), delivery check: \(delivery)")
+                XCTAssertEqual(world.sent, [])
+            }
+        }
+    }
+
     func testAMissingInboxZoneIsNeverRecreated() async throws {
         let world = try NotificationWorld()
         let push = try world.sendRequest().push
