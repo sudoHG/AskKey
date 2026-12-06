@@ -101,8 +101,9 @@ public actor DeviceMessenger {
     var upgradeRetryTasks: [PairingID: Task<Void, Never>] = [:]
     /// Phases that advanced while an earlier step's save was still out; their first step follows it.
     var queuedAdvances: Set<PairingID> = []
-    /// Upgrade sends being prepared or saved, and the callers waiting until none are.
+    /// Upgrade sends being prepared or saved, the callers waiting until none are, and the steps saved.
     var upgradeActivity = 0
+    var upgradeSaves: UInt64 = 0
     var upgradeIdleWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     var upgradeInFlight: Set<PairingID> = []
     var sendPermits: [DeviceID: DeviceSendPermit] = [:]

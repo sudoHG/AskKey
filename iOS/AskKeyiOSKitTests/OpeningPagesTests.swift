@@ -379,7 +379,7 @@ final class OpeningPagesTests: XCTestCase {
         await waitUntil { if case .ended? = self.model.opening?.step { true } else { false } }
         XCTAssertEqual(model.openingPhase(at: now), .ended(nil), "not unverified")
         gate.open()
-        await pass.value
+        _ = await pass.value
         await tapped.value
         XCTAssertEqual(model.openingPhase(at: now), .ended(nil))
         XCTAssertTrue(model.requests.isEmpty)
@@ -398,7 +398,7 @@ final class OpeningPagesTests: XCTestCase {
         let tapped = Task { await self.tap(name) }
         await waitUntil { self.model.opening.map { $0.step != .fetchDue && $0.step != .fetching } ?? false }
         gate.open()
-        await pass.value
+        _ = await pass.value
         await tapped.value
         XCTAssertEqual(model.openingPhase(at: now), .unverified)
     }

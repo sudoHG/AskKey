@@ -101,6 +101,27 @@ extension DeviceUpgradeTests {
         await XCTAssertEqualAsync(await messenger.queuedAdvances, [])
     }
 
+    /// Review round 5: a step parked while traffic was closed, for a pairing removed since, cannot keep
+    /// settling from finishing at every later wake; the next pass drops it and sends nothing.
+    func testAParkedStepForARemovedPairingDoesNotHoldSettling() async throws {
+        let h = DeviceHarness(), mac = try h.makeDevice(.macOS), phone = try h.makeDevice(.iOS)
+        let pair = try XCTUnwrap(PairingID(rawValue: Data(repeating: 75, count: 16)))
+        let gate = try await queueReadyBehindAHeldPublication(h, mac: mac, phone: phone, pair: pair)
+        let messenger = phone.messenger, access = messenger.upgradeAccess
+        access.setAvailable(false)
+        gate.open()
+        let parked = await messenger.settleUpgradeSends(until: .distantFuture)
+        XCTAssertFalse(parked)
+        await XCTAssertEqualAsync(await messenger.queuedAdvances, [pair])
+        access.setAvailable(true)
+        _ = try await messenger.removeDevice(mac.id)
+        _ = try await phone.poll()
+        await XCTAssertEqualAsync(await messenger.queuedAdvances, [])
+        let settled = await messenger.settleUpgradeSends(until: .distantFuture)
+        XCTAssertTrue(settled)
+        XCTAssertNil(h.transport.lastSent(.upgradeReady, from: phone.id))
+    }
+
     /// A queued step follows a removal, never the pairing it replaced.
     func testAQueuedAdvanceForARemovedPairingSendsNothing() async throws {
         let h = DeviceHarness(), mac = try h.makeDevice(.macOS), phone = try h.makeDevice(.iOS)

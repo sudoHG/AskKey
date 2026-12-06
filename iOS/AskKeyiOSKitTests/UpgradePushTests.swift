@@ -112,6 +112,46 @@ final class UpgradePushTests: XCTestCase {
         XCTAssertEqual(relaunched.stage, .ready, "a restored launch is not run again")
     }
 
+    /// Review round 5: the fetch result follows what the wake did. Answering the Offer is new data; a
+    /// duplicate push that finds the inbox empty and sends nothing is no data; a failed zone fetch, and a
+    /// pass whose account check leaves traffic closed before the fetch, are failed fetches.
+    func testTheFetchResultFollowsWhatTheWakeDid() async throws {
+        let pair = try await offeredPair(), w = pair.world
+        w.clock.advance(by: 31)
+        let answered = await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now())
+        XCTAssertEqual(answered, .newData)
+        XCTAssertEqual(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).count, 1)
+        let duplicate = await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now())
+        XCTAssertEqual(duplicate, .noData)
+        w.cloud.zoneFetchesFail = true
+        let failedFetch = await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now())
+        XCTAssertEqual(failedFetch, .failed)
+        w.cloud.zoneFetchesFail = false
+        w.cloud.accountState = .temporarilyUnavailable
+        w.model.deviceAccess.invalidateAccount()
+        w.cloud.clearCalls()
+        let closed = await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now())
+        XCTAssertEqual(closed, .failed)
+        XCTAssertFalse(w.cloud.calls(by: pair.phone.deviceID).contains(.zoneFetch))
+    }
+
+    /// Review round 5: a Ready save still out at the deadline leaves the wake unfinished, and Ready goes
+    /// out once the save ends.
+    func testAReadySaveStillOutAtTheDeadlineIsAFailedFetch() async throws {
+        let pair = try await offeredPair(), w = pair.world, gate = PushGate()
+        w.clock.advance(by: 31)
+        w.cloud.sendHook = { envelope in
+            if envelope.kind == Int64(MessageKind.upgradeReady.rawValue) { await gate.wait() }
+        }
+        let arrivedAt = w.clock.now().addingTimeInterval(0.3 - AppModel.backgroundPushBudget)
+        let outcome = await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: arrivedAt)
+        XCTAssertEqual(outcome, .failed)
+        try await gate.waitForArrivals(1)
+        gate.open()
+        try await drain(w.model.services?.messenger)
+        XCTAssertEqual(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).count, 1)
+    }
+
     /// A push this device cannot read as its own is reported as no data, without a fetch.
     func testAPushForAnotherDeviceReportsNoData() async throws {
         let pair = try await offeredPair(), w = pair.world

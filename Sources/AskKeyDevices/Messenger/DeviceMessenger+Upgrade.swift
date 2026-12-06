@@ -161,6 +161,9 @@ extension DeviceMessenger {
 
     func retryUpgrades() async throws {
         guard let owner = identity.frozenCard, let epoch = try? upgradeAccess.token(), let list = try? await registry.list() else { return }
+        // A step queued for a pairing that was removed, or that owes nothing more, cannot keep settling waiting.
+        let owing = list.devices.filter { $0.platform != platform && ($0.phase != .active || $0.owesAcknowledgement(on: platform)) }
+        queuedAdvances.formIntersection(owing.map(\.pairingID))
 
         for entry in list.devices where entry.platform != platform {
             guard entry.phase != .active || entry.owesAcknowledgement(on: platform) else { continue }
@@ -287,6 +290,10 @@ extension DeviceMessenger {
     /// and a step a concurrent retry claimed, or until `deadline` on this messenger's clock. A background
     /// push calls it before the system may suspend the app. Returns whether nothing was left; on false,
     /// the durable step is retried at the next wake.
+    /// How many upgrade steps CloudKit saved since this messenger started. A background push compares
+    /// it before and after its handling to tell whether the wake sent anything.
+    public var savedUpgradeSends: UInt64 { upgradeSaves }
+
     public func settleUpgradeSends(until deadline: Date) async -> Bool {
         guard upgradeActivity > 0 else { return queuedAdvances.isEmpty }
         guard clock.now() < deadline else { return false }
@@ -317,6 +324,7 @@ extension DeviceMessenger {
         defer { releaseUpgradePermit(permit, for: expected.deviceID) }
         do {
             try await transport.send(envelope, permit: permit)
+            upgradeSaves &+= 1
             // An inbound reply or removal can supersede a save while CloudKit is answering.
             guard permit.isValid, sendPermits[expected.deviceID] === permit else { return }
             if expected.acknowledgement != nil {

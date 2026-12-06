@@ -1,6 +1,7 @@
 @testable import AskKeyDevices
 import AskKeyDevicesTestSupport
 import CloudKit
+import os
 import XCTest
 
 /// `DeviceMessenger` over the CloudKit transport, with a stand-in for the
@@ -86,6 +87,21 @@ final class CloudKitPollingTests: XCTestCase {
         access.setAvailable(true)
         let polled = try await phone.messenger.poll()
         XCTAssertFalse(polled.gateClosedBeforeFetch)
+    }
+
+    /// Review round 5: an authentication failure while the inbox is prepared closes traffic before the
+    /// zone fetch. The poll reports that skip instead of throwing, and the gate's authentication recovery
+    /// still runs, once.
+    func testAnAuthenticationFailureDuringPreparationReportsASkippedPoll() async throws {
+        let phone = try harness.makeDevice(.iOS), access = phone.messenger.upgradeAccess
+        let recoveries = OSAllocatedUnfairLock(initialState: 0)
+        access.onAuthenticationFailure { _ in recoveries.withLock { $0 += 1 } }
+        service.subscriptionFetchError = CKError(.notAuthenticated)
+        let skipped = try await phone.messenger.poll()
+        XCTAssertTrue(skipped.gateClosedBeforeFetch)
+        XCTAssertTrue(skipped.outcomes.isEmpty)
+        XCTAssertEqual(recoveries.withLock { $0 }, 1)
+        XCTAssertNil(try? access.token(), "traffic stays closed until the platform checks the account again")
     }
 
     func testPairingAndADeliveryCheckLeaveEveryInboxEmpty() async throws {

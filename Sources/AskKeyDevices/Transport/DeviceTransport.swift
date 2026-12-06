@@ -167,9 +167,16 @@ public enum DeviceTransportError: Error, Equatable, Sendable {
 public struct DeviceTrafficClosedBeforeFetch: Error, Equatable, Sendable {
     public init() {}
 
-    /// The refusal a closed gate gives a permit, as this error; any other error unchanged.
+    /// The refusal a closed gate gives a permit, or an authentication failure that closed the gate,
+    /// as this error; any other error unchanged. Authentication recovery runs from the gate's failure
+    /// report, which is made here too, so the caller needs only to learn that the fetch never ran.
     public static func refining(_ error: Error, permit: DeviceSendPermit) -> Error {
-        guard error as? DeviceMessageRefusal == .bindingMismatch, (try? permit.access.token()) == nil else { return error }
+        switch error {
+        case DeviceMessageRefusal.bindingMismatch: break
+        case DeviceTransportError.notAuthenticated: permit.access.reportAuthenticationFailure(in: permit.epoch)
+        default: return error
+        }
+        guard (try? permit.access.token()) == nil else { return error }
         return DeviceTrafficClosedBeforeFetch()
     }
 }

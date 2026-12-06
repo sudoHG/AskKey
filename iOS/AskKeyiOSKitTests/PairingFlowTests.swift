@@ -184,7 +184,7 @@ final class PairingFlowTests: XCTestCase {
         XCTAssertEqual(flow.stage, .scanning)
         XCTAssertEqual(cloud.calls(by: phone), [.accountState, .accountState])
         releasePoll.finish()
-        await poll.value
+        _ = await poll.value
         cloud.callHook = nil
         flow.dismissScanProblem()
         await flow.handleScanned(qr.text)

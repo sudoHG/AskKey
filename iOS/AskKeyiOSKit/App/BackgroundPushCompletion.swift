@@ -1,13 +1,15 @@
 import Foundation
 import os
 
-/// What handling a background push found, for the system's fetch completion handler.
+/// What handling a background push, or an inbox pass, found, for the system's fetch completion handler.
 public enum BackgroundPushOutcome: Hashable, Sendable {
-    /// The push was processed: the inbox was fetched and the upgrade sends it started were settled.
+    /// A message was received, or the wake saved an upgrade step, and nothing was left unfinished.
     case newData
-    /// The push was not for this device's identity, or there is no identity to fetch for.
+    /// The inbox was fetched and nothing new came or went; also a push not for this device's identity,
+    /// or with no identity to fetch for.
     case noData
-    /// The deadline passed first, or the identity could not be restored yet; the next wake retries.
+    /// The inbox could not be fetched, the identity could not be restored yet, or work was still out at
+    /// the deadline; the next wake retries.
     case failed
 }
 

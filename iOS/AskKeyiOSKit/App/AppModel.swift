@@ -74,7 +74,7 @@ public final class AppModel {
     /// Macs removed on this iPhone, so their disappearance is not reported
     /// as a removal by the Mac.
     @ObservationIgnored var locallyRemoved: Set<DeviceID> = []
-    @ObservationIgnored var inboxWork: Task<Void, Never>?
+    @ObservationIgnored var inboxWork: Task<BackgroundPushOutcome, Never>?
     @ObservationIgnored var pollAgain = false
     /// The stored requests, decisions and markers, as last saved.
     @ObservationIgnored var approvals = StoredApprovals()

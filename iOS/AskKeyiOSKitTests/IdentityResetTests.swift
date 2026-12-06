@@ -28,7 +28,7 @@ final class IdentityResetTests: XCTestCase {
         XCTAssertNil(world.model.listAccount)
         XCTAssertEqual(world.model.stage, .welcome)
         gate.finish()
-        await poll.value
+        _ = await poll.value
         await reset.value
         await world.model.runWelcomeChecks()
         XCTAssertThrowsError(try services.listStore.loadPairedDeviceList())
