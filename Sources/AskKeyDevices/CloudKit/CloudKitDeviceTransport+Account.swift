@@ -21,10 +21,11 @@ public enum CloudKitAccountState: Hashable, Sendable {
 }
 
 extension CloudKitDeviceTransport {
-    /// `CKContainer`'s account calls take no operation timeout. A caller whose probe has not answered by
-    /// then reads the account as temporarily unavailable, so its backoff checks again. At most one probe
-    /// is out per transport: later callers join it, each with its own deadline, and a status that comes
-    /// back after every caller gave up does not start the user record call.
+    /// `CKContainer`'s account calls take no operation timeout. A caller whose answer has not come by
+    /// then reads the account as temporarily unavailable, so its backoff checks again, and leaves nothing
+    /// waiting behind. At most one probe is out per transport. Only a probe that started after a caller
+    /// asked can answer it, so an account change between them never reaches the newer check; and a status
+    /// that comes back after its callers gave up does not start the user record call.
     public static let accountProbeDeadline: TimeInterval = 30
 
     /// The account state, compared with `storedUserRecordName`: the account
@@ -36,10 +37,9 @@ extension CloudKitDeviceTransport {
         guard !isRetired else { return .temporarilyUnavailable }
         accountQuery &+= 1
         let query = accountQuery
-        let state = Self.state(of: await joinAccountProbe(until: clock.now().addingTimeInterval(Self.accountProbeDeadline)),
-                               storedUserRecordName: storedUserRecordName, onAuthenticationFailure: onAuthenticationFailure)
-        guard !isRetired else { return .temporarilyUnavailable }
-        guard query == accountQuery else { return .temporarilyUnavailable }
+        let answer = await awaitAccountAnswer(until: clock.now().addingTimeInterval(Self.accountProbeDeadline))
+        guard !isRetired, query == accountQuery else { return .temporarilyUnavailable }
+        let state = Self.state(of: answer, storedUserRecordName: storedUserRecordName, onAuthenticationFailure: onAuthenticationFailure)
         switch state {
         case .available(let userRecordName), .accountChanged(let userRecordName):
             accountIsSignedIn(userRecordName)
@@ -49,47 +49,45 @@ extension CloudKitDeviceTransport {
         return state
     }
 
-    /// Whichever comes first: the outstanding probe's answer or this caller's deadline on the injected
-    /// clock. Neither waits for the other, because CloudKit's account calls need not stop when cancelled.
-    private func joinAccountProbe(until deadline: Date) async -> AccountCheckAnswer {
-        accountProbeDeadline = max(accountProbeDeadline ?? deadline, deadline)
-        let probe = accountProbe ?? startAccountProbe()
-        let clock = self.clock
+    /// Waits on the transport for the first probe that starts after this call, or until `deadline`,
+    /// when the caller is removed. Neither waits for the other, because CloudKit's account calls need
+    /// not stop when cancelled.
+    private func awaitAccountAnswer(until deadline: Date) async -> AccountCheckAnswer {
+        let id = UUID(), needs = accountProbes &+ 1, clock = self.clock
         return await withCheckedContinuation { (continuation: CheckedContinuation<AccountCheckAnswer, Never>) in
-            let answered = OSAllocatedUnfairLock(initialState: false)
-            let answer: @Sendable (AccountCheckAnswer) -> Void = { result in
-                if answered.withLock({ done in defer { done = true }; return !done }) { continuation.resume(returning: result) }
-            }
             let timer = Task {
                 do { try await clock.sleep(until: deadline) } catch { return }
-                answer(.expired)
+                accountWaiters.removeValue(forKey: id)?.continuation.resume(returning: .expired)
             }
-            Task {
-                let result = await probe.value
-                timer.cancel()
-                answer(result)
-            }
+            accountWaiters[id] = AccountWaiter(needs: needs, continuation: continuation, timer: timer)
+            startAccountProbeIfNeeded()
         }
     }
 
-    private func startAccountProbe() -> Task<AccountCheckAnswer, Never> {
-        let service = self.service
-        let probe = Task {
-            let answer = await Self.probeAccount(service: service) { await self.accountProbeIsWanted() }
-            accountProbeFinished()
-            return answer
-        }
+    private func startAccountProbeIfNeeded() {
+        guard accountProbe == nil, !accountWaiters.isEmpty else { return }
+        accountProbes &+= 1
+        let probe = accountProbes, service = self.service
         accountProbe = probe
-        return probe
+        Task {
+            let answer = await Self.probeAccount(service: service) { await self.accountAnswerIsWanted(by: probe) }
+            accountProbeFinished(probe, answer: answer)
+        }
     }
 
-    private func accountProbeIsWanted() -> Bool {
-        accountProbeDeadline.map { clock.now() < $0 } ?? false
+    private func accountAnswerIsWanted(by probe: UInt64) -> Bool {
+        accountWaiters.values.contains { $0.needs <= probe }
     }
 
-    private func accountProbeFinished() {
+    /// Answers the callers that asked before this probe started; any later caller gets a fresh probe.
+    private func accountProbeFinished(_ probe: UInt64, answer: AccountCheckAnswer) {
         accountProbe = nil
-        accountProbeDeadline = nil
+        for (id, waiter) in accountWaiters where waiter.needs <= probe {
+            accountWaiters[id] = nil
+            waiter.timer.cancel()
+            waiter.continuation.resume(returning: answer)
+        }
+        startAccountProbeIfNeeded()
     }
 
     private static func probeAccount(service: any CloudKitInboxService,
@@ -141,6 +139,14 @@ extension CloudKitDeviceTransport {
             continuation.onTermination = { _ in notificationCenter.removeObserver(observer) }
         }
     }
+}
+
+/// One caller of `accountState` waiting on the transport.
+struct AccountWaiter {
+    /// The first probe that may answer it: the next one to start after it asked.
+    let needs: UInt64
+    let continuation: CheckedContinuation<AccountCheckAnswer, Never>
+    let timer: Task<Void, Never>
 }
 
 /// What one shared account probe found, before each caller compares it with its own stored account.

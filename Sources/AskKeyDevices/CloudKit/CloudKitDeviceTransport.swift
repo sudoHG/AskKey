@@ -52,9 +52,10 @@ public actor CloudKitDeviceTransport: DeviceTransport, DeviceInboxRemoval {
     /// The account the last `accountState` call found signed in.
     private var observedUserRecordName: String?
     var accountQuery: UInt64 = 0
-    /// The one account probe that is out, and the latest deadline of the callers waiting for it.
-    var accountProbe: Task<AccountCheckAnswer, Never>?
-    var accountProbeDeadline: Date?
+    /// The account probe that is out, the number of probes started, and the callers waiting.
+    var accountProbe: UInt64?
+    var accountProbes: UInt64 = 0
+    var accountWaiters: [UUID: AccountWaiter] = [:]
 
     /// A transport on the private database of the container `containerIdentifier`.
     /// Create it only in a build whose signed entitlements contain that

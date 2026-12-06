@@ -1,5 +1,6 @@
 import AskKeyDevices
 import Foundation
+import os
 
 extension AppModel {
     /// The most delivery records kept.
@@ -55,16 +56,38 @@ extension AppModel {
         await processInbox()
     }
 
-    /// How long after a background push arrives the app may wait for its upgrade sends, well within
-    /// the roughly 30 seconds iOS allows before the push's completion handler must run.
-    static let pushUpgradeBudget: TimeInterval = 20
+    /// How long after a background push arrives its handling may run, well within the roughly
+    /// 30 seconds iOS allows before the push's completion handler must run.
+    static let backgroundPushBudget: TimeInterval = 20
 
-    /// A background push woke the app: before it reports the push handled and iOS may suspend it, give
-    /// an upgrade step that this wake started or queued until `pushUpgradeBudget` after `arrivedAt` to
-    /// reach CloudKit. When that runs out, the saved step goes out at the next wake.
-    public func finishUpgradeSends(pushArrivedAt arrivedAt: Date) async {
-        guard let messenger = services?.messenger else { return }
-        _ = await messenger.settleUpgradeSends(until: arrivedAt.addingTimeInterval(Self.pushUpgradeBudget))
+    /// A background push woke the app, possibly from a cold launch. One deadline, `backgroundPushBudget`
+    /// after `arrivedAt`, covers all of its handling: restoring the identity (or joining the launch
+    /// already running), the inbox pass, and the upgrade sends that pass started or queued. Returns once,
+    /// when that work is done or at the deadline, whichever comes first, so the caller completes the push
+    /// exactly once. Work still running then is durable and retried at the next wake.
+    public func handleBackgroundPush(userInfo: [AnyHashable: Any], arrivedAt: Date) async {
+        let deadline = arrivedAt.addingTimeInterval(Self.backgroundPushBudget)
+        let work = Task {
+            await start()
+            await receivedPush(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil)
+            _ = await services?.messenger.settleUpgradeSends(until: deadline)
+        }
+        let clock = environment.clock
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            let resume: @Sendable () -> Void = {
+                if resumed.withLock({ done in defer { done = true }; return !done }) { continuation.resume() }
+            }
+            let timer = Task {
+                do { try await clock.sleep(until: deadline) } catch { return }
+                resume()
+            }
+            Task {
+                await work.value
+                timer.cancel()
+                resume()
+            }
+        }
     }
 
     /// Turns the pushes kept during launch into hints for this device.
@@ -203,6 +226,10 @@ extension AppModel {
             guard mayFetch() else { return }
             let report = try await messenger.poll(permit: permit)
             let token = await messenger.inboxToken
+            if report.gateClosedBeforeFetch, self.services === services {
+                environment.log(.pollSkippedGateClosed)
+                return
+            }
             guard accountIsCurrent() else { return }
             try permit.checked {
                 if let token, var position = environment.localState.inboxPosition {

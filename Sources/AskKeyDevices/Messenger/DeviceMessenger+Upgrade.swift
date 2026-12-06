@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import os
 
 /// Only the protocol can create this capability. The store checks the predecessor under its writer lock.
 public struct VerifiedUpgradeChange: Sendable {
@@ -185,6 +184,9 @@ extension DeviceMessenger {
     /// once, or right after a save of the earlier step that is still out; resends of the same step wait
     /// 30 seconds per peer, and every send honors CloudKit's retry-after.
     private func sendUpgrade(_ entry: PairedDevice, owner: DeviceCard, epoch: UInt64, advanced: Bool = false) async throws {
+        // From preparation until the save is handed off, settling waits for this send.
+        beginUpgradeActivity()
+        defer { endUpgradeActivity() }
         let now = clock.now()
         if upgradeRetryTasks[entry.pairingID] != nil {
             if advanced { queuedAdvances.insert(entry.pairingID) }
@@ -252,15 +254,13 @@ extension DeviceMessenger {
         }
         queuedAdvances.remove(entry.pairingID)
         upgradeRetry[entry.pairingID] = now.addingTimeInterval(30)
-        let save = UUID()
-        let task = Task { [expected] in
+        beginUpgradeActivity()
+        upgradeRetryTasks[entry.pairingID] = Task { [expected] in
             try? await submitUpgrade(envelope, expected: expected, epoch: epoch, permit: permit)
             upgradeRetryTasks[entry.pairingID] = nil
             await sendQueuedAdvances()
-            upgradeSaves[save] = nil
+            endUpgradeActivity()
         }
-        upgradeRetryTasks[entry.pairingID] = task
-        upgradeSaves[save] = task
     }
 
     /// The first step of each phase that advanced behind a save, once that save is over. It re-reads
@@ -283,32 +283,34 @@ extension DeviceMessenger {
         }
     }
 
-    /// Waits until every upgrade save that is out, and each step queued behind one, has been handed to
-    /// the transport and answered, or until `deadline` on this messenger's clock. A background push calls
-    /// it before the system may suspend the app. Returns whether nothing was left; on false, the durable
-    /// step is retried at the next wake.
+    /// Waits until no upgrade send is being prepared or saved, including each step queued behind a save
+    /// and a step a concurrent retry claimed, or until `deadline` on this messenger's clock. A background
+    /// push calls it before the system may suspend the app. Returns whether nothing was left; on false,
+    /// the durable step is retried at the next wake.
     public func settleUpgradeSends(until deadline: Date) async -> Bool {
-        while !upgradeSaves.isEmpty {
-            let pending = Array(upgradeSaves.values), clock = self.clock
-            guard clock.now() < deadline else { return false }
-            let finished = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                let resumed = OSAllocatedUnfairLock(initialState: false)
-                let resume: @Sendable (Bool) -> Void = { finished in
-                    if resumed.withLock({ done in defer { done = true }; return !done }) { continuation.resume(returning: finished) }
-                }
-                let timer = Task {
-                    do { try await clock.sleep(until: deadline) } catch { return }
-                    resume(false)
-                }
-                Task {
-                    for task in pending { await task.value }
-                    timer.cancel()
-                    resume(true)
-                }
+        guard upgradeActivity > 0 else { return queuedAdvances.isEmpty }
+        guard clock.now() < deadline else { return false }
+        let id = UUID(), clock = self.clock
+        var timer: Task<Void, Never>?
+        let idle = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            upgradeIdleWaiters[id] = continuation
+            timer = Task {
+                do { try await clock.sleep(until: deadline) } catch { return }
+                upgradeIdleWaiters.removeValue(forKey: id)?.resume(returning: false)
             }
-            guard finished else { return false }
         }
-        return queuedAdvances.isEmpty
+        timer?.cancel()
+        return idle && queuedAdvances.isEmpty
+    }
+
+    private func beginUpgradeActivity() { upgradeActivity += 1 }
+
+    private func endUpgradeActivity() {
+        upgradeActivity -= 1
+        guard upgradeActivity == 0 else { return }
+        let waiters = upgradeIdleWaiters.values
+        upgradeIdleWaiters = [:]
+        for waiter in waiters { waiter.resume(returning: true) }
     }
 
     private func submitUpgrade(_ envelope: DeviceEnvelope, expected: PairedDevice, epoch: UInt64, permit: DeviceSendPermit) async throws {

@@ -87,11 +87,17 @@ extension DeviceUpgradeTests {
         let pair = try XCTUnwrap(PairingID(rawValue: Data(repeating: 74, count: 16)))
         let gate = try await queueReadyBehindAHeldPublication(h, mac: mac, phone: phone, pair: pair)
         let messenger = phone.messenger
+        func readies() -> Int { h.transport.sentEnvelopes.filter { $0.kind == Int64(MessageKind.upgradeReady.rawValue) }.count }
         gate.open()
         let retries = (0..<6).map { _ in Task { try? await messenger.retryUpgrades() } }
+        // Settle while the retries are still running: whichever of them or the drain claims Ready, settling
+        // waits from its preparation through its save.
+        let settled = await messenger.settleUpgradeSends(until: .distantFuture)
+        XCTAssertTrue(settled)
+        XCTAssertEqual(readies(), 1)
         for retry in retries { await retry.value }
         _ = await messenger.settleUpgradeSends(until: .distantFuture)
-        XCTAssertEqual(h.transport.sentEnvelopes.filter { $0.kind == Int64(MessageKind.upgradeReady.rawValue) }.count, 1)
+        XCTAssertEqual(readies(), 1)
         await XCTAssertEqualAsync(await messenger.queuedAdvances, [])
     }
 

@@ -395,33 +395,60 @@ final class CloudKitTransportTests: XCTestCase {
         await XCTAssertEqualAsync(await inbox.accountState(storedUserRecordName: "_first"), .available(userRecordName: "_first"))
     }
 
-    /// One probe is out per transport however often callers retry during a stall, each caller keeps
-    /// its own deadline, and a status that arrives after every caller gave up asks for no user record.
-    func testCallersJoinTheOutstandingAccountProbeAndAnExpiredOneStopsAtTheStatus() async throws {
+    /// During a stall one probe stays out per transport. A caller that asked after it started waits on the
+    /// transport for a fresh probe, is removed at its own deadline and leaves nothing behind, and a status
+    /// that arrives after every caller gave up asks for no user record.
+    func testAStalledProbeLeavesNoWaitersAndAnExpiredOneStopsAtTheStatus() async throws {
         let inbox = transport(phone, .iOS), held = Gate()
         service.duringAccountStatus = { await held.wait() }
         let first = Task { await inbox.accountState(storedUserRecordName: nil) }
         try await held.waitForArrivals(1)
         clock.advance(by: 10)
-        let secondDeadline = clock.now().addingTimeInterval(CloudKitDeviceTransport.accountProbeDeadline)
         let second = Task { await inbox.accountState(storedUserRecordName: nil) }
-        for _ in 0..<400 {
-            if await inbox.accountProbeDeadline == secondDeadline { break }
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
+        try await waitForAccountWaiters(inbox, count: 2)
         clock.advance(by: 20)
         await XCTAssertEqualAsync(await first.value, .temporarilyUnavailable)
+        await XCTAssertEqualAsync(await inbox.accountWaiters.count, 1)
         clock.advance(by: 10)
         await XCTAssertEqualAsync(await second.value, .temporarilyUnavailable)
-        XCTAssertEqual(held.arrived, 1, "the second caller joined the stalled probe")
+        await XCTAssertEqualAsync(await inbox.accountWaiters.count, 0)
+        XCTAssertEqual(held.arrived, 1, "no second probe while the first is out")
         XCTAssertEqual(service.accountCalls.status, 1)
         service.userRecordNameValue = "_late"
         held.open()
         try await waitForNoAccountProbe(inbox)
         XCTAssertEqual(service.accountCalls.userRecord, 0, "nobody waited for the user record any more")
+        XCTAssertEqual(service.accountCalls.status, 1, "no caller left that needs a fresh probe")
         await XCTAssertEqualAsync(await inbox.accountState(storedUserRecordName: nil), .available(userRecordName: "_late"))
         XCTAssertEqual(service.accountCalls.status, 2)
         XCTAssertEqual(service.accountCalls.userRecord, 1)
+    }
+
+    /// Review round 3: an account change while a probe is out. The check that follows it must not take
+    /// that probe's answer for the old account; a fresh probe answers it with the new one.
+    func testAnAccountChangeDuringAProbeIsAnsweredByAFreshProbe() async throws {
+        let inbox = transport(phone, .iOS), held = Gate()
+        service.userRecordNameValue = "_A"
+        service.duringUserRecordName = { await held.wait() }
+        let before = Task { await inbox.accountState(storedUserRecordName: "_A") }
+        try await held.waitForArrivals(1)
+        // The account changes; the platform closes traffic and checks again.
+        service.userRecordNameValue = "_B"
+        let after = Task { await inbox.accountState(storedUserRecordName: "_A") }
+        try await waitForAccountWaiters(inbox, count: 2)
+        held.open()
+        await XCTAssertEqualAsync(await after.value, .accountChanged(userRecordName: "_B"))
+        await XCTAssertEqualAsync(await before.value, .temporarilyUnavailable, "an older check's answer is dropped")
+        XCTAssertEqual(service.accountCalls.status, 2)
+        XCTAssertEqual(service.accountCalls.userRecord, 2)
+    }
+
+    private func waitForAccountWaiters(_ inbox: CloudKitDeviceTransport, count: Int) async throws {
+        for _ in 0..<400 {
+            if await inbox.accountWaiters.count == count { return }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTFail("the callers did not wait")
     }
 
     private func waitForNoAccountProbe(_ inbox: CloudKitDeviceTransport) async throws {

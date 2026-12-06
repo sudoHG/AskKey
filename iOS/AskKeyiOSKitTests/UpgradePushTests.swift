@@ -49,39 +49,59 @@ final class UpgradePushTests: XCTestCase {
         _ = await messenger.settleUpgradeSends(until: .distantFuture)
     }
 
-    /// The push's pass resends the card publication, which CloudKit holds, and receives the Offer.
-    private func pushWhileThePublicationSaves(_ pair: Pair, gate: PushGate) async {
-        let w = pair.world
+    private func hint(_ pair: Pair) -> [AnyHashable: Any] {
+        TestWorld.alertPush(for: pair.phone.deviceID, record: "hint")
+    }
+
+    /// The push's pass resends the card publication, which CloudKit holds, and queues Ready behind it.
+    func testABackgroundPushReturnsOnlyOnceItsQueuedReadyReachedCloudKit() async throws {
+        let pair = try await offeredPair(), w = pair.world, gate = PushGate()
         w.clock.advance(by: 31)
         w.cloud.sendHook = { envelope in
             if envelope.kind == Int64(MessageKind.cardPublication.rawValue) { await gate.wait() }
         }
-        await w.model.receivedPush(userInfo: TestWorld.alertPush(for: pair.phone.deviceID, record: "hint"),
-                                   arrivedAt: w.clock.now(), notificationIdentifier: nil)
+        let handling = Task { await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now()) }
+        try await gate.waitForArrivals(1)
+        for _ in 0..<400 where w.model.pairedMacs.first?.phase != .ready {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
         XCTAssertEqual(w.model.pairedMacs.first?.phase, .ready)
         XCTAssertTrue(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).isEmpty, "Ready waits behind the publication")
-    }
-
-    func testABackgroundPushWaitsForTheReadyItQueued() async throws {
-        let pair = try await offeredPair(), w = pair.world, gate = PushGate()
-        await pushWhileThePublicationSaves(pair, gate: gate)
-        let arrivedAt = w.clock.now()
-        let finishing = Task { await w.model.finishUpgradeSends(pushArrivedAt: arrivedAt) }
-        try await gate.waitForArrivals(1)
-        XCTAssertTrue(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).isEmpty)
         gate.open()
-        await finishing.value
+        await handling.value
         XCTAssertEqual(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).count, 1,
                        "Ready reached CloudKit before the push was reported handled")
     }
 
-    func testAPushThatRunsOutOfTimeLeavesTheReadyForTheNextWake() async throws {
+    /// A push that launches the app from cold restores the identity, fetches the Offer and sends Ready
+    /// before it returns.
+    func testAColdBackgroundPushLaunchesAndAnswersTheOffer() async throws {
+        let pair = try await offeredPair(), w = pair.world
+        w.clock.advance(by: 31)
+        let relaunched = AppModel(environment: w.environment)
+        XCTAssertEqual(relaunched.stage, .starting)
+        await relaunched.handleBackgroundPush(userInfo: hint(pair), arrivedAt: w.clock.now())
+        XCTAssertEqual(relaunched.stage, .ready)
+        XCTAssertEqual(relaunched.pairedMacs.first?.phase, .ready)
+        XCTAssertEqual(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).count, 1)
+    }
+
+    /// One deadline from arrival bounds the whole handling: a fetch that does not answer cannot hold the
+    /// push past it, and a later pass answers the Offer.
+    func testAPushReturnsAtItsDeadlineWhileTheFetchHangs() async throws {
         let pair = try await offeredPair(), w = pair.world, gate = PushGate()
-        await pushWhileThePublicationSaves(pair, gate: gate)
+        w.clock.advance(by: 31)
+        w.cloud.callHook = { call in
+            if call.kind == .zoneFetch { await gate.wait() }
+        }
         // The push arrived almost the whole budget ago.
-        await w.model.finishUpgradeSends(pushArrivedAt: w.clock.now().addingTimeInterval(0.05 - AppModel.pushUpgradeBudget))
+        let arrivedAt = w.clock.now().addingTimeInterval(0.05 - AppModel.backgroundPushBudget)
+        await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: arrivedAt)
+        try await gate.waitForArrivals(1)
         XCTAssertTrue(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).isEmpty)
+        w.cloud.callHook = nil
         gate.open()
+        await w.model.processInbox()
         try await drain(w.model.services?.messenger)
         XCTAssertEqual(w.cloud.sent(.upgradeReady, from: pair.phone.deviceID).count, 1)
     }

@@ -61,7 +61,8 @@ public struct InboxReport: Hashable, Sendable {
     public var refusals: [DeviceMessageRefusal] = []
     /// Each fetched message's last outcome in this poll, by record name.
     public var outcomes: [String: InboxMessageOutcome] = [:]
-
+    /// Device traffic closed before the first fetch, so nothing was fetched.
+    public var gateClosedBeforeFetch = false
     public init() {}
 }
 
@@ -100,8 +101,9 @@ public actor DeviceMessenger {
     var upgradeRetryTasks: [PairingID: Task<Void, Never>] = [:]
     /// Phases that advanced while an earlier step's save was still out; their first step follows it.
     var queuedAdvances: Set<PairingID> = []
-    /// Every upgrade save until it and any step queued behind it are handled.
-    var upgradeSaves: [UUID: Task<Void, Never>] = [:]
+    /// Upgrade sends being prepared or saved, and the callers waiting until none are.
+    var upgradeActivity = 0
+    var upgradeIdleWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     var upgradeInFlight: Set<PairingID> = []
     var sendPermits: [DeviceID: DeviceSendPermit] = [:]
     var changingPeers: [DeviceID: Int] = [:]

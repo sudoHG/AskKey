@@ -472,6 +472,7 @@ package final class DeviceCoordinator {
             let report = try await messenger.poll(permit: permit)
             let token = await messenger.inboxToken
             guard lifecycle == self.lifecycle else { return }
+            if report.gateClosedBeforeFetch { environment.log(.pollSkippedGateClosed) }
             for refusal in report.refusals { environment.log(.messageRefused(refusal)) }
             if services.messenger === messenger, let token { try? permit.checked { saveToken(token, account: account) } }
         } catch DeviceIdentityError.unusable {

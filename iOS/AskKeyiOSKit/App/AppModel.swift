@@ -143,7 +143,7 @@ public final class AppModel {
     /// The key and the file are known to be deleted, and nothing was written since.
     @ObservationIgnored var historyErased = false
     @ObservationIgnored var accountWatch: Task<Void, Never>?
-    @ObservationIgnored private var started = false
+    @ObservationIgnored private var launch: Task<Void, Never>?
 
     public init(environment: AppEnvironment) {
         self.environment = environment
@@ -182,10 +182,16 @@ public final class AppModel {
 
     /// Restores a stored identity, or shows the welcome screen. Nothing here
     /// creates a CloudKit container unless an identity exists, which only
-    /// the welcome checks create.
+    /// the welcome checks create. Later callers, such as a background push
+    /// that launched the app, join the launch already running.
     public func start() async {
-        guard !started else { return }
-        started = true
+        if let launch { return await launch.value }
+        let launch = Task { await launchOnce() }
+        self.launch = launch
+        await launch.value
+    }
+
+    private func launchOnce() async {
         watchAccount()
         do {
             if try environment.keychain.data(for: DeviceKeychainAccount.deletion) != nil {
@@ -300,7 +306,7 @@ public final class AppModel {
             do {
                 if try keychain.loadBlobs() != nil {
                     welcomeStep = .intro
-                    started = false
+                    launch = nil
                     await start()
                     return
                 }

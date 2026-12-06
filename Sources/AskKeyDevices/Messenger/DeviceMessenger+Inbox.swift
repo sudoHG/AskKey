@@ -48,7 +48,8 @@ extension DeviceMessenger {
     /// an empty report. Throws `DeviceIdentityError` when this device's own
     /// key no longer works, and transport errors.
     public func poll(permit caller: DeviceSendPermit? = nil) async throws -> InboxReport {
-        guard !isPolling, let permit = try? upgradeAccess.inboxPermit(for: caller) else { return InboxReport() }
+        guard !isPolling else { return InboxReport() }
+        guard let permit = try? upgradeAccess.inboxPermit(for: caller) else { return gateClosedReport() }
         isPolling = true
         defer { isPolling = false }
         // The inbox can fetch while due retries are being sealed and journaled.
@@ -60,10 +61,12 @@ extension DeviceMessenger {
         var restarted = false
         var committable = true
         var held: [DeviceEnvelope] = []
+        var fetched = false
         while true {
             let changes: InboxChanges
             do {
-                guard permit.isValid else { return report }
+                guard permit.isValid else { return fetched ? report : gateClosedReport() }
+                fetched = true
                 changes = try await transport.fetchInboxChanges(of: deviceID, since: cursor, permit: permit)
             } catch DeviceTransportError.changeTokenExpired where !restarted {
                 cursor = nil
@@ -95,6 +98,13 @@ extension DeviceMessenger {
         }
         report.held = held.count
         try await advanceTimers()
+        return report
+    }
+
+    /// Nothing was fetched; says so when that is because device traffic closed, not a revoked pairing.
+    private func gateClosedReport() -> InboxReport {
+        var report = InboxReport()
+        report.gateClosedBeforeFetch = (try? upgradeAccess.token()) == nil
         return report
     }
 
