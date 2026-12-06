@@ -97,6 +97,8 @@ public actor DeviceMessenger {
     var unpairSending: Set<PairingID> = []
     var unpairRetryAt: [PairingID: Date] = [:]
     var displacedUnpairNotices = 0
+    /// Unknown until the first read of the list, then whether it keeps any unpair notice.
+    var mayOweUnpairNotices = true
     /// When each record was first fetched, for the 30-second freezing rule.
     var firstFetched: [String: Date] = [:]
     var failureCounts: [String: Int] = [:]

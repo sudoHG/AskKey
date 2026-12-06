@@ -153,6 +153,53 @@ final class UpgradePushTests: XCTestCase {
         XCTAssertEqual(w.cloud.sent(.unpairNotice, from: phoneID).count, 2)
     }
 
+    /// Review round 4: a background push's own notice pass ends while the push still waits for its Ready
+    /// save. A foreground poll then starts a new notice pass that stalls. The push waits only for its own
+    /// pass, so it does not fail at its deadline.
+    func testABackgroundPushDoesNotWaitForANoticePassALaterPollStarted() async throws {
+        let pair = try await offeredPair(), w = pair.world
+        // A second, upgraded Mac on the list, removed while its notice cannot go out.
+        let other = SoftwareIdentity()
+        let card = try XCTUnwrap(other.makeBlobs(platform: .macOS).hybrid?.card)
+        var entry = PairedDevice(card: card, pairingID: try XCTUnwrap(PairingID(rawValue: Data(repeating: 82, count: 16))),
+                                 displayName: "Other Mac", pairedAt: w.clock.now())
+        entry.isApprover = true
+        let store = w.model.listStore
+        var list = try store.loadPairedDeviceList()
+        try list.apply(.add(entry))
+        try store.savePairedDeviceList(list)
+        await w.model.refreshList()
+        w.cloud.failSends { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }
+        await w.model.removeMac(id: card.deviceID.text)
+        w.cloud.failSends(where: nil)
+        XCTAssertEqual(try store.loadPairedDeviceList().unpairNotices.count, 1)
+        let ready = PushGate(), notice = PushGate()
+        defer { ready.open(); notice.open() }
+        w.cloud.sendHook = { envelope in
+            if envelope.kind == Int64(MessageKind.upgradeReady.rawValue) { await ready.wait() }
+            if envelope.kind == Int64(MessageKind.unpairNotice.rawValue) { await notice.wait() }
+        }
+        // The push's own notice pass finds nothing due and ends; its Ready save waits.
+        let arrival = w.clock.now().addingTimeInterval(40)
+        let handling = Task { await w.model.handleBackgroundPush(userInfo: hint(pair), arrivedAt: arrival) }
+        try await ready.waitForArrivals(1)
+        // The push's inbox pass is over and it has taken the notice passes of its wake.
+        for _ in 0..<400 where w.model.inboxWork != nil || !w.model.wakeNoticeTasks.isEmpty {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertNil(w.model.inboxWork)
+        XCTAssertTrue(w.model.wakeNoticeTasks.isEmpty)
+        // A foreground poll starts a new notice pass, now due, whose save stalls.
+        w.clock.advance(by: 31)
+        await w.model.processInbox()
+        try await notice.waitForArrivals(1)
+        ready.open()
+        let outcome = await handling.value
+        XCTAssertEqual(outcome, .newData)
+        notice.open()
+        await w.model.noticeWork?.value
+    }
+
     /// The push's pass resends the card publication, which CloudKit holds, and queues Ready behind it.
     func testABackgroundPushReturnsOnlyOnceItsQueuedReadyReachedCloudKit() async throws {
         let pair = try await offeredPair(), w = pair.world, gate = PushGate()

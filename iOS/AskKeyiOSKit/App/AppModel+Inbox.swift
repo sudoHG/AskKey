@@ -79,14 +79,16 @@ extension AppModel {
             guard PushHintReader.hint(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil,
                                       for: services.deviceID) != nil else { return .noData }
             let messenger = services.messenger, createdBefore = await messenger.savedUpgradeSends
-            let noticesBefore = noticeWorkGeneration, noticeCreationsBefore = createdUnpairNotices
+            // The notice passes the inbox passes of this wake start are its own; one an earlier or a later
+            // pass started is not, even while it is the one running.
+            let wake = UUID()
+            wakeNoticeTasks[wake] = []
             let pass = await receivedPush(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil)
+            let ownNotices = wakeNoticeTasks.removeValue(forKey: wake) ?? []
             let settled = await messenger.settleUpgradeSends(until: deadline)
-            // Only the notice pass this wake started is its work; one an earlier pass left saving is not.
-            var noticesSettled = true
-            if noticeWorkGeneration != noticesBefore { noticesSettled = await settleUnpairNotices(until: deadline) }
-            let created = await messenger.savedUpgradeSends != createdBefore || createdUnpairNotices != noticeCreationsBefore
-            return Self.backgroundPushOutcome(pass: pass, settled: settled && noticesSettled, createdRecord: created)
+            let notices = await settle(ownNotices, until: deadline)
+            let created = await messenger.savedUpgradeSends != createdBefore || notices.createdRecord
+            return Self.backgroundPushOutcome(pass: pass, settled: settled && notices.settled, createdRecord: created)
         }
         let clock = environment.clock
         return await withCheckedContinuation { (continuation: CheckedContinuation<BackgroundPushOutcome, Never>) in
@@ -299,34 +301,36 @@ extension AppModel {
         guard noticeWork == nil else { return }
         noticeWorkGeneration &+= 1
         let generation = noticeWorkGeneration, messenger = services.messenger
-        noticeWork = Task { [weak self] in
+        let work = Task { [weak self] in
             let report = await messenger.sendOwedUnpairNotices(permit: permit)
             guard let self else { return report }
             if self.noticeWorkGeneration == generation { self.noticeWork = nil }
-            // A wake whose only effect was sending a kept notice created a record (ADR 0015).
-            if report.createdRecord { self.createdUnpairNotices &+= 1 }
             if self.services === services { self.noteUnpairNotices(report) }
             return report
         }
+        noticeWork = work
+        for wake in wakeNoticeTasks.keys { wakeNoticeTasks[wake]?.append(work) }
     }
 
-    /// Waits for the running notice pass, or until `deadline`; returns whether it ended.
-    private func settleUnpairNotices(until deadline: Date) async -> Bool {
-        guard let work = noticeWork else { return true }
+    /// Waits for these notice passes, or until `deadline`: whether they all ended, and whether one created a
+    /// record, as a wake whose only effect was sending a kept notice did (ADR 0015).
+    private func settle(_ tasks: [Task<UnpairNoticeReport, Never>], until deadline: Date) async -> (settled: Bool, createdRecord: Bool) {
+        guard !tasks.isEmpty else { return (true, false) }
         let clock = environment.clock
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<(settled: Bool, createdRecord: Bool), Never>) in
             let resumed = OSAllocatedUnfairLock(initialState: false)
-            let resume: @Sendable (Bool) -> Void = { value in
+            let resume: @Sendable ((settled: Bool, createdRecord: Bool)) -> Void = { value in
                 if resumed.withLock({ done in defer { done = true }; return !done }) { continuation.resume(returning: value) }
             }
             let timer = Task {
                 do { try await clock.sleep(until: deadline) } catch { return }
-                resume(false)
+                resume((false, false))
             }
             Task {
-                _ = await work.value
+                var created = false
+                for task in tasks { if await task.value.createdRecord { created = true } }
                 timer.cancel()
-                resume(true)
+                resume((true, created))
             }
         }
     }

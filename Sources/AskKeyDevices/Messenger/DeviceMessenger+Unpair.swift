@@ -71,6 +71,7 @@ extension DeviceMessenger {
             if unpairSending.insert(entry.pairingID).inserted { claimed.append(entry.pairingID) }
             if try await commit(.removeNotifying(id, pairingID: entry.pairingID, at: now)) == .applied {
                 removed = entry
+                mayOweUnpairNotices = true
                 noteDisplaced(from: before, removing: entry, at: now)
             }
             before = try await registry.list()
@@ -94,7 +95,16 @@ extension DeviceMessenger {
         let traffic: DeviceSendPermit?
         if let caller { traffic = caller.belongs(to: upgradeAccess) && caller.isValid ? caller : nil }
         else { traffic = try? upgradeAccess.permit() }
-        guard let traffic, let list = try? await registry.list() else { return report }
+        guard let traffic else { return report }
+        let list: PairedDeviceList
+        do {
+            list = try await registry.list()
+        } catch {
+            // Only while notices may be kept, so a list that stays unreadable does not log every pass.
+            if mayOweUnpairNotices { report.events.append(.deferred(.storageUnavailable)) }
+            return report
+        }
+        mayOweUnpairNotices = !list.unpairNotices.isEmpty
         for notice in list.unpairNotices {
             // Backoff holds only a live notice, so the first pass after expiry forgets it.
             let now = clock.now()

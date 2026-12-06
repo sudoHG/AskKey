@@ -78,11 +78,11 @@ public final class AppModel {
     /// The removal whose unsent unpair notice `listNotice` reports; its banner
     /// clears once a later inbox pass sends the kept notice.
     @ObservationIgnored var untoldRemoval: (device: DeviceID, pairing: PairingID)?
-    /// The running pass over kept unpair notices, at most one; how many passes started and how many
-    /// created a record, for a background push's result.
+    /// The running pass over kept unpair notices, at most one, and the passes each background push's wake
+    /// started, by wake, for that push's result.
     @ObservationIgnored var noticeWork: Task<UnpairNoticeReport, Never>?
     @ObservationIgnored var noticeWorkGeneration: UInt64 = 0
-    @ObservationIgnored var createdUnpairNotices: UInt64 = 0
+    @ObservationIgnored var wakeNoticeTasks: [UUID: [Task<UnpairNoticeReport, Never>]] = [:]
     @ObservationIgnored var inboxWork: Task<BackgroundPushOutcome, Never>?
     @ObservationIgnored var pollAgain = false
     /// The stored requests, decisions and markers, as last saved.

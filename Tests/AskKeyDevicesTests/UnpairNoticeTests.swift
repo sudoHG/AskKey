@@ -313,6 +313,25 @@ final class UnpairNoticeTests: XCTestCase {
         XCTAssertEqual(try phone.store.loadPairedDeviceList().unpairNotices, [])
     }
 
+    /// Review round 4: a failed first read of the list is reported once for the pass while notices may be
+    /// kept, and not at all once a read showed none.
+    func testAFailedFirstListReadIsReportedWhileNoticesMayBeKept() async throws {
+        let h = DeviceHarness()
+        let (mac, phone) = try await upgradedPair(h)
+        let failing: @Sendable () throws -> Void = { throw CocoaError(.fileReadUnknown) }
+        _ = await phone.messenger.sendOwedUnpairNotices()
+        phone.store.beforeLoad = failing
+        await XCTAssertEqualAsync(await phone.messenger.sendOwedUnpairNotices().events, [], "a read showed no notice")
+        phone.store.beforeLoad = nil
+        h.transport.failNextSends(with: [.networkUnavailable])
+        _ = try await phone.messenger.removeDevice(mac.id)
+        h.clock.advance(by: 31)
+        phone.store.beforeLoad = failing
+        await XCTAssertEqualAsync(await phone.messenger.sendOwedUnpairNotices().events, [.deferred(.storageUnavailable)])
+        phone.store.beforeLoad = nil
+        await XCTAssertEqualAsync(await phone.messenger.sendOwedUnpairNotices().events, [.sent])
+    }
+
     func testAKeptNoticeIsNoEntryAndAnotherPairingSupersedesIt() async throws {
         let h = DeviceHarness()
         let (mac, phone) = try await upgradedPair(h)

@@ -144,6 +144,21 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         XCTAssertNil(coordinator.lastIssue)
     }
 
+    /// Review round 4: services stopping and opening again for the same identity keep the tracked removal,
+    /// so the retry after reopening still clears the warning.
+    func testTheUnsentNoticeIssueClearsAfterServicesReopenForTheSameIdentity() async throws {
+        try await harness.pairPhone()
+        let coordinator = harness.coordinator
+        harness.transport.failNextSends(with: [.networkUnavailable])
+        _ = await coordinator.removeDevice(harness.phone.deviceID)
+        XCTAssertEqual(coordinator.lastIssue, .unpairNoticeNotSent)
+        coordinator.stopServices()
+        await coordinator.devicesOpened()
+        await coordinator.unpairNoticeTask?.value
+        XCTAssertTrue(harness.script.loggedEvents.contains(.unpairNotice(.sent)))
+        XCTAssertNil(coordinator.lastIssue)
+    }
+
     func testRemovalAndRenamingNeedTheManagementSession() async throws {
         try await harness.pairPhone()
         let coordinator = harness.coordinator

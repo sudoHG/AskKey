@@ -210,6 +210,7 @@ extension DeviceCoordinator {
         }
         unregisterForRemoteNotifications()
         lastIssue = nil
+        untoldRemoval = nil
         storageFailureMessage = nil
         do { try await removeResetInbox(id: oldID) }
         catch { storageUnavailable(error); return false }
