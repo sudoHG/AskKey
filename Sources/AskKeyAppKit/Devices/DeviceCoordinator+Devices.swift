@@ -149,6 +149,22 @@ extension DeviceCoordinator {
         return removed
     }
 
+    /// Starts a pass over the kept unpair notices unless one is running. When it ends it logs what became
+    /// of them, clears the issue of a removal whose notice went out, and publishes the list again.
+    func startUnpairNotices(_ messenger: DeviceMessenger, permit: DeviceSendPermit) {
+        guard unpairNoticeTask == nil else { return }
+        unpairNoticeGeneration += 1
+        let generation = unpairNoticeGeneration, lifecycle = self.lifecycle
+        unpairNoticeTask = Task { [weak self] in
+            let report = await messenger.sendOwedUnpairNotices(permit: permit)
+            guard let self else { return }
+            if self.unpairNoticeGeneration == generation { self.unpairNoticeTask = nil }
+            guard lifecycle == self.lifecycle else { return }
+            self.noteUnpairNotices(report)
+            if !report.events.isEmpty { await self.publish() }
+        }
+    }
+
     /// Logs what became of kept unpair notices. Once the notice of the removal `lastIssue` reports goes
     /// out, the issue clears.
     func noteUnpairNotices(_ report: UnpairNoticeReport) {

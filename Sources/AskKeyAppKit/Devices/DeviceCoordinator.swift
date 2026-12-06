@@ -172,6 +172,9 @@ package final class DeviceCoordinator {
     /// `lastIssue` reports, which a later poll's successful retry clears.
     @ObservationIgnored var owedUnpairNotices: Set<PairingID> = []
     @ObservationIgnored var untoldRemoval: (device: DeviceID, pairing: PairingID)?
+    /// The running pass over kept unpair notices, at most one.
+    @ObservationIgnored var unpairNoticeTask: Task<Void, Never>?
+    @ObservationIgnored var unpairNoticeGeneration = 0
     /// The device a pairing just added, which gets a delivery check.
     @ObservationIgnored var deliveryCheckAfterPairing: DeviceID?
     /// The open system authentication prompt for the pairing confirmation;
@@ -313,6 +316,7 @@ package final class DeviceCoordinator {
         isAuthenticatingPairing = false
         account = .unknown
         listedDevices = []
+        unpairNoticeTask = nil
         owedUnpairNotices = []
         untoldRemoval = nil
         unreachableDevices = []
@@ -492,11 +496,9 @@ package final class DeviceCoordinator {
             guard lifecycle == self.lifecycle else { return }
             environment.log(.pollFailed)
         }
-        // Kept unpair notices go out after every pass, also one whose fetch failed (ADR 0014 → Revocation).
-        if lifecycle == self.lifecycle, services.messenger === messenger, permit.isValid {
-            let notices = await messenger.sendOwedUnpairNotices(permit: permit)
-            if lifecycle == self.lifecycle { noteUnpairNotices(notices) }
-        }
+        // Kept unpair notices go out after every pass, also one whose fetch failed, in their own task, so a
+        // slow save holds back no later poll or publication (ADR 0014 → Revocation).
+        if lifecycle == self.lifecycle, services.messenger === messenger, permit.isValid { startUnpairNotices(messenger, permit: permit) }
         await publish()
     }
 

@@ -301,6 +301,18 @@ final class UnpairNoticeTests: XCTestCase {
         XCTAssertNil(try mac.store.loadPairedDeviceList().device(phone.id))
     }
 
+    /// Review round 3: a CloudKit retry-after reaching past the notice's lifetime holds only a live notice;
+    /// the first pass after expiry forgets it.
+    func testARetryAfterPastTheLifetimeStillLetsTheNoticeExpire() async throws {
+        let h = DeviceHarness()
+        let (mac, phone) = try await upgradedPair(h)
+        h.transport.failNextSends(with: [.rateLimited(retryAfter: 40 * 86_400)])
+        await XCTAssertEqualAsync(try await phone.messenger.removeDevice(mac.id), .deferred(.sendFailed))
+        h.clock.advance(by: 30 * 86_400)
+        await XCTAssertEqualAsync(await phone.messenger.sendOwedUnpairNotices().events, [.abandoned(.expired)])
+        XCTAssertEqual(try phone.store.loadPairedDeviceList().unpairNotices, [])
+    }
+
     func testAKeptNoticeIsNoEntryAndAnotherPairingSupersedesIt() async throws {
         let h = DeviceHarness()
         let (mac, phone) = try await upgradedPair(h)

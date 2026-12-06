@@ -79,10 +79,14 @@ extension AppModel {
             guard PushHintReader.hint(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil,
                                       for: services.deviceID) != nil else { return .noData }
             let messenger = services.messenger, createdBefore = await messenger.savedUpgradeSends
+            let noticesBefore = noticeWorkGeneration, noticeCreationsBefore = createdUnpairNotices
             let pass = await receivedPush(userInfo: userInfo, arrivedAt: arrivedAt, notificationIdentifier: nil)
             let settled = await messenger.settleUpgradeSends(until: deadline)
-            let created = await messenger.savedUpgradeSends != createdBefore
-            return Self.backgroundPushOutcome(pass: pass, settled: settled, createdRecord: created)
+            // Only the notice pass this wake started is its work; one an earlier pass left saving is not.
+            var noticesSettled = true
+            if noticeWorkGeneration != noticesBefore { noticesSettled = await settleUnpairNotices(until: deadline) }
+            let created = await messenger.savedUpgradeSends != createdBefore || createdUnpairNotices != noticeCreationsBefore
+            return Self.backgroundPushOutcome(pass: pass, settled: settled && noticesSettled, createdRecord: created)
         }
         let clock = environment.clock
         return await withCheckedContinuation { (continuation: CheckedContinuation<BackgroundPushOutcome, Never>) in
@@ -281,18 +285,50 @@ extension AppModel {
             AppLog.failure("Fetching the inbox", error)
             fetchFailed = true
         }
-        // Kept unpair notices go out after every pass, also one whose fetch failed, alongside the request
-        // work, so a slow save delays no request or decision (ADR 0014 → Revocation). The pass still waits
-        // for them, so a background push completes with their result, logged whether or not the pass is
-        // still current.
-        let noticePass: Task<UnpairNoticeReport, Never>? = self.services === services && services.messenger === messenger
-            ? Task { await messenger.sendOwedUnpairNotices(permit: permit) } : nil
-        let outcome = await finishPass(services, permit: permit, isCurrent: accountIsCurrent, checking: checking, polled: outcomes,
-                                       before: before, failedAttempt: failedAttempt, fetchFailed: fetchFailed)
-        guard let notices = await noticePass?.value else { return outcome }
-        if self.services === services { noteUnpairNotices(notices) }
-        // A wake whose only effect was sending a kept notice created a record (ADR 0015).
-        return outcome == .noData && notices.createdRecord ? .newData : outcome
+        // Kept unpair notices go out after every pass, also one whose fetch failed, in their own task with at
+        // most one in flight, so a slow save holds back no later pass, request or decision (ADR 0014 →
+        // Revocation). A background push waits only for the one its own wake started.
+        if self.services === services, services.messenger === messenger { startUnpairNotices(services, permit: permit) }
+        return await finishPass(services, permit: permit, isCurrent: accountIsCurrent, checking: checking, polled: outcomes,
+                                before: before, failedAttempt: failedAttempt, fetchFailed: fetchFailed)
+    }
+
+    /// Starts a pass over the kept unpair notices unless one is running. When it ends it logs what became
+    /// of them and clears the banner of a removal whose notice went out, whatever the inbox does meanwhile.
+    private func startUnpairNotices(_ services: DeviceServices, permit: DeviceSendPermit) {
+        guard noticeWork == nil else { return }
+        noticeWorkGeneration &+= 1
+        let generation = noticeWorkGeneration, messenger = services.messenger
+        noticeWork = Task { [weak self] in
+            let report = await messenger.sendOwedUnpairNotices(permit: permit)
+            guard let self else { return report }
+            if self.noticeWorkGeneration == generation { self.noticeWork = nil }
+            // A wake whose only effect was sending a kept notice created a record (ADR 0015).
+            if report.createdRecord { self.createdUnpairNotices &+= 1 }
+            if self.services === services { self.noteUnpairNotices(report) }
+            return report
+        }
+    }
+
+    /// Waits for the running notice pass, or until `deadline`; returns whether it ended.
+    private func settleUnpairNotices(until deadline: Date) async -> Bool {
+        guard let work = noticeWork else { return true }
+        let clock = environment.clock
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            let resume: @Sendable (Bool) -> Void = { value in
+                if resumed.withLock({ done in defer { done = true }; return !done }) { continuation.resume(returning: value) }
+            }
+            let timer = Task {
+                do { try await clock.sleep(until: deadline) } catch { return }
+                resume(false)
+            }
+            Task {
+                _ = await work.value
+                timer.cancel()
+                resume(true)
+            }
+        }
     }
 
     /// The rest of a pass after its zone poll: pushed records, the list, the opened request and the approvals.

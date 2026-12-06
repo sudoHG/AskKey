@@ -109,6 +109,47 @@ final class UpgradePushTests: XCTestCase {
         XCTAssertEqual(try w.decisionAttempts().count, 1, "the decision went out while the notice waited")
         gate.open()
         _ = await tapped.value
+        await w.model.noticeWork?.value
+        XCTAssertEqual(w.cloud.sent(.unpairNotice, from: phoneID).count, 2)
+    }
+
+    /// Review round 3: an earlier pass left a kept notice's save stalled. A request tapped afterwards is still
+    /// checked by its own pass, and its decision and receipt go out; a background push meanwhile processes
+    /// its record and does not wait for the notice it did not start.
+    func testAStalledNoticeFromAnEarlierPassHoldsBackNoTapOrBackgroundPush() async throws {
+        let w = TestWorld()
+        await w.setUpPhone()
+        try await w.pair()
+        let other = w.makeMac(name: "Other Mac")
+        try await w.pair(other)
+        w.cloud.failSends { $0.kind == Int64(MessageKind.unpairNotice.rawValue) }
+        await w.model.removeMac(id: w.macIdentity.deviceID.text)
+        w.cloud.failSends(where: nil)
+        w.clock.advance(by: 31)
+        let gate = PushGate()
+        defer { gate.open() }
+        w.cloud.sendHook = { envelope in
+            if envelope.kind == Int64(MessageKind.unpairNotice.rawValue) { await gate.wait() }
+        }
+        let phoneID = try w.phone.deviceID
+        // The earlier pass returns while its notice save stalls.
+        await w.model.processInbox()
+        try await gate.waitForArrivals(1)
+        XCTAssertNil(w.model.inboxWork)
+        let name = try await w.sendRequest(from: other).sealed.messageID.text
+        await w.model.receivedPush(userInfo: TestWorld.alertPush(for: phoneID, record: name), arrivedAt: w.clock.now(),
+                                   notificationIdentifier: "tapped", opened: true)
+        XCTAssertFalse(w.model.uncheckedRequests.contains(name), "the tapped request's own pass checked it")
+        await w.model.decide(.deny, requestID: name)
+        XCTAssertEqual(try w.decisionAttempts().count, 1)
+        XCTAssertFalse(w.cloud.sent(.approvalReceipt, from: phoneID).isEmpty)
+        let pushed = try await w.sendRequest(from: other).sealed.messageID.text
+        let outcome = await w.model.handleBackgroundPush(userInfo: TestWorld.alertPush(for: phoneID, record: pushed),
+                                                         arrivedAt: w.clock.now())
+        XCTAssertEqual(outcome, .newData)
+        XCTAssertTrue(w.model.requests.contains { $0.id == pushed })
+        gate.open()
+        await w.model.noticeWork?.value
         XCTAssertEqual(w.cloud.sent(.unpairNotice, from: phoneID).count, 2)
     }
 

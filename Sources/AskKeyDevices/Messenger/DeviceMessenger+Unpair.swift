@@ -83,8 +83,9 @@ extension DeviceMessenger {
         return await deliver(notice, traffic: traffic).event
     }
 
-    /// Sends each kept notice that is due, after every inbox pass whether or not its fetch succeeded, under
-    /// `caller` or the gate's current epoch, which opens only for the account the list is bound to. A
+    /// Sends each kept notice that is due, under `caller` or the gate's current epoch, which opens only for
+    /// the account the list is bound to. Apps start it after every inbox pass, whether or not its fetch
+    /// succeeded, as its own task with at most one in flight, so a slow save holds back no inbox pass. A
     /// failed attempt waits `unpairRetryInterval`, or CloudKit's longer retry-after.
     public func sendOwedUnpairNotices(permit caller: DeviceSendPermit? = nil) async -> UnpairNoticeReport {
         var report = UnpairNoticeReport()
@@ -95,7 +96,9 @@ extension DeviceMessenger {
         else { traffic = try? upgradeAccess.permit() }
         guard let traffic, let list = try? await registry.list() else { return report }
         for notice in list.unpairNotices {
-            guard unpairRetryAt[notice.pairingID].map({ $0 <= clock.now() }) ?? true,
+            // Backoff holds only a live notice, so the first pass after expiry forgets it.
+            let now = clock.now()
+            guard notice.expiresAt <= now || unpairRetryAt[notice.pairingID].map({ $0 <= now }) ?? true,
                   unpairSending.insert(notice.pairingID).inserted else { continue }
             let (event, created) = await deliver(notice, traffic: traffic)
             unpairSending.remove(notice.pairingID)
@@ -133,8 +136,9 @@ extension DeviceMessenger {
         let expiry = min(notice.expiresAt, now.addingTimeInterval(MessageKind.unpairNoticeLifetime))
         let deadline = UnixTime.seconds(expiry), registry = self.registry, clock = self.clock
         guard let traffic, let permit = try? traffic.removalNotice(for: notice.pairingID, stillOwed: {
-            guard UnixTime.seconds(clock.now()) < deadline else { return false }
-            return try registry.storedList().unpairNotices.contains(notice)
+            // Membership first; the deadline last, right before the hand-off.
+            guard try registry.storedList().unpairNotices.contains(notice) else { return false }
+            return UnixTime.seconds(clock.now()) < deadline
         }) else { return (await failure(of: notice, permit: nil, traffic: traffic), false) }
         let sealed: MessageCodec.Sealed
         do {

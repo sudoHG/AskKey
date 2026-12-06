@@ -168,9 +168,11 @@ final class PairedMacsTests: XCTestCase {
         XCTAssertTrue(world.traffic.all.contains(.unpairNotice(.deferred(.sendFailed))))
         world.cloud.failSends(where: nil)
         await world.model.processInbox()
+        await world.model.noticeWork?.value
         XCTAssertEqual(world.model.listNotice, .removed(name: TestWorld.macName, macWasTold: false), "a failed send waits 30 seconds")
         world.clock.advance(by: 31)
-        let outcome = await world.model.processInbox()
+        let outcome = await world.model.handleBackgroundPush(userInfo: TestWorld.alertPush(for: phoneID, record: "hint"),
+                                                             arrivedAt: world.clock.now())
         XCTAssertEqual(outcome, .newData, "a wake that only sent the kept notice created a record")
         XCTAssertNil(world.model.listNotice)
         XCTAssertTrue(world.traffic.all.contains(.unpairNotice(.sent)))

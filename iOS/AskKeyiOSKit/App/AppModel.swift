@@ -57,6 +57,7 @@ public final class AppModel {
         willSet {
             upgradePollTask?.cancel()
             upgradePollTask = nil
+            noticeWork = nil
             if services != nil { deviceAccess.invalidateAccount(.servicesStopped) }
         }
     }
@@ -77,6 +78,11 @@ public final class AppModel {
     /// The removal whose unsent unpair notice `listNotice` reports; its banner
     /// clears once a later inbox pass sends the kept notice.
     @ObservationIgnored var untoldRemoval: (device: DeviceID, pairing: PairingID)?
+    /// The running pass over kept unpair notices, at most one; how many passes started and how many
+    /// created a record, for a background push's result.
+    @ObservationIgnored var noticeWork: Task<UnpairNoticeReport, Never>?
+    @ObservationIgnored var noticeWorkGeneration: UInt64 = 0
+    @ObservationIgnored var createdUnpairNotices: UInt64 = 0
     @ObservationIgnored var inboxWork: Task<BackgroundPushOutcome, Never>?
     @ObservationIgnored var pollAgain = false
     /// The stored requests, decisions and markers, as last saved.
