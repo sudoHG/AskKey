@@ -163,9 +163,9 @@ The iPhone's notification shows the request as one sentence, for example “Code
 
 ## Upgrade
 
-Ask Key 0.6.0 and later update to 0.7.1 through [in-app updates](#in-app-updates). To update by hand instead, quit Ask Key, download and verify the new DMG as described in [Install](#install), replace `/Applications/Ask Key.app` with the app from the new DMG, then open Ask Key from Applications.
+Ask Key 0.6.0 and later update to 0.8.0 through [in-app updates](#in-app-updates). To update by hand instead, quit Ask Key, download and verify the new DMG as described in [Install](#install), replace `/Applications/Ask Key.app` with the app from the new DMG, then open Ask Key from Applications.
 
-Upgrading from 0.6.0 does not migrate the library. Credentials, permissions and settings are kept without a Resume step, and until you choose **Pair a Device…**, update checks stay Ask Key's only network requests.
+Upgrading from 0.6.0 does not migrate the library. Credentials, permissions and settings are kept without a Resume step, and until you choose **Pair a Device…**, update checks stay Ask Key's only network requests. Empty groups are dropped once when 0.8.0 first opens the library; groups with credentials are kept.
 
 Downgrading to 0.6.0 keeps the library and settings. 0.6.0 ignores paired devices, so a paired iPhone gets no requests; remove it in Settings → **Devices** first.
 
