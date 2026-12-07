@@ -2,12 +2,34 @@
 
 Notable changes to AskKey are documented here, grouped by release and change type.
 
-## [Unreleased]
+## [0.8.0] - 2026-12-07
 
 ### Changed
 
 - Pairing and remote approval require macOS 26 and iOS 26 and use P-256 with ML-KEM-768 and ML-DSA-65. Local credential management and approval continue on macOS 14 and later.
-- Update and open the Mac and iPhone apps. An existing pairing then upgrades on its own, with no prompt on either device, and remote approval resumes. The Mac keeps its local approval prompt available throughout the upgrade.
+- Update and open the Mac and iPhone apps. An existing pairing then upgrades on its own, with no prompt on either device, and remote approval resumes. The Mac keeps its local approval prompt available throughout the upgrade. Until it finishes, the iPhone's row in Settings → **Devices** reads "Update and open Ask Key on this iPhone." or "Finishing the update automatically.", and Ask Key for iPhone says the same about the Mac.
+- `askkey run` and MCP `run` refuse a command whose first word starts with `-` or contains `=`. A script must start with a `#!` line that names its interpreter by absolute path, such as `#!/bin/sh` or `#!/usr/bin/env node`; before, a script without one ran under `/bin/sh`. A program that can't be found or started is reported before any approval, with the reason: the CLI exits with 127 or 126, and MCP returns `executable_not_found` or `executable_not_runnable`.
+
+### Fixed
+
+- When removing a device can't tell the other device at once, the Mac and the iPhone keep the notice and send it again for up to 30 days. The Mac's "Ask Key couldn't tell it" warning and the iPhone's "the Mac couldn't be told" banner disappear once it is sent.
+- Device messages no longer wait for macOS or iOS to schedule their iCloud requests, which could hold them for a long time, for example in Low Power Mode on the iPhone. Each request now runs at once and gives up within a minute, and the next poll tries again.
+
+### Security
+
+- The Mac's approval card always shows the action and the credential's name. The agent's declared name and purpose are shortened and shown with quotes and invisible characters escaped, and a request whose declared name or purpose contains a line break or an invisible formatting character is refused. Usage instructions an agent writes can't contain invisible formatting characters; line breaks and tabs are still allowed.
+- A change card names everything it changes. A changed delivery or masking makes the title "wants to change" with the **Change** button, the subtitle says so ("changes the delivery of 1 item"), and Details show `Delivery: … → …` and `Masking: on → off` under the item. A new item says where its value goes. Before, such a change read as a value replacement while the commit still stored the new delivery. A write card that can't show its change offers only **Deny**, and replacing a file's value reads "wants to replace the value of" with the **Replace** button.
+- A run's approval binds the program Ask Key found through the agent's `PATH` and working directory, not the word the agent typed. The card shows the program's absolute path before the arguments, Ask Key starts that exact file, and the run is refused if the file was replaced after approval. Allow credentials and timed allowances start programs the same way. Before, a different program with the same name could receive the credential.
+- Ask Key acts only on an erase checkpoint it sealed itself. An erase request it can't verify, including one that 0.7.1 or earlier left unfinished, deletes nothing: Agent access stays off, and the management window shows **Ask Key Can't Verify an Erase Request** with **Keep Library** and **Authenticate and Erase**, which needs the same typed confirmation and system authentication as **Erase Local Data**. If an erase confirmed there stops partway, **The Erase Didn't Finish** offers only **Authenticate and Erase**. Ask Key checks at every launch and unlock, before Agent access starts.
+- The stored group list, which keeps groups without credentials, is sealed under its own key, so no other encrypted data in the library can be read back as group names. An unreadable list counts as no stored groups instead of an error.
+- Replacing a credential's items from an imported file keeps each item's delivery and masking, matched by name, along with the credential's permission and expiry. Before, a re-import made a **Keep in App Only** item deliverable again, which an Allow credential then gave to agents without asking. When an import's name matches an existing credential, the editor and **Import from File** show its permission and expiry read-only with "Replacing keeps the current permission, expiry and delivery. You can change them on the credential page." With **Authenticate and Replace** chosen, both list new, differently delivered and **Removed** items under **Changes** before system authentication, adding "Agents can use the new items without asking you." for an Allow credential that gains a deliverable item. Choosing an `.env` file while editing a credential keeps deliveries the same way and shows the same list before saving.
+
+### Upgrade notes
+
+- Ask Key 0.6.0 and later update to 0.8.0 with **Check for Updates…** or the daily check. There is no schema migration; credentials, permissions, settings and groups with credentials are kept.
+- Empty groups are dropped once. The first time 0.8.0 opens the library, it deletes the group list that 0.7.1 and earlier stored without reading it, and only empty groups depend on that list. Create them again if you still need them.
+- Pairing and remote approval need macOS 26 and Ask Key for iPhone 0.2.0 from the App Store, which requires iOS 26. Update both apps and open them; an existing pairing then upgrades on its own. On macOS 14–25 the pairing stays inactive and you decide requests on the Mac. Ask Key 0.8.0 sends no requests to Ask Key for iPhone 0.1.0, and 0.2.0 refuses requests from Ask Key 0.7.1 and earlier.
+- Downgrading to 0.7.1 keeps the library and settings; dropped empty groups don't come back. On macOS 26 and later, 0.8.0 moves a paired Mac's device identity to a format 0.7.1 can't read, so 0.7.1 shows no paired devices; updating to 0.8.0 again brings them back unless you paired or erased under 0.7.1.
 
 ## [0.7.1] - 2026-12-03
 
