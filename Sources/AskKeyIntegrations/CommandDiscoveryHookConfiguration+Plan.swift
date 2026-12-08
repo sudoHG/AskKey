@@ -5,11 +5,16 @@ extension CommandDiscoveryHookConfiguration {
     public func preview() throws -> CommandDiscoveryHookPlan {
         lock.lock(); defer { lock.unlock() }
         let definition = try makeDefinition()
+        if format == .antigravityMember {
+            return try antigravityPlan(snapshot: antigravitySnapshot(), definition: definition)
+        }
         return try makePlan(snapshot: try readSnapshot(at: hooksURL, checkParent: true), definition: definition)
     }
 
     func makePlan(snapshot: Snapshot?, definition: Definition) throws -> CommandDiscoveryHookPlan {
         switch format {
+        case .antigravityMember:
+            return try antigravityPlan(snapshot: snapshot, definition: definition)
         case .claudeMerged:
             return try claudePlan(snapshot: snapshot, definition: definition)
         case .grokOwned, .copilotOwned:

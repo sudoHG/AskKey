@@ -16,6 +16,8 @@ extension CommandDiscoveryHookConfiguration {
         catch { throw Error.invalidExpectedHooks }
 
         switch format {
+        case .antigravityMember:
+            return try antigravityDefinition(object)
         case .claudeMerged:
             return try claudeDefinition(object)
         case .grokOwned, .copilotOwned:

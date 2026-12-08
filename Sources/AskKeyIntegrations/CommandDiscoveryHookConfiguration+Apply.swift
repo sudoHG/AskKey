@@ -10,6 +10,7 @@ extension CommandDiscoveryHookConfiguration {
     func applyLocked(plan: CommandDiscoveryHookPlan, removingClaude: Bool = false) throws {
         guard plan.format == format else { throw Error.concurrentModification }
         let definition = try makeDefinition()
+        if format == .antigravityMember { return try applyAntigravity(plan: plan, definition: definition) }
         let current = try readSnapshot(at: hooksURL, checkParent: true)
         if matches(current, bytes: plan.after, mode: plan.afterMode) { return }
         guard plan.changed, matches(current, bytes: plan.before, mode: plan.beforeMode) else {

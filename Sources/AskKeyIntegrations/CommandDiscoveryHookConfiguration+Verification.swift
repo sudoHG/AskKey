@@ -5,6 +5,9 @@ extension CommandDiscoveryHookConfiguration {
     public func hasExpectedHook() throws -> Bool {
         lock.lock(); defer { lock.unlock() }
         let definition = try makeDefinition()
+        if format == .antigravityMember {
+            return try antigravityHasMember(antigravitySnapshot()?.bytes, definition: definition)
+        }
         guard let snapshot = try readSnapshot(at: hooksURL, checkParent: true) else { return false }
         return try hasExpectedHook(in: snapshot.bytes, definition: definition)
     }
@@ -12,6 +15,8 @@ extension CommandDiscoveryHookConfiguration {
         try checkStrictJSON(bytes)
         let existing = try object(bytes, error: .invalidHooksFile)
         switch format {
+        case .antigravityMember:
+            return try antigravityHasMember(bytes, definition: definition)
         case .claudeMerged:
             _ = try CommandHookJSON.parse(bytes)
             try checkClaudeHooksEnabled(in: existing)
