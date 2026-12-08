@@ -258,14 +258,8 @@ final class AgentOnboardingCoordinator {
         }
         // An inconclusive failure keeps an earlier result; a definitive one
         // is the client's real answer and replaces it.
-        let inconclusive = report.failure.map { !$0.isDefinitiveCheckResult } ?? false
-        if !inconclusive || session.lastKnownResult == nil {
-            session.lastKnownResult = AgentLastKnownResult(
-                outcome: report.outcome,
-                checkedAt: clock(),
-                targetSummary: report.targetSummary,
-                discovery: report.discovery
-            )
+        if report.replacesLastKnownResult || session.lastKnownResult == nil {
+            session.lastKnownResult = report.lastKnownResult(checkedAt: clock())
         }
         if let lockedChange {
             session.plan = nil

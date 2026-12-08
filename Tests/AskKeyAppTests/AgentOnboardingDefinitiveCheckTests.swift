@@ -13,17 +13,18 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
 
     func testADisabledCommandHookEntryOutlivesACancelledRecheck() async {
         // `CommandHookOnboardingSetup.check` stops at a disabled Copilot
-        // entry before it reads the hook.
+        // entry before it reads the hook, and reports it as not configured.
         let disabled = AgentCheckReport(outcome: .notConfigured, targetSummary: "GitHub Copilot", plan: nil,
                                         failure: .from(CopilotMCPError.disabledEntry), discovery: .unavailable)
         let run = await connectedThenRecheckCancelled(.copilot) { disabled }
         XCTAssertEqual(run.failed.status, .needsAttention)
         XCTAssertEqual(run.session.lastKnownResult, AgentLastKnownResult(
-            outcome: .notConfigured, checkedAt: failedAt, targetSummary: "GitHub Copilot", discovery: .unavailable
+            outcome: .existingConfigUnverified, checkedAt: failedAt, targetSummary: "GitHub Copilot",
+            discovery: .unavailable
         ))
         XCTAssertEqual(run.session.attempt.phase, .explanation)
         XCTAssertNil(run.session.attempt.failure)
-        XCTAssertEqual(run.cancelled.status, .notConnected)
+        XCTAssertEqual(run.cancelled.status, .needsAttention)
     }
 
     func testACustomizedCodexHookOutlivesACancelledRecheck() async {
@@ -42,17 +43,20 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
         XCTAssertEqual(run.cancelled.status, .needsAttention)
     }
 
-    func testADisabledCodexHookOutlivesACancelledRecheck() async {
-        // Codex reports its own disabled hook as discovery readiness with a
-        // plan to enable it again, not as a failure.
-        let disabled = AgentCheckReport(outcome: .configuredUnverified, targetSummary: "Codex",
-                                        plan: samplePlan(.codex), failure: nil, discovery: .disabled)
-        let run = await connectedThenRecheckCancelled(.codex) { disabled }
-        XCTAssertEqual(run.failed.status, .needsAttention)
-        XCTAssertEqual(run.session.lastKnownResult?.discovery, .disabled)
-        XCTAssertEqual(run.session.lastKnownResult?.checkedAt, failedAt)
-        XCTAssertEqual(run.session.attempt.phase, .readyToConfirm)
-        XCTAssertEqual(run.cancelled.status, .needsAttention)
+    func testACodexHookStateReadNextToABrokerOutageOutlivesACancelledRecheck() async {
+        // With the Broker down, `CodexOnboardingSetup.check` reports the
+        // existing MCP entry as unverified next to the hook state it read.
+        for discovery in [CredentialDiscoveryReadiness.disabled, .missing, .untrusted] {
+            let mixed = AgentCheckReport(outcome: .existingConfigUnverified, targetSummary: "Codex", plan: nil,
+                                         failure: .verificationFailed, discovery: discovery)
+            let run = await connectedThenRecheckCancelled(.codex) { mixed }
+            XCTAssertEqual(run.failed.status, .needsAttention, "\(discovery)")
+            XCTAssertEqual(run.session.lastKnownResult, AgentLastKnownResult(
+                outcome: .existingConfigUnverified, checkedAt: failedAt, targetSummary: "Codex", discovery: discovery
+            ), "\(discovery)")
+            XCTAssertEqual(run.session.attempt.phase, .explanation, "\(discovery)")
+            XCTAssertEqual(run.cancelled.status, .needsAttention, "\(discovery)")
+        }
     }
 
     func testEveryClientKeepsADefinitiveResultOverConnected() async {
@@ -60,12 +64,12 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
         let cases: [(AgentClient, AgentKnownOutcome, any Error, CredentialDiscoveryReadiness)] = [
             (.claudeCode, .configuredUnverified, CommandDiscoveryHookConfigurationError.hooksDisabled, .disabled),
             (.codex, .configuredUnverified, CodexDiscoveryHookConfigurationError.multipleExpectedHooks, .unavailable),
-            (.cursor, .configuredUnverified, CommandDiscoveryHookConfigurationError.customHookMismatch, .unavailable),
+            (.cursor, .notConfigured, CursorMCPError.invalidJSON, .unavailable),
             (.grok, .configuredUnverified, CommandDiscoveryHookConfigurationError.multipleExpectedHooks, .unavailable),
             (.copilot, .notConfigured, CopilotMCPError.overriddenEntry, .unavailable),
             (.antigravity, .existingConfigUnverified, AntigravityMCPError.verificationFailed("configuration_disabled"),
              .unavailable),
-            (.opencode, .existingConfigUnverified, OpenCodeMCPError.verificationFailed("client_override"), .notOffered),
+            (.opencode, .existingConfigUnverified, OpenCodeMCPError.verificationFailed("client_mismatch"), .notOffered),
         ]
         XCTAssertEqual(Set(cases.map { $0.0 }), Set(AgentClient.allCases))
         for (client, outcome, error, discovery) in cases {
@@ -73,9 +77,10 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
                                           failure: .from(error), discovery: discovery)
             XCTAssertEqual(report.failure?.isDefinitiveCheckResult, true, client.rawValue)
             let run = await connectedThenRecheckCancelled(client) { report }
-            XCTAssertEqual(run.session.lastKnownResult?.outcome, outcome, client.rawValue)
+            XCTAssertEqual(run.session.lastKnownResult?.outcome,
+                           outcome == .notConfigured ? .existingConfigUnverified : outcome, client.rawValue)
             XCTAssertEqual(run.session.lastKnownResult?.checkedAt, failedAt, client.rawValue)
-            XCTAssertNotEqual(run.cancelled.status, .connected, client.rawValue)
+            XCTAssertEqual(run.cancelled.status, .needsAttention, client.rawValue)
         }
     }
 
@@ -93,25 +98,68 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
     }
 
     func testAnInconclusiveFailureKeepsConnectedThroughACancelledRecheck() async {
-        let connected = AgentLastKnownResult(outcome: .verifiedConnected, checkedAt: connectedAt,
-                                             targetSummary: "GitHub Copilot", discovery: .configured)
-        // The Broker is down: `CommandHookOnboardingSetup.check` keeps the reason.
-        let brokerDown = AgentCheckReport(
-            outcome: .existingConfigUnverified, targetSummary: "GitHub Copilot", plan: nil,
-            failure: .from(CopilotMCPError.verificationFailed("broker_unhealthy")), discovery: .unavailable
-        )
-        let reported = await connectedThenRecheckCancelled(.copilot) { brokerDown }
-        XCTAssertEqual(reported.failed.status, .needsAttention)
-        XCTAssertEqual(reported.session.lastKnownResult, connected)
-        XCTAssertEqual(reported.cancelled.status, .connected)
+        let cases: [(AgentClient, @Sendable () throws -> AgentCheckReport)] = [
+            // The Broker is down: `CommandHookOnboardingSetup.check` keeps the reason.
+            (.copilot, {
+                AgentCheckReport(outcome: .existingConfigUnverified, targetSummary: "GitHub Copilot", plan: nil,
+                                 failure: .from(CopilotMCPError.verificationFailed("broker_unhealthy")),
+                                 discovery: .unavailable)
+            }),
+            (.copilot, { throw CopilotMCPError.timeout }),
+            // The Broker is down and Codex's hook is enabled: nothing is proven wrong.
+            (.codex, {
+                AgentCheckReport(outcome: .existingConfigUnverified, targetSummary: "Codex", plan: nil,
+                                 failure: .verificationFailed, discovery: .enabled)
+            }),
+            // Both OpenCode files have an `mcp` section; the row warns and offers no write.
+            (.opencode, {
+                AgentCheckReport(outcome: .notConfigured, targetSummary: "OpenCode", plan: nil,
+                                 failure: .from(OpenCodeMCPError.ambiguousConfiguration), discovery: .notOffered)
+            }),
+        ]
+        for (client, second) in cases {
+            let run = await connectedThenRecheckCancelled(client, second: second)
+            XCTAssertEqual(run.failed.status, .needsAttention, client.rawValue)
+            XCTAssertEqual(run.session.lastKnownResult, AgentLastKnownResult(
+                outcome: .verifiedConnected, checkedAt: connectedAt, targetSummary: client.rawValue,
+                discovery: readyDiscovery(client)
+            ), client.rawValue)
+            XCTAssertNil(run.session.plan, client.rawValue)
+            XCTAssertEqual(run.cancelled.status, .connected, client.rawValue)
+            if client == .opencode {
+                XCTAssertEqual(run.failed.detail, AgentOnboardingCopy.message(
+                    for: .opencode, failure: .ambiguousConfiguration, change: .notWritten
+                ))
+            }
+        }
+    }
 
-        let thrown = await connectedThenRecheckCancelled(.copilot) { throw CopilotMCPError.timeout }
-        XCTAssertEqual(thrown.failed.status, .needsAttention)
-        XCTAssertEqual(thrown.session.lastKnownResult, connected)
-        XCTAssertEqual(thrown.cancelled.status, .connected)
+    func testOnlyAnObservedDiscoveryGapMakesATransientFailureDefinitive() {
+        func report(_ failure: AgentOnboardingFailure?, _ discovery: CredentialDiscoveryReadiness?,
+                    _ outcome: AgentKnownOutcome = .existingConfigUnverified) -> AgentCheckReport {
+            AgentCheckReport(outcome: outcome, targetSummary: "Codex", plan: nil, failure: failure, discovery: discovery)
+        }
+        XCTAssertTrue(report(nil, .enabled).replacesLastKnownResult)
+        for discovery in [CredentialDiscoveryReadiness.disabled, .missing, .untrusted] {
+            XCTAssertTrue(report(.verificationFailed, discovery).replacesLastKnownResult, "\(discovery)")
+            XCTAssertTrue(report(.brokerUnavailable, discovery).replacesLastKnownResult, "\(discovery)")
+        }
+        for discovery in [CredentialDiscoveryReadiness.enabled, .configured, .unavailable, .notOffered, nil] {
+            XCTAssertFalse(report(.verificationFailed, discovery).replacesLastKnownResult, "\(String(describing: discovery))")
+            XCTAssertTrue(report(.entryDisabled, discovery).replacesLastKnownResult, "\(String(describing: discovery))")
+        }
+
+        XCTAssertEqual(report(.entryDisabled, .unavailable, .notConfigured).lastKnownResult(checkedAt: failedAt),
+                       AgentLastKnownResult(outcome: .existingConfigUnverified, checkedAt: failedAt,
+                                            targetSummary: "Codex", discovery: .unavailable))
+        XCTAssertEqual(report(.verificationFailed, .missing, .notConfigured).lastKnownResult(checkedAt: failedAt).outcome,
+                       .notConfigured)
+        XCTAssertEqual(report(nil, .missing, .notConfigured).lastKnownResult(checkedAt: failedAt).outcome, .notConfigured)
     }
 
     func testCheckFailuresAreClassifiedInOnePlace() {
+        XCTAssertEqual(AgentOnboardingFailure.from(CursorMCPError.invalidJSON), .malformedConfig)
+        XCTAssertEqual(AgentOnboardingFailure.from(OpenCodeMCPError.verificationFailed("client_mismatch")), .entryNotLoaded)
         let definitive: [any Error] = [
             ClaudeCodeMCPError.conflictingEntry, ClaudeCodeMCPError.conflictingScope,
             AgentOnboardingFailure.customDiscoveryHook,
@@ -121,16 +169,17 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
             CommandDiscoveryHookConfigurationError.multipleExpectedHooks,
             CommandDiscoveryHookConfigurationError.ownedFileConflict,
             CommandDiscoveryHookConfigurationError.hooksDisabled,
+            CursorMCPError.invalidJSON,
             CopilotMCPError.conflictingEntry, CopilotMCPError.disabledEntry, CopilotMCPError.overriddenEntry,
             CopilotMCPError.verificationFailed("entry_disabled"), CopilotMCPError.verificationFailed("entry_overridden"),
             AntigravityMCPError.conflictingEntry, AntigravityMCPError.disabledEntry,
             AntigravityMCPError.verificationFailed("configuration_disabled"),
             AntigravityMCPError.verificationFailed("configuration_conflict"),
-            OpenCodeMCPError.ambiguousConfiguration, OpenCodeMCPError.conflictingEntry,
-            OpenCodeMCPError.duplicateEntry, OpenCodeMCPError.disabledEntry,
+            OpenCodeMCPError.conflictingEntry, OpenCodeMCPError.duplicateEntry, OpenCodeMCPError.disabledEntry,
             OpenCodeMCPError.verificationFailed("configuration_disabled"),
             OpenCodeMCPError.verificationFailed("configuration_conflict"),
             OpenCodeMCPError.verificationFailed("client_override"),
+            OpenCodeMCPError.verificationFailed("client_mismatch"),
         ]
         let inconclusive: [any Error] = [
             AgentOnboardingFailure.cancelled,
@@ -142,15 +191,21 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
             CodexNativeHookClientError.communicationFailed, CodexNativeHookClientError.unsupported,
             CodexUserMCPError.connectionFailed("broker"), CodexUserMCPError.connectionFailed("helper"),
             CodexUserMCPError.illegalConfig, CodexUserMCPError.unsafeConfigFile,
-            CodexDiscoveryHookConfigurationError.invalidHooksFile,
+            CodexDiscoveryHookConfigurationError.invalidHooksFile, CodexDiscoveryHookConfigurationError.fileTooLarge,
             CommandDiscoveryIntegrationError.helperUnsupported,
             CommandDiscoveryHookConfigurationError.invalidHooksFile,
+            CommandDiscoveryHookConfigurationError.invalidExpectedHooks,
+            CommandDiscoveryHookConfigurationError.fileTooLarge,
             CommandDiscoveryHookConfigurationError.unsafeBackupDirectory,
-            CopilotMCPError.notInstalled, CopilotMCPError.unsupportedVersion, CopilotMCPError.timeout,
-            CopilotMCPError.processFailed, CopilotMCPError.verificationFailed("broker_unhealthy"),
-            AntigravityMCPError.timeout, AntigravityMCPError.verificationFailed("helper_signature"),
-            OpenCodeMCPError.timeout, OpenCodeMCPError.verificationFailed("client_unreadable"),
-            CursorMCPError.invalidJSON, CursorMCPError.readbackFailed,
+            CursorMCPError.readbackFailed,
+            CopilotMCPError.notInstalled, CopilotMCPError.unsupportedVersion, CopilotMCPError.invalidConfiguration,
+            CopilotMCPError.timeout, CopilotMCPError.processFailed, CopilotMCPError.verificationFailed("broker_unhealthy"),
+            CopilotMCPError.verificationFailed("client_mismatch"),
+            AntigravityMCPError.invalidConfiguration, AntigravityMCPError.timeout,
+            AntigravityMCPError.verificationFailed("helper_signature"),
+            AntigravityMCPError.verificationFailed("client_mismatch"),
+            OpenCodeMCPError.ambiguousConfiguration, OpenCodeMCPError.invalidConfiguration, OpenCodeMCPError.timeout,
+            OpenCodeMCPError.verificationFailed("client_unreadable"),
             GrokCLIAdapterError.invalidConfig, GrokCLIAdapterError.verificationFailed("broker unavailable"),
         ]
         for error in definitive {
@@ -169,8 +224,9 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
         let cancelled: AgentAccessPresentation
     }
 
-    /// Connected, then `second`, then a re-check that is cancelled while it
-    /// runs. The cancelled re-check answers Connected late; the row ignores it.
+    /// The sequence a user can take: Check this Mac (Connected), Check again
+    /// (`second`), then Check again and Cancel check while it runs. The
+    /// cancelled re-check answers Connected late; the row ignores it.
     private func connectedThenRecheckCancelled(
         _ client: AgentClient,
         second: @escaping @Sendable () throws -> AgentCheckReport
@@ -194,11 +250,16 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
             authenticate: { .cancelled }
         ), clock: { clock.now })
 
+        coordinator.explain(client)
         await coordinator.startCheck(client)
         XCTAssertEqual(presentation(coordinator, client).status, .connected, client.rawValue)
         clock.now = failedAt
         await coordinator.startCheck(client)
         let failed = presentation(coordinator, client)
+        // The row offers Check again only outside confirmation and writes.
+        let phase = coordinator.session(for: client).attempt.phase
+        XCTAssertNotEqual(phase, .readyToConfirm, client.rawValue)
+        XCTAssertFalse(phase.isInFlight, client.rawValue)
 
         clock.now = Date(timeIntervalSince1970: 1_700_000_200)
         let recheck = Task { await coordinator.startCheck(client) }
@@ -221,12 +282,6 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
         case .opencode: return .notOffered
         case .claudeCode, .cursor, .grok, .copilot, .antigravity: return .configured
         }
-    }
-
-    private func samplePlan(_ client: AgentClient) -> AgentOnboardingPlan {
-        AgentOnboardingPlan(client: client, createdAt: Date(timeIntervalSince1970: 1), targetIdentity: client.rawValue,
-                            scopeSummary: "scope", configurationPresent: true, verifiesOnly: false,
-                            preconditionSummary: "backup")
     }
 
     private func waitUntil(timeout: TimeInterval = 2, _ condition: @escaping @MainActor () -> Bool) async {
