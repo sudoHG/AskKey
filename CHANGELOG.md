@@ -2,6 +2,18 @@
 
 Notable changes to AskKey are documented here, grouped by release and change type.
 
+## [Unreleased]
+
+### Added
+
+- **Agent access** connects GitHub Copilot (Copilot CLI and VS Code, through `~/.copilot`), Antigravity (the agy CLI and the Antigravity app and IDE, through `~/.gemini/config`) and OpenCode (its global `opencode.json` or `opencode.jsonc`). Ask Key edits only its own entries and keeps comments, order and every other byte of these files. See [docs/client-integrations.md](docs/client-integrations.md) for what it writes and how to remove it.
+- GitHub Copilot reminds the agent to check Ask Key before SSH, as Claude Code does. Antigravity starts each new session with that reminder. OpenCode has no reminder before SSH, and Agent access says so.
+- The confirm step for GitHub Copilot and Antigravity says that commands you approve run outside the client's sandbox. When a sandbox keeps the helper from reaching Ask Key, the helper says the system blocked the connection and suggests Ask Key's MCP tools, instead of reporting that Ask Key is not running.
+
+### Fixed
+
+- Claude Code and Codex hooks no longer fail with a broken pipe when a shell command prints more than 64 KiB; the helper now reads the whole hook input before it answers.
+
 ## [0.8.0] - 2026-12-07
 
 ### Changed
