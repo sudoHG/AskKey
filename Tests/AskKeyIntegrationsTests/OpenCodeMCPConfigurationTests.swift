@@ -25,9 +25,8 @@ final class OpenCodeMCPConfigurationTests: XCTestCase {
             XCTAssertEqual(plan.file.lastPathComponent, chosen)
             XCTAssertTrue(try adapter.connect(plan).connected)
             let other = chosen == "opencode.json" ? "opencode.jsonc" : "opencode.json"
-            // Real OpenCode stamps `$schema` into a loaded file that lacks
-            // it during `debug config`; the fake does not, so this checks Ask
-            // Key's own writes only.
+            // A schema-less file is never loaded by OpenCode, which would
+            // stamp `$schema` into it; Ask Key writes only the chosen file.
             XCTAssertEqual(fixture.contents(other), chosen == "opencode.json" ? jsoncText : jsonText,
                            "Ask Key does not write the other file")
             XCTAssertEqual(try adapter.plan().state, .matching)

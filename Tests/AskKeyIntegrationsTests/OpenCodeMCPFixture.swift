@@ -176,7 +176,7 @@ final class OpenCodeMCPFixture {
           stamp|stamp-near|stamp-mode)
             schema='"$schema": "https://opencode.ai/config.json",'
             [ "$mode" = stamp-near ] && schema='"$schema": "https://opencode.ai/config.jsom",'
-            for f in "$cfg/opencode.jsonc" "$cfg/opencode.json"; do
+            for f in "$cfg/opencode.jsonc" "$cfg/opencode.json" "$cfg/config.json"; do
               [ -f "$f" ] || continue
               /usr/bin/grep -q '"\\$schema"' "$f" && continue
               [ "$(/usr/bin/head -c 1 "$f")" = '{' ] || continue

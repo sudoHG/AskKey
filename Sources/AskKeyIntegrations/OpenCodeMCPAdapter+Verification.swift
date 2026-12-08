@@ -16,6 +16,13 @@ extension MCPHelperContract.Identity {
 /// resolution through `opencode debug config --pure`, which does not start
 /// MCP servers; then the helper's signature, the MCPHelperContract probe and
 /// Broker health.
+///
+/// OpenCode stamps `$schema` into every global file it loads that lacks one,
+/// and a check must not change the user's files, nor a write touch a file Ask
+/// Key would not restore. The resolution therefore runs only when every
+/// global file already has a top-level `$schema`; otherwise verification is
+/// the readback, the helper and the Broker, and an override in system or
+/// managed settings is not seen.
 extension OpenCodeMCPAdapter {
     /// Bounds what is read from `debug config`, the user's whole configuration.
     static let maximumResolvedConfigBytes = 4 * 1024 * 1024
@@ -31,11 +38,13 @@ extension OpenCodeMCPAdapter {
         case .disabled: return status("configuration_disabled")
         case .matching: break
         }
-        switch try resolution(detection.executable) {
-        case .matching: break
-        case .missing: return status("client_mismatch")
-        case .overridden: return status("client_override")
-        case .unreadable: return status("client_unreadable")
+        if files.loadLeavesFilesUnchanged() {
+            switch try resolution(detection.executable) {
+            case .matching: break
+            case .missing: return status("client_mismatch")
+            case .overridden: return status("client_override")
+            case .unreadable: return status("client_unreadable")
+            }
         }
         guard signing.isTrusted(helperURL) else { return status("helper_signature") }
         let helper = try run(helperURL, ["mcp"], environment: helperEnvironment, in: homeDirectory,
@@ -58,7 +67,8 @@ extension OpenCodeMCPAdapter {
     /// no project configuration applies, with the fixed environment and the
     /// user's home. Its stdout holds provider keys: it is read up to a bound,
     /// parsed in memory and dropped; stderr, which can echo the file, is
-    /// never read. OpenCode stamps `$schema` into a loaded file that lacks it.
+    /// never read. Run only when every global file has `$schema`, which
+    /// OpenCode would otherwise stamp into it.
     func resolution(_ executable: URL) throws -> OpenCodeResolution {
         let result: RestrictedProcess.Result
         do {
