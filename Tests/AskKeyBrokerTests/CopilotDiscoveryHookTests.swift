@@ -157,12 +157,30 @@ final class CopilotDiscoveryHookTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fixture.stateURL), before)
     }
 
-    func testOversizedDocumentGivesNoOutputWithoutCreatingState() throws {
+    /// Copilot sends a shell command's whole output in `postToolUse`. An
+    /// oversized document is read to EOF, so the writer never gets a broken
+    /// pipe (`call` fails on EPIPE), and gets the neutral result.
+    func testOversizedDocumentIsDrainedAndGivesNoOutputWithoutCreatingState() throws {
         let fixture = try Fixture()
-        var event = fixture.tool()
-        event["syntheticPadding"] = String(repeating: "x", count: BrokerLimits.maximumFrameBytes)
+        let output = String(repeating: "x", count: 8 * BrokerLimits.maximumFrameBytes)
+        let event = fixture.tool(finish: .success).merging([
+            "toolResult": ["resultType": "success", "textResultForLlm": output],
+        ]) { _, new in new }
         XCTAssertTrue(try fixture.call(JSONSerialization.data(withJSONObject: event)).isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.stateURL.path))
+    }
+
+    /// Today's behavior: a catalog callback with `toolArgs: null` settles the
+    /// turn, and one without `toolArgs` is not Copilot's envelope.
+    func testCatalogCallbackWithNullToolArgumentsSettlesAndWithoutThemDoesNot() throws {
+        let fixture = try Fixture()
+        try fixture.send(fixture.prompt())
+        var missing = fixture.tool(Fixture.catalog, finish: .success)
+        missing.removeValue(forKey: "toolArgs")
+        XCTAssertTrue(try fixture.send(missing).isEmpty)
+        XCTAssertTrue(try fixture.denied())
+        XCTAssertTrue(try fixture.send(fixture.tool(Fixture.catalog, arguments: NSNull(), finish: .success)).isEmpty)
+        XCTAssertFalse(try fixture.denied())
     }
 
     func testUnsafeStateGivesNoOutputWithoutChangingSymlinkTarget() throws {
@@ -239,6 +257,8 @@ final class CopilotDiscoveryHookTests: XCTestCase {
             process.terminationHandler = { _ in exited.fulfill() }
             try process.run()
             defer { if process.isRunning { process.terminate() } }
+            // Report a helper that stops reading early as EPIPE, not SIGPIPE.
+            XCTAssertEqual(fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1), 0)
             try input.fileHandleForWriting.write(contentsOf: data)
             try input.fileHandleForWriting.close()
             XCTAssertEqual(XCTWaiter.wait(for: [exited], timeout: 3), .completed)

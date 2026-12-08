@@ -6,15 +6,26 @@ import AskKeyBroker
 enum CommandDiscoveryHook {
     /// Claude, Codex and Copilot send one JSON document terminated by EOF, rather
     /// than an MCP line. Bound its total size before attempting to decode the envelope.
-    static func readClaudeInput(maximumBytes: Int) -> Data? {
+    /// With `drainingExcess`, an oversized document is still read to EOF and
+    /// discarded, so the client never sees a broken pipe (Copilot sends whole
+    /// shell output in `postToolUse`).
+    static func readClaudeInput(maximumBytes: Int, drainingExcess: Bool = false) -> Data? {
         var bytes = Data()
+        var oversized = false
         do {
-            while let chunk = try FileHandle.standardInput.read(upToCount: 8192), !chunk.isEmpty {
-                guard bytes.count + chunk.count <= maximumBytes else { return nil }
+            while let chunk = try FileHandle.standardInput.read(upToCount: oversized ? 65_536 : 8192),
+                  !chunk.isEmpty {
+                if oversized { continue }
+                guard bytes.count + chunk.count <= maximumBytes else {
+                    guard drainingExcess else { return nil }
+                    oversized = true
+                    bytes = Data()
+                    continue
+                }
                 bytes.append(chunk)
             }
         } catch { return nil }
-        return bytes
+        return oversized ? nil : bytes
     }
 
     static func response(client: String, input: [String: Any]) throws -> [String: Any] {
