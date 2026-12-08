@@ -20,7 +20,7 @@ public struct OpenCodeMCPAdapter: Sendable {
     public let signing: CodexHelperSigning
     public var commandTimeout: TimeInterval = 12
     public var terminationGrace: TimeInterval = 0.2
-    let opencodeExecutable: URL?
+    let opencodeCandidates: [URL]
     let files: OpenCodeConfigFiles
 
     /// - Parameters:
@@ -40,13 +40,12 @@ public struct OpenCodeMCPAdapter: Sendable {
         self.helperURL = helperURL
         self.brokerSocketPath = brokerSocketPath
         self.signing = signing
-        let candidates = opencodeCandidates ?? [
+        self.opencodeCandidates = opencodeCandidates ?? [
             homeDirectory.appendingPathComponent(".opencode/bin/opencode"),
             homeDirectory.appendingPathComponent(".local/bin/opencode"),
             URL(fileURLWithPath: "/opt/homebrew/bin/opencode"),
             URL(fileURLWithPath: "/usr/local/bin/opencode"),
         ]
-        opencodeExecutable = candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
         files = OpenCodeConfigFiles(
             directory: homeDirectory.appendingPathComponent(".config/opencode", isDirectory: true),
             backupDirectory: backupDirectory
@@ -56,30 +55,36 @@ public struct OpenCodeMCPAdapter: Sendable {
     var entry: OpenCodeMCPEntry { OpenCodeMCPEntry(helperPath: helperURL.path) }
 
     /// Detects OpenCode, runs the preflight, chooses the file and reads the
-    /// entry. Writes nothing and does not load OpenCode's configuration.
+    /// entry. Writes nothing: `opencode --version` runs with a disposable
+    /// home, and OpenCode's configuration is not loaded.
     public func plan() throws -> OpenCodeMCPPlan {
         try planned().plan
     }
 
     /// Adds the entry when `plan` found none, then verifies the connection and
-    /// undoes the write if verification fails. A matching entry is only
-    /// verified. The file must still be exactly as it was planned.
+    /// undoes the write if verification fails. An untrusted helper stops
+    /// before anything is written. A matching entry is only verified. The
+    /// file must still be exactly as it was planned. The backup is deleted
+    /// once the file is verified or restored, and kept only when recovery is
+    /// incomplete.
     public func connect(_ plan: OpenCodeMCPPlan) throws -> OpenCodeMCPStatus {
         try Self.mutationLock.withLock {
-            let (current, target) = try planned()
+            let (current, target, detection) = try planned()
             guard current == plan else { throw OpenCodeMCPError.configurationChanged }
             switch current.state {
             case .different: throw OpenCodeMCPError.conflictingEntry
             case .disabled: throw OpenCodeMCPError.disabledEntry
             case .duplicate: throw OpenCodeMCPError.duplicateEntry
-            case .matching: return try status(version: current.version)
+            case .matching: return try status(detection)
             case .absent: break
             }
+            guard signing.isTrusted(helperURL) else { throw OpenCodeMCPError.verificationFailed("helper_signature") }
             let replacement = try entry.inserting(into: target.snapshot?.bytes)
             let receipt = try write(replacement, to: target, readback: entry.requireMatching)
             do {
-                let status = try status(version: current.version)
+                let status = try status(detection)
                 guard status.connected else { throw OpenCodeMCPError.verificationFailed(status.reason) }
+                discardBackup(of: receipt)
                 return status
             } catch {
                 let original = OpenCodeMCPError(error)
@@ -88,14 +93,17 @@ public struct OpenCodeMCPAdapter: Sendable {
                         original: original, cleanup: OpenCodeMCPError(error), backup: receipt.backup
                     )
                 }
+                discardBackup(of: receipt)
                 throw original
             }
         }
     }
 
-    /// The current connection, without writing.
+    /// The current connection. Ask Key writes nothing, but OpenCode's
+    /// `debug config` stamps `$schema` into a loaded file that lacks it, so
+    /// this holds the mutation lock as well.
     public func verify() throws -> OpenCodeMCPStatus {
-        try status(version: detect())
+        try Self.mutationLock.withLock { try status(detect()) }
     }
 
     /// Removes the entry, in either shape, only while it is exactly what Ask
@@ -115,23 +123,25 @@ public struct OpenCodeMCPAdapter: Sendable {
             case .matching: break
             }
             guard let shape = inspection.shape else { return false }
-            try write(entry.removing(shape, from: snapshot.bytes), to: target, readback: entry.requireAbsent)
+            let receipt = try write(entry.removing(shape, from: snapshot.bytes), to: target,
+                                    readback: entry.requireAbsent)
+            discardBackup(of: receipt)
             return true
         }
     }
 }
 
 extension OpenCodeMCPAdapter {
-    func planned() throws -> (plan: OpenCodeMCPPlan, target: OpenCodeConfigFiles.Target) {
-        let version = try detect()
+    func planned() throws -> (plan: OpenCodeMCPPlan, target: OpenCodeConfigFiles.Target, detection: Detection) {
+        let detection = try detect()
         let target = try files.target()
         let plan = OpenCodeMCPPlan(
-            version: version,
+            version: detection.version,
             file: target.file,
             state: try entry.inspect(target.snapshot?.bytes).state,
             fingerprint: target.snapshot.map(Self.fingerprint)
         )
-        return (plan, target)
+        return (plan, target, detection)
     }
 
     @discardableResult
@@ -159,6 +169,12 @@ extension OpenCodeMCPAdapter {
         } catch {
             throw OpenCodeMCPError(error)
         }
+    }
+
+    /// A completed transaction needs no backup; recovery failures keep theirs
+    /// and report its path.
+    func discardBackup(of receipt: ClientConfigFileWriter.Receipt) {
+        if let backup = receipt.backup { try? FileManager.default.removeItem(at: backup) }
     }
 
     static func fingerprint(_ snapshot: ClientConfigFileWriter.Snapshot) -> Data {

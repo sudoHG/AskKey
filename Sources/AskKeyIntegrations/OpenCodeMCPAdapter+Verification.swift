@@ -20,9 +20,9 @@ extension OpenCodeMCPAdapter {
     /// Bounds what is read from `debug config`, the user's whole configuration.
     static let maximumResolvedConfigBytes = 4 * 1024 * 1024
 
-    func status(version: String) throws -> OpenCodeMCPStatus {
+    func status(_ detection: Detection) throws -> OpenCodeMCPStatus {
         func status(_ reason: String, helperVersion: String = "") -> OpenCodeMCPStatus {
-            OpenCodeMCPStatus(connected: reason == "ok", reason: reason, version: version,
+            OpenCodeMCPStatus(connected: reason == "ok", reason: reason, version: detection.version,
                               helperVersion: helperVersion)
         }
         switch try entry.inspect(files.target().snapshot?.bytes).state {
@@ -31,7 +31,7 @@ extension OpenCodeMCPAdapter {
         case .disabled: return status("configuration_disabled")
         case .matching: break
         }
-        switch try resolution() {
+        switch try resolution(detection.executable) {
         case .matching: break
         case .missing: return status("client_mismatch")
         case .overridden: return status("client_override")
@@ -55,19 +55,18 @@ extension OpenCodeMCPAdapter {
     }
 
     /// Runs `opencode debug config --pure` in a private empty directory, so
-    /// no project configuration applies, with the fixed environment. Its
-    /// stdout holds provider keys: it is read up to a bound, parsed in memory
-    /// and dropped; stderr, which can echo the file, is never read.
-    func resolution() throws -> OpenCodeResolution {
-        guard let opencodeExecutable else { throw OpenCodeMCPError.notInstalled }
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("askkey-opencode-\(UUID().uuidString)", isDirectory: true)
-        guard mkdir(directory.path, 0o700) == 0 else { throw OpenCodeMCPError.processFailed }
-        defer { try? FileManager.default.removeItem(at: directory) }
+    /// no project configuration applies, with the fixed environment and the
+    /// user's home. Its stdout holds provider keys: it is read up to a bound,
+    /// parsed in memory and dropped; stderr, which can echo the file, is
+    /// never read. OpenCode stamps `$schema` into a loaded file that lacks it.
+    func resolution(_ executable: URL) throws -> OpenCodeResolution {
         let result: RestrictedProcess.Result
         do {
-            result = try run(opencodeExecutable, ["debug", "config", "--pure"], environment: openCodeEnvironment,
-                             in: directory, maximumOutputBytes: Self.maximumResolvedConfigBytes)
+            result = try withPrivateDirectory { directory in
+                try run(executable, ["debug", "config", "--pure"],
+                        environment: openCodeEnvironment(executable, home: homeDirectory),
+                        in: directory, maximumOutputBytes: Self.maximumResolvedConfigBytes)
+            }
         } catch OpenCodeMCPError.outputTooLarge {
             return .unreadable
         }
@@ -76,11 +75,19 @@ extension OpenCodeMCPAdapter {
     }
 
     /// A fixed environment: no `OPENCODE_CONFIG*` or XDG overrides, tokens,
-    /// shell startup variables or loader injection from the App's environment.
-    var openCodeEnvironment: [String: String] {
-        [
-            "HOME": homeDirectory.path,
-            "PATH": "/usr/bin:/bin",
+    /// shell startup variables or loader injection from the App's
+    /// environment. `PATH` starts with the executable's own directory, so an
+    /// `env node` launcher installed by npm or Homebrew still finds `node`.
+    func openCodeEnvironment(_ executable: URL, home: URL) -> [String: String] {
+        var directories: [String] = []
+        for directory in [executable.deletingLastPathComponent().path,
+                          "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        where !directories.contains(directory) {
+            directories.append(directory)
+        }
+        return [
+            "HOME": home.path,
+            "PATH": directories.joined(separator: ":"),
             "LANG": "en_US.UTF-8",
             "LC_ALL": "en_US.UTF-8",
             "NO_COLOR": "1",
@@ -88,7 +95,24 @@ extension OpenCodeMCPAdapter {
     }
 
     private var helperEnvironment: [String: String] {
-        openCodeEnvironment.merging(["ASKKEY_BROKER_SOCKET": brokerSocketPath]) { $1 }
+        [
+            "HOME": homeDirectory.path,
+            "PATH": "/usr/bin:/bin",
+            "LANG": "en_US.UTF-8",
+            "LC_ALL": "en_US.UTF-8",
+            "NO_COLOR": "1",
+            "ASKKEY_BROKER_SOCKET": brokerSocketPath,
+        ]
+    }
+
+    /// A new `0700` directory under the App's temporary directory, removed
+    /// with everything in it once `body` returns.
+    func withPrivateDirectory<T>(_ body: (URL) throws -> T) throws -> T {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("askkey-opencode-\(UUID().uuidString)", isDirectory: true)
+        guard mkdir(directory.path, 0o700) == 0 else { throw OpenCodeMCPError.processFailed }
+        defer { try? FileManager.default.removeItem(at: directory) }
+        return try body(directory)
     }
 
     /// Runs a process with stderr discarded and stdout bounded.

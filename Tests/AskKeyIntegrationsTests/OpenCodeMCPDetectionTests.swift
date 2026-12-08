@@ -58,4 +58,24 @@ final class OpenCodeMCPDetectionTests: XCTestCase {
                                           opencodeCandidates: [missing, fixture.opencode, local])
         XCTAssertEqual(explicit.opencodeExecutable, local)
     }
+
+    func testCandidatesAreLookedUpOnEveryCall() throws {
+        let fixture = try OpenCodeMCPFixture(cli: false)
+        let adapter = fixture.adapter()
+        XCTAssertThrowsError(try adapter.plan()) { XCTAssertEqual($0 as? OpenCodeMCPError, .notInstalled) }
+        try fixture.installCLI()
+        XCTAssertEqual(try adapter.plan().version, "1.19.6", "An install after the adapter was made is seen")
+        try FileManager.default.removeItem(at: fixture.opencode)
+        XCTAssertThrowsError(try adapter.verify()) { XCTAssertEqual($0 as? OpenCodeMCPError, .notInstalled) }
+    }
+
+    func testChildPathStartsWithTheExecutablesDirectoryOnce() throws {
+        let fixture = try OpenCodeMCPFixture()
+        let adapter = fixture.adapter()
+        let brew = URL(fileURLWithPath: "/opt/homebrew/bin/opencode")
+        XCTAssertEqual(adapter.openCodeEnvironment(brew, home: fixture.home)["PATH"],
+                       "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+        XCTAssertEqual(adapter.openCodeEnvironment(fixture.opencode, home: fixture.home)["PATH"],
+                       fixture.opencode.deletingLastPathComponent().path + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    }
 }

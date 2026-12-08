@@ -52,6 +52,10 @@ final class OpenCodeResolutionTests: XCTestCase {
             do { values.append(String(reflecting: try body())) } catch { values.append(String(reflecting: error)) }
         }
         let fixture = try OpenCodeMCPFixture()
+        // The user's own file holds a provider key too, so a leftover backup
+        // or temporary would carry it.
+        try fixture.write("{\"$schema\": \"https://opencode.ai/config.json\", "
+            + "\"provider\": {\"synthetic\": {\"options\": {\"apiKey\": \"\(OpenCodeMCPFixture.secret)\"}}}}\n")
         let outputs: [(mode: String, output: String)] = [
             ("resolve", ""),
             ("fail", ""),
@@ -71,7 +75,8 @@ final class OpenCodeResolutionTests: XCTestCase {
             record { try adapter.remove() }
         }
         try fixture.set("mode", "sleep")
-        try fixture.write("{\"mcp\": {\"servers\": {\"askkey\": \(fixture.resolvedEntry(""))}}}")
+        try fixture.write("{\"provider\": {\"synthetic\": {\"options\": {\"apiKey\": \"\(OpenCodeMCPFixture.secret)\"}}}, "
+            + "\"mcp\": {\"servers\": {\"askkey\": \(fixture.resolvedEntry(""))}}}")
         record { try fixture.adapter(timeout: 1).verify() }
         try fixture.set("version", "1.19.6 \(OpenCodeMCPFixture.secret)\n")
         record { try fixture.adapter().plan() }
@@ -83,14 +88,12 @@ final class OpenCodeResolutionTests: XCTestCase {
             XCTAssertFalse(value.contains("SECRET"), value)
             XCTAssertFalse(value.contains("provider"), value)
         }
-        for directory in [fixture.configDirectory, fixture.backups] {
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] {
-                let text = try String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
-                XCTAssertFalse(text.contains("SECRET"), name)
-            }
-        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.configDirectory.path),
+                       ["opencode.json"], "No temporary is left next to the file")
+        XCTAssertTrue(try XCTUnwrap(fixture.contents()).contains(OpenCodeMCPFixture.secret))
+        XCTAssertEqual(fixture.backupFiles, [], "No backup of the file is left behind")
         XCTAssertFalse(fixture.debugDirectories.isEmpty)
-        for directory in fixture.debugDirectories {
+        for directory in fixture.debugDirectories + fixture.versionHomes {
             XCTAssertFalse(FileManager.default.fileExists(atPath: directory), "The private directory is removed")
         }
     }
@@ -119,5 +122,7 @@ final class OpenCodeResolutionTests: XCTestCase {
             XCTAssertTrue(URL(fileURLWithPath: directory).lastPathComponent.hasPrefix("askkey-opencode-"))
             XCTAssertFalse(FileManager.default.fileExists(atPath: directory))
         }
+        XCTAssertEqual(fixture.versionHomes.count, 3, "Each --version run gets a disposable home")
+        XCTAssertFalse(fixture.versionHomes.contains { FileManager.default.fileExists(atPath: $0) })
     }
 }

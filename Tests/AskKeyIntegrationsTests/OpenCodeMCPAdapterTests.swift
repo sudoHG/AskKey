@@ -15,7 +15,12 @@ final class OpenCodeMCPAdapterTests: XCTestCase {
         XCTAssertEqual(plan.version, "1.19.6")
         XCTAssertEqual(plan.file, fixture.jsonURL)
         XCTAssertNil(plan.fingerprint)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.configDirectory.path), "Planning writes nothing")
+        for created in [".config", ".local"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.home.appendingPathComponent(created).path),
+                           "opencode --version gets a disposable home, so planning creates nothing in the user's")
+        }
+        XCTAssertEqual(fixture.versionHomes.count, 1)
+        XCTAssertFalse(fixture.versionHomes.contains { FileManager.default.fileExists(atPath: $0) })
 
         let status = try adapter.connect(plan)
         XCTAssertEqual(status, .init(connected: true, reason: "ok", version: "1.19.6",
@@ -26,6 +31,7 @@ final class OpenCodeMCPAdapterTests: XCTestCase {
         XCTAssertEqual(fixture.mode(of: fixture.configDirectory), 0o700)
         XCTAssertEqual(fixture.mode(of: fixture.home.appendingPathComponent(".config")), 0o700)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.jsoncURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.backups.path), "A created file needs no backup")
         XCTAssertEqual(fixture.calls, ["--version", "--version", "debug config --pure"])
         XCTAssertEqual(fixture.mcpCalls, [])
         XCTAssertEqual(fixture.lines("helper-calls"), ["mcp", "health"])
@@ -90,10 +96,10 @@ final class OpenCodeMCPAdapterTests: XCTestCase {
         """)
         XCTAssertEqual(fixture.mode(of: fixture.jsoncURL), 0o644)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.jsonURL.path))
-        XCTAssertEqual(fixture.backupFiles.count, 1)
-        XCTAssertEqual(try fixture.backupFiles.first.map { try String(contentsOf: $0, encoding: .utf8) }, before)
+        XCTAssertEqual(fixture.backupFiles, [], "A verified connect deletes its backup")
 
         XCTAssertTrue(try adapter.remove())
+        XCTAssertEqual(fixture.backupFiles, [], "A verified removal deletes its backup")
         XCTAssertEqual(fixture.contents("opencode.jsonc"), before.replacingOccurrences(
             of: "\"environment\": {\"TOKEN\": \"synthetic\"}},\n",
             with: "\"environment\": {\"TOKEN\": \"synthetic\"}},\n    \"servers\": {\n    },\n"
@@ -187,23 +193,33 @@ final class OpenCodeMCPAdapterTests: XCTestCase {
                     XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.configDirectory.path), [])
                 }
                 XCTAssertEqual(fixture.lines("helper-calls"), [], "OpenCode's check runs before the helper")
+                XCTAssertEqual(fixture.backupFiles, [], "A successful rollback deletes its backup")
             }
         }
     }
 
+    func testUntrustedHelperStopsBeforeWriting() throws {
+        for existing in [true, false] {
+            let fixture = try OpenCodeMCPFixture()
+            if existing { try fixture.write("{\"$schema\": \"https://opencode.ai/config.json\"}") }
+            let adapter = fixture.adapter(signing: CodexHelperSigning { _ in false })
+            XCTAssertEqual(failure { try adapter.connect(adapter.plan()) }, .verificationFailed("helper_signature"))
+            XCTAssertEqual(fixture.contents(), existing ? "{\"$schema\": \"https://opencode.ai/config.json\"}" : nil)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.backups.path))
+            XCTAssertFalse(fixture.calls.contains("debug config --pure"))
+            XCTAssertEqual(fixture.lines("helper-calls"), [])
+        }
+    }
+
     func testHelperAndBrokerFailuresRollBack() throws {
-        let cases: [(helperMode: String, signing: CodexHelperSigning, reason: String)] = [
-            ("ok", CodexHelperSigning { _ in false }, "helper_signature"),
-            ("malformed", .development, "helper_contract"),
-            ("unhealthy", .development, "broker_unhealthy"),
-        ]
-        for (helperMode, signing, reason) in cases {
+        for (helperMode, reason) in [("malformed", "helper_contract"), ("unhealthy", "broker_unhealthy")] {
             let fixture = try OpenCodeMCPFixture()
             try fixture.write("{\"$schema\": \"https://opencode.ai/config.json\"}")
             try fixture.set("helper-mode", helperMode)
-            let adapter = fixture.adapter(signing: signing)
+            let adapter = fixture.adapter()
             XCTAssertEqual(failure { try adapter.connect(adapter.plan()) }, .verificationFailed(reason))
             XCTAssertEqual(fixture.contents(), "{\"$schema\": \"https://opencode.ai/config.json\"}")
+            XCTAssertEqual(fixture.backupFiles, [])
             XCTAssertEqual(try adapter.plan().state, .absent)
         }
     }
@@ -215,6 +231,7 @@ final class OpenCodeMCPAdapterTests: XCTestCase {
         let adapter = fixture.adapter(timeout: 1)
         XCTAssertEqual(failure { try adapter.connect(adapter.plan()) }, .timeout)
         XCTAssertEqual(fixture.contents(), "{\"$schema\": \"https://opencode.ai/config.json\"}")
+        XCTAssertEqual(fixture.backupFiles, [])
     }
 
     func testOpenCodesSchemaStampIsStillRolledBack() throws {
@@ -226,12 +243,35 @@ final class OpenCodeMCPAdapterTests: XCTestCase {
         let adapter = fixture.adapter()
         XCTAssertEqual(failure { try adapter.connect(adapter.plan()) }, .verificationFailed("helper_contract"))
         XCTAssertEqual(fixture.contents(), before, "Ask Key's write with OpenCode's stamp is undone")
+        XCTAssertEqual(fixture.backupFiles, [])
 
         try fixture.set("helper-mode", "ok")
         XCTAssertTrue(try adapter.connect(adapter.plan()).connected)
         XCTAssertTrue(try XCTUnwrap(fixture.contents()).hasPrefix("{\n  \"$schema\": \"https://opencode.ai/config.json\",\"mcp\": {"))
         XCTAssertTrue(try adapter.remove())
         XCTAssertEqual(fixture.contents(), "{\n  \"$schema\": \"https://opencode.ai/config.json\",\"mcp\": {\"servers\": {}}}\n")
+        XCTAssertEqual(fixture.backupFiles, [])
+    }
+
+    func testAStampThatDiffersByOneByteOrInModeIsNotRolledBack() throws {
+        for mode in ["stamp-near", "stamp-mode"] {
+            let fixture = try OpenCodeMCPFixture()
+            let before = "{\"mcp\": {}}\n"
+            try fixture.write(before)
+            try fixture.set("mode", mode)
+            try fixture.set("helper-mode", "malformed")
+            let adapter = fixture.adapter()
+            guard case .rollbackFailed(let original, let cleanup, let backup)? = failure({ try adapter.connect(adapter.plan()) }) else {
+                XCTFail("Expected a rollback failure for \(mode)")
+                continue
+            }
+            XCTAssertEqual(original, .verificationFailed("helper_contract"))
+            XCTAssertEqual(cleanup, .restoreFailed)
+            XCTAssertNotEqual(fixture.contents(), before, "The file is left alone")
+            XCTAssertTrue(try XCTUnwrap(fixture.contents()).contains("\"askkey\""))
+            XCTAssertEqual(fixture.backupFiles.count, 1, "Incomplete recovery keeps the backup")
+            XCTAssertEqual(try backup.map { try String(contentsOf: $0, encoding: .utf8) }, before)
+        }
     }
 
     func testRollbackConflictKeepsTheOtherWritersFileAndTheBackup() throws {
@@ -246,6 +286,7 @@ final class OpenCodeMCPAdapterTests: XCTestCase {
         XCTAssertEqual(cleanup, .restoreFailed)
         XCTAssertEqual(fixture.contents(), "{\"other-writer\": true}\n", "The other writer's file is left alone")
         XCTAssertEqual(try backup.map { try String(contentsOf: $0, encoding: .utf8) }, "{\"mcp\": {}}")
+        XCTAssertEqual(fixture.backupFiles.count, 1)
     }
 
     func testVerifyReportsTheEntryWithoutWritingOrLoadingOpenCode() throws {
@@ -286,7 +327,7 @@ final class OpenCodeMCPAdapterTests: XCTestCase {
             XCTAssertEqual(failure { try adapter.remove() }, expected)
             XCTAssertEqual(fixture.contents(), text)
         }
-        XCTAssertEqual(fixture.backupFiles.count, 1, "Only the removal took a backup")
+        XCTAssertEqual(fixture.backupFiles, [], "The verified removal deleted its backup; conflicts took none")
     }
 
     private func failure<T>(_ body: () throws -> T) -> Failure? {

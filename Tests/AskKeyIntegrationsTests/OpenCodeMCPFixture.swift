@@ -43,6 +43,8 @@ final class OpenCodeMCPFixture {
 
     deinit { try? FileManager.default.removeItem(at: root) }
 
+    func installCLI() throws { try install(opencode, script: opencodeScript) }
+
     func adapter(signing: CodexHelperSigning = .development, timeout: TimeInterval = 12) -> OpenCodeMCPAdapter {
         var adapter = OpenCodeMCPAdapter(
             homeDirectory: home, helperURL: helper, backupDirectory: backups,
@@ -67,6 +69,8 @@ final class OpenCodeMCPFixture {
     var mcpCalls: [String] { lines("mcp-calls") }
     /// The working directories of `debug config` runs.
     var debugDirectories: [String] { lines("debug-directories") }
+    /// The disposable homes of `--version` runs.
+    var versionHomes: [String] { lines("version-homes") }
 
     /// Writes a configuration file in a private `~/.config/opencode`.
     func write(_ text: String, to name: String = "opencode.json", mode: mode_t = 0o600) throws {
@@ -136,17 +140,21 @@ final class OpenCodeMCPFixture {
         H='\(home.path)'
         cfg="$H/.config/opencode"
         secret='\(Self.secret)'
-        [ "$HOME" = "$H" ] || exit 90
-        [ "$PATH" = /usr/bin:/bin ] || exit 92
+        [ "$PATH" = "${0%/*}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" ] || exit 92
         /usr/bin/env | /usr/bin/grep -Eq '^(OPENCODE|XDG_|ASKKEY_|NODE_OPTIONS)' && exit 93
         printf '%s\\n' "$*" >> "$C/calls"
         mode=$(/bin/cat "$C/mode")
         if [ "$*" = --version ]; then
-          [ "$(/bin/pwd -P)" = "$H" ] || exit 91
+          # A disposable home inside a private working directory.
+          [ "$(cd "$HOME" && /bin/pwd -P)" = "$(/bin/pwd -P)/home" ] || exit 90
+          case "$(/bin/pwd -P)" in "$H"|"$H"/*) exit 91;; esac
+          printf '%s\\n' "$HOME" >> "$C/version-homes"
+          /bin/mkdir -p "$HOME/.config/opencode" "$HOME/.local/share/opencode/log"
           [ "$mode" = version-fail ] && exit 1
           /bin/cat "$C/version"
           exit 0
         fi
+        [ "$HOME" = "$H" ] || exit 90
         [ "$1" = mcp ] && { printf '%s\\n' "$*" >> "$C/mcp-calls"; exit 99; }
         [ "$*" = "debug config --pure" ] || exit 64
         dir=$(/bin/pwd -P)
@@ -165,13 +173,16 @@ final class OpenCodeMCPFixture {
             printf '"}\\n'
             exit 0;;
           other-writer) printf '{"other-writer": true}\\n' > "$cfg/opencode.json";;
-          stamp)
+          stamp|stamp-near|stamp-mode)
+            schema='"$schema": "https://opencode.ai/config.json",'
+            [ "$mode" = stamp-near ] && schema='"$schema": "https://opencode.ai/config.jsom",'
             for f in "$cfg/opencode.jsonc" "$cfg/opencode.json"; do
               [ -f "$f" ] || continue
               /usr/bin/grep -q '"\\$schema"' "$f" && continue
               [ "$(/usr/bin/head -c 1 "$f")" = '{' ] || continue
-              { printf '{\\n  "$schema": "https://opencode.ai/config.json",'; /usr/bin/tail -c +2 "$f"; } > "$C/stamped"
+              { printf '{\\n  %s' "$schema"; /usr/bin/tail -c +2 "$f"; } > "$C/stamped"
               /bin/cat "$C/stamped" > "$f"
+              [ "$mode" = stamp-mode ] && /bin/chmod 640 "$f"
             done;;
         esac
         entry=''
