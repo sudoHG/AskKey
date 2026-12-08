@@ -17,36 +17,45 @@ extension MCPHelperContract.Identity {
 /// the server starts; then the helper's signature, the MCPHelperContract
 /// probe and Broker health. Without `agy` there is no client check.
 extension AntigravityMCPAdapter {
-    func status(_ installation: AntigravityInstallation) throws -> AntigravityMCPStatus {
+    func status(_ detection: Detection) throws -> AntigravityMCPStatus {
         func status(_ reason: String, helperVersion: String = "") -> AntigravityMCPStatus {
-            AntigravityMCPStatus(
-                connected: reason == "ok", reason: reason,
-                installation: installation, helperVersion: helperVersion
-            )
+            AntigravityMCPStatus(connected: reason == "ok", reason: reason,
+                                 installation: detection.installation, helperVersion: helperVersion)
         }
+        if let problem = try configurationProblem(agy: detection.agy) { return status(problem) }
+        let helper = try helperCheck()
+        return status(helper.problem ?? "ok", helperVersion: helper.version)
+    }
+
+    /// Readback of the owned entry and, with `agy`, its listing; nil when both pass.
+    func configurationProblem(agy: URL?) throws -> String? {
         switch try entry.state(of: read()?.bytes) {
-        case .absent: return status("not_configured")
-        case .different: return status("configuration_conflict")
-        case .disabled: return status("configuration_disabled")
+        case .absent: return "not_configured"
+        case .different: return "configuration_conflict"
+        case .disabled: return "configuration_disabled"
         case .matching: break
         }
-        if installation.cliVersion != nil, let agyExecutable {
-            guard try agyListsEntry(agyExecutable) else { return status("client_mismatch") }
-        }
-        guard signing.isTrusted(helperURL) else { return status("helper_signature") }
+        if let agy, try !agyListsEntry(agy) { return "client_mismatch" }
+        return nil
+    }
+
+    /// The helper's signature, the MCPHelperContract probe and Broker health,
+    /// which do not depend on the file.
+    func helperCheck() throws -> (problem: String?, version: String) {
+        guard signing.isTrusted(helperURL) else { return ("helper_signature", "") }
         let helper = try run(helperURL, ["mcp"], input: MCPHelperContract.requestPayload(.antigravityClient))
         guard helper.status == 0,
               let inspected = try? MCPHelperContract.inspect(
                 String(decoding: helper.stdout, as: UTF8.self), identity: .antigravityClient
-              ) else { return status("helper_contract") }
+              ) else { return ("helper_contract", "") }
         let health = try run(helperURL, ["health"])
         guard health.status == 0,
               let decoded = try? JSONDecoder().decode(BrokerResponse.self, from: health.stdout),
               case .success(.health(let payload)) = decoded,
               payload.status == "ok", payload.version == BrokerProtocolVersion.current else {
-            return status("broker_unhealthy", helperVersion: inspected.version)
+            return ("broker_unhealthy", inspected.version)
         }
-        return status("ok", helperVersion: inspected.version)
+        return (nil, inspected.version)
     }
 
     private func agyListsEntry(_ agy: URL) throws -> Bool {

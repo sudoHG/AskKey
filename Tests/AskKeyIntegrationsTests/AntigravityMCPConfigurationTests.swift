@@ -6,7 +6,7 @@ import XCTest
 /// File fixtures for `~/.gemini/config/mcp_config.json` (ADR 0016): every
 /// entry that is not exactly Ask Key's, and every file that is not strict
 /// JSON or not safe, is reported and left byte for byte as it was.
-final class AntigravityMCPConfigurationTests: XCTestCase {
+final class AntigravityMCPConfigurationTests: AntigravityMCPTestCase {
     private typealias Failure = AntigravityMCPError
 
     func testEntriesBeyondAskKeysAreConflictsLeftUntouched() throws {

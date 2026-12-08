@@ -4,7 +4,7 @@ import XCTest
 import AskKeyBroker
 @testable import AskKeyIntegrations
 
-final class AntigravityMCPAdapterTests: XCTestCase {
+final class AntigravityMCPAdapterTests: AntigravityMCPTestCase {
     private typealias Failure = AntigravityMCPError
 
     func testMissingFileIsCreatedPrivatelyAndVerifiedThroughAgy() throws {
@@ -61,13 +61,13 @@ final class AntigravityMCPAdapterTests: XCTestCase {
 
         """)
         XCTAssertEqual(fixture.mode(of: fixture.configURL), 0o644)
-        XCTAssertEqual(fixture.backupFiles.count, 1)
-        XCTAssertEqual(try fixture.backupFiles.first.map { try String(contentsOf: $0, encoding: .utf8) }, before)
+        XCTAssertEqual(fixture.backupFiles, [], "The backup is deleted after a verified connection")
         XCTAssertEqual(fixture.agyMutations, [])
 
         XCTAssertTrue(try adapter.remove())
         XCTAssertEqual(fixture.config, before, "Removal restores every byte")
         XCTAssertEqual(fixture.mode(of: fixture.configURL), 0o644)
+        XCTAssertEqual(fixture.backupFiles, [], "The backup is deleted after a verified removal")
         XCTAssertEqual(try adapter.plan().state, .absent)
     }
 
@@ -135,6 +135,7 @@ final class AntigravityMCPAdapterTests: XCTestCase {
             XCTAssertEqual(failure { try adapter.connect(adapter.plan()) }, .verificationFailed("client_mismatch"))
             XCTAssertEqual(fixture.config, before)
             XCTAssertEqual(fixture.mode(of: fixture.configURL), 0o640)
+            XCTAssertEqual(fixture.backupFiles, [], "The backup is deleted after a successful rollback")
         }
         for mode in ["list-fail", "list-file"] {
             let fixture = try AntigravityMCPFixture()
@@ -147,7 +148,7 @@ final class AntigravityMCPAdapterTests: XCTestCase {
         }
     }
 
-    func testHelperAndBrokerFailuresRollBack() throws {
+    func testHelperAndBrokerFailuresStopBeforeWriting() throws {
         let cases: [(helperMode: String, signing: CodexHelperSigning, reason: String)] = [
             ("ok", CodexHelperSigning { _ in false }, "helper_signature"),
             ("malformed", .development, "helper_contract"),
@@ -156,11 +157,20 @@ final class AntigravityMCPAdapterTests: XCTestCase {
         for (helperMode, signing, reason) in cases {
             let fixture = try AntigravityMCPFixture()
             try fixture.writeConfig("{}")
+            let inode = fixture.inode(of: fixture.configURL)
             try fixture.set("helper-mode", helperMode)
             let adapter = fixture.adapter(signing: signing)
             XCTAssertEqual(failure { try adapter.connect(adapter.plan()) }, .verificationFailed(reason))
             XCTAssertEqual(fixture.config, "{}")
-            XCTAssertEqual(try adapter.plan().state, .absent)
+            XCTAssertEqual(fixture.inode(of: fixture.configURL), inode, "The file was not replaced")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.backups.path), "No backup was taken")
+            XCTAssertFalse(fixture.agyCalls.contains("mcp list"), "Nothing was written to verify")
+
+            let missing = try AntigravityMCPFixture()
+            try missing.set("helper-mode", helperMode)
+            let fresh = missing.adapter(signing: signing)
+            XCTAssertEqual(failure { try fresh.connect(fresh.plan()) }, .verificationFailed(reason))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: missing.home.appendingPathComponent(".gemini").path))
         }
     }
 
@@ -171,6 +181,7 @@ final class AntigravityMCPAdapterTests: XCTestCase {
         let adapter = fixture.adapter(timeout: 1)
         XCTAssertEqual(failure { try adapter.connect(adapter.plan()) }, .timeout)
         XCTAssertEqual(fixture.config, "{}")
+        XCTAssertEqual(fixture.backupFiles, [])
     }
 
     func testRollbackConflictKeepsTheOtherWritersFileAndTheBackup() throws {
@@ -185,6 +196,8 @@ final class AntigravityMCPAdapterTests: XCTestCase {
         XCTAssertEqual(cleanup, .restoreFailed)
         XCTAssertEqual(fixture.config, "{\"other-writer\": true}\n", "The other writer's file is left alone")
         XCTAssertEqual(try backup.map { try String(contentsOf: $0, encoding: .utf8) }, "{\"mcpServers\": {}}")
+        XCTAssertEqual(fixture.backupFiles.map(\.lastPathComponent), backup.map { [$0.lastPathComponent] },
+                       "Incomplete recovery keeps the backup")
     }
 
     func testVerifyReportsTheEntryWithoutWriting() throws {

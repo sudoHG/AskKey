@@ -19,7 +19,9 @@ public struct AntigravityMCPAdapter: Sendable {
     public let signing: CodexHelperSigning
     public var commandTimeout: TimeInterval = 12
     public var terminationGrace: TimeInterval = 0.2
-    let agyExecutable: URL?
+    /// Resolved again on every detection pass, so an install or removal
+    /// between two calls on one adapter is seen.
+    let agyCandidates: [URL]
     let applicationDirectories: [URL]
     let writer: ClientConfigFileWriter
 
@@ -43,12 +45,11 @@ public struct AntigravityMCPAdapter: Sendable {
         self.helperURL = helperURL
         self.brokerSocketPath = brokerSocketPath
         self.signing = signing
-        let candidates = agyCandidates ?? [
+        self.agyCandidates = agyCandidates ?? [
             homeDirectory.appendingPathComponent(".local/bin/agy"),
             URL(fileURLWithPath: "/opt/homebrew/bin/agy"),
             URL(fileURLWithPath: "/usr/local/bin/agy"),
         ]
-        agyExecutable = candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
         self.applicationDirectories = applicationDirectories ?? [
             URL(fileURLWithPath: "/Applications", isDirectory: true),
             homeDirectory.appendingPathComponent("Applications", isDirectory: true),
@@ -70,24 +71,29 @@ public struct AntigravityMCPAdapter: Sendable {
     }
 
     /// Adds the entry when `plan` found none, then verifies the connection and
-    /// undoes the write if verification fails. A matching entry is only
-    /// verified. The file must still be exactly as it was planned.
+    /// undoes the write if verification fails. The helper and Broker checks
+    /// run before writing, so their failures never touch the file. A
+    /// matching entry is only verified. The file must still be exactly as it
+    /// was planned. The backup is deleted once the file is verified or
+    /// restored, and kept only when recovery is incomplete.
     public func connect(_ plan: AntigravityMCPPlan) throws -> AntigravityMCPStatus {
         try Self.mutationLock.withLock {
-            let (current, snapshot) = try planned()
+            let (current, snapshot, detection) = try planned()
             guard current == plan else { throw AntigravityMCPError.configurationChanged }
             switch current.state {
             case .different: throw AntigravityMCPError.conflictingEntry
             case .disabled: throw AntigravityMCPError.disabledEntry
-            case .matching: return try status(current.installation)
+            case .matching: return try status(detection)
             case .absent: break
             }
+            let helper = try helperCheck()
+            if let problem = helper.problem { throw AntigravityMCPError.verificationFailed(problem) }
             let replacement = try entry.inserting(into: snapshot?.bytes)
             let receipt = try write(replacement, expecting: snapshot, readback: entry.requireMatching)
             do {
-                let status = try status(current.installation)
-                guard status.connected else { throw AntigravityMCPError.verificationFailed(status.reason) }
-                return status
+                if let problem = try configurationProblem(agy: detection.agy) {
+                    throw AntigravityMCPError.verificationFailed(problem)
+                }
             } catch {
                 let original = AntigravityMCPError(error)
                 do { try writer.rollback(receipt) } catch {
@@ -95,8 +101,12 @@ public struct AntigravityMCPAdapter: Sendable {
                         original: original, cleanup: AntigravityMCPError(error), backup: receipt.backup
                     )
                 }
+                discardBackup(of: receipt)
                 throw original
             }
+            discardBackup(of: receipt)
+            return AntigravityMCPStatus(connected: true, reason: "ok", installation: detection.installation,
+                                        helperVersion: helper.version)
         }
     }
 
@@ -119,22 +129,25 @@ public struct AntigravityMCPAdapter: Sendable {
             case .matching: break
             }
             guard let snapshot else { return false }
-            try write(entry.removing(from: snapshot.bytes), expecting: snapshot, readback: entry.requireAbsent)
+            let receipt = try write(entry.removing(from: snapshot.bytes), expecting: snapshot,
+                                    readback: entry.requireAbsent)
+            discardBackup(of: receipt)
             return true
         }
     }
 }
 
 extension AntigravityMCPAdapter {
-    func planned() throws -> (plan: AntigravityMCPPlan, snapshot: ClientConfigFileWriter.Snapshot?) {
-        let installation = try detect()
+    func planned() throws -> (plan: AntigravityMCPPlan, snapshot: ClientConfigFileWriter.Snapshot?,
+                              detection: Detection) {
+        let detection = try detect()
         let snapshot = try read()
         let plan = AntigravityMCPPlan(
-            installation: installation,
+            installation: detection.installation,
             state: try entry.state(of: snapshot?.bytes),
             fingerprint: snapshot.map(Self.fingerprint)
         )
-        return (plan, snapshot)
+        return (plan, snapshot, detection)
     }
 
     func read() throws -> ClientConfigFileWriter.Snapshot? {
@@ -146,6 +159,12 @@ extension AntigravityMCPAdapter {
                readback: (Data) throws -> Void) throws -> ClientConfigFileWriter.Receipt {
         do { return try writer.write(replacement, expecting: snapshot, readback: readback) }
         catch { throw AntigravityMCPError(error) }
+    }
+
+    /// A completed transaction needs no backup; recovery failures keep theirs
+    /// and report its path.
+    func discardBackup(of receipt: ClientConfigFileWriter.Receipt) {
+        if let backup = receipt.backup { try? FileManager.default.removeItem(at: backup) }
     }
 
     static func fingerprint(_ snapshot: ClientConfigFileWriter.Snapshot) -> Data {

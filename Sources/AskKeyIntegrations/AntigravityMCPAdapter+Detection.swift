@@ -21,27 +21,33 @@ extension AntigravityMCPAdapter {
     ]
     static let versionKey = "CFBundleShortVersionString"
 
-    func detect() throws -> AntigravityInstallation {
+    struct Detection: Sendable {
+        let installation: AntigravityInstallation
+        /// The `agy` that passed preflight, used for this operation's checks.
+        let agy: URL?
+    }
+
+    func detect() throws -> Detection {
         let apps = Self.apps.flatMap { surface in
             applicationDirectories.compactMap { appVersion(surface, in: $0) }
         }
-        guard let agyExecutable else {
+        guard let agy = agyCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
             guard !apps.isEmpty else { throw AntigravityMCPError.notInstalled }
             let supported = apps.compactMap(\.supported)
             guard !supported.isEmpty else { throw AntigravityMCPError.unsupportedVersion }
-            return AntigravityInstallation(cliVersion: nil, apps: supported)
+            return Detection(installation: .init(cliVersion: nil, apps: supported), agy: nil)
         }
-        let version = try run(agyExecutable, ["--version"])
+        let version = try run(agy, ["--version"])
         var text = String(decoding: version.stdout, as: UTF8.self)
         if text.hasSuffix("\n") { text.removeLast() }
         guard version.status == 0, Self.isSupported(text, minimum: Self.cli.minimumVersion) else {
             throw AntigravityMCPError.unsupportedVersion
         }
-        let help = try run(agyExecutable, ["mcp", "list", "--help"])
+        let help = try run(agy, ["mcp", "list", "--help"])
         guard help.status == 0, String(decoding: help.stdout, as: UTF8.self).contains("agy mcp list") else {
             throw AntigravityMCPError.unsupportedCLI
         }
-        return AntigravityInstallation(cliVersion: text, apps: apps.compactMap(\.supported))
+        return Detection(installation: .init(cliVersion: text, apps: apps.compactMap(\.supported)), agy: agy)
     }
 
     private struct FoundApp {

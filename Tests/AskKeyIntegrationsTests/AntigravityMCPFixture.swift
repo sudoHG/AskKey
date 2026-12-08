@@ -34,7 +34,7 @@ final class AntigravityMCPFixture {
         try set("version", "1.5.25\n")
         try set("agy-mode", "ok")
         try set("helper-mode", "ok")
-        if cli { try install(agy, script: agyScript) }
+        if cli { try installCLI() }
         try install(helper, script: helperScript)
     }
 
@@ -119,6 +119,12 @@ final class AntigravityMCPFixture {
             + indent + "}"
     }
 
+    func installCLI() throws { try install(agy, script: agyScript) }
+
+    /// Variables the fake `agy` refuses to inherit. `AntigravityMCPTestCase`
+    /// seeds them in the test process, so a leak into agy's environment fails.
+    static let refusedVariables = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "NODE_OPTIONS", "ASKKEY_DEBUG_RUN_DIRECTORY"]
+
     private func install(_ url: URL, script: String) throws {
         try Data(script.utf8).write(to: url)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
@@ -132,7 +138,7 @@ final class AntigravityMCPFixture {
         [ "$HOME" = '\(home.path)' ] || exit 90
         [ "$(/bin/pwd -P)" = '\(home.path)' ] || exit 91
         [ "$PATH" = /usr/bin:/bin ] || exit 92
-        [ -z "$GEMINI_API_KEY$GOOGLE_API_KEY$NODE_OPTIONS$ASKKEY_DEBUG_RUN_DIRECTORY" ] || exit 93
+        [ -z "\(Self.refusedVariables.map { "$" + $0 }.joined())" ] || exit 93
         printf '%s\\n' "$*" >> "$C/agy-calls"
         mode=$(cat "$C/agy-mode")
         if [ "$1" = --version ]; then
@@ -193,5 +199,27 @@ final class AntigravityMCPFixture {
         fi
         exit 64
         """
+    }
+}
+
+/// Seeds synthetic values for the variables the fake `agy` refuses, so the
+/// adapter's fixed environment is what keeps them out, and restores them.
+class AntigravityMCPTestCase: XCTestCase {
+    private var original: [String: String?] = [:]
+
+    override func setUp() {
+        super.setUp()
+        for key in AntigravityMCPFixture.refusedVariables {
+            original[key] = ProcessInfo.processInfo.environment[key]
+            setenv(key, "synthetic-sentinel", 1)
+        }
+    }
+
+    override func tearDown() {
+        for (key, value) in original {
+            if let value { setenv(key, value, 1) } else { unsetenv(key) }
+        }
+        original = [:]
+        super.tearDown()
     }
 }

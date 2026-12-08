@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import AskKeyIntegrations
 
-final class AntigravityMCPDetectionTests: XCTestCase {
+final class AntigravityMCPDetectionTests: AntigravityMCPTestCase {
     private typealias Failure = AntigravityMCPError
 
     func testNothingInstalledIsNotInstalled() throws {
@@ -18,10 +18,41 @@ final class AntigravityMCPDetectionTests: XCTestCase {
             homeDirectory: fixture.home, helperURL: fixture.helper, backupDirectory: fixture.backups,
             brokerSocketPath: "", signing: .development
         )
-        XCTAssertEqual(defaults.agyExecutable, fixture.agy)
+        XCTAssertEqual(defaults.agyCandidates.map(\.path),
+                       [fixture.agy.path, "/opt/homebrew/bin/agy", "/usr/local/bin/agy"])
         XCTAssertEqual(defaults.configURL, fixture.configURL)
         XCTAssertEqual(defaults.applicationDirectories.map(\.path),
                        ["/Applications", fixture.home.appendingPathComponent("Applications").path])
+    }
+
+    func testTheCLIIsResolvedOnEveryCall() throws {
+        let fixture = try AntigravityMCPFixture(cli: false)
+        try fixture.installApp("Antigravity.app", version: "2.38.0")
+        let adapter = fixture.adapter()
+        XCTAssertNil(try adapter.plan().installation.cliVersion)
+
+        try fixture.installCLI()
+        let plan = try adapter.plan()
+        XCTAssertEqual(plan.installation.cliVersion, "1.5.25")
+        XCTAssertTrue(try adapter.connect(plan).connected)
+        XCTAssertEqual(fixture.agyCalls.last, "mcp list", "Verification used the CLI found in this call")
+    }
+
+    func testFakeCLIRejectsInheritedVariables() throws {
+        let fixture = try AntigravityMCPFixture()
+        // The seeded sentinels reach a child that inherits this process's environment.
+        let process = Process()
+        process.executableURL = fixture.agy
+        process.arguments = ["--version"]
+        process.currentDirectoryURL = fixture.home
+        var environment = ProcessInfo.processInfo.environment
+        environment["HOME"] = fixture.home.path
+        environment["PATH"] = "/usr/bin:/bin"
+        process.environment = environment
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 93)
     }
 
     func testVersionOutputMustBeOnlyASupportedDottedVersion() throws {
