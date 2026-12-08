@@ -54,7 +54,7 @@ func connectionStatus(client: BrokerSocketClient) throws -> String {
         }
     } catch let error as BrokerSocketError {
         let failure = connectionFailure(for: error)
-        status = ["status": failure.status]
+        status = connectionFailureDetails(for: error).merging(["status": failure.status]) { _, status in status }
         if let brokerCode = failure.brokerCode { status["brokerCode"] = brokerCode }
     } catch {
         status = ["status": "request_failed"]

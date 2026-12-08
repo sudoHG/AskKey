@@ -53,17 +53,30 @@ final class BrokerSocketBlockedConnectionTests: HelperMCPTestCase {
         XCTAssertEqual(try runHelper(["status"], socketPath: missing).stderr, "The Ask Key Broker is not running.\n")
     }
 
-    func testMCPReportsABlockedConnectionStatus() throws {
+    func testMCPKeepsBrokerUnavailableAndAddsTheBlockedReason() throws {
+        let messages = try Set([BrokerSocketError.connectionBlockedMessage, chineseBlockedMessage()])
         let (process, input, output) = try startMCPHelper(socketPath: try blockedSocketPath())
-        XCTAssertEqual(try connectionStatus(processInput: input, processOutput: output, id: 1)["status"] as? String,
-                       "connection_blocked")
+        let connection = try connectionStatus(processInput: input, processOutput: output, id: 1)
         let failure = try callMCPTool(processInput: input, processOutput: output, id: 2, name: "list_credentials")
         XCTAssertEqual((failure["result"] as? [String: Any])?["isError"] as? Bool, true)
-        let status = try JSONSerialization.jsonObject(with: Data(mcpText(failure).utf8)) as? [String: Any]
-        XCTAssertEqual(status?["status"] as? String, "connection_blocked")
+        let tool = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(mcpText(failure).utf8)) as? [String: Any])
+        for status in [connection, tool] {
+            XCTAssertEqual(status["status"] as? String, "broker_unavailable", "Existing callers keep working")
+            XCTAssertEqual(status["reason"] as? String, "connection_blocked")
+            XCTAssertTrue(messages.contains(status["message"] as? String ?? ""), "\(status)")
+            XCTAssertEqual(Set(status.keys), ["status", "reason", "message"])
+        }
         try input.fileHandleForWriting.close()
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0)
+
+        let missing = try shortDirectory().appendingPathComponent("missing.sock").path
+        let (unavailable, missingInput, missingOutput) = try startMCPHelper(socketPath: missing)
+        let notRunning = try connectionStatus(processInput: missingInput, processOutput: missingOutput, id: 1)
+        XCTAssertEqual(notRunning as NSDictionary, ["status": "broker_unavailable"] as NSDictionary,
+                       "A Broker that is not running keeps today's status without a reason")
+        try missingInput.fileHandleForWriting.close()
+        unavailable.waitUntilExit()
     }
 
     // MARK: Helpers
