@@ -49,12 +49,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key's reminder is turned off in Antigravity; turn it on, then check again.!!]" } }
       }
     },
-    "Ask Key's askkey-discovery hook in %@ was edited; remove it, then check again.": {
+    "Ask Key's askkey-discovery hook in %@ was edited; restore or remove it, then check again.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Ask Key's askkey-discovery hook in %@ was edited; remove it, then check again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 中请旨的 askkey-discovery 钩子已被改动，删除后重新检查。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key's askkey-discovery hook in %@ was edited; remove it, then check again.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key's askkey-discovery hook in %@ was edited; restore or remove it, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 中请旨的 askkey-discovery 钩子已被改动，恢复或删除后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key's askkey-discovery hook in %@ was edited; restore or remove it, then check again.!!]" } }
       }
     },
     "Ask Key's hook file %@ is outdated or was edited; move it out of the hooks folder, then check again.": {
@@ -97,12 +97,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Commands you approve run outside GitHub Copilot's sandbox.!!]" } }
       }
     },
-    "Ask Key is turned off in %@; turn it on, then check again.": {
+    "The askkey entry in %@ is turned off; review it, then check again.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Ask Key is turned off in %@; turn it on, then check again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨在 %@ 中已停用，启用后重新检查。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key is turned off in %@; turn it on, then check again.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "The askkey entry in %@ is turned off; review it, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 中的 askkey 条目已停用，核对后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The askkey entry in %@ is turned off; review it, then check again.!!]" } }
       }
     },
     "The original settings are in %@.": {

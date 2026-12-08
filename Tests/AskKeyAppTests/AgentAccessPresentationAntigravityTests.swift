@@ -80,7 +80,7 @@ final class AgentAccessPresentationAntigravityTests: AskKeyAppTestCase {
         XCTAssertEqual(needsAttention.status, .needsAttention)
         XCTAssertFalse(needsAttention.headlineIsDiscoveryStatus)
         XCTAssertEqual(needsAttention.headline, "Antigravity needs attention")
-        XCTAssertEqual(needsAttention.detail, "Ask Key is turned off in Antigravity; turn it on, then check again.")
+        XCTAssertEqual(needsAttention.detail, "The askkey entry in Antigravity is turned off; review it, then check again.")
         XCTAssertEqual(needsAttention.actionTitle(expanded: false), "Review")
     }
 
@@ -117,13 +117,13 @@ final class AgentAccessPresentationAntigravityTests: AskKeyAppTestCase {
     func testAntigravityFailureCopyIsOneSentenceInBothLanguages() {
         let english: [(AgentOnboardingFailure, String)] = [
             (.hooksDisabled, "Ask Key's reminder is turned off in Antigravity; turn it on, then check again."),
-            (.customDiscoveryHook, "Ask Key's askkey-discovery hook in ~/.gemini/config/hooks.json was edited; remove it, then check again."),
-            (.entryDisabled, "Ask Key is turned off in Antigravity; turn it on, then check again."),
+            (.customDiscoveryHook, "Ask Key's askkey-discovery hook in ~/.gemini/config/hooks.json was edited; restore or remove it, then check again."),
+            (.entryDisabled, "The askkey entry in Antigravity is turned off; review it, then check again."),
         ]
         let chinese: [(AgentOnboardingFailure, String)] = [
             (.hooksDisabled, "请旨的提醒在 Antigravity 中已关闭，打开后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
-            (.customDiscoveryHook, "~/.gemini/config/hooks.json 中请旨的 askkey-discovery 钩子已被改动，删除后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
-            (.entryDisabled, "请旨在 Antigravity 中已停用，启用后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
+            (.customDiscoveryHook, "~/.gemini/config/hooks.json 中请旨的 askkey-discovery 钩子已被改动，恢复或删除后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
+            (.entryDisabled, "Antigravity 中的 askkey 条目已停用，核对后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
         ]
         for (failure, expected) in english {
             let message = AgentOnboardingCopy.message(for: .antigravity, failure: failure, change: .notWritten)

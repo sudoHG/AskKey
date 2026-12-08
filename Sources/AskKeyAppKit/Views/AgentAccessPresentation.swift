@@ -387,15 +387,18 @@ enum AgentOnboardingCopy {
                 )
             }
             if client == .antigravity {
-                // The member sits next to the user's own hooks; the next check adds a fresh one.
+                // The member sits next to the user's own hooks and may hold
+                // handlers they added; removing it lets the next check add a fresh one.
                 return appLocalizedFormat(
-                    "Ask Key's askkey-discovery hook in %@ was edited; remove it, then check again.",
+                    "Ask Key's askkey-discovery hook in %@ was edited; restore or remove it, then check again.",
                     "~/.gemini/config/hooks.json"
                 )
             }
             return appLocalized("An Ask Key command hook has been customized. Review the hook in your client settings, then check again.")
         case .entryDisabled:
-            return appLocalizedFormat("Ask Key is turned off in %@; turn it on, then check again.", name)
+            // The client reports an entry turned off before comparing its
+            // command, so it may not be Ask Key's: ask for a review, not to turn it on.
+            return appLocalizedFormat("The askkey entry in %@ is turned off; review it, then check again.", name)
         case .entryOverridden:
             return appLocalizedFormat("Another %@ configuration overrides Ask Key's askkey entry; review it, then check again.", name)
         case .discoverySetupCancelled:
