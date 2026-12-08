@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import XCTest
 import AskKeyBroker
+import AskKeySystem
 @testable import AskKeyIntegrations
 
 final class CopilotMCPAdapterTests: XCTestCase {
@@ -129,13 +130,63 @@ final class CopilotMCPAdapterTests: XCTestCase {
         }
     }
 
-    func testUntrustedHelperIsRemovedAgainWithoutRunningIt() throws {
-        let fixture = try CopilotMCPFixture()
-        XCTAssertThrowsError(try fixture.adapter(signing: CodexHelperSigning { _ in false }).connect()) {
-            XCTAssertEqual($0 as? CopilotMCPError, .verificationFailed("helper_signature"))
+    func testUntrustedHelperIsNeverWritten() throws {
+        let untrusted = CodexHelperSigning { _ in false }
+        let missing = try CopilotMCPFixture()
+        XCTAssertThrowsError(try missing.adapter(signing: untrusted).connect()) {
+            XCTAssertEqual($0 as? CopilotMCPError, .untrustedHelper)
         }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missing.configURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missing.copilotDirectory.path))
+
+        let existing = try CopilotMCPFixture()
+        let original = "{\n  \"mcpServers\": {}\n}\n"
+        try existing.writeConfig(original)
+        let inode = try existing.inode(of: existing.configURL)
+        XCTAssertThrowsError(try existing.adapter(signing: untrusted).connect()) {
+            XCTAssertEqual($0 as? CopilotMCPError, .untrustedHelper)
+        }
+        XCTAssertEqual(try existing.config(), original)
+        XCTAssertEqual(try existing.inode(of: existing.configURL), inode, "The file was not replaced")
+        for fixture in [missing, existing] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.backups.path), "No backup was taken")
+            XCTAssertEqual(fixture.leftovers(), [])
+            XCTAssertEqual(fixture.helperCalls, [])
+        }
+    }
+
+    func testCancellationAfterPublicationRemovesTheEntryAgain() throws {
+        let fixture = try CopilotMCPFixture()
+        let original = "{\n  \"mcpServers\": {}\n}\n"
+        try fixture.writeConfig(original)
+        let helper = fixture.helper.path, config = fixture.configURL
+        // Cancel once Ask Key's entry is on disk, before verification runs anything.
+        let published: @Sendable () -> Bool = {
+            ((try? String(contentsOf: config, encoding: .utf8)) ?? "").contains(helper)
+        }
+        XCTAssertThrowsError(try RestrictedProcessCancellation.withValue(published) { try fixture.adapter().connect() }) {
+            XCTAssertEqual($0 as? CopilotMCPError, .cancelled)
+        }
+        XCTAssertEqual(try fixture.config(), original)
+        XCTAssertEqual(fixture.leftovers(), [])
         XCTAssertEqual(fixture.helperCalls, [])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.configURL.path))
+    }
+
+    func testVerificationFailureReasonsAreFixed() {
+        let cases: [(Error, String)] = [
+            (CopilotMCPError.verificationFailed("helper_contract"), "helper_contract"),
+            (CopilotMCPError.verificationFailed("client_mismatch"), "client_mismatch"),
+            (CopilotMCPError.timeout, "timeout"),
+            (CopilotMCPError.outputTooLarge, "output_too_large"),
+            (CopilotMCPError.invalidConfiguration, "invalid_configuration"),
+            (CopilotMCPError.unsafeConfiguration, "unsafe_configuration"),
+            (CopilotMCPError.processFailed, "process_failed"),
+            (CopilotMCPError.configurationChanged, "process_failed"),
+            (POSIXError(.EIO), "process_failed"),
+        ]
+        for (error, reason) in cases {
+            XCTAssertEqual(CopilotMCPAdapter.verificationReason(for: error), reason, "\(error)")
+        }
     }
 
     func testTimeoutDuringVerificationRemovesTheEntryAgain() throws {

@@ -59,6 +59,9 @@ public struct CopilotMCPAdapter: Sendable {
 
     /// Detects the surfaces, checks their versions and reads the entry. Never
     /// writes; with the CLI it also asks Copilot how it resolves `askkey`.
+    /// See `CopilotMCPPlan.State` for what each state rests on: `.matching`
+    /// comes from the user file, so Copilot's own view is only confirmed by
+    /// `verify()`.
     public func plan() throws -> CopilotMCPPlan {
         let surface = try detect()
         return CopilotMCPPlan(installation: surface.installation, state: try inspect(surface).state)
@@ -78,6 +81,8 @@ public struct CopilotMCPAdapter: Sendable {
         case .matching: return try verify(surface)
         case .absent: break
         }
+        // A helper that verification would reject is never published.
+        guard signing.isTrusted(helperURL) else { throw CopilotMCPError.untrustedHelper }
         let receipt = try write(adding: inspection.file)
         let status: CopilotMCPConnectionStatus
         do {
@@ -86,8 +91,7 @@ public struct CopilotMCPAdapter: Sendable {
         } catch {
             try undo(receipt)
             if case CopilotMCPError.cancelled = error { throw error }
-            if case CopilotMCPError.verificationFailed = error { throw error }
-            throw CopilotMCPError.verificationFailed(Self.reason(for: error))
+            throw CopilotMCPError.verificationFailed(Self.verificationReason(for: error))
         }
         discardBackup(of: receipt)
         return status
@@ -131,8 +135,16 @@ public struct CopilotMCPAdapter: Sendable {
         if let backup = receipt.backup { try? FileManager.default.removeItem(at: backup) }
     }
 
-    static func reason(for error: Error) -> String {
-        if let error = error as? CopilotMCPError { return String(describing: error) }
-        return "process_failed"
+    /// The fixed reason of `CopilotMCPError.verificationFailed`: a failed
+    /// status's own reason, or the error that stopped verification.
+    static func verificationReason(for error: Error) -> String {
+        switch error as? CopilotMCPError {
+        case .verificationFailed(let reason)?: return reason
+        case .timeout?: return "timeout"
+        case .outputTooLarge?: return "output_too_large"
+        case .invalidConfiguration?: return "invalid_configuration"
+        case .unsafeConfiguration?: return "unsafe_configuration"
+        default: return "process_failed"
+        }
     }
 }

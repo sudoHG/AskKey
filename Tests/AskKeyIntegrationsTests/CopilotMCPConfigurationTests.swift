@@ -33,6 +33,11 @@ final class CopilotMCPConfigurationTests: XCTestCase {
             "{\n  \"theme\": \"synthetic\"\n}\n",
             "{}",
         ]
+        // Without a server list, uninstall leaves the list Ask Key added, empty.
+        let afterUninstall = [
+            "{\n  \"theme\": \"synthetic\"\n}\n": "{\n  \"theme\": \"synthetic\",\n  \"mcpServers\": {\n  }\n}\n",
+            "{}": "{\"mcpServers\": {}}",
+        ]
         for original in originals {
             let fixture = try fixture()
             try fixture.writeConfig(original)
@@ -43,12 +48,8 @@ final class CopilotMCPConfigurationTests: XCTestCase {
             XCTAssertEqual(try fixture.adapter().plan().state, .matching, original)
             XCTAssertTrue(try fixture.adapter().uninstall(), original)
             // Raw bytes: reading a String would drop the byte order mark.
-            let restored = try Data(contentsOf: fixture.configURL)
-            if original.contains("\"mcpServers\"") {
-                XCTAssertEqual(restored, Data(original.utf8), "Byte for byte outside the owned member")
-            } else {
-                XCTAssertEqual(try JSONCDocument(restored, syntax: .jsonc).value(at: ["mcpServers"]), .object([]), original)
-            }
+            XCTAssertEqual(try Data(contentsOf: fixture.configURL), Data((afterUninstall[original] ?? original).utf8),
+                           original)
         }
     }
 
