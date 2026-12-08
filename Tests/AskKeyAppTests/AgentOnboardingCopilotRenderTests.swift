@@ -71,7 +71,7 @@ final class AgentOnboardingCopilotRenderTests: AskKeyAppTestCase {
                 }
                 assertPresentation(state, session: model.vault.onboarding.session(for: .copilot))
                 let name = "0\(index + 1)-\(tag)-\(state.rawValue)"
-                try render(model, as: name)
+                try render(model, as: name, scrollsToEnd: state != .page)
                 names.append(name)
             }
         }
@@ -140,7 +140,7 @@ final class AgentOnboardingCopilotRenderTests: AskKeyAppTestCase {
         }
     }
 
-    private func render(_ model: NoticeLayoutFixtures.Model, as name: String) throws {
+    private func render(_ model: NoticeLayoutFixtures.Model, as name: String, scrollsToEnd: Bool) throws {
         _ = NSApplication.shared
         let navigation = ManagementNavigation()
         navigation.section = .agentAccess
@@ -155,18 +155,52 @@ final class AgentOnboardingCopilotRenderTests: AskKeyAppTestCase {
         window.appearance = NSAppearance(named: .aqua)
         let view = try XCTUnwrap(window.contentView)
         settle(window)
-        // The expanded row is the last one; show the end of the page.
-        for scrollView in Self.scrollViews(in: view) {
-            guard let document = scrollView.documentView else { continue }
-            let overflow = document.frame.height - scrollView.contentView.bounds.height
-            guard overflow > 0 else { continue }
-            scrollView.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? overflow : 0))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
+        if scrollsToEnd {
+            // The expanded row is the last one; show the end of the page.
+            for scrollView in Self.scrollViews(in: view) {
+                guard let document = scrollView.documentView else { continue }
+                let overflow = document.frame.height - scrollView.contentView.bounds.height
+                guard overflow > 0 else { continue }
+                scrollView.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? overflow : 0))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+            }
+            settle(window)
         }
-        settle(window)
         XCTAssertFalse(window.isVisible)
         let frame = try XCTUnwrap(view.superview)
-        let bitmap = try RemoteApprovalRenderTests.render(frame)
+        var bitmap = try RemoteApprovalRenderTests.render(frame)
+        var hidden: [String] = []
+        if Self.colorCount(bitmap) <= 8 {
+            // A page whose scroll view reaches under the title bar gets the
+            // system's scroll edge effect, which an offscreen capture may
+            // not draw; hide it. A slower runner can also need a display pass.
+            for effect in Self.allViews(in: view) where Self.isEdgeEffect(effect) {
+                hidden.append("\(type(of: effect))")
+                effect.isHidden = true
+            }
+            window.display()
+            CATransaction.flush()
+            settle(window, passes: 30, interval: 0.02)
+            bitmap = try RemoteApprovalRenderTests.render(frame)
+        }
+        XCTAssertGreaterThan(Self.colorCount(bitmap), 8,
+                             "\(name) drew nothing; hid \(hidden); \(Self.diagnostics(window))")
+        if !hidden.isEmpty { print("\(name): hid \(hidden) before rendering") }
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        try png.write(to: directory.appendingPathComponent(name + ".png"), options: .atomic)
+    }
+
+    private func settle(_ window: NSWindow, passes: Int = 8, interval: TimeInterval = 0.01) {
+        for _ in 0..<passes {
+            window.layoutIfNeeded()
+            window.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: interval))
+        }
+    }
+
+    /// Distinct colors right of the sidebar; an offscreen window that drew
+    /// nothing there has a few.
+    private static func colorCount(_ bitmap: NSBitmapImageRep) -> Int {
         var colors = Set<String>()
         for y in stride(from: 0, to: bitmap.pixelsHigh, by: 12) {
             for x in stride(from: Int(WorkspaceVisualContract.sidebarWidth * 2), to: bitmap.pixelsWide, by: 12) {
@@ -174,21 +208,40 @@ final class AgentOnboardingCopilotRenderTests: AskKeyAppTestCase {
                 colors.insert(String(format: "%.2f %.2f %.2f", color.redComponent, color.greenComponent, color.blueComponent))
             }
         }
-        XCTAssertGreaterThan(colors.count, 8, "\(name) drew nothing")
-        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        try png.write(to: directory.appendingPathComponent(name + ".png"), options: .atomic)
+        return colors.count
     }
 
-    private func settle(_ window: NSWindow) {
-        for _ in 0..<8 {
-            window.layoutIfNeeded()
-            window.contentView?.layoutSubtreeIfNeeded()
-            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+    /// What the window holds right of the sidebar, for a render that drew nothing.
+    private static func diagnostics(_ window: NSWindow) -> String {
+        guard let root = window.contentView else { return "no content view" }
+        var lines = ["scale \(window.backingScaleFactor) layer \(root.wantsLayer)"]
+        var pending: [(NSView, Int)] = [(root, 0)]
+        while let (view, depth) = pending.popLast(), lines.count < 60 {
+            let frame = view.convert(view.bounds, to: nil)
+            if frame.maxX > WorkspaceVisualContract.sidebarWidth {
+                var line = "\(depth) \(type(of: view)) \(frame.integral) hidden \(view.isHidden) alpha \(view.alphaValue)"
+                if let scroll = view as? NSScrollView {
+                    line += " doc \(scroll.documentView.map { "\($0.frame.integral) flipped \($0.isFlipped)" } ?? "nil")"
+                    line += " clip \(scroll.contentView.bounds.integral)"
+                }
+                lines.append(line)
+            }
+            pending.append(contentsOf: view.subviews.reversed().map { ($0, depth + 1) })
         }
+        return lines.joined(separator: "; ")
     }
 
     private static func scrollViews(in view: NSView) -> [NSScrollView] {
         (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+    }
+
+    private static func allViews(in view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap(allViews)
+    }
+
+    private static func isEdgeEffect(_ view: NSView) -> Bool {
+        let name = String(describing: type(of: view))
+        return ["Pocket", "EdgeEffect", "Backdrop"].contains { name.contains($0) }
     }
 
     private static let sampleCredential = ManagedTextCredential(
