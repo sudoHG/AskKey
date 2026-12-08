@@ -21,7 +21,7 @@ final class AgentAccessPresentationCopilotTests: AskKeyAppTestCase {
     }
 
     func testCopilotRowComesAfterTheExistingFour() {
-        XCTAssertEqual(AgentClient.allCases, [.claudeCode, .codex, .cursor, .grok, .copilot])
+        XCTAssertEqual(Array(AgentClient.allCases.prefix(5)), [.claudeCode, .codex, .cursor, .grok, .copilot])
         XCTAssertEqual(AgentClient.copilot.rawValue, "GitHub Copilot")
         XCTAssertEqual(AgentClient.copilot.proofID, "copilot")
         XCTAssertEqual(AgentClient.copilot.discoveryClient, .copilot)
@@ -153,7 +153,7 @@ final class AgentAccessPresentationCopilotTests: AskKeyAppTestCase {
         XCTAssertEqual(presentation.currentStep, .confirm)
         XCTAssertEqual(presentation.headline, "Confirm the changes to GitHub Copilot")
         XCTAssertEqual(presentation.notes, ["Commands you approve run outside GitHub Copilot's sandbox."])
-        for client in AgentClient.allCases where client != .copilot {
+        for client in [AgentClient.claudeCode, .codex, .cursor, .grok] {
             XCTAssertEqual(AgentAccessPresentation(client: client, session: pending).notes, [], client.rawValue)
         }
         AppLanguage.current = "zh-Hans"

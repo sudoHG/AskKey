@@ -9,6 +9,7 @@ package enum AgentClient: String, CaseIterable, Identifiable, Sendable {
     case cursor = "Cursor"
     case grok = "Grok CLI"
     case copilot = "GitHub Copilot"
+    case antigravity = "Antigravity"
 
     package var id: String { rawValue }
     /// Names the client in accessibility identifiers and backup directories.
@@ -19,6 +20,7 @@ package enum AgentClient: String, CaseIterable, Identifiable, Sendable {
         case .cursor: return "cursor"
         case .grok: return "grok"
         case .copilot: return "copilot"
+        case .antigravity: return "antigravity"
         }
     }
     /// The command-hook integration; Codex's hook has its own writer.
@@ -29,10 +31,11 @@ package enum AgentClient: String, CaseIterable, Identifiable, Sendable {
         case .cursor: return .cursor
         case .grok: return .grok
         case .copilot: return .copilot
+        case .antigravity: return .antigravity
         }
     }
     /// New work in the client starts as a session rather than a task.
-    var startsSessions: Bool { self == .claudeCode || self == .copilot }
+    var startsSessions: Bool { self == .claudeCode || self == .copilot || self == .antigravity }
     var isAutomatic: Bool { true }
 
     var connectionPreviewSummary: String {
@@ -198,7 +201,7 @@ package struct AgentClientConnector: Sendable {
 
     package func preview(_ client: AgentClient) throws -> AgentClientPreview {
         switch client {
-        case .claudeCode, .copilot:
+        case .claudeCode, .copilot, .antigravity:
             let report = try check(client)
             if let failure = report.failure { throw failure }
             return AgentClientPreview(

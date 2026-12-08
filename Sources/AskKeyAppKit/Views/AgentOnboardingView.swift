@@ -110,7 +110,7 @@ struct AgentOnboardingView: View {
             }
             if presentation.showsConnectedGuide {
                 samplePrompt(client)
-                Text(AgentOnboardingCopy.sshReminderNote.attributed(argumentFonts: [Theme.Fonts.mono]))
+                Text(AgentOnboardingCopy.reminderNote(for: client).attributed(argumentFonts: [Theme.Fonts.mono]))
                     .font(Theme.Fonts.secondary)
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -227,7 +227,7 @@ struct AgentOnboardingView: View {
             }
             if plan.commandHookPlan != nil {
                 DisclosureGroup(appLocalized("Connection check configuration")) {
-                    hookDescription(CommandHookOnboardingSetup.reviewedHookDescription)
+                    hookDescription(CommandHookOnboardingSetup.reviewedHookDescription(for: plan.client))
                 }
                 .font(Theme.Fonts.secondary)
             }
@@ -423,6 +423,7 @@ struct AgentOnboardingView: View {
         case .cursor: return "cursorarrow"
         case .grok: return "greaterthan.square"
         case .copilot: return "person.2"
+        case .antigravity: return "macwindow.on.rectangle"
         }
     }
 

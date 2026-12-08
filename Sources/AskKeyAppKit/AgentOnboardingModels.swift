@@ -122,6 +122,8 @@ package struct AgentOnboardingPlan: Equatable, Sendable {
     var preconditionSummary: String
     var codexHookPlan: CodexDiscoveryHookPlan? = nil
     var commandHookPlan: CommandDiscoveryHookPlan? = nil
+    /// The Antigravity MCP file as the check read it; `connect` writes only over that file.
+    var antigravityMCPPlan: AntigravityMCPPlan? = nil
 }
 
 package struct AgentCheckReport: Equatable, Sendable {
@@ -307,6 +309,27 @@ extension AgentOnboardingFailure {
                 if reason.hasPrefix("broker_") { return .brokerUnavailable }
                 if reason == "entry_disabled" { return .entryDisabled }
                 if reason == "entry_overridden" { return .entryOverridden }
+                return .verificationFailed
+            }
+        }
+        if let error = error as? AntigravityMCPError {
+            switch error {
+            case .notInstalled: return .cliMissing
+            case .unsupportedVersion, .unsupportedCLI: return .unsupportedVersion
+            case .unsafeConfiguration, .writeFailed: return .unsafeConfig
+            case .invalidConfiguration: return .illegalConfig
+            case .conflictingEntry: return .nameConflict
+            case .disabledEntry: return .entryDisabled
+            case .configurationChanged: return .planChanged
+            case .interveningWriter, .restoreFailed, .failedKeepingBackup, .rollbackFailed: return .restoreFailed
+            case .cancelled: return .cancelled
+            case .timeout: return .timedOut
+            case .outputTooLarge, .processFailed: return .communicationFailed
+            case .verificationFailed(let reason):
+                if reason.hasPrefix("helper_") { return .helperMismatch }
+                if reason.hasPrefix("broker_") { return .brokerUnavailable }
+                if reason == "configuration_disabled" { return .entryDisabled }
+                if reason == "configuration_conflict" { return .nameConflict }
                 return .verificationFailed
             }
         }

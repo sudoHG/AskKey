@@ -70,6 +70,8 @@ extension AgentClientConnector {
             report = try checkGrok()
         case .copilot:
             report = try checkCopilot()
+        case .antigravity:
+            report = try checkAntigravity()
         }
         try throwIfCheckCancelled()
         return report
@@ -107,6 +109,8 @@ extension AgentClientConnector {
             return try applyGrok(plan: plan)
         case .copilot:
             return try applyCopilot(plan: plan)
+        case .antigravity:
+            return try applyAntigravity(plan: plan)
         }
     }
 
@@ -122,6 +126,8 @@ extension AgentClientConnector {
             return try grokAdapter().hasConfiguration()
         case .copilot:
             return try Self.copilotConfigurationPresent(copilotAdapter())
+        case .antigravity:
+            return try Self.antigravityConfigurationPresent(antigravityAdapter().plan())
         }
     }
 
