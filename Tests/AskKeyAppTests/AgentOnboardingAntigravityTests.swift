@@ -46,6 +46,40 @@ final class AgentOnboardingAntigravityTests: AskKeyAppTestCase {
         XCTAssertTrue(try home.connector.connect(.antigravity))
     }
 
+    func testAConfiguredEntryKeepsTheHelperAndBrokerReason() throws {
+        let home = try AntigravityOnboardingHome()
+        _ = try home.connector.apply(.antigravity, plan: XCTUnwrap(home.connector.check(.antigravity).plan))
+        let mcp = try Data(contentsOf: home.mcp)
+        let hooks = try Data(contentsOf: home.hooks)
+
+        try home.fault("broker-down", true)
+        let unhealthy = try home.connector.check(.antigravity)
+        XCTAssertEqual(unhealthy.failure, .brokerUnavailable)
+        XCTAssertEqual(unhealthy.outcome, .existingConfigUnverified)
+        XCTAssertNil(unhealthy.plan)
+        XCTAssertEqual(
+            AgentOnboardingCopy.message(for: .antigravity, failure: try XCTUnwrap(unhealthy.failure), change: .notWritten),
+            AgentOnboardingCopy.message(for: .antigravity, failure: .brokerUnavailable, change: .notWritten)
+        )
+        try home.fault("broker-down", false)
+        try home.fault("helper-broken", true)
+        XCTAssertEqual(try home.connector.check(.antigravity).failure, .helperMismatch)
+        try home.fault("helper-broken", false)
+        XCTAssertEqual(try Data(contentsOf: home.mcp), mcp)
+        XCTAssertEqual(try Data(contentsOf: home.hooks), hooks)
+
+        // Repairing only the reminder checks the existing entry first.
+        try FileManager.default.removeItem(at: home.hooks)
+        let repair = try XCTUnwrap(home.connector.check(.antigravity).plan)
+        XCTAssertTrue(repair.configurationPresent)
+        try home.fault("broker-down", true)
+        let applied = try home.connector.apply(.antigravity, plan: repair)
+        XCTAssertEqual(applied.failure, .brokerUnavailable)
+        XCTAssertEqual(applied.changeStatus, .notWritten)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.hooks.path))
+        XCTAssertEqual(try Data(contentsOf: home.mcp), mcp)
+    }
+
     func testAnMCPFileChangedAfterReviewIsNotWritten() throws {
         let home = try AntigravityOnboardingHome()
         let plan = try XCTUnwrap(home.connector.check(.antigravity).plan)
@@ -252,15 +286,24 @@ private final class AntigravityOnboardingHome {
           hook) printf '%s\\n' '{"protocolVersion":1,"clients":["antigravity"]}';;
           mcp)
             cat > /dev/null
+            [ -f '\(root.path)/helper-broken' ] && { printf '{}\\n'; exit 0; }
             printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"askkey","version":"\(AskKeyVersion.current)"}}}'
             printf '%s\\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"list_credentials"},{"name":"run"}]}}';;
-          health) printf '%s\\n' '\(String(decoding: health, as: UTF8.self))';;
+          health)
+            [ -f '\(root.path)/broker-down' ] && exit 1
+            printf '%s\\n' '\(String(decoding: health, as: UTF8.self))';;
           *) exit 64;;
         esac
         """)
     }
 
     deinit { try? FileManager.default.removeItem(at: root) }
+
+    /// Turns a synthetic helper fault on or off: `broker-down` or `helper-broken`.
+    func fault(_ name: String, _ on: Bool) throws {
+        let marker = root.appendingPathComponent(name)
+        if on { try Data().write(to: marker) } else { try? FileManager.default.removeItem(at: marker) }
+    }
 
     func writeMCP(_ bytes: Data) throws {
         try FileManager.default.createDirectory(at: mcp.deletingLastPathComponent(), withIntermediateDirectories: true,

@@ -30,6 +30,14 @@ extension AgentClientConnector {
         }
     }
 
+    /// The adapter's check of the entry, keeping a helper or Broker reason.
+    static func copilotConnected(_ adapter: CopilotMCPAdapter) throws -> Bool {
+        let status = try adapter.verify()
+        return try verified(connected: status.connected, reason: status.reason) {
+            CopilotMCPError.verificationFailed($0)
+        }
+    }
+
     func checkCopilot() throws -> AgentCheckReport {
         let adapter = try copilotAdapter()
         let context = try commandDiscoveryContext(for: .copilot)
@@ -39,7 +47,7 @@ extension AgentClientConnector {
             plan: localPlan(for: .copilot),
             verifyHelper: context.verifyHelper,
             hasMCPConfiguration: { try Self.copilotConfigurationPresent(adapter) },
-            isMCPConnected: { try adapter.verify().connected },
+            isMCPConnected: { try Self.copilotConnected(adapter) },
             // The presence check already ran `plan()`, which detects,
             // preflights and inspects without writing.
             previewMCP: {}
@@ -57,7 +65,7 @@ extension AgentClientConnector {
                     plan: plan,
                     verifyHelper: context.verifyHelper,
                     hasMCPConfiguration: { try Self.copilotConfigurationPresent(adapter) },
-                    isMCPConnected: { try adapter.verify().connected },
+                    isMCPConnected: { try Self.copilotConnected(adapter) },
                     applyMCP: {
                         let status = try adapter.connect()
                         guard status.connected else { throw CopilotMCPError.verificationFailed(status.reason) }

@@ -43,6 +43,20 @@ final class AgentOnboardingCopilotTests: AskKeyAppTestCase {
         XCTAssertTrue(try home.connector.connect(.copilot))
     }
 
+    func testAConfiguredEntryKeepsTheBrokerReason() throws {
+        let home = try CopilotOnboardingHome()
+        _ = try home.connector.apply(.copilot, plan: XCTUnwrap(home.connector.check(.copilot).plan))
+        let mcp = try Data(contentsOf: home.mcp)
+
+        try Data().write(to: home.root.appendingPathComponent("broker-down"))
+        let unhealthy = try home.connector.check(.copilot)
+        XCTAssertEqual(unhealthy.failure, .brokerUnavailable)
+        XCTAssertEqual(unhealthy.outcome, .existingConfigUnverified)
+        XCTAssertNil(unhealthy.plan)
+        XCTAssertEqual(try Data(contentsOf: home.mcp), mcp)
+        XCTAssertTrue(try home.connector.commandDiscoveryContext(for: .copilot).hook.hasExpectedHook())
+    }
+
     func testOverrideAndDisabledEntriesAreReportedAndLeftAlone() throws {
         let home = try CopilotOnboardingHome()
         try home.write("source", "workspace")
@@ -219,7 +233,9 @@ private final class CopilotOnboardingHome {
             cat > /dev/null
             printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"askkey","version":"\(AskKeyVersion.current)"}}}'
             printf '%s\\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"list_credentials"},{"name":"run"}]}}';;
-          health) printf '%s\\n' '\(String(decoding: health, as: UTF8.self))';;
+          health)
+            [ -f '\(root.path)/broker-down' ] && exit 1
+            printf '%s\\n' '\(String(decoding: health, as: UTF8.self))';;
           *) exit 64;;
         esac
         """)

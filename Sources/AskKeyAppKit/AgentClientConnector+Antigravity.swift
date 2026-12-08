@@ -31,6 +31,14 @@ extension AgentClientConnector {
         }
     }
 
+    /// The adapter's check of the entry, keeping a helper or Broker reason.
+    static func antigravityConnected(_ adapter: AntigravityMCPAdapter) throws -> Bool {
+        let status = try adapter.verify()
+        return try verified(connected: status.connected, reason: status.reason) {
+            AntigravityMCPError.verificationFailed($0)
+        }
+    }
+
     func checkAntigravity() throws -> AgentCheckReport {
         let adapter = try antigravityAdapter()
         let context = try commandDiscoveryContext(for: .antigravity)
@@ -45,7 +53,7 @@ extension AgentClientConnector {
                 reviewed = plan
                 return try Self.antigravityConfigurationPresent(plan)
             },
-            isMCPConnected: { try adapter.verify().connected },
+            isMCPConnected: { try Self.antigravityConnected(adapter) },
             // The presence check already ran `plan()`, which detects,
             // preflights and reads the entry without writing.
             previewMCP: {},
@@ -66,7 +74,7 @@ extension AgentClientConnector {
                     plan: plan,
                     verifyHelper: context.verifyHelper,
                     hasMCPConfiguration: { try Self.antigravityConfigurationPresent(adapter.plan()) },
-                    isMCPConnected: { try adapter.verify().connected },
+                    isMCPConnected: { try Self.antigravityConnected(adapter) },
                     applyMCP: {
                         guard let reviewed = plan.antigravityMCPPlan else {
                             throw AntigravityMCPError.configurationChanged

@@ -241,6 +241,16 @@ package struct AgentClientConnector: Sendable {
         try performExclusive(client: .cursor) { try connectCursor(adapter) }
     }
 
+    /// Whether an adapter's verification passed. A reason the failure mapper
+    /// names more precisely than a failed verification, such as a helper or
+    /// Broker problem, is thrown, so the row shows that guidance.
+    static func verified(connected: Bool, reason: String, as error: (String) -> Error) throws -> Bool {
+        guard !connected else { return true }
+        let failure = error(reason)
+        guard AgentOnboardingFailure.from(failure) == .verificationFailed else { throw failure }
+        return false
+    }
+
     static func performExclusive<T>(client: AgentClient, _ body: () throws -> T) rethrows -> T {
         let lock = mutationLocks[client]!
         lock.lock()
