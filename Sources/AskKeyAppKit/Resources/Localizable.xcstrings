@@ -1614,6 +1614,14 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Credential discovery could not be verified!!]" } }
       }
     },
+    "No reminder before SSH in this client": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No reminder before SSH in this client" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此客户端不提供 SSH 前提醒" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!No reminder before SSH in this client!!]" } }
+      }
+    },
     "Connection check configuration": {
       "extractionState": "manual",
       "localizations": {

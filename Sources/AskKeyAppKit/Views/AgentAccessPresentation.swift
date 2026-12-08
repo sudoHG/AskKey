@@ -208,6 +208,8 @@ enum AgentOnboardingCopy {
         return isDiscoveryReady(discovery, for: client)
     }
 
+    /// `notOffered` is ready only for a client without a discovery hook;
+    /// none of the current clients is one.
     static func isDiscoveryReady(_ readiness: CredentialDiscoveryReadiness, for client: AgentClient) -> Bool {
         switch client {
         case .codex:
@@ -229,6 +231,7 @@ enum AgentOnboardingCopy {
             case .disabled: return appLocalized("Before SSH: credential discovery disabled")
             case .untrusted: return appLocalized("Before SSH: credential discovery awaiting trust")
             case .unavailable: return appLocalized("Before SSH: credential discovery could not be verified")
+            case .notOffered: return appLocalized("No reminder before SSH in this client")
             }
         }
         switch readiness {
@@ -238,6 +241,7 @@ enum AgentOnboardingCopy {
         case .disabled: return appLocalized("Credential discovery is disabled")
         case .untrusted: return appLocalized("Credential discovery is awaiting trust")
         case .unavailable: return appLocalized("Credential discovery could not be verified")
+        case .notOffered: return appLocalized("No reminder before SSH in this client")
         }
     }
 

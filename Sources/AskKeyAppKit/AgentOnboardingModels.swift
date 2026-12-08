@@ -54,6 +54,9 @@ struct AgentLastKnownResult: Equatable, Sendable {
 
 package enum CredentialDiscoveryReadiness: Equatable, Sendable {
     case enabled, configured, missing, disabled, untrusted, unavailable
+    /// The client has no reminder before SSH by design (ADR 0016, OpenCode
+    /// Option B). Only a client without a discovery hook accepts it as ready.
+    case notOffered
 }
 
 package enum AgentOnboardingFailure: Error, Equatable, Sendable {

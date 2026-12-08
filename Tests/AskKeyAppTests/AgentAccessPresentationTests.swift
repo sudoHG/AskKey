@@ -116,6 +116,38 @@ final class AgentAccessPresentationTests: AskKeyAppTestCase {
         )
     }
 
+    func testNotOfferedDiscoveryHasItsOwnLineButNoCurrentClientAcceptsIt() {
+        for client in AgentClient.allCases {
+            XCTAssertFalse(AgentOnboardingCopy.isDiscoveryReady(.notOffered, for: client), client.rawValue)
+            XCTAssertEqual(AgentOnboardingCopy.discoveryStatus(.notOffered, for: client),
+                           "No reminder before SSH in this client")
+            let presentation = AgentAccessPresentation(
+                client: client, session: session(phase: .completed, result: verified(.notOffered))
+            )
+            XCTAssertEqual(presentation.status, .needsAttention, client.rawValue)
+            XCTAssertTrue(presentation.headlineIsDiscoveryStatus)
+            XCTAssertEqual(presentation.headline, "No reminder before SSH in this client")
+            XCTAssertFalse(presentation.showsConnectedGuide)
+        }
+        AppLanguage.current = "zh-Hans"
+        XCTAssertEqual(AgentOnboardingCopy.discoveryStatus(.notOffered, for: .cursor),
+                       "此客户端不提供 SSH 前提醒") // i18n-literal: Assert the Simplified Chinese catalog value.
+    }
+
+    func testEveryDiscoveryReadinessHasADistinctTranslatedLine() {
+        let all: [CredentialDiscoveryReadiness] = [.enabled, .configured, .missing, .disabled, .untrusted,
+                                                   .unavailable, .notOffered]
+        for client in [AgentClient.codex, .claudeCode] {
+            let english = all.map { AgentOnboardingCopy.discoveryStatus($0, for: client) }
+            XCTAssertEqual(Set(english).count, all.count, client.rawValue)
+            AppLanguage.current = "zh-Hans"
+            let chinese = all.map { AgentOnboardingCopy.discoveryStatus($0, for: client) }
+            AppLanguage.current = "en"
+            XCTAssertEqual(Set(chinese).count, all.count, client.rawValue)
+            XCTAssertTrue(zip(english, chinese).allSatisfy { $0 != $1 }, "\(client.rawValue): \(chinese)")
+        }
+    }
+
     func testFailedCheckNeedsAttentionWithItsMessage() {
         let presentation = AgentAccessPresentation(
             client: .codex,
