@@ -68,8 +68,7 @@ struct AgentAccessPresentation: Equatable {
     let offersIssueLink: Bool
     /// Offer the recovery notes for a change that could not be undone.
     let offersRecoveryNotes: Bool
-    /// The client's own notes: before confirming a change, and with the
-    /// connected guide.
+    /// The client's own notes before confirming a change.
     let notes: [String]
 
     init(client: AgentClient, session: AgentClientOnboardingSession, hasSampleCredential: Bool = true) {
@@ -116,10 +115,13 @@ struct AgentAccessPresentation: Equatable {
         default:
             if failure == .cliMissing {
                 headline = appLocalizedFormat("%@ was not found on this Mac", name)
-                detail = appLocalizedFormat(
-                    "Install or open %@, then check again. Before changing anything, Ask Key shows you what will change.",
-                    name
-                )
+                // Ask Key looks for Copilot CLI and VS Code, not an app named GitHub Copilot.
+                detail = client == .copilot
+                    ? appLocalized("Install Copilot CLI or VS Code, then check again. Before changing anything, Ask Key shows you what will change.")
+                    : appLocalizedFormat(
+                        "Install or open %@, then check again. Before changing anything, Ask Key shows you what will change.",
+                        name
+                    )
             } else if let completion = AgentOnboardingCopy.completion(
                 for: client, session: session, hasSampleCredential: hasSampleCredential
             ) {
@@ -148,13 +150,7 @@ struct AgentAccessPresentation: Equatable {
         }
         self.headlineIsDiscoveryStatus = headlineIsDiscoveryStatus
         self.showsConnectedGuide = showsConnectedGuide
-        if attempt.phase == .readyToConfirm {
-            notes = AgentOnboardingCopy.confirmationNotes(for: client)
-        } else if showsConnectedGuide {
-            notes = AgentOnboardingCopy.connectedNotes(for: client)
-        } else {
-            notes = []
-        }
+        notes = attempt.phase == .readyToConfirm ? AgentOnboardingCopy.confirmationNotes(for: client) : []
     }
 
     func stepState(_ step: AgentAccessStep) -> AgentAccessStep.State {
@@ -238,21 +234,6 @@ enum AgentOnboardingCopy {
         switch client {
         case .copilot:
             return [appLocalized("Commands you approve run outside GitHub Copilot's sandbox.")]
-        case .claudeCode, .codex, .cursor, .grok:
-            return []
-        }
-    }
-
-    /// Causes Ask Key cannot see from this Mac's files, shown with the
-    /// connected guide: the organization policy for Business and Enterprise
-    /// seats, and VS Code's agent sandbox, which also confines MCP servers.
-    static func connectedNotes(for client: AgentClient) -> [String] {
-        switch client {
-        case .copilot:
-            return [
-                appLocalized("Copilot Business and Enterprise need the organization policy “MCP servers in Copilot” turned on."),
-                appLocalized("Ask Key doesn't work while VS Code's agent sandbox is on."),
-            ]
         case .claudeCode, .codex, .cursor, .grok:
             return []
         }
@@ -373,9 +354,9 @@ enum AgentOnboardingCopy {
             return appLocalized("Claude Code hooks are disabled. Re-enable hooks in Claude Code, then check again.")
         case .customDiscoveryHook:
             if client == .copilot {
-                // Ask Key owns the whole file, so deleting it loses nothing.
+                // Moving the file keeps any handlers the user added to it.
                 return appLocalizedFormat(
-                    "Ask Key's hook file %@ is outdated or was edited; delete it, then check again.",
+                    "Ask Key's hook file %@ is outdated or was edited; move it out of the hooks folder, then check again.",
                     "~/.copilot/hooks/askkey-discovery.json"
                 )
             }
@@ -383,7 +364,7 @@ enum AgentOnboardingCopy {
         case .entryDisabled:
             return appLocalizedFormat("Ask Key is turned off in %@; turn it on, then check again.", name)
         case .entryOverridden:
-            return appLocalizedFormat("Another %@ configuration overrides Ask Key; remove its askkey entry, then check again.", name)
+            return appLocalizedFormat("Another %@ configuration overrides Ask Key's askkey entry; review it, then check again.", name)
         case .discoverySetupCancelled:
             return appLocalized("Credential discovery setup was cancelled. The verified MCP connection was kept. Check again before continuing.")
         case .discoverySetupFailed:

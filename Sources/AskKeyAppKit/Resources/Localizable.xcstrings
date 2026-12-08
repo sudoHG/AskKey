@@ -1,6 +1,30 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Ask Key's hook file %@ is outdated or was edited; move it out of the hooks folder, then check again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key's hook file %@ is outdated or was edited; move it out of the hooks folder, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨的钩子文件 %@ 已过期或被改动，把它移出 hooks 文件夹后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key's hook file %@ is outdated or was edited; move it out of the hooks folder, then check again.!!]" } }
+      }
+    },
+    "Another %@ configuration overrides Ask Key's askkey entry; review it, then check again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Another %@ configuration overrides Ask Key's askkey entry; review it, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "另一份 %@ 配置覆盖了请旨的 askkey 条目，核对后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Another %@ configuration overrides Ask Key's askkey entry; review it, then check again.!!]" } }
+      }
+    },
+    "Install Copilot CLI or VS Code, then check again. Before changing anything, Ask Key shows you what will change.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Install Copilot CLI or VS Code, then check again. Before changing anything, Ask Key shows you what will change." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "安装 Copilot CLI 或 VS Code 后再检查一次。改动前，请旨会先给你看要改什么。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Install Copilot CLI or VS Code, then check again. Before changing anything, Ask Key shows you what will change.!!]" } }
+      }
+    },
     "GitHub Copilot": {
       "extractionState": "manual",
       "localizations": {
@@ -17,44 +41,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Commands you approve run outside GitHub Copilot's sandbox.!!]" } }
       }
     },
-    "Copilot Business and Enterprise need the organization policy “MCP servers in Copilot” turned on.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Copilot Business and Enterprise need the organization policy “MCP servers in Copilot” turned on." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Copilot Business 和 Enterprise 需要组织开启“MCP servers in Copilot”策略。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Copilot Business and Enterprise need the organization policy “MCP servers in Copilot” turned on.!!]" } }
-      }
-    },
-    "Ask Key doesn't work while VS Code's agent sandbox is on.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Ask Key doesn't work while VS Code's agent sandbox is on." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "VS Code 的 Agent 沙盒开启时，请旨无法使用。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key doesn't work while VS Code's agent sandbox is on.!!]" } }
-      }
-    },
-    "Ask Key's hook file %@ is outdated or was edited; delete it, then check again.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Ask Key's hook file %@ is outdated or was edited; delete it, then check again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨的钩子文件 %@ 已过期或被改动，删除后重新检查。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key's hook file %@ is outdated or was edited; delete it, then check again.!!]" } }
-      }
-    },
     "Ask Key is turned off in %@; turn it on, then check again.": {
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Ask Key is turned off in %@; turn it on, then check again." } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨在 %@ 中已停用，启用后重新检查。" } },
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key is turned off in %@; turn it on, then check again.!!]" } }
-      }
-    },
-    "Another %@ configuration overrides Ask Key; remove its askkey entry, then check again.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Another %@ configuration overrides Ask Key; remove its askkey entry, then check again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "另一份 %@ 配置覆盖了请旨，删除其中的 askkey 后重新检查。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Another %@ configuration overrides Ask Key; remove its askkey entry, then check again.!!]" } }
       }
     },
     "The original settings are in %@.": {

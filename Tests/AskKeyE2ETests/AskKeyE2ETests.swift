@@ -83,8 +83,6 @@ final class AskKeyE2ETests: E2EBaseCase {
             let completionText = try XCTUnwrap(result.value as? String)
             XCTAssertTrue(completionText.contains("\(name) 已接入"), completionText)
             XCTAssertTrue(completionText.contains("新开一个 \(name) \(work)"), completionText)
-            let notes = app.descendants(matching: .any)["onboarding-client-notes-\(client)"].firstMatch
-            XCTAssertEqual(notes.exists, client == "copilot", "Client notes for \(name)")
             // Collapse the row so the next one stays in view.
             click("onboarding-review-\(client)")
         }

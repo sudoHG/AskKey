@@ -128,7 +128,7 @@ final class AgentOnboardingCopilotRenderTests: AskKeyAppTestCase {
         case .connected:
             XCTAssertEqual(presentation.status, .connected)
             XCTAssertTrue(presentation.showsConnectedGuide)
-            XCTAssertEqual(presentation.notes.count, 2)
+            XCTAssertEqual(presentation.notes, [])
         case .overridden:
             XCTAssertEqual(session.attempt.failure, .entryOverridden)
             XCTAssertEqual(presentation.detail, AgentOnboardingCopy.message(

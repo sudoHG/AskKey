@@ -42,7 +42,16 @@ final class AgentAccessPresentationCopilotTests: AskKeyAppTestCase {
         )
         XCTAssertEqual(notFound.status, .notFound)
         XCTAssertEqual(notFound.headline, "GitHub Copilot was not found on this Mac")
-        XCTAssertTrue(notFound.detail.hasPrefix("Install or open GitHub Copilot, then check again."))
+        XCTAssertEqual(
+            notFound.detail,
+            "Install Copilot CLI or VS Code, then check again. Before changing anything, Ask Key shows you what will change."
+        )
+        AppLanguage.current = "zh-Hans"
+        XCTAssertEqual(AgentAccessPresentation(client: .copilot, session: session(phase: .needsAction, failure: .cliMissing)).detail,
+                       "安装 Copilot CLI 或 VS Code 后再检查一次。改动前，请旨会先给你看要改什么。") // i18n-literal: Assert the Simplified Chinese catalog value.
+        AppLanguage.current = "en"
+        XCTAssertTrue(AgentAccessPresentation(client: .grok, session: session(phase: .needsAction, failure: .cliMissing))
+            .detail.hasPrefix("Install or open Grok CLI, then check again."))
 
         let notConnected = AgentAccessPresentation(
             client: .copilot, session: session(phase: .needsAction, result: result(.notConfigured, nil))
@@ -101,14 +110,14 @@ final class AgentAccessPresentationCopilotTests: AskKeyAppTestCase {
 
     func testCopilotFailureCopyIsOneSentenceInBothLanguages() {
         let english: [(AgentOnboardingFailure, String)] = [
-            (.entryOverridden, "Another GitHub Copilot configuration overrides Ask Key; remove its askkey entry, then check again."),
+            (.entryOverridden, "Another GitHub Copilot configuration overrides Ask Key's askkey entry; review it, then check again."),
             (.entryDisabled, "Ask Key is turned off in GitHub Copilot; turn it on, then check again."),
-            (.customDiscoveryHook, "Ask Key's hook file ~/.copilot/hooks/askkey-discovery.json is outdated or was edited; delete it, then check again."),
+            (.customDiscoveryHook, "Ask Key's hook file ~/.copilot/hooks/askkey-discovery.json is outdated or was edited; move it out of the hooks folder, then check again."),
         ]
         let chinese: [(AgentOnboardingFailure, String)] = [
-            (.entryOverridden, "另一份 GitHub Copilot 配置覆盖了请旨，删除其中的 askkey 后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
+            (.entryOverridden, "另一份 GitHub Copilot 配置覆盖了请旨的 askkey 条目，核对后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
             (.entryDisabled, "请旨在 GitHub Copilot 中已停用，启用后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
-            (.customDiscoveryHook, "请旨的钩子文件 ~/.copilot/hooks/askkey-discovery.json 已过期或被改动，删除后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
+            (.customDiscoveryHook, "请旨的钩子文件 ~/.copilot/hooks/askkey-discovery.json 已过期或被改动，把它移出 hooks 文件夹后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
         ]
         for (failure, expected) in english {
             let message = AgentOnboardingCopy.message(for: .copilot, failure: failure, change: .notWritten)
@@ -152,24 +161,12 @@ final class AgentAccessPresentationCopilotTests: AskKeyAppTestCase {
                        ["你批准的命令会在 GitHub Copilot 的沙盒之外运行。"]) // i18n-literal: Assert the Simplified Chinese catalog value.
     }
 
-    func testConnectedGuideNamesTheOrganizationPolicyAndVSCodeSandbox() {
+    func testConnectedGuideHasNoClientNotesAndStartsASession() {
         let connected = session(phase: .completed, result: result(.verifiedConnected, .configured))
-        XCTAssertEqual(AgentAccessPresentation(client: .copilot, session: connected).notes, [
-            "Copilot Business and Enterprise need the organization policy “MCP servers in Copilot” turned on.",
-            "Ask Key doesn't work while VS Code's agent sandbox is on.",
-        ])
-        for client in AgentClient.allCases where client != .copilot {
+        for client in AgentClient.allCases {
             XCTAssertEqual(AgentAccessPresentation(client: client, session: connected).notes, [], client.rawValue)
         }
-        // Notes belong to the connected guide, not to a collapsed connected row.
-        let collapsed = session(phase: .explanation, result: result(.verifiedConnected, .configured))
-        XCTAssertEqual(AgentAccessPresentation(client: .copilot, session: collapsed).notes, [])
-
         AppLanguage.current = "zh-Hans"
-        XCTAssertEqual(AgentAccessPresentation(client: .copilot, session: connected).notes, [
-            "Copilot Business 和 Enterprise 需要组织开启“MCP servers in Copilot”策略。", // i18n-literal: Assert the Simplified Chinese catalog value.
-            "VS Code 的 Agent 沙盒开启时，请旨无法使用。", // i18n-literal: Assert the Simplified Chinese catalog value.
-        ])
         XCTAssertEqual(AgentAccessPresentation(client: .copilot, session: connected).detail,
                        "新开一个 GitHub Copilot 会话就能用。可以这样试：") // i18n-literal: Assert the Simplified Chinese catalog value.
     }

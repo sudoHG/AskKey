@@ -104,9 +104,7 @@ struct AgentOnboardingView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.md) {
             stepProgress(presentation)
             headlineBlock(client, presentation: presentation)
-            if !presentation.showsConnectedGuide {
-                clientNotes(client, presentation: presentation)
-            }
+            clientNotes(client, presentation: presentation)
             if let plan = session.plan, session.attempt.phase == .readyToConfirm {
                 planDetails(plan)
             }
@@ -117,7 +115,6 @@ struct AgentOnboardingView: View {
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("onboarding-ssh-note-\(client.proofID)")
-                clientNotes(client, presentation: presentation)
             }
             actionButtons(client, session: session, presentation: presentation)
         }
@@ -425,7 +422,7 @@ struct AgentOnboardingView: View {
         case .codex: return "chevron.left.forwardslash.chevron.right"
         case .cursor: return "cursorarrow"
         case .grok: return "greaterthan.square"
-        case .copilot: return "airplane"
+        case .copilot: return "person.2"
         }
     }
 
