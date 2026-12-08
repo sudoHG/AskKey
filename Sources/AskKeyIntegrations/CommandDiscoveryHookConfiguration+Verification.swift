@@ -9,6 +9,7 @@ extension CommandDiscoveryHookConfiguration {
         return try hasExpectedHook(in: snapshot.bytes, definition: definition)
     }
     private func hasExpectedHook(in bytes: Data, definition: Definition) throws -> Bool {
+        try checkStrictJSON(bytes)
         let existing = try object(bytes, error: .invalidHooksFile)
         switch format {
         case .claudeMerged:

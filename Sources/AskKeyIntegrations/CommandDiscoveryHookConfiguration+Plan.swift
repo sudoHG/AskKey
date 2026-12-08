@@ -14,6 +14,7 @@ extension CommandDiscoveryHookConfiguration {
             return try claudePlan(snapshot: snapshot, definition: definition)
         case .grokOwned, .copilotOwned:
             if let snapshot {
+                try checkStrictJSON(snapshot.bytes)
                 let existing = try object(snapshot.bytes, error: .invalidHooksFile)
                 if jsonEqual(existing, definition.root) { return noChange(snapshot) }
                 if containsOwnLike(in: existing, commands: definition.commands) {

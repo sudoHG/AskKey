@@ -25,6 +25,13 @@ public enum CommandDiscoveryHookFormat: String, Equatable, Sendable {
         }
     }
 
+    /// Whether the hook file must have a single link and neither it nor its
+    /// directory may be writable by group or others: Claude Code's settings
+    /// and Copilot's owned file.
+    var requiresPrivateFile: Bool {
+        self == .claudeMerged || self == .copilotOwned
+    }
+
     /// Handler members that hold shell text. A Copilot handler runs `bash`
     /// on macOS; `command` sets both shells and `powershell` is Windows'.
     var handlerCommandKeys: [String] {

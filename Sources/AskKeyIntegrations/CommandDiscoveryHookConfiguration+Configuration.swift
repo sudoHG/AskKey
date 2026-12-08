@@ -53,6 +53,13 @@ extension CommandDiscoveryHookConfiguration {
         }
     }
 
+    /// Copilot's owned file must also be strict JSON without duplicate keys,
+    /// so a second `bash` member cannot hide behind the one that matches.
+    func checkStrictJSON(_ bytes: Data) throws {
+        guard format == .copilotOwned else { return }
+        do { _ = try JSONCDocument(bytes, syntax: .json) } catch { throw Error.invalidHooksFile }
+    }
+
     func object(_ bytes: Data, error: Error) throws -> [String: Any] {
         guard !bytes.isEmpty, !bytes.contains(0) else { throw error }
         do {

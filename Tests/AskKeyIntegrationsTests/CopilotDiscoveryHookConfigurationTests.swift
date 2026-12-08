@@ -101,6 +101,87 @@ final class CopilotDiscoveryHookConfigurationTests: XCTestCase {
         }
     }
 
+    func testSharedWritableOrLinkedFilesAndDirectoriesAreRejected() throws {
+        let expected = try CommandDiscoveryClient.copilot.definition(helper: official)
+        func assertUnsafe(_ configuration: CommandDiscoveryHookConfiguration, _ label: String) {
+            let operations: [() throws -> Void] = [{ _ = try configuration.preview() },
+                                                   { _ = try configuration.hasExpectedHook() }]
+            for operation in operations {
+                XCTAssertThrowsError(try operation(), label) {
+                    XCTAssertEqual($0 as? CommandDiscoveryHookConfigurationError, .unsafeHooksFile, label)
+                }
+            }
+        }
+
+        let writable = try temporaryDirectory()
+        let writableFile = try write(expected, home: writable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o664], ofItemAtPath: writableFile.path)
+        assertUnsafe(try configuration(home: writable), "0664 file")
+        XCTAssertEqual(try Data(contentsOf: writableFile), expected)
+
+        let linked = try temporaryDirectory()
+        let linkedFile = try write(expected, home: linked)
+        try FileManager.default.linkItem(at: linkedFile, to: linked.appendingPathComponent("second-link.json"))
+        assertUnsafe(try configuration(home: linked), "hard link")
+
+        for existing in [false, true] {
+            let home = try temporaryDirectory()
+            let hooks = CommandDiscoveryClient.copilot.hooksURL(home: home)
+            if existing { _ = try write(expected, home: home) } else {
+                try FileManager.default.createDirectory(at: hooks.deletingLastPathComponent(),
+                                                        withIntermediateDirectories: true)
+            }
+            try FileManager.default.setAttributes([.posixPermissions: 0o775],
+                                                  ofItemAtPath: hooks.deletingLastPathComponent().path)
+            assertUnsafe(try configuration(home: home), existing ? "0600 file in 0775 directory" : "0775 directory")
+            XCTAssertEqual(FileManager.default.fileExists(atPath: hooks.path), existing)
+        }
+
+        let home = try temporaryDirectory()
+        let configuration = try configuration(home: home)
+        let plan = try configuration.preview()
+        let directory = CommandDiscoveryClient.copilot.hooksURL(home: home).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o775])
+        try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: directory.path)
+        XCTAssertThrowsError(try configuration.apply(plan: plan)) {
+            XCTAssertEqual($0 as? CommandDiscoveryHookConfigurationError, .unsafeHooksFile)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: CommandDiscoveryClient.copilot.hooksURL(home: home).path))
+    }
+
+    func testDuplicateKeysAreRejectedAndTheCanonicalFileParsesStrictly() throws {
+        let home = try temporaryDirectory()
+        let configuration = try configuration(home: home)
+        let plan = try configuration.preview()
+        let canonical = try XCTUnwrap(plan.after)
+        XCTAssertTrue(String(decoding: canonical, as: UTF8.self).contains(#"\/"#))
+        XCTAssertEqual(canonical.last, 0x0A)
+        XCTAssertNoThrow(try JSONCDocument(canonical, syntax: .json))
+        try configuration.apply(plan: plan)
+        XCTAssertTrue(try configuration.hasExpectedHook())
+
+        let text = String(decoding: canonical, as: UTF8.self)
+        let member = try XCTUnwrap(text.range(of: #""bash" : "#))
+        let lineEnd = try XCTUnwrap(text[member.upperBound...].firstIndex(of: "\n"))
+        let other = #""bash" : "\/usr\/bin\/true","#
+        let otherFirst = text.replacingCharacters(in: member.lowerBound..<member.lowerBound, with: other + "\n")
+        let otherLast = text.replacingCharacters(in: text.index(after: lineEnd)..<text.index(after: lineEnd),
+                                                 with: other + "\n")
+        for duplicated in [otherFirst, otherLast] {
+            let home = try temporaryDirectory()
+            let hooks = try write(Data(duplicated.utf8), home: home)
+            let configuration = try self.configuration(home: home)
+            XCTAssertThrowsError(try configuration.preview()) {
+                XCTAssertEqual($0 as? CommandDiscoveryHookConfigurationError, .invalidHooksFile)
+            }
+            XCTAssertThrowsError(try configuration.hasExpectedHook()) {
+                XCTAssertEqual($0 as? CommandDiscoveryHookConfigurationError, .invalidHooksFile)
+            }
+            XCTAssertEqual(try Data(contentsOf: hooks), Data(duplicated.utf8))
+        }
+    }
+
     func testHelperMustAdvertiseCopilotBeforeTheFileIsWritten() throws {
         let root = try temporaryDirectory()
         let supported = #"{"protocolVersion":1,"clients":["cursor","grok","claude","codex","copilot"]}"#
