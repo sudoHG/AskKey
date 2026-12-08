@@ -71,13 +71,14 @@ func mcpToolFailure(id: Any?, error: Error) throws -> [String: Any] {
     return try mcpStatusError(
         id: id,
         status: failure.status,
-        brokerCode: failure.brokerCode
+        brokerCode: failure.brokerCode,
+        details: connectionFailureDetails(for: socketError)
     )
 }
 
 func connectionFailure(for error: BrokerSocketError) -> (status: String, brokerCode: String?) {
     switch error {
-    case .notRunning:
+    case .notRunning, .connectionBlocked:
         return ("broker_unavailable", nil)
     case .noResponse, .malformedResponse, .systemError:
         return ("broker_disconnected", nil)
@@ -89,6 +90,14 @@ func connectionFailure(for error: BrokerSocketError) -> (status: String, brokerC
     case .pathTooLong, .frameTooLarge, .responseTooLarge:
         return ("request_failed", nil)
     }
+}
+
+/// Fields added to a connection failure's status. A blocked connection keeps
+/// `broker_unavailable`, which existing callers branch on, and says why.
+func connectionFailureDetails(for error: BrokerSocketError) -> [String: String] {
+    guard case .connectionBlocked = error else { return [:] }
+    return ["reason": "connection_blocked",
+            "message": HelperLocalization.localized(BrokerSocketError.connectionBlockedMessage)]
 }
 
 func mcpBrokerFailure(id: Any?, code: BrokerErrorCode) throws -> [String: Any] {
@@ -107,9 +116,10 @@ func mcpStatusError(
     id: Any?,
     status: String,
     brokerCode: String? = nil,
-    nextStep: String? = nil
+    nextStep: String? = nil,
+    details: [String: String] = [:]
 ) throws -> [String: Any] {
-    var payload = ["status": status]
+    var payload = details.merging(["status": status]) { _, status in status }
     if let brokerCode { payload["brokerCode"] = brokerCode }
     if let nextStep { payload["next_step"] = nextStep }
     if brokerCode == BrokerErrorCode.requestRejected.rawValue {

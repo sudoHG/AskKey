@@ -6,6 +6,12 @@
         "en": { "stringUnit": { "state": "translated", "value": "Ask Key: Query the credential catalog before connecting." } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "Ask Key：连接前先查询凭证目录。" } }
       }
+    },
+    "The system blocked the connection to Ask Key, often because of a client sandbox; use Ask Key's MCP tools or run outside the sandbox.": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The system blocked the connection to Ask Key, often because of a client sandbox; use Ask Key's MCP tools or run outside the sandbox." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "系统阻止了与 Ask Key 的连接，通常是客户端沙盒所致；请改用 Ask Key 的 MCP 工具，或在沙盒外运行。" } }
+      }
     }
   },
   "version": "1.0"

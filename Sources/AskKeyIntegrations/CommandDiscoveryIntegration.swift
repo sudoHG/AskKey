@@ -20,10 +20,19 @@ public enum CommandDiscoveryClient: String, Sendable {
         }
     }
 
+    /// Cursor, Grok and Claude Code keep the plain command (Codex's hook has
+    /// its own writer). Clients whose hooks deny a tool call when the hook
+    /// fails opt in to the guarded form.
+    var commandForm: CommandDiscoveryHookCommandForm {
+        switch self {
+        case .cursor, .grok, .claude: return .plain
+        }
+    }
+
     /// Definitions contain only a signed helper path and a client selector.
     /// Event input stays on stdin; it never becomes executable shell text.
     public func definition(helper: URL) throws -> Data {
-        let command = "'" + helper.path.replacingOccurrences(of: "'", with: "'\\''") + "' hook " + rawValue
+        let command = Self.hookCommand(helper: helper, selector: rawValue, form: commandForm)
         let root: [String: Any]
         switch self {
         case .cursor:
@@ -71,6 +80,32 @@ public enum CommandDiscoveryClient: String, Sendable {
             throw CommandDiscoveryIntegrationError.helperUnsupported
         }
     }
+}
+
+extension CommandDiscoveryClient {
+    /// The shell text of a hook handler. The helper path is single-quoted
+    /// with the existing escaping; the selector is a fixed client name.
+    ///
+    /// The guarded form (ADR 0016) returns the neutral result, empty output
+    /// with status 0, when the helper is not an executable file or exits
+    /// non-zero, for example after Ask Key is deleted or downgraded to a
+    /// helper without the selector. The helper writes its result once, at
+    /// the end, and reports usage errors on stderr, so a failed run leaves
+    /// stdout empty; a result it does print passes through unchanged.
+    static func hookCommand(helper: URL, selector: String, form: CommandDiscoveryHookCommandForm) -> String {
+        precondition(!selector.isEmpty && selector.unicodeScalars.allSatisfy { ("a"..."z").contains($0) },
+                     "Hook selectors are fixed lowercase client names")
+        let quoted = "'" + helper.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        switch form {
+        case .plain: return quoted + " hook " + selector
+        case .guarded: return "test -x " + quoted + " || exit 0; " + quoted + " hook " + selector + " || exit 0"
+        }
+    }
+}
+
+/// How a hook definition runs the helper; see `CommandDiscoveryClient.hookCommand`.
+enum CommandDiscoveryHookCommandForm: Sendable {
+    case plain, guarded
 }
 
 public enum CommandDiscoveryIntegrationError: Error, Equatable, Sendable {

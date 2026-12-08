@@ -1,0 +1,143 @@
+import Foundation
+
+/// One supported client's hook envelope: its `askkey hook` selector, what
+/// that parser prints when it lets an event through, an event of its own
+/// that creates turn state, and recorded synthetic payloads in the client's
+/// envelope shape (prompt and tool events). Values are synthetic.
+struct RecordedHookClient {
+    let selector: String
+    let neutralOutput: Data
+    let seed: [String: Any]
+    let payloads: [(name: String, event: [String: Any])]
+}
+
+/// The table for the cross-envelope test (ADR 0016, "Each parser accepts only
+/// its own client's envelope"). Each client task adds its client here.
+enum HookEnvelopeRecordings {
+    static let clients = [cursor, grok, claude, codex]
+
+    /// Foreign events that an existing parser accepts today. The behavior is
+    /// left unchanged; the test fails if this list grows or shrinks. Codex
+    /// sends Claude-compatible snake_case events with the same event names,
+    /// so the `claude` parser cannot tell them apart.
+    static let knownForeignAcceptance = [
+        "claude <- codex UserPromptSubmit",
+        "claude <- codex PreToolUse Bash ssh",
+        "claude <- codex PreToolUse catalog",
+        "claude <- codex PostToolUse catalog",
+    ]
+
+    static let ssh = "ssh example.invalid uptime"
+    static let workspace = "/synthetic/project"
+
+    static let cursor: RecordedHookClient = {
+        let common: [String: Any] = [
+            "conversation_id": "cursor-conversation", "generation_id": "cursor-generation",
+            "model": "synthetic-model", "cursor_version": "0.0.0", "workspace_roots": [workspace],
+        ]
+        func event(_ name: String, _ fields: [String: Any]) -> [String: Any] {
+            common.merging(fields) { _, new in new }.merging(["hook_event_name": name]) { _, new in new }
+        }
+        let shell = event("preToolUse", ["tool_name": "Shell", "tool_use_id": "cursor-shell",
+                                          "tool_input": ["command": ssh, "cwd": workspace]])
+        return RecordedHookClient(
+            selector: "cursor", neutralOutput: Data("{\"permission\":\"allow\"}\n".utf8), seed: shell,
+            payloads: [
+                ("beforeSubmitPrompt", event("beforeSubmitPrompt", ["prompt": "synthetic prompt", "attachments": []])),
+                ("preToolUse Shell ssh", shell),
+                ("preToolUse catalog", event("preToolUse", ["tool_name": "MCP:list_credentials",
+                                                             "tool_use_id": "cursor-catalog", "tool_input": [:]])),
+                ("postToolUse catalog", event("postToolUse", ["tool_name": "MCP:list_credentials",
+                                                               "tool_use_id": "cursor-catalog", "tool_input": [:],
+                                                               "tool_output": "{}"])),
+                ("postToolUseFailure Shell", event("postToolUseFailure", [
+                    "tool_name": "Shell", "tool_use_id": "cursor-shell", "tool_input": ["command": ssh],
+                    "error_message": "synthetic failure",
+                ])),
+            ]
+        )
+    }()
+
+    static let grok: RecordedHookClient = {
+        func event(_ name: String, _ fields: [String: Any]) -> [String: Any] {
+            fields.merging(["hookEventName": name, "sessionId": "grok-session", "cwd": workspace]) { _, new in new }
+        }
+        let prompt = event("user_prompt_submit", ["promptId": "grok-prompt", "prompt": "synthetic prompt"])
+        return RecordedHookClient(
+            selector: "grok", neutralOutput: Data("{}\n".utf8), seed: prompt,
+            payloads: [
+                ("user_prompt_submit", prompt),
+                ("pre_tool_use run_terminal_command ssh", event("pre_tool_use", [
+                    "toolName": "run_terminal_command", "toolUseId": "grok-shell", "toolInput": ["command": ssh],
+                ])),
+                ("pre_tool_use catalog", event("pre_tool_use", [
+                    "toolName": "askkey__list_credentials", "toolUseId": "grok-catalog", "toolInput": [:],
+                ])),
+                ("post_tool_use catalog", event("post_tool_use", [
+                    "toolName": "askkey__list_credentials", "toolUseId": "grok-catalog", "toolInput": [:],
+                    "toolResponse": "{}",
+                ])),
+                ("post_tool_use_failure run_terminal_command", event("post_tool_use_failure", [
+                    "toolName": "run_terminal_command", "toolUseId": "grok-shell", "toolInput": ["command": ssh],
+                ])),
+            ]
+        )
+    }()
+
+    static let claude: RecordedHookClient = {
+        func event(_ name: String, _ fields: [String: Any]) -> [String: Any] {
+            fields.merging([
+                "hook_event_name": name, "session_id": "claude-session", "cwd": workspace,
+                "transcript_path": "/synthetic/transcripts/claude.jsonl", "permission_mode": "default",
+            ]) { _, new in new }
+        }
+        let prompt = event("UserPromptSubmit", ["prompt": "synthetic prompt"])
+        return RecordedHookClient(
+            selector: "claude", neutralOutput: Data(), seed: prompt,
+            payloads: [
+                ("UserPromptSubmit", prompt),
+                ("PreToolUse Bash ssh", event("PreToolUse", [
+                    "tool_name": "Bash", "tool_use_id": "claude-shell",
+                    "tool_input": ["command": ssh, "description": "Check uptime"],
+                ])),
+                ("PreToolUse catalog", event("PreToolUse", [
+                    "tool_name": "mcp__askkey__list_credentials", "tool_use_id": "claude-catalog", "tool_input": [:],
+                ])),
+                ("PostToolUse catalog", event("PostToolUse", [
+                    "tool_name": "mcp__askkey__list_credentials", "tool_use_id": "claude-catalog", "tool_input": [:],
+                    "tool_response": [:],
+                ])),
+                ("PostToolUseFailure Bash", event("PostToolUseFailure", [
+                    "tool_name": "Bash", "tool_use_id": "claude-shell", "tool_input": ["command": ssh],
+                    "error": "synthetic failure",
+                ])),
+            ]
+        )
+    }()
+
+    static let codex: RecordedHookClient = {
+        func event(_ name: String, _ fields: [String: Any]) -> [String: Any] {
+            fields.merging([
+                "hook_event_name": name, "session_id": "codex-session", "turn_id": "codex-turn",
+                "cwd": workspace, "transcript_path": "/synthetic/transcripts/codex.jsonl",
+                "model": "synthetic-model", "permission_mode": "default",
+            ]) { _, new in new }
+        }
+        let shell = event("PreToolUse", ["tool_name": "Bash", "tool_use_id": "codex-shell",
+                                         "tool_input": ["command": ssh]])
+        return RecordedHookClient(
+            selector: "codex", neutralOutput: Data(), seed: shell,
+            payloads: [
+                ("UserPromptSubmit", event("UserPromptSubmit", ["prompt": "synthetic prompt"])),
+                ("PreToolUse Bash ssh", shell),
+                ("PreToolUse catalog", event("PreToolUse", [
+                    "tool_name": "mcp__askkey__list_credentials", "tool_use_id": "codex-catalog", "tool_input": [:],
+                ])),
+                ("PostToolUse catalog", event("PostToolUse", [
+                    "tool_name": "mcp__askkey__list_credentials", "tool_use_id": "codex-catalog", "tool_input": [:],
+                    "tool_response": [:],
+                ])),
+            ]
+        )
+    }()
+}
