@@ -3,18 +3,20 @@ import Foundation
 /// One supported client's hook envelope: its `askkey hook` selector, what
 /// that parser prints when it lets an event through, an event of its own
 /// that creates turn state, and recorded synthetic payloads in the client's
-/// envelope shape (prompt and tool events). Values are synthetic.
+/// envelope shape (prompt and tool events). Values are synthetic. A client
+/// without a gate (Antigravity's session reminder) keeps no turn state and
+/// has no seed.
 struct RecordedHookClient {
     let selector: String
     let neutralOutput: Data
-    let seed: [String: Any]
+    let seed: [String: Any]?
     let payloads: [(name: String, event: [String: Any])]
 }
 
 /// The table for the cross-envelope test (ADR 0016, "Each parser accepts only
 /// its own client's envelope"). Each client task adds its client here.
 enum HookEnvelopeRecordings {
-    static let clients = [cursor, grok, claude, codex, copilot]
+    static let clients = [cursor, grok, claude, codex, copilot, antigravity]
 
     /// Foreign events that an existing parser accepts today. The behavior is
     /// left unchanged; the test fails if this list grows or shrinks. Codex
@@ -192,6 +194,47 @@ enum HookEnvelopeRecordings {
                 ("PostToolUse catalog (Claude-style)", claudeStyle("PostToolUse", [
                     "tool_use_id": "copilot-catalog", "tool_name": "askkey-list_credentials", "tool_input": [:],
                     "tool_result": ["result_type": "success", "text_result_for_llm": "{}"],
+                ])),
+            ]
+        )
+    }()
+
+    /// Shapes from the hooks guide bundled in agy 1.5.26: camelCase common
+    /// fields on every event. Antigravity has no prompt event; `PreInvocation`
+    /// with `invocationNum` 0 starts a turn.
+    static let antigravity: RecordedHookClient = {
+        func event(_ name: String, _ fields: [String: Any]) -> [String: Any] {
+            fields.merging([
+                "hookEventName": name, "conversationId": "antigravity-conversation",
+                "workspacePaths": [workspace], "cwd": workspace, "modelName": "synthetic-model",
+                "transcriptPath": "/synthetic/.gemini/antigravity-cli/transcript.jsonl",
+                "artifactDirectoryPath": "/synthetic/.gemini/antigravity-cli/artifacts",
+            ]) { _, new in new }
+        }
+        let catalog: [String: Any] = [
+            "id": "antigravity-catalog", "name": "call_mcp_tool",
+            "args": ["ServerName": "askkey", "ToolName": "list_credentials", "Arguments": [:]],
+        ]
+        return RecordedHookClient(
+            selector: "antigravity", neutralOutput: Data("{}\n".utf8), seed: nil,
+            payloads: [
+                ("SessionStart", event("SessionStart", [:])),
+                ("PreInvocation", event("PreInvocation", [
+                    "invocationNum": 0, "initialNumSteps": 0, "lastUserInput": "synthetic prompt",
+                ])),
+                ("PreToolUse run_command ssh", event("PreToolUse", [
+                    "toolCall": ["id": "antigravity-shell", "name": "run_command", "args": ["CommandLine": ssh]],
+                    "stepIdx": 1, "lastUserInput": "synthetic prompt",
+                ])),
+                ("PreToolUse catalog", event("PreToolUse", [
+                    "toolCall": catalog, "stepIdx": 2, "lastUserInput": "synthetic prompt",
+                ])),
+                ("PostToolUse catalog", event("PostToolUse", [
+                    "toolCall": catalog, "stepIdx": 2, "lastUserInput": "synthetic prompt",
+                ])),
+                ("Stop", event("Stop", [
+                    "executionNum": 0, "terminationReason": "NO_TOOL_CALL", "fullyIdle": true,
+                    "continuationActive": false, "lastUserInput": "synthetic prompt",
                 ])),
             ]
         )
