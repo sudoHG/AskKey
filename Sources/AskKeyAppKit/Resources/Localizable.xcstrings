@@ -1,6 +1,78 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "GitHub Copilot": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "GitHub Copilot" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "GitHub Copilot" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!GitHub Copilot!!]" } }
+      }
+    },
+    "Commands you approve run outside GitHub Copilot's sandbox.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Commands you approve run outside GitHub Copilot's sandbox." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "你批准的命令会在 GitHub Copilot 的沙盒之外运行。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Commands you approve run outside GitHub Copilot's sandbox.!!]" } }
+      }
+    },
+    "Copilot Business and Enterprise need the organization policy “MCP servers in Copilot” turned on.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copilot Business and Enterprise need the organization policy “MCP servers in Copilot” turned on." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Copilot Business 和 Enterprise 需要组织开启“MCP servers in Copilot”策略。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Copilot Business and Enterprise need the organization policy “MCP servers in Copilot” turned on.!!]" } }
+      }
+    },
+    "Ask Key doesn't work while VS Code's agent sandbox is on.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key doesn't work while VS Code's agent sandbox is on." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "VS Code 的 Agent 沙盒开启时，请旨无法使用。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key doesn't work while VS Code's agent sandbox is on.!!]" } }
+      }
+    },
+    "Ask Key's hook file %@ is outdated or was edited; delete it, then check again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key's hook file %@ is outdated or was edited; delete it, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨的钩子文件 %@ 已过期或被改动，删除后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key's hook file %@ is outdated or was edited; delete it, then check again.!!]" } }
+      }
+    },
+    "Ask Key is turned off in %@; turn it on, then check again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key is turned off in %@; turn it on, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨在 %@ 中已停用，启用后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key is turned off in %@; turn it on, then check again.!!]" } }
+      }
+    },
+    "Another %@ configuration overrides Ask Key; remove its askkey entry, then check again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Another %@ configuration overrides Ask Key; remove its askkey entry, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "另一份 %@ 配置覆盖了请旨，删除其中的 askkey 后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Another %@ configuration overrides Ask Key; remove its askkey entry, then check again.!!]" } }
+      }
+    },
+    "The original settings are in %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The original settings are in %@." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "原始设置在 %@。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The original settings are in %@.!!]" } }
+      }
+    },
+    "A copy saved by another program is in %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A copy saved by another program is in %@." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "另一个程序同时保存的副本在 %@。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!A copy saved by another program is in %@.!!]" } }
+      }
+    },
     "Update and open Ask Key on this iPhone.": {
       "extractionState": "manual",
       "localizations": {

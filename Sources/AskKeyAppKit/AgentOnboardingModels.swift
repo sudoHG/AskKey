@@ -79,6 +79,18 @@ package enum AgentOnboardingFailure: Error, Equatable, Sendable {
     case discoverySetupCancelled
     case hooksDisabled
     case customDiscoveryHook
+    /// The client lists Ask Key's entry as turned off; it was left as it is.
+    case entryDisabled
+    /// Another configuration of the client takes precedence over Ask Key's entry.
+    case entryOverridden
+}
+
+/// Files a failed restore kept for the user, named in the recovery notes.
+struct AgentRecoveryFiles: Equatable, Sendable {
+    /// The backup of the original settings.
+    var backup: URL?
+    /// The version another program saved while Ask Key swapped the file.
+    var preserved: URL?
 }
 
 package enum AgentAuthenticationOutcome: Equatable, Sendable {
@@ -136,6 +148,7 @@ package struct AgentApplyReport: Equatable, Sendable {
     var failure: AgentOnboardingFailure?
     var targetSummary: String
     var discovery: CredentialDiscoveryReadiness? = nil
+    var recoveryFiles: AgentRecoveryFiles? = nil
 }
 
 struct AgentOnboardingAttempt: Equatable, Sendable {
@@ -143,6 +156,7 @@ struct AgentOnboardingAttempt: Equatable, Sendable {
     var failure: AgentOnboardingFailure?
     var changeStatus: AgentChangeStatus
     var message: String
+    var recoveryFiles: AgentRecoveryFiles? = nil
 
     static let idle = AgentOnboardingAttempt(
         phase: .idle,
@@ -271,6 +285,29 @@ extension AgentOnboardingFailure {
             case .concurrentModification: return .planChanged
             case .rollbackFailed: return .restoreFailed
             case .backupFailed, .writeFailed: return .verificationFailed
+            }
+        }
+        if let error = error as? CopilotMCPError {
+            switch error {
+            case .notInstalled: return .cliMissing
+            case .unsupportedVersion: return .unsupportedVersion
+            case .unsafeConfiguration, .writeFailed: return .unsafeConfig
+            case .invalidConfiguration: return .illegalConfig
+            case .untrustedHelper: return .helperMismatch
+            case .conflictingEntry: return .nameConflict
+            case .disabledEntry: return .entryDisabled
+            case .overriddenEntry: return .entryOverridden
+            case .configurationChanged: return .planChanged
+            case .interveningWriter, .restoreFailed: return .restoreFailed
+            case .cancelled: return .cancelled
+            case .timeout: return .timedOut
+            case .outputTooLarge, .processFailed: return .communicationFailed
+            case .verificationFailed(let reason):
+                if reason.hasPrefix("helper_") { return .helperMismatch }
+                if reason.hasPrefix("broker_") { return .brokerUnavailable }
+                if reason == "entry_disabled" { return .entryDisabled }
+                if reason == "entry_overridden" { return .entryOverridden }
+                return .verificationFailed
             }
         }
         if let error = error as? CursorMCPError {

@@ -68,6 +68,9 @@ struct AgentAccessPresentation: Equatable {
     let offersIssueLink: Bool
     /// Offer the recovery notes for a change that could not be undone.
     let offersRecoveryNotes: Bool
+    /// The client's own notes: before confirming a change, and with the
+    /// connected guide.
+    let notes: [String]
 
     init(client: AgentClient, session: AgentClientOnboardingSession, hasSampleCredential: Bool = true) {
         self.client = client
@@ -80,7 +83,10 @@ struct AgentAccessPresentation: Equatable {
             : attempt.failure
         let result = session.lastKnownResult
         let connected = result.map { AgentOnboardingCopy.isConnected(client, result: $0) } ?? false
-        let discoveryGap = result?.discovery.flatMap {
+        // A turned-off or overridden MCP entry stops the check before
+        // discovery is read, so it does not lead with a discovery status.
+        let entryFailure = failure == .entryDisabled || failure == .entryOverridden
+        let discoveryGap = entryFailure ? nil : result?.discovery.flatMap {
             AgentOnboardingCopy.isDiscoveryReady($0, for: client) ? nil : $0
         }
 
@@ -142,6 +148,13 @@ struct AgentAccessPresentation: Equatable {
         }
         self.headlineIsDiscoveryStatus = headlineIsDiscoveryStatus
         self.showsConnectedGuide = showsConnectedGuide
+        if attempt.phase == .readyToConfirm {
+            notes = AgentOnboardingCopy.confirmationNotes(for: client)
+        } else if showsConnectedGuide {
+            notes = AgentOnboardingCopy.connectedNotes(for: client)
+        } else {
+            notes = []
+        }
     }
 
     func stepState(_ step: AgentAccessStep) -> AgentAccessStep.State {
@@ -214,8 +227,34 @@ enum AgentOnboardingCopy {
         switch client {
         case .codex:
             return readiness == .enabled
-        case .claudeCode, .cursor, .grok:
+        case .claudeCode, .cursor, .grok, .copilot:
             return readiness == .configured || readiness == .enabled
+        }
+    }
+
+    /// Said before confirming the change: approved commands run as children
+    /// of Ask Key, so the client's sandbox does not apply to them (ADR 0016).
+    static func confirmationNotes(for client: AgentClient) -> [String] {
+        switch client {
+        case .copilot:
+            return [appLocalized("Commands you approve run outside GitHub Copilot's sandbox.")]
+        case .claudeCode, .codex, .cursor, .grok:
+            return []
+        }
+    }
+
+    /// Causes Ask Key cannot see from this Mac's files, shown with the
+    /// connected guide: the organization policy for Business and Enterprise
+    /// seats, and VS Code's agent sandbox, which also confines MCP servers.
+    static func connectedNotes(for client: AgentClient) -> [String] {
+        switch client {
+        case .copilot:
+            return [
+                appLocalized("Copilot Business and Enterprise need the organization policy “MCP servers in Copilot” turned on."),
+                appLocalized("Ask Key doesn't work while VS Code's agent sandbox is on."),
+            ]
+        case .claudeCode, .codex, .cursor, .grok:
+            return []
         }
     }
 
@@ -257,11 +296,11 @@ enum AgentOnboardingCopy {
         let name = appLocalized(client.rawValue)
         let detail: String
         if hasSampleCredential {
-            detail = client == .claudeCode
+            detail = client.startsSessions
                 ? appLocalizedFormat("Start a new %@ session to use it. Try this:", name)
                 : appLocalizedFormat("Start a new %@ task to use it. Try this:", name)
         } else {
-            detail = client == .claudeCode
+            detail = client.startsSessions
                 ? appLocalizedFormat("Start a new %@ session to use it.", name)
                 : appLocalizedFormat("Start a new %@ task to use it.", name)
         }
@@ -333,11 +372,22 @@ enum AgentOnboardingCopy {
         case .hooksDisabled:
             return appLocalized("Claude Code hooks are disabled. Re-enable hooks in Claude Code, then check again.")
         case .customDiscoveryHook:
+            if client == .copilot {
+                // Ask Key owns the whole file, so deleting it loses nothing.
+                return appLocalizedFormat(
+                    "Ask Key's hook file %@ is outdated or was edited; delete it, then check again.",
+                    "~/.copilot/hooks/askkey-discovery.json"
+                )
+            }
             return appLocalized("An Ask Key command hook has been customized. Review the hook in your client settings, then check again.")
+        case .entryDisabled:
+            return appLocalizedFormat("Ask Key is turned off in %@; turn it on, then check again.", name)
+        case .entryOverridden:
+            return appLocalizedFormat("Another %@ configuration overrides Ask Key; remove its askkey entry, then check again.", name)
         case .discoverySetupCancelled:
             return appLocalized("Credential discovery setup was cancelled. The verified MCP connection was kept. Check again before continuing.")
         case .discoverySetupFailed:
-            if client == .claudeCode || client == .cursor || client == .grok {
+            if client != .codex {
                 return appLocalized("MCP is connected, but credential discovery is not verified. Check again to finish setup.")
             }
             return appLocalized("MCP is connected, but credential discovery before SSH is not verified. Check again to finish setup.")
@@ -386,11 +436,23 @@ enum AgentOnboardingCopy {
     }
 
     /// Self-contained notes for a change Ask Key could not undo: what
-    /// happened, where the backup is and what to do next.
-    static func recoveryNotes(for client: AgentClient) -> String {
-        appLocalizedFormat(
+    /// happened, where the backup is and what to do next. Files the writer
+    /// kept are named with their paths.
+    static func recoveryNotes(for client: AgentClient, files: AgentRecoveryFiles? = nil) -> String {
+        var sentences = [appLocalizedFormat(
             "Ask Key stopped changing %1$@'s settings because it could not put the original settings back. A copy of the original files was kept in Ask Key's data folder, under client-backups, and Ask Key will not retry this change on its own. Open %1$@ and check that it still works. If it does not, report it on GitHub Issues with the client name and this message. Never include credential values.",
             client.rawValue
-        )
+        )]
+        if let backup = files?.backup {
+            sentences.append(appLocalizedFormat("The original settings are in %@.", displayPath(backup)))
+        }
+        if let preserved = files?.preserved {
+            sentences.append(appLocalizedFormat("A copy saved by another program is in %@.", displayPath(preserved)))
+        }
+        return sentences.joined(separator: appLocalized("Sentence separator"))
+    }
+
+    private static func displayPath(_ url: URL) -> String {
+        (url.path as NSString).abbreviatingWithTildeInPath
     }
 }
