@@ -7,8 +7,17 @@ do {
     guard let command = arguments.first else { throw HelperError.usage }
     if command == "hook" {
         guard arguments.count == 2 else { throw HelperError.usage }
+        if arguments[1] == "antigravity" {
+            // One document ended by EOF, drained when oversized (a long first
+            // prompt arrives in `lastUserInput`); the result is written once.
+            try writeMCPResponse(AntigravitySessionReminder.response(
+                to: CommandDiscoveryHook.readClaudeInput(maximumBytes: BrokerLimits.maximumFrameBytes,
+                                                         drainingExcess: true)))
+            exit(EXIT_SUCCESS)
+        }
         if arguments[1] == "capabilities" {
-            try writeMCPResponse(["protocolVersion": 1, "clients": ["cursor", "grok", "claude", "codex", "copilot"]])
+            try writeMCPResponse(["protocolVersion": 1,
+                                  "clients": ["cursor", "grok", "claude", "codex", "copilot", "antigravity"]])
             exit(EXIT_SUCCESS)
         }
         guard ["cursor", "grok", "claude", "codex", "copilot"].contains(arguments[1]) else { throw HelperError.usage }

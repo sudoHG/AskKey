@@ -11,9 +11,11 @@ final class CrossEnvelopeHookTests: XCTestCase {
         var accepted: [String] = []
         for parser in HookEnvelopeRecordings.clients {
             let fixture = try Fixture()
-            _ = try fixture.call(parser.selector, parser.seed)
+            if let seed = parser.seed {
+                _ = try fixture.call(parser.selector, seed)
+                XCTAssertNotNil(try fixture.state(), "\(parser.selector)'s own event must create turn state")
+            }
             var state = try fixture.state()
-            XCTAssertNotNil(state, "\(parser.selector)'s own event must create turn state")
             for source in HookEnvelopeRecordings.clients where source.selector != parser.selector {
                 for (name, event) in source.payloads {
                     let output = try fixture.call(parser.selector, event)
@@ -44,7 +46,8 @@ final class CrossEnvelopeHookTests: XCTestCase {
     }
 
     func testEachClientsOwnSSHRecordingIsDeniedByItsParser() throws {
-        for client in HookEnvelopeRecordings.clients {
+        // A client without turn state has no gate to deny with.
+        for client in HookEnvelopeRecordings.clients where client.seed != nil {
             let ssh = try XCTUnwrap(client.payloads.first { $0.name.hasSuffix(" ssh") }, client.selector)
             let output = try Fixture().call(client.selector, ssh.event)
             XCTAssertNotEqual(output, client.neutralOutput, "\(client.selector) \(ssh.name)")

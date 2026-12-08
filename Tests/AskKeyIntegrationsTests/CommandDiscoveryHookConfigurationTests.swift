@@ -439,6 +439,10 @@ private extension CommandDiscoveryHookConfigurationTests {
                         "PostToolUseFailure": [toolHandler]
                     ]
                 ])
+            case .antigravityMember:
+                return try CommandDiscoveryClient.antigravity.definition(
+                    helper: URL(fileURLWithPath: "/signed/Ask Key.app/Contents/Resources/askkey")
+                )
             }
         }
 

@@ -2,7 +2,7 @@ import Foundation
 import AskKeySystem
 
 public enum CommandDiscoveryClient: String, Sendable {
-    case cursor, grok, claude, copilot
+    case cursor, grok, claude, copilot, antigravity
 
     public func hooksURL(home: URL) -> URL {
         switch self {
@@ -10,6 +10,7 @@ public enum CommandDiscoveryClient: String, Sendable {
         case .grok: return home.appendingPathComponent(".grok/hooks/askkey-discovery.json")
         case .claude: return home.appendingPathComponent(".claude/settings.json")
         case .copilot: return home.appendingPathComponent(".copilot/hooks/askkey-discovery.json")
+        case .antigravity: return home.appendingPathComponent(".gemini/config/hooks.json")
         }
     }
 
@@ -19,6 +20,7 @@ public enum CommandDiscoveryClient: String, Sendable {
         case .grok: return .grokOwned
         case .claude: return .claudeMerged
         case .copilot: return .copilotOwned
+        case .antigravity: return .antigravityMember
         }
     }
 
@@ -28,7 +30,7 @@ public enum CommandDiscoveryClient: String, Sendable {
     var commandForm: CommandDiscoveryHookCommandForm {
         switch self {
         case .cursor, .grok, .claude: return .plain
-        case .copilot: return .guarded
+        case .copilot, .antigravity: return .guarded
         }
     }
 
@@ -70,6 +72,11 @@ public enum CommandDiscoveryClient: String, Sendable {
                 "userPromptSubmitted": [prompt],
                 "preToolUse": [tool], "postToolUse": [tool], "postToolUseFailure": [tool],
             ]]
+        case .antigravity:
+            // ADR 0016, Option B: one `SessionStart` handler, which Antigravity
+            // takes directly, without a matcher group. No tool events.
+            let handler: [String: Any] = ["type": "command", "command": command, "timeout": 10]
+            root = [CommandDiscoveryHookConfiguration.antigravityHookName: ["SessionStart": [handler]]]
         }
         return try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .prettyPrinted])
     }
@@ -100,12 +107,14 @@ extension CommandDiscoveryClient {
     /// The shell text of a hook handler. The helper path is single-quoted
     /// with the existing escaping; the selector is a fixed client name.
     ///
-    /// The guarded form (ADR 0016) returns the neutral result, empty output
-    /// with status 0, when the helper is not an executable file or exits
-    /// non-zero, for example after Ask Key is deleted or downgraded to a
-    /// helper without the selector. The helper writes its result once, at
-    /// the end, and reports usage errors on stderr, so a failed run leaves
-    /// stdout empty; a result it does print passes through unchanged.
+    /// The guarded form (ADR 0016) prints nothing and exits 0 when the helper
+    /// is not an executable file or exits non-zero, for example after Ask Key
+    /// is deleted or downgraded to a helper without the selector. The helper
+    /// writes its result once, at the end, and reports usage errors on
+    /// stderr, so a failed run leaves stdout empty; a result it does print
+    /// passes through unchanged. For Antigravity the helper's own neutral
+    /// result is `{}`; agy 1.5.26 accepts both `{}` and empty output as no
+    /// injection.
     static func hookCommand(helper: URL, selector: String, form: CommandDiscoveryHookCommandForm) -> String {
         precondition(!selector.isEmpty && selector.unicodeScalars.allSatisfy { ("a"..."z").contains($0) },
                      "Hook selectors are fixed lowercase client names")
