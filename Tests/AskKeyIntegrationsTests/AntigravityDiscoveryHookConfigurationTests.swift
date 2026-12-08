@@ -177,6 +177,33 @@ final class AntigravityDiscoveryHookConfigurationTests: XCTestCase {
         XCTAssertEqual(try harness.backups(), [])
     }
 
+    /// Both writer failures that leave the file off the planned snapshot
+    /// name the files the writer kept, a backup only when it kept one.
+    func testRestoreFailuresNameTheFilesTheWriterKept() throws {
+        let harness = try Harness()
+        let backup = harness.backupDirectory.appendingPathComponent("antigravity-hooks-synthetic.bak")
+        let preserved = harness.hooksURL.deletingLastPathComponent()
+            .appendingPathComponent(".askkey-antigravity-hooks-synthetic")
+        let cases: [(ClientConfigFileWriter.Failure, backup: URL?, preserved: URL?)] = [
+            (.failedKeepingBackup(.readbackFailed, backup: backup), backup, nil),
+            (.failedKeepingBackup(.interveningWriter(preserved: preserved), backup: backup), backup, preserved),
+            (.interveningWriter(preserved: preserved), nil, preserved),
+            (.restoreFailed, nil, nil),
+        ]
+        for (failure, backup, preserved) in cases {
+            XCTAssertThrowsError(try harness.configuration.antigravityWriterCall { () throws -> Void in throw failure },
+                                 "\(failure)") {
+                XCTAssertEqual($0 as? CommandDiscoveryHookConfigurationError,
+                               .rollbackIncomplete(file: harness.hooksURL, backup: backup, preserved: preserved),
+                               "\(failure)")
+            }
+        }
+        // A write that failed with the file back at the planned snapshot keeps nothing.
+        XCTAssertThrowsError(try harness.configuration.antigravityWriterCall { () throws -> Void in
+            throw ClientConfigFileWriter.Failure.readbackFailed
+        }) { XCTAssertEqual($0 as? CommandDiscoveryHookConfigurationError, .writeFailed) }
+    }
+
     func testUnsafeFileIsRefused() throws {
         let writable = try Harness(existing: "{}", mode: 0o664)
         XCTAssertThrowsError(try writable.configuration.preview()) {

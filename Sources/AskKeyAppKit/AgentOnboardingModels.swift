@@ -293,7 +293,7 @@ extension AgentOnboardingFailure {
             case .multipleExpectedHooks, .customHookMismatch, .ownedFileConflict: return .nameConflict
             case .hooksDisabled: return .hooksDisabled
             case .concurrentModification: return .planChanged
-            case .rollbackFailed: return .restoreFailed
+            case .rollbackFailed, .rollbackIncomplete: return .restoreFailed
             case .backupFailed, .writeFailed: return .verificationFailed
             }
         }

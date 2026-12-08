@@ -15,6 +15,12 @@ public enum CommandDiscoveryHookConfigurationError: Error, Equatable, Sendable, 
     case backupFailed
     case writeFailed
     case rollbackFailed
+    /// Antigravity's hook file is not back at the planned snapshot, and the
+    /// shared writer kept files for recovery: `backup` holds the original
+    /// settings when the writer kept a backup, and `preserved` a version
+    /// another program saved while Ask Key swapped the file. Without a
+    /// backup, `file` is the hook file to check.
+    case rollbackIncomplete(file: URL, backup: URL?, preserved: URL?)
 
     public var errorDescription: String? {
         switch self {
@@ -30,7 +36,7 @@ public enum CommandDiscoveryHookConfigurationError: Error, Equatable, Sendable, 
         case .concurrentModification: return "The command-hook file changed after review."
         case .backupFailed: return "The command-hook backup failed."
         case .writeFailed: return "The command hook could not be written."
-        case .rollbackFailed: return "The command-hook rollback failed."
+        case .rollbackFailed, .rollbackIncomplete: return "The command-hook rollback failed."
         }
     }
 }
