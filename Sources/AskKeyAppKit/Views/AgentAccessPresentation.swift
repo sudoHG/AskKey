@@ -430,13 +430,13 @@ enum AgentOnboardingCopy {
             return appLocalizedFormat("This version of %@ is not verified yet. Existing settings were left unchanged.", name)
         case .nameConflict:
             return appLocalized("Another connection already uses this name. Existing settings were kept.")
-        case .unsafeConfig, .illegalConfig:
+        case .unsafeConfig, .illegalConfig, .malformedConfig:
             return appLocalizedFormat("The existing %@ settings cannot be updated safely. Existing settings were left unchanged.", name)
         case .helperMismatch:
             return appLocalized("The Ask Key helper signature or version does not match. Reinstall Ask Key, then try again.")
         case .brokerUnavailable:
             return appLocalized("Ask Key is not running. Open Ask Key, then try again.")
-        case .verificationFailed:
+        case .verificationFailed, .entryNotLoaded:
             if change == .restored {
                 return appLocalized("The connection did not pass verification. Original settings were restored.")
             }

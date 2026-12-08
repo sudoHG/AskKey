@@ -57,7 +57,7 @@ final class AgentOnboardingOpenCodeTests: AskKeyAppTestCase {
             ("helper-broken", .helperMismatch),
             ("override", .entryOverridden),
             ("unreadable", .communicationFailed),
-            ("missing", .verificationFailed),
+            ("missing", .entryNotLoaded),
         ]
         for (fault, failure) in cases {
             try home.fault(fault, true)
@@ -218,7 +218,7 @@ final class AgentOnboardingOpenCodeTests: AskKeyAppTestCase {
         XCTAssertEqual(beforeWrite.failure, .helperMismatch)
         XCTAssertEqual(beforeWrite.changeStatus, .notWritten)
         for (reason, failure) in [("broker_unhealthy", AgentOnboardingFailure.brokerUnavailable),
-                                  ("client_override", .entryOverridden), ("client_mismatch", .verificationFailed)] {
+                                  ("client_override", .entryOverridden), ("client_mismatch", .entryNotLoaded)] {
             let undone = home.connector.openCodeApplyFailure(.verificationFailed(reason), plan: plan)
             XCTAssertEqual(undone.failure, failure, reason)
             XCTAssertEqual(undone.changeStatus, .restored, reason)
@@ -293,7 +293,7 @@ final class AgentOnboardingOpenCodeTests: AskKeyAppTestCase {
             (.verificationFailed("configuration_conflict"), .nameConflict),
             (.verificationFailed("client_override"), .entryOverridden),
             (.verificationFailed("client_unreadable"), .communicationFailed),
-            (.verificationFailed("client_mismatch"), .verificationFailed),
+            (.verificationFailed("client_mismatch"), .entryNotLoaded),
             (.verificationFailed("not_configured"), .verificationFailed),
             (.verificationFailed("readback"), .verificationFailed),
         ]

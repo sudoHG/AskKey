@@ -66,6 +66,10 @@ package enum AgentOnboardingFailure: Error, Equatable, Sendable {
     case nameConflict
     case unsafeConfig
     case illegalConfig
+    /// Ask Key read the client's configuration file and its structure is
+    /// invalid, for example Cursor's `mcpServers` is not an object. Shown
+    /// like `illegalConfig`.
+    case malformedConfig
     case helperMismatch
     case brokerUnavailable
     case verificationFailed
@@ -83,6 +87,10 @@ package enum AgentOnboardingFailure: Error, Equatable, Sendable {
     case entryDisabled
     /// Another configuration of the client takes precedence over Ask Key's entry.
     case entryOverridden
+    /// The client's resolved configuration has no askkey entry although the
+    /// file Ask Key edits holds Ask Key's entry (OpenCode `client_mismatch`).
+    /// Shown like `verificationFailed`.
+    case entryNotLoaded
     /// OpenCode has both `opencode.json` and `opencode.jsonc`, and Ask Key
     /// cannot tell which one to edit.
     case ambiguousConfiguration
@@ -224,7 +232,59 @@ package struct AgentOnboardingOperations: Sendable {
     )
 }
 
+extension CredentialDiscoveryReadiness {
+    /// A discovery state the check read from the client that is not ready.
+    var isObservedGap: Bool {
+        switch self {
+        case .disabled, .missing, .untrusted: return true
+        case .enabled, .configured, .unavailable, .notOffered: return false
+        }
+    }
+}
+
+extension AgentCheckReport {
+    /// Whether this check replaces the row's earlier result. A check without
+    /// a failure always does. A failed check does when its failure is
+    /// definitive, or when it read a discovery state that is not ready next
+    /// to a transient failure: Codex reads its hook state before a Broker
+    /// outage fails the MCP check, and that hook state is proven.
+    var replacesLastKnownResult: Bool {
+        guard let failure else { return true }
+        return failure.isDefinitiveCheckResult || discovery?.isObservedGap == true
+    }
+
+    /// The result this check leaves. A definitive failure means Ask Key found
+    /// a configuration it does not accept, so it is never "not configured".
+    func lastKnownResult(checkedAt: Date) -> AgentLastKnownResult {
+        let found = failure?.isDefinitiveCheckResult == true && outcome == .notConfigured
+        return AgentLastKnownResult(outcome: found ? .existingConfigUnverified : outcome, checkedAt: checkedAt,
+                                    targetSummary: targetSummary, discovery: discovery)
+    }
+}
+
 extension AgentOnboardingFailure {
+    /// Whether a failed check proves the client's configuration state wrong:
+    /// Ask Key's entry is turned off, overridden, in conflict or not loaded,
+    /// the file's structure is invalid, or the discovery hook is disabled or
+    /// customized. Checking again gives the same answer until the user
+    /// changes the configuration, so the result replaces an earlier success.
+    /// Every other failure is inconclusive (a timeout, a failed process,
+    /// unreadable output, a size limit, the helper or Broker unavailable, a
+    /// state the check could not confirm) and keeps the last result. The
+    /// switch is exhaustive so that a new failure has to be classified here.
+    var isDefinitiveCheckResult: Bool {
+        switch self {
+        case .entryDisabled, .entryOverridden, .entryNotLoaded, .nameConflict, .malformedConfig,
+             .hooksDisabled, .customDiscoveryHook:
+            return true
+        case .cancelled, .permissionDenied, .unsupportedVersion, .unsafeConfig, .illegalConfig,
+             .helperMismatch, .brokerUnavailable, .verificationFailed, .restoreFailed, .cliMissing,
+             .timedOut, .claudeWriteTimedOut, .communicationFailed, .planChanged,
+             .discoverySetupFailed, .discoverySetupCancelled, .ambiguousConfiguration:
+            return false
+        }
+    }
+
     static func from(_ error: Error) -> AgentOnboardingFailure {
         if let failure = error as? AgentOnboardingFailure { return failure }
         if let error = error as? ClaudeCodeMCPError {
@@ -362,6 +422,8 @@ extension AgentOnboardingFailure {
                 if reason == "configuration_conflict" { return .nameConflict }
                 // System, managed or another higher-precedence configuration resolves `askkey` differently.
                 if reason == "client_override" { return .entryOverridden }
+                // `debug config` resolved the configuration and `askkey` is not in it.
+                if reason == "client_mismatch" { return .entryNotLoaded }
                 if reason == "client_unreadable" { return .communicationFailed }
                 return .verificationFailed
             }
@@ -369,7 +431,8 @@ extension AgentOnboardingFailure {
         if let error = error as? CursorMCPError {
             switch error {
             case .unsafeFile: return .unsafeConfig
-            case .invalidJSON: return .illegalConfig
+            // Unparsable JSON, a root that is not an object, or `mcpServers` that is not one.
+            case .invalidJSON: return .malformedConfig
             case .rollbackFailed: return .restoreFailed
             case .replaceFailed, .readbackFailed, .backupCleanupFailed: return .verificationFailed
             }
