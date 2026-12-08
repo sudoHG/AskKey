@@ -175,7 +175,7 @@ final class AgentAccessPresentationAntigravityTests: AskKeyAppTestCase {
                        "Reminder is on: each new Antigravity session starts with a note to check Ask Key before SSH.")
         XCTAssertFalse(note.runs.contains(where: \.isArgument))
         XCTAssertFalse(note.plainText.dropLast().contains(". "), note.plainText)
-        for client in AgentClient.allCases where client != .antigravity {
+        for client in AgentClient.allCases where client != .antigravity && client != .opencode {
             XCTAssertEqual(AgentOnboardingCopy.reminderNote(for: client), AgentOnboardingCopy.sshReminderNote,
                            client.rawValue)
         }

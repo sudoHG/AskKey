@@ -10,6 +10,7 @@ package enum AgentClient: String, CaseIterable, Identifiable, Sendable {
     case grok = "Grok CLI"
     case copilot = "GitHub Copilot"
     case antigravity = "Antigravity"
+    case opencode = "OpenCode"
 
     package var id: String { rawValue }
     /// Names the client in accessibility identifiers and backup directories.
@@ -21,13 +22,15 @@ package enum AgentClient: String, CaseIterable, Identifiable, Sendable {
         case .grok: return "grok"
         case .copilot: return "copilot"
         case .antigravity: return "antigravity"
+        case .opencode: return "opencode"
         }
     }
-    /// The command-hook integration; Codex's hook has its own writer.
+    /// The command-hook integration; Codex's hook has its own writer, and
+    /// OpenCode has no reminder before SSH (ADR 0016, Option B).
     var discoveryClient: CommandDiscoveryClient? {
         switch self {
         case .claudeCode: return .claude
-        case .codex: return nil
+        case .codex, .opencode: return nil
         case .cursor: return .cursor
         case .grok: return .grok
         case .copilot: return .copilot
@@ -35,7 +38,9 @@ package enum AgentClient: String, CaseIterable, Identifiable, Sendable {
         }
     }
     /// New work in the client starts as a session rather than a task.
-    var startsSessions: Bool { self == .claudeCode || self == .copilot || self == .antigravity }
+    var startsSessions: Bool {
+        self == .claudeCode || self == .copilot || self == .antigravity || self == .opencode
+    }
     var isAutomatic: Bool { true }
 
     var connectionPreviewSummary: String {
@@ -201,7 +206,7 @@ package struct AgentClientConnector: Sendable {
 
     package func preview(_ client: AgentClient) throws -> AgentClientPreview {
         switch client {
-        case .claudeCode, .copilot, .antigravity:
+        case .claudeCode, .copilot, .antigravity, .opencode:
             let report = try check(client)
             if let failure = report.failure { throw failure }
             return AgentClientPreview(

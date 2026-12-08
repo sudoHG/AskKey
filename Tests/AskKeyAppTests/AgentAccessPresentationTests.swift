@@ -73,8 +73,10 @@ final class AgentAccessPresentationTests: AskKeyAppTestCase {
         for language in ["en", "zh-Hans"] {
             AppLanguage.current = language
             for client in AgentClient.allCases {
+                // OpenCode has no reminder before SSH; it is ready without one.
                 let presentation = AgentAccessPresentation(
-                    client: client, session: session(phase: .completed, result: verified(.enabled)),
+                    client: client,
+                    session: session(phase: .completed, result: verified(client == .opencode ? .notOffered : .enabled)),
                     hasSampleCredential: false
                 )
                 let expected: String
@@ -116,8 +118,9 @@ final class AgentAccessPresentationTests: AskKeyAppTestCase {
         )
     }
 
-    func testNotOfferedDiscoveryHasItsOwnLineButNoCurrentClientAcceptsIt() {
-        for client in AgentClient.allCases {
+    func testNotOfferedDiscoveryHasItsOwnLineButOnlyOpenCodeAcceptsIt() {
+        XCTAssertTrue(AgentOnboardingCopy.isDiscoveryReady(.notOffered, for: .opencode))
+        for client in AgentClient.allCases where client != .opencode {
             XCTAssertFalse(AgentOnboardingCopy.isDiscoveryReady(.notOffered, for: client), client.rawValue)
             XCTAssertEqual(AgentOnboardingCopy.discoveryStatus(.notOffered, for: client),
                            "No reminder before SSH in this client")

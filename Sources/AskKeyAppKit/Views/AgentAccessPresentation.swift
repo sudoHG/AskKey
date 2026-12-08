@@ -211,12 +211,14 @@ enum AgentOnboardingCopy {
         return isDiscoveryReady(discovery, for: client)
     }
 
-    /// `notOffered` is ready only for a client without a discovery hook;
-    /// none of the current clients is one.
+    /// `notOffered` is ready only for OpenCode, the one client without a
+    /// discovery hook (ADR 0016, Option B).
     static func isDiscoveryReady(_ readiness: CredentialDiscoveryReadiness, for client: AgentClient) -> Bool {
         switch client {
         case .codex:
             return readiness == .enabled
+        case .opencode:
+            return readiness == .notOffered
         case .claudeCode, .cursor, .grok, .copilot, .antigravity:
             return readiness == .configured || readiness == .enabled
         }
@@ -230,7 +232,7 @@ enum AgentOnboardingCopy {
             return [appLocalized("Commands you approve run outside GitHub Copilot's sandbox.")]
         case .antigravity:
             return [appLocalized("Commands you approve run outside Antigravity's sandbox.")]
-        case .claudeCode, .codex, .cursor, .grok:
+        case .claudeCode, .codex, .cursor, .grok, .opencode:
             return []
         }
     }
@@ -243,6 +245,8 @@ enum AgentOnboardingCopy {
             return appLocalized("Install Copilot CLI or VS Code, then check again. Before changing anything, Ask Key shows you what will change.")
         case .antigravity:
             return appLocalized("Install the agy CLI or the Antigravity app, then check again. Before changing anything, Ask Key shows you what will change.")
+        case .opencode:
+            return appLocalized("Install the opencode CLI, then check again. Before changing anything, Ask Key shows you what will change.")
         case .claudeCode, .codex, .cursor, .grok:
             return appLocalizedFormat(
                 "Install or open %@, then check again. Before changing anything, Ask Key shows you what will change.",
@@ -345,13 +349,20 @@ enum AgentOnboardingCopy {
     }
 
     /// The reminder line of the connected guide. Antigravity's reminder
-    /// comes at the start of each session rather than before `ssh`.
+    /// comes at the start of each session rather than before `ssh`, and
+    /// OpenCode has none.
     static func reminderNote(for client: AgentClient) -> EmphasizedSentence {
-        guard client == .antigravity else { return sshReminderNote }
-        return EmphasizedSentence(
-            format: appLocalized("Reminder is on: each new Antigravity session starts with a note to check Ask Key before SSH."),
-            arguments: []
-        )
+        switch client {
+        case .antigravity:
+            return EmphasizedSentence(
+                format: appLocalized("Reminder is on: each new Antigravity session starts with a note to check Ask Key before SSH."),
+                arguments: []
+            )
+        case .opencode:
+            return EmphasizedSentence(format: discoveryStatus(.notOffered, for: client), arguments: [])
+        case .claudeCode, .codex, .cursor, .grok, .copilot:
+            return sshReminderNote
+        }
     }
 
     static func outcomeDetail(_ outcome: AgentKnownOutcome, for client: AgentClient) -> String {

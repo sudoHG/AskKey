@@ -339,7 +339,7 @@ final class AgentOnboardingCoordinator {
         var session = session(for: client)
         if let failure = report.failure {
             if client == .codex || client == .cursor || client == .grok || client == .copilot
-                || client == .antigravity,
+                || client == .antigravity || client == .opencode,
                report.discovery != nil {
                 // A local write may have succeeded before a lost response.
                 // Discard the old approval plan: only a fresh read can offer

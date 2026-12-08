@@ -25,6 +25,10 @@ final class AgentOnboardingConnectorCancelTests: AskKeyAppTestCase {
         try await runConnectorCancel(client: .antigravity, placeCursorConfig: false)
     }
 
+    func testOpenCodeCheckCancelGoesThroughConnectorAndKillsProcessGroup() async throws {
+        try await runConnectorCancel(client: .opencode, placeCursorConfig: false)
+    }
+
     func testCancelBeforeConnectorCheckDoesNotSpawn() async throws {
         let env = try IsolatedCancelHome()
         defer { env.tearDown() }
@@ -204,7 +208,7 @@ private struct IsolatedCancelHome {
             seconds: sleepSeconds,
             root: root
         )
-        for name in ["codex", "grok", "copilot", "agy"] {
+        for name in ["codex", "grok", "copilot", "agy", "opencode"] {
             _ = try IsolatedCancelHome.writeSleepCLI(named: name, seconds: sleepSeconds, root: root)
         }
         cursorConfigBytes = try JSONSerialization.data(
@@ -256,6 +260,13 @@ private struct IsolatedCancelHome {
         )
         try Data("\n".utf8).write(to: antigravity)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: antigravity.path)
+        let opencode = root.appendingPathComponent(".config/opencode/opencode.json")
+        try FileManager.default.createDirectory(
+            at: opencode.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("\n".utf8).write(to: opencode)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: opencode.path)
         connector = AgentClientConnector(
             home: root,
             installationHome: root,
@@ -288,6 +299,7 @@ private struct IsolatedCancelHome {
         case .grok: return root.appendingPathComponent(".grok/config.toml")
         case .copilot: return root.appendingPathComponent(".copilot/mcp-config.json")
         case .antigravity: return root.appendingPathComponent(".gemini/config/mcp_config.json")
+        case .opencode: return root.appendingPathComponent(".config/opencode/opencode.json")
         }
     }
 

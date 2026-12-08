@@ -9,6 +9,22 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Antigravity!!]" } }
       }
     },
+    "OpenCode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "OpenCode" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "OpenCode" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!OpenCode!!]" } }
+      }
+    },
+    "Install the opencode CLI, then check again. Before changing anything, Ask Key shows you what will change.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Install the opencode CLI, then check again. Before changing anything, Ask Key shows you what will change." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "安装 opencode CLI 后再检查一次。改动前，请旨会先给你看要改什么。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Install the opencode CLI, then check again. Before changing anything, Ask Key shows you what will change.!!]" } }
+      }
+    },
     "Commands you approve run outside Antigravity's sandbox.": {
       "extractionState": "manual",
       "localizations": {
