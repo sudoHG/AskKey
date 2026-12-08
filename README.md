@@ -103,13 +103,13 @@ Agents can also write: create, modify or delete a credential, set its usage inst
 
 ![The Agent access page in Ask Key, listing Claude Code, Codex, Cursor and Grok CLI, each with a Connect button](assets/readme/agent-access.png)
 
-Claude Code, Codex, Cursor, Grok CLI, GitHub Copilot (Copilot CLI and VS Code), Antigravity and OpenCode. Open the app's **Agent access** page, check a client, then confirm. For each client, setup:
+Claude Code, Codex, Cursor, Grok CLI, GitHub Copilot (Copilot CLI and VS Code), Antigravity and OpenCode. GitHub Copilot, Antigravity and OpenCode are coming in the next release; Ask Key 0.8.0 connects the first four. Open the app's **Agent access** page, check a client, then confirm. For each client, setup:
 
 - adds Ask Key as an MCP server in the user-level configuration, keeping a private backup and your other settings;
-- installs a discovery hook that reminds the agent to look up the catalog before common direct SSH commands; Antigravity gets the reminder at the start of each session instead;
+- installs a discovery hook that reminds the agent to look up the catalog before common direct SSH commands; Antigravity instead gets one reminder at the start of each session;
 - verifies the configuration, the bundled helper and the Broker before it reports the client as connected.
 
-OpenCode has no reminder before SSH: Ask Key adds only its MCP server there, and Agent access says so. Commands you approve run as children of Ask Key, outside any client sandbox; when a sandbox keeps the helper from reaching Ask Key, use Ask Key's MCP tools, as described in [Client sandboxes](docs/client-integrations.md#client-sandboxes).
+OpenCode has no reminder before SSH: Ask Key adds only its MCP server there, and Agent access says so. Commands you approve run as children of Ask Key, outside any client sandbox; when a sandbox keeps the helper from reaching Ask Key, use Ask Key's MCP tools if the client starts them outside its sandbox, as described in [Client sandboxes](docs/client-integrations.md#client-sandboxes).
 
 Setup runs only when you ask for it, and writing a client's configuration needs system authentication. Discovery hooks are reminders, not authorization. [docs/client-integrations.md](docs/client-integrations.md) lists what setup writes for each client and the versions it supports.
 
@@ -183,12 +183,12 @@ Version 0.5.0 and earlier have no updater: watch [GitHub Releases](https://githu
 
 ## Uninstall
 
-Remove a client's hooks before deleting Ask Key; a leftover Copilot or Antigravity hook does nothing once the helper is gone. For each connected client, remove only the Ask Key entries and owned files listed in [What setup writes](docs/client-integrations.md#what-setup-writes), including MCP configuration, discovery Hooks and Ask Key-specific Hook trust settings. Preserve unrelated client settings and Hooks. There is no in-app way to disconnect a client. For example:
+Remove a client's hooks before deleting Ask Key; a leftover Copilot or Antigravity hook does nothing once the helper is gone. For each connected client, remove only the Ask Key entries and owned files listed in [What setup writes](docs/client-integrations.md#what-setup-writes), including MCP configuration, discovery Hooks and Ask Key-specific Hook trust settings. Preserve unrelated client settings and Hooks, and check that what you delete is still Ask Key's. There is no in-app way to disconnect a client. For example:
 
 - Claude Code: run `claude mcp remove askkey --scope user` and remove Ask Key's handlers from `~/.claude/settings.json`.
-- GitHub Copilot: delete `~/.copilot/hooks/askkey-discovery.json`, and remove `askkey` from `mcpServers` in `~/.copilot/mcp-config.json` or run `copilot mcp remove askkey`.
-- Antigravity: remove the `askkey-discovery` member from `~/.gemini/config/hooks.json` and `askkey` from `mcpServers` in `~/.gemini/config/mcp_config.json`. Edit the files by hand: `agy mcp remove` rewrites the whole file and makes it readable by other users (`0644`).
-- OpenCode: remove `askkey` from `mcp.servers` in `~/.config/opencode/opencode.json` or `opencode.jsonc`.
+- GitHub Copilot: delete `~/.copilot/hooks/askkey-discovery.json` if it is still Ask Key's unmodified file; if you added handlers to it, remove only Ask Key's. Remove `askkey` from `mcpServers` in `~/.copilot/mcp-config.json` by hand: `copilot mcp remove` rewrites the whole file.
+- Antigravity: in `~/.gemini/config/hooks.json`, remove the `askkey-discovery` member if it is still Ask Key's unmodified member, otherwise only Ask Key's handler in it. Remove `askkey` from `mcpServers` in `~/.gemini/config/mcp_config.json`. Edit both files by hand: `agy mcp remove` rewrites the whole file and makes it readable by other users (`0644`).
+- OpenCode: in `~/.config/opencode/opencode.json` or `opencode.jsonc`, remove `askkey` from `mcp.servers`, or from `mcp` if it was written in the older shape (`mcp.askkey`).
 
 Then quit Ask Key and delete `/Applications/Ask Key.app`.
 
