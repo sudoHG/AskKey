@@ -48,7 +48,7 @@
 欢迎页会带你走同样的三步。
 
 1. **存一份凭证。** 选择“新建凭证”，或用“从文件导入…”导入 `.env` 文件。新凭证默认“每次询问”。
-2. **接入你的 Agent。** 打开 **Agent 接入**页面，在 Claude Code、Codex、Cursor 或 Grok CLI 旁边选择“接入…”。详见[支持的客户端](#支持的客户端)。
+2. **接入你的 Agent。** 打开 **Agent 接入**页面，在你用的客户端旁边选择“接入…”。详见[支持的客户端](#支持的客户端)。
 3. **试一次。** 把 **Agent 接入**页面上的示范提示词发给 Agent，例如“用请旨里的 Staging API 跑一条命令，确认变量都已拿到，不要显示值”。请旨会弹出批准窗口，选择“允许本次”。Agent 只看到命令的输出，这次使用会出现在**访问记录**里。在自己的项目里，用同样的说法让它运行真正的命令，比如 `./deploy.sh`。
 
 ## Windows
@@ -103,13 +103,15 @@ Agent 也能写入：新建、修改或删除凭证，设置使用说明和分�
 
 ![请旨的“Agent 接入”页面：列出 Claude Code、Codex、Cursor 和 Grok CLI，每一项旁边都有“接入…”按钮](assets/readme/agent-access-zh.png)
 
-Claude Code、Codex、Cursor 和 Grok CLI。在应用的 **Agent 接入**页面里先检查某个客户端，再确认连接。对每个客户端，接入会：
+Claude Code、Codex、Cursor、Grok CLI、GitHub Copilot（Copilot CLI 和 VS Code）、Antigravity 和 OpenCode。其中 GitHub Copilot、Antigravity 和 OpenCode 将在下一个版本推出，请旨 0.8.0 支持前四个。在应用的 **Agent 接入**页面里先检查某个客户端，再确认连接。对每个客户端，接入会：
 
 - 在用户级配置里把请旨添加为 MCP server，同时保留私有备份，不动你的其他设置；
-- 安装一个发现 hook，在 Agent 直接执行常见 SSH 命令之前，提醒它先查询凭证目录；
+- 安装一个发现 hook，在 Agent 直接执行常见 SSH 命令之前，提醒它先查询凭证目录（Antigravity 则是在每个会话开始时提醒一次）；
 - 验证配置、内置 helper 和 Broker 都正常之后，才显示“已验证连接”。
 
-接入只在你主动操作时运行，写入客户端配置需要系统验证。发现 hook 只是提醒，不是授权。
+OpenCode 没有 SSH 前提醒：请旨只为它添加 MCP server，**Agent 接入**页面会注明这一点。你批准的命令由请旨启动，运行在任何客户端沙盒之外；如果沙盒挡住了 helper、连不上请旨，可以改用请旨的 MCP 工具，前提是客户端在沙盒外启动它们，详见 [Client sandboxes](docs/client-integrations.md#client-sandboxes)。
+
+接入只在你主动操作时运行，写入客户端配置需要系统验证。发现 hook 只是提醒，不是授权。每个客户端具体写入了什么、支持哪些版本，见 [docs/client-integrations.md](docs/client-integrations.md)。
 
 ### 其他 MCP 客户端
 
@@ -181,7 +183,14 @@ iPhone 上的通知只有在 iPhone 上的请旨取回、解密并验证这是�
 
 ## 卸载
 
-退出请旨并删除 `/Applications/Ask Key.app`。对每个已连接的客户端，只移除 [What setup writes](docs/client-integrations.md#what-setup-writes) 中列出的请旨配置项和专属文件，包括 MCP 配置、凭证查询 Hook 和请旨专属的 Hook 信任设置（例如对于 Claude Code，运行 `claude mcp remove askkey --scope user` 并移除 `~/.claude/settings.json` 中的请旨处理器）。保留其他客户端设置和 Hook。应用内没有断开客户端连接的功能。
+先移除客户端里的 hook，再删除请旨；请旨删除后，残留的 Copilot 或 Antigravity hook 不再起任何作用。对每个已连接的客户端，只移除 [What setup writes](docs/client-integrations.md#what-setup-writes) 中列出的请旨配置项和专属文件，包括 MCP 配置、凭证查询 Hook 和请旨专属的 Hook 信任设置。保留其他客户端设置和 Hook，删除前先确认要删的内容仍是请旨写入的原样。应用内没有断开客户端连接的功能。例如：
+
+- Claude Code：运行 `claude mcp remove askkey --scope user`，并移除 `~/.claude/settings.json` 中的请旨处理器。
+- GitHub Copilot：如果 `~/.copilot/hooks/askkey-discovery.json` 仍是请旨写入时的样子，直接删除；如果你往里加过自己的处理器，只移除请旨的那几项。再手动从 `~/.copilot/mcp-config.json` 的 `mcpServers` 中移除 `askkey`：`copilot mcp remove` 会重写整个文件。
+- Antigravity：在 `~/.gemini/config/hooks.json` 中，如果 `askkey-discovery` 这一项没被改过，整项移除，否则只移除其中请旨的处理器；再从 `~/.gemini/config/mcp_config.json` 的 `mcpServers` 中移除 `askkey`。请手动编辑这两个文件：`agy mcp remove` 会重写整个文件，并让其他用户也能读取（`0644`）。
+- OpenCode：在 `~/.config/opencode/opencode.json` 或 `opencode.jsonc` 中，从 `mcp.servers` 里移除 `askkey`；如果是旧写法（`mcp.askkey`），就从 `mcp` 里移除。
+
+然后退出请旨，删除 `/Applications/Ask Key.app`。
 
 你也可以选择一并删除本机凭证库。**这会永久销毁所有已保存的凭证，无法撤销。** 如果以后可能还需要这些凭证，请先导出备份。 如需删除，请移除 `~/Library/Application Support/AskKey` 目录，并在“钥匙串访问”中删除服务名为 `com.sudohg.askkey.vault` 的钥匙串项目，其中也包括开始过配对的 Mac 的设备密钥。
 
