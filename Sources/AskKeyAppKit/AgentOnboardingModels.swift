@@ -83,6 +83,9 @@ package enum AgentOnboardingFailure: Error, Equatable, Sendable {
     case entryDisabled
     /// Another configuration of the client takes precedence over Ask Key's entry.
     case entryOverridden
+    /// OpenCode has both `opencode.json` and `opencode.jsonc`, and Ask Key
+    /// cannot tell which one to edit.
+    case ambiguousConfiguration
 }
 
 /// Files a failed restore kept for the user, named in the recovery notes.
@@ -91,6 +94,9 @@ struct AgentRecoveryFiles: Equatable, Sendable {
     var backup: URL?
     /// The version another program saved while Ask Key swapped the file.
     var preserved: URL?
+    /// The client's configuration file, named when there is no backup
+    /// because Ask Key created that file.
+    var configuration: URL?
 }
 
 package enum AgentAuthenticationOutcome: Equatable, Sendable {
@@ -340,7 +346,8 @@ extension AgentOnboardingFailure {
             case .notInstalled: return .cliMissing
             case .unsupportedVersion: return .unsupportedVersion
             case .unsafeConfiguration, .writeFailed: return .unsafeConfig
-            case .invalidConfiguration, .ambiguousConfiguration: return .illegalConfig
+            case .invalidConfiguration: return .illegalConfig
+            case .ambiguousConfiguration: return .ambiguousConfiguration
             case .conflictingEntry, .duplicateEntry: return .nameConflict
             case .disabledEntry: return .entryDisabled
             case .configurationChanged: return .planChanged

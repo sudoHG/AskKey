@@ -23,6 +23,9 @@ final class AgentOnboardingOpenCodeTests: AskKeyAppTestCase {
         XCTAssertFalse(plan.configurationPresent)
         XCTAssertEqual(plan.openCodeMCPPlan?.state, .absent)
         XCTAssertEqual(plan.openCodeMCPPlan?.file, home.json)
+        // A file Ask Key creates has no backup, and the confirmation says so.
+        XCTAssertEqual(plan.scopeSummary, appLocalizedFormat("Create %@ with Ask Key's entry.",
+                                                             (home.json.path as NSString).abbreviatingWithTildeInPath))
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.json.path))
 
         let applied = try home.connector.apply(.opencode, plan: plan)
@@ -67,6 +70,43 @@ final class AgentOnboardingOpenCodeTests: AskKeyAppTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: home.json), bytes)
         XCTAssertEqual(try home.connector.check(.opencode).outcome, .verifiedConnected)
+    }
+
+    func testAnExistingSchemaLessFileKeepsTheSharedConfirmationAndIsNeverLoaded() throws {
+        let home = try OpenCodeOnboardingHome()
+        try home.write(#"{"theme": "synthetic"}"#)
+        let plan = try XCTUnwrap(home.connector.check(.opencode).plan)
+        XCTAssertEqual(plan.scopeSummary, home.connector.localPlan(for: .opencode).scopeSummary)
+        XCTAssertEqual(try home.connector.apply(.opencode, plan: plan).outcome, .verifiedConnected)
+
+        // OpenCode would stamp `$schema` into the file, so the check reads it
+        // back and probes the helper without loading OpenCode.
+        let bytes = try Data(contentsOf: home.json)
+        let checked = try home.connector.check(.opencode)
+        XCTAssertEqual(checked.outcome, .verifiedConnected)
+        XCTAssertEqual(checked.discovery, .notOffered)
+        XCTAssertEqual(try Data(contentsOf: home.json), bytes)
+        XCTAssertFalse(home.calls.contains("debug config --pure"))
+    }
+
+    func testBothConfigurationFilesStopTheCheck() throws {
+        let home = try OpenCodeOnboardingHome()
+        let jsonc = home.json.deletingLastPathComponent().appendingPathComponent("opencode.jsonc")
+        try home.write(#"{"theme": "synthetic"}"#)
+        try Data(#"{"mcp": {}}"#.utf8).write(to: jsonc)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: jsonc.path)
+        try home.write(#"{"mcp": {}}"#)
+
+        let report = try home.connector.check(.opencode)
+        XCTAssertEqual(report.failure, .ambiguousConfiguration)
+        XCTAssertEqual(report.outcome, .notConfigured)
+        XCTAssertNil(report.plan)
+        XCTAssertEqual(try String(contentsOf: home.json, encoding: .utf8), #"{"mcp": {}}"#)
+        XCTAssertEqual(try String(contentsOf: jsonc, encoding: .utf8), #"{"mcp": {}}"#)
+        XCTAssertEqual(
+            AgentOnboardingCopy.message(for: .opencode, failure: .ambiguousConfiguration, change: .notWritten),
+            appLocalized("OpenCode has both opencode.json and opencode.jsonc; put an mcp section in only one of them, then check again.")
+        )
     }
 
     func testAFileChangedAfterReviewIsNotWritten() throws {
@@ -154,12 +194,15 @@ final class AgentOnboardingOpenCodeTests: AskKeyAppTestCase {
             (.rollbackFailed(original: .verificationFailed("client_mismatch"),
                              cleanup: .failedKeepingBackup(.writeFailed, backup: backup), backup: nil),
              AgentRecoveryFiles(backup: backup, preserved: nil)),
-            (.rollbackFailed(original: .verificationFailed("client_mismatch"), cleanup: .restoreFailed, backup: nil), nil),
+            // Without a backup Ask Key created the file, and the notes name it.
+            (.rollbackFailed(original: .verificationFailed("client_mismatch"), cleanup: .restoreFailed, backup: nil),
+             AgentRecoveryFiles(configuration: home.json)),
             (.failedKeepingBackup(.interveningWriter(preserved: preserved), backup: backup),
              AgentRecoveryFiles(backup: backup, preserved: preserved)),
             (.failedKeepingBackup(.writeFailed, backup: backup), AgentRecoveryFiles(backup: backup, preserved: nil)),
-            (.interveningWriter(preserved: preserved), AgentRecoveryFiles(backup: nil, preserved: preserved)),
-            (.restoreFailed, nil),
+            (.interveningWriter(preserved: preserved),
+             AgentRecoveryFiles(backup: nil, preserved: preserved, configuration: home.json)),
+            (.restoreFailed, AgentRecoveryFiles(configuration: home.json)),
         ]
         for (error, files) in cases {
             let report = home.connector.openCodeApplyFailure(error, plan: plan)
@@ -230,7 +273,7 @@ final class AgentOnboardingOpenCodeTests: AskKeyAppTestCase {
             (.unsafeConfiguration, .unsafeConfig),
             (.writeFailed, .unsafeConfig),
             (.invalidConfiguration, .illegalConfig),
-            (.ambiguousConfiguration, .illegalConfig),
+            (.ambiguousConfiguration, .ambiguousConfiguration),
             (.conflictingEntry, .nameConflict),
             (.duplicateEntry, .nameConflict),
             (.disabledEntry, .entryDisabled),
@@ -261,7 +304,8 @@ final class AgentOnboardingOpenCodeTests: AskKeyAppTestCase {
 }
 
 /// An isolated home with a synthetic `opencode` and Ask Key helper.
-/// `debug config --pure` resolves the `askkey` entry it reads from the user
+/// `debug config --pure` stamps `$schema` into schema-less global files, as
+/// OpenCode does, and resolves the `askkey` entry it reads from the user
 /// file, unless a fault marker says otherwise.
 private final class OpenCodeOnboardingHome {
     let root: URL
@@ -273,6 +317,12 @@ private final class OpenCodeOnboardingHome {
 
     var connector: AgentClientConnector {
         AgentClientConnector(home: home, supportDirectory: support, helperURL: helper)
+    }
+
+    /// The synthetic `opencode`'s arguments, one call per line.
+    var calls: [String] {
+        ((try? String(contentsOf: root.appendingPathComponent("calls"), encoding: .utf8)) ?? "")
+            .split(separator: "\n").map(String.init)
     }
 
     /// Files left in the OpenCode backup directory.
@@ -296,9 +346,17 @@ private final class OpenCodeOnboardingHome {
         H='\(home.path)'
         R='\(root.path)'
         cfg="$H/.config/opencode"
+        printf '%s\\n' "$*" >> "$R/calls"
         [ "$*" = --version ] && { printf '1.19.6\\n'; exit 0; }
         [ "$HOME" = "$H" ] || exit 90
         [ "$*" = "debug config --pure" ] || exit 64
+        # Like OpenCode, stamp `$schema` into every loaded global file that lacks it.
+        for f in "$cfg/opencode.jsonc" "$cfg/opencode.json" "$cfg/config.json"; do
+          [ -f "$f" ] || continue
+          /usr/bin/grep -q '"\\$schema"' "$f" && continue
+          { printf '{\\n  "$schema": "https://opencode.ai/config.json",'; /usr/bin/tail -c +2 "$f"; } > "$R/stamped"
+          /bin/cat "$R/stamped" > "$f"
+        done
         [ -f "$R/unreadable" ] && exit 1
         [ -f "$R/missing" ] && { printf '{"username":"synthetic"}\\n'; exit 0; }
         if [ -f "$R/override" ]; then

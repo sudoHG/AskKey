@@ -121,10 +121,13 @@ final class AgentAccessPresentationOpenCodeTests: AskKeyAppTestCase {
         let english: [(AgentOnboardingFailure, String)] = [
             (.entryDisabled, "The askkey entry in OpenCode is turned off; review it, then check again."),
             (.entryOverridden, "Another OpenCode configuration overrides Ask Key's askkey entry; review it, then check again."),
+            (.ambiguousConfiguration,
+             "OpenCode has both opencode.json and opencode.jsonc; put an mcp section in only one of them, then check again."),
         ]
         let chinese: [(AgentOnboardingFailure, String)] = [
             (.entryDisabled, "OpenCode 中的 askkey 条目已停用，核对后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
             (.entryOverridden, "另一份 OpenCode 配置覆盖了请旨的 askkey 条目，核对后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
+            (.ambiguousConfiguration, "OpenCode 同时有 opencode.json 和 opencode.jsonc；只在其中一个里写 mcp 段，然后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
         ]
         for (failure, expected) in english {
             let message = AgentOnboardingCopy.message(for: .opencode, failure: failure, change: .notWritten)
@@ -192,6 +195,42 @@ final class AgentAccessPresentationOpenCodeTests: AskKeyAppTestCase {
             plain
                 + " The original settings are in ~/Library/Application Support/AskKey Dev/client-backups/opencode/opencode-json-synthetic.bak."
                 + " A copy saved by another program is in /tmp/askkey-synthetic/.config/opencode/.askkey-opencode-json-synthetic."
+        )
+    }
+
+    func testAFileAskKeyCreatedHasNoBackupInTheRecoveryCopy() {
+        let file = URL(fileURLWithPath: "/tmp/askkey-synthetic/.config/opencode/opencode.json")
+        let preserved = URL(fileURLWithPath: "/tmp/askkey-synthetic/.config/opencode/.askkey-opencode-json-synthetic")
+        var locked = session(phase: .recoveryRequired, failure: .restoreFailed)
+        locked.attempt.changeStatus = .restoreFailed
+        locked.attempt.recoveryFiles = AgentRecoveryFiles(configuration: file)
+        XCTAssertEqual(
+            AgentAccessPresentation(client: .opencode, session: locked).detail,
+            "The connection did not finish, and Ask Key could not undo its change to /tmp/askkey-synthetic/.config/opencode/opencode.json. Writing has stopped."
+        )
+        let notes = AgentOnboardingCopy.recoveryNotes(
+            for: .opencode, files: AgentRecoveryFiles(preserved: preserved, configuration: file)
+        )
+        XCTAssertEqual(
+            notes,
+            "Ask Key stopped changing OpenCode's settings because it could not undo its change to /tmp/askkey-synthetic/.config/opencode/opencode.json, and Ask Key will not retry this change on its own. Check that file, then open OpenCode and check that it still works. If it does not, report it on GitHub Issues with the client name and this message. Never include credential values."
+                + " A copy saved by another program is in /tmp/askkey-synthetic/.config/opencode/.askkey-opencode-json-synthetic."
+        )
+        XCTAssertFalse(notes.contains("backup"), notes)
+        // With a backup, the shared copy stays.
+        let backup = URL(fileURLWithPath: "/tmp/askkey-synthetic/opencode-json-synthetic.bak")
+        XCTAssertEqual(AgentOnboardingCopy.restoreFailedDetail(
+            for: .opencode, files: AgentRecoveryFiles(backup: backup, configuration: file), change: .restoreFailed
+        ), AgentOnboardingCopy.message(for: .opencode, failure: .restoreFailed, change: .restoreFailed))
+
+        AppLanguage.current = "zh-Hans"
+        XCTAssertEqual(
+            AgentAccessPresentation(client: .opencode, session: locked).detail,
+            "连接未完成，请旨也未能撤销对 /tmp/askkey-synthetic/.config/opencode/opencode.json 的改动。已停止写入。" // i18n-literal: Assert the Simplified Chinese catalog value.
+        )
+        XCTAssertTrue(
+            AgentOnboardingCopy.recoveryNotes(for: .opencode, files: AgentRecoveryFiles(configuration: file))
+                .hasPrefix("请旨没能撤销对 /tmp/askkey-synthetic/.config/opencode/opencode.json 的改动，因此已停止修改 OpenCode 的设置") // i18n-literal: Assert the Simplified Chinese catalog value.
         )
     }
 

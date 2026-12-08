@@ -85,6 +85,12 @@ extension AgentClientConnector {
         }
         var proposed = plan
         proposed.openCodeMCPPlan = reviewed
+        if reviewed.createsFile {
+            // A new file has no backup and no other connections to keep.
+            proposed.scopeSummary = appLocalizedFormat(
+                "Create %@ with Ask Key's entry.", (reviewed.file.path as NSString).abbreviatingWithTildeInPath
+            )
+        }
         return report(.notConfigured, plan: proposed)
     }
 
@@ -114,7 +120,10 @@ extension AgentClientConnector {
             report.changeStatus = reason == "helper_signature" ? .notWritten : .restored
         case .interveningWriter, .restoreFailed, .failedKeepingBackup, .rollbackFailed:
             report.changeStatus = .restoreFailed
-            report.recoveryFiles = Self.openCodeRecoveryFiles(error)
+            var files = Self.openCodeRecoveryFiles(error) ?? AgentRecoveryFiles()
+            // Without a backup, Ask Key created the file; the notes name it instead.
+            if files.backup == nil { files.configuration = plan.openCodeMCPPlan?.file }
+            report.recoveryFiles = files == AgentRecoveryFiles() ? nil : files
         default:
             report.changeStatus = .notWritten
         }

@@ -67,9 +67,7 @@ final class AgentOnboardingOpenCodeRenderTests: AskKeyAppTestCase {
         case .disabled: .disabled
         }
         let plan = OpenCodeMCPPlan(
-            version: OpenCodeMCPAdapter.minimumVersion,
-            file: home.appendingPathComponent(".config/opencode/opencode.json"),
-            state: fileState, fingerprint: nil
+            version: OpenCodeMCPAdapter.minimumVersion, file: Self.displayedFile, state: fileState, fingerprint: nil
         )
         return try AgentClientConnector.checkOpenCode(
             plan: connector.localPlan(for: .opencode),
@@ -86,6 +84,10 @@ final class AgentOnboardingOpenCodeRenderTests: AskKeyAppTestCase {
         )
     }
 
+    /// Where the confirmation says the file goes; only shown, never read.
+    private static let displayedFile = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".config/opencode/opencode.json")
+
     private func assertPresentation(_ state: State, session: AgentClientOnboardingSession) {
         let presentation = AgentAccessPresentation(client: .opencode, session: session)
         switch state {
@@ -97,6 +99,8 @@ final class AgentOnboardingOpenCodeRenderTests: AskKeyAppTestCase {
         case .confirm:
             XCTAssertEqual(session.attempt.phase, .readyToConfirm)
             XCTAssertNotNil(session.plan?.openCodeMCPPlan)
+            XCTAssertEqual(presentation.detail, appLocalizedFormat(
+                "Create %@ with Ask Key's entry.", (Self.displayedFile.path as NSString).abbreviatingWithTildeInPath))
             XCTAssertEqual(presentation.notes, [])
         case .connected:
             XCTAssertEqual(presentation.status, .connected)
