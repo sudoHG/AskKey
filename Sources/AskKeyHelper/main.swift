@@ -28,7 +28,7 @@ do {
         let documentReader = ["claude", "codex", "copilot"].contains(arguments[1])
         if documentReader {
             data = CommandDiscoveryHook.readClaudeInput(maximumBytes: BrokerLimits.maximumFrameBytes,
-                                                        drainingExcess: arguments[1] == "copilot")
+                                                        drainingExcess: true)
         } else if case .frame(let frame) = readMCPFrame(maximumBytes: BrokerLimits.maximumFrameBytes) {
             data = frame
         } else { data = nil }
