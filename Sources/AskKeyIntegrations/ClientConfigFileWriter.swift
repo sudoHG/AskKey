@@ -13,14 +13,15 @@ import Foundation
 /// A write compares the file with the snapshot read when the change was
 /// planned, takes a private backup, and follows the Claude settings writer's
 /// swap-and-check (`replaceClaude`): the replacement goes to an exclusive
-/// temporary that already has the file's mode, is swapped in atomically, the
-/// displaced file must still be the planned snapshot, and the result is read
-/// back. A missing file is created `0600` with exclusive creation, in
-/// directories created `0700`.
+/// temporary that already has the file's mode and group, is swapped in
+/// atomically, the displaced file must still be the planned snapshot, and
+/// the result is read back. A missing file is created `0600` with exclusive
+/// creation, in directories created `0700`.
 struct ClientConfigFileWriter: Sendable {
     struct Snapshot: Equatable, Sendable {
         let bytes: Data
         let mode: UInt32
+        let group: gid_t
     }
 
     /// What one write changed. `before` is nil when Ask Key created the file.
@@ -38,9 +39,9 @@ struct ClientConfigFileWriter: Sendable {
         /// The file changed after it was planned. Nothing was written, or
         /// Ask Key's write was undone and the other writer's file is back.
         case concurrentModification
-        /// Another writer replaced the file while Ask Key swapped it. Both
-        /// files are kept: the configuration path holds the newest file and
-        /// `preserved` holds the one Ask Key displaced.
+        /// Another writer saved while Ask Key swapped the file. Both files
+        /// are kept, one at the configuration path and one at `preserved`;
+        /// which of them is newer depends on when the other writer saved.
         case interveningWriter(preserved: URL)
         case backupFailed
         case writeFailed
@@ -49,6 +50,9 @@ struct ClientConfigFileWriter: Sendable {
         /// The file no longer holds exactly what Ask Key wrote, so it was
         /// left alone.
         case restoreFailed
+        /// The write failed with `failure` after the backup was taken, and
+        /// the file is not back at the planned snapshot: the backup is kept.
+        indirect case failedKeepingBackup(Failure, backup: URL)
     }
 
     enum SwapStep: Sendable { case willSwap, didSwap }
@@ -58,15 +62,17 @@ struct ClientConfigFileWriter: Sendable {
     /// Names temporaries (`.askkey-<name>-…`) and backups (`<name>-….bak`).
     let name: String
     let maximumBytes: Int
-    /// Observes each swap. Tests use it to act as another writer in the
-    /// window around the swap; it never changes what the writer does.
-    var swapObserver: @Sendable (SwapStep) -> Void = { _ in }
+    /// Observes each swap. Tests pass one to act as another writer in the
+    /// window around a swap; it never changes what the writer does.
+    private let swapObserver: @Sendable (SwapStep) -> Void
 
-    init(fileURL: URL, backupDirectory: URL, name: String, maximumBytes: Int = 1_048_576) {
+    init(fileURL: URL, backupDirectory: URL, name: String, maximumBytes: Int = 1_048_576,
+         swapObserver: @escaping @Sendable (SwapStep) -> Void = { _ in }) {
         self.fileURL = fileURL.standardizedFileURL
         self.backupDirectory = backupDirectory.standardizedFileURL
         self.name = name
         self.maximumBytes = maximumBytes
+        self.swapObserver = swapObserver
     }
 
     private var directory: URL { fileURL.deletingLastPathComponent() }
@@ -78,41 +84,38 @@ struct ClientConfigFileWriter: Sendable {
     }
 
     /// Replaces the file, or creates it when `expected` is nil, only while it
-    /// still matches `expected`. `readback` receives the bytes read back from
-    /// disk; if it throws, the original is restored.
+    /// still matches `expected`. `readback` validates the bytes read back from
+    /// disk; if it throws, the original is restored. Replacement bytes equal
+    /// to the planned ones change nothing and take no backup.
     @discardableResult
     func write(_ replacement: Data, expecting expected: Snapshot?,
-               readback: (Data) throws -> Void = { _ in }) throws -> Receipt {
+               readback: (Data) throws -> Void) throws -> Receipt {
         guard replacement.count <= maximumBytes else { throw Failure.fileTooLarge }
         guard try read() == expected else { throw Failure.concurrentModification }
-        let after = Snapshot(bytes: replacement, mode: expected?.mode ?? 0o600)
-        let receipt: Receipt
-        if let expected {
-            receipt = Receipt(before: expected, after: after, backup: try writeBackup(expected.bytes))
-            try swapAndCheck(expected: expected, replacement: after)
-        } else {
+        guard let expected else {
             try ensure(directory, failure: .unsafeDirectory)
-            try create(after)
-            receipt = Receipt(before: nil, after: after, backup: nil)
+            let after = try create(replacement)
+            return try verify(Receipt(before: nil, after: after, backup: nil), readback: readback)
         }
-        let published: Snapshot?
-        do { published = try read() } catch {
-            try rollback(receipt)
-            throw Failure.writeFailed
+        if replacement == expected.bytes {
+            do { try readback(expected.bytes) } catch { throw Failure.readbackFailed }
+            return Receipt(before: expected, after: expected, backup: nil)
         }
-        guard let published, published == after else {
-            try rollback(receipt)
-            throw Failure.concurrentModification
+        let after = Snapshot(bytes: replacement, mode: expected.mode, group: expected.group)
+        let backup = try writeBackup(expected.bytes)
+        do {
+            try swapAndCheck(expected: expected, replacement: after)
+            return try verify(Receipt(before: expected, after: after, backup: backup), readback: readback)
+        } catch {
+            let failure = error as? Failure ?? .writeFailed
+            guard (try? read()) == expected else { throw Failure.failedKeepingBackup(failure, backup: backup) }
+            try? FileManager.default.removeItem(at: backup)
+            throw failure
         }
-        do { try readback(published.bytes) } catch {
-            try rollback(receipt)
-            throw Failure.readbackFailed
-        }
-        return receipt
     }
 
-    /// Restores the original bytes and mode, or removes a file Ask Key
-    /// created, only while the file holds exactly what Ask Key wrote.
+    /// Restores the original bytes, mode and group, or removes a file Ask
+    /// Key created, only while the file holds exactly what Ask Key wrote.
     func rollback(_ receipt: Receipt) throws {
         let current: Snapshot?
         do { current = try read() } catch { throw Failure.restoreFailed }
@@ -131,33 +134,61 @@ struct ClientConfigFileWriter: Sendable {
 }
 
 private extension ClientConfigFileWriter {
-    func temporary(holding snapshot: Snapshot) throws -> URL {
+    /// Reads the published file back; undoes the write if it is not exactly
+    /// Ask Key's or the caller's readback rejects it.
+    func verify(_ receipt: Receipt, readback: (Data) throws -> Void) throws -> Receipt {
+        let published: Snapshot?
+        do { published = try read() } catch {
+            try rollback(receipt)
+            throw Failure.writeFailed
+        }
+        guard let published, published == receipt.after else {
+            try rollback(receipt)
+            throw Failure.concurrentModification
+        }
+        do { try readback(published.bytes) } catch {
+            try rollback(receipt)
+            throw Failure.readbackFailed
+        }
+        return receipt
+    }
+
+    /// An exclusive temporary with `bytes`, `mode` and, when given, `group`,
+    /// set through its descriptor before it is published.
+    func temporary(holding bytes: Data, mode: UInt32, group: gid_t?) throws -> (url: URL, group: gid_t) {
         let temporary: URL
         do {
-            temporary = try ClientConfigFileIO.writeExclusiveTemporary(
-                snapshot.bytes, in: directory, prefix: ".askkey-\(name)-"
-            )
+            temporary = try ClientConfigFileIO.writeExclusiveTemporary(bytes, in: directory, prefix: ".askkey-\(name)-")
         } catch { throw Failure.writeFailed }
-        guard chmod(temporary.path, mode_t(snapshot.mode)) == 0 else {
+        let descriptor = temporary.path.withCString { open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }
+        var info = stat()
+        let prepared = descriptor >= 0 && fchmod(descriptor, mode_t(mode)) == 0
+            && (group.map { fchown(descriptor, uid_t.max, $0) == 0 } ?? true)
+            && fstat(descriptor, &info) == 0 && (group.map { info.st_gid == $0 } ?? true)
+        if descriptor >= 0 { close(descriptor) }
+        guard prepared else {
             try? FileManager.default.removeItem(at: temporary)
             throw Failure.writeFailed
         }
-        return temporary
+        return (temporary, info.st_gid)
     }
 
-    func create(_ after: Snapshot) throws {
-        let temporary = try temporary(holding: after)
+    /// Publishes a new file and returns what was published.
+    func create(_ bytes: Data) throws -> Snapshot {
+        let temporary = try temporary(holding: bytes, mode: 0o600, group: nil)
         do {
-            try ClientConfigFileIO.renameExclusively(from: temporary, to: fileURL)
+            try ClientConfigFileIO.renameExclusively(from: temporary.url, to: fileURL)
         } catch {
-            try? FileManager.default.removeItem(at: temporary)
+            try? FileManager.default.removeItem(at: temporary.url)
             if case ClientConfigFileIO.Failure.exclusiveExists = error { throw Failure.concurrentModification }
             throw Failure.writeFailed
         }
+        return Snapshot(bytes: bytes, mode: 0o600, group: temporary.group)
     }
 
     func swapAndCheck(expected: Snapshot, replacement: Snapshot) throws {
-        let temporary = try temporary(holding: replacement)
+        let temporary = try temporary(holding: replacement.bytes, mode: replacement.mode,
+                                      group: replacement.group).url
         var removeTemporary = true
         defer { if removeTemporary { try? FileManager.default.removeItem(at: temporary) } }
         guard try read() == expected else { throw Failure.concurrentModification }
@@ -176,9 +207,10 @@ private extension ClientConfigFileWriter {
             swapObserver(.willSwap)
             let swappedBack = (try? swap(temporary)) != nil
             swapObserver(.didSwap)
-            // A save between that check and the swap now sits in the
-            // temporary: delete it only if it is exactly Ask Key's bytes.
-            guard swappedBack, (try? snapshot(at: temporary))?.bytes == replacement.bytes else {
+            // A save or permission change between that check and the swap
+            // now sits in the temporary: delete it only if it is exactly
+            // Ask Key's replacement.
+            guard swappedBack, (try? snapshot(at: temporary)) == replacement else {
                 removeTemporary = false
                 throw Failure.interveningWriter(preserved: temporary)
             }
@@ -250,7 +282,7 @@ private extension ClientConfigFileWriter {
             bytes.append(buffer, count: count)
             guard bytes.count <= maximumBytes else { throw Failure.fileTooLarge }
         }
-        return Snapshot(bytes: bytes, mode: UInt32(info.st_mode & 0o777))
+        return Snapshot(bytes: bytes, mode: UInt32(info.st_mode & 0o777), group: info.st_gid)
     }
 
     /// Every ancestor must be a real directory; an existing leaf must be
