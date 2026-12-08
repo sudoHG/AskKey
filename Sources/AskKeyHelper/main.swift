@@ -119,7 +119,7 @@ do {
     output.append(0x0A)
     try FileHandle.standardOutput.write(contentsOf: output)
 } catch {
-    FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+    FileHandle.standardError.write(Data((helperErrorDescription(error) + "\n").utf8))
     if case BrokerSocketError.brokerFailure(.agentAccessPaused) = error {
         FileHandle.standardError.write(Data((AgentUsageGuide.pausedAccessRecovery + "\n").utf8))
     }

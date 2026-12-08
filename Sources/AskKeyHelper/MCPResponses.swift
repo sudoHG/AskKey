@@ -79,6 +79,8 @@ func connectionFailure(for error: BrokerSocketError) -> (status: String, brokerC
     switch error {
     case .notRunning:
         return ("broker_unavailable", nil)
+    case .connectionBlocked:
+        return ("connection_blocked", nil)
     case .noResponse, .malformedResponse, .systemError:
         return ("broker_disconnected", nil)
     case .brokerFailure(let code):

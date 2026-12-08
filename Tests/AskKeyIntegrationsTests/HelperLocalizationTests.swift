@@ -1,4 +1,5 @@
 import XCTest
+import AskKeyBroker
 @testable import AskKeyUnitTestSupport
 @testable import AskKeyHelper
 
@@ -13,6 +14,19 @@ final class HelperLocalizationTests: XCTestCase {
             XCTAssertEqual(HelperLocalization.localized(reminder, preferredLanguages: languages), reminder)
         }
         XCTAssertEqual(HelperLocalization.localized("Unknown key", preferredLanguages: ["zh-Hans"]), "Unknown key")
+    }
+
+    func testBlockedConnectionIsWordedInTheProcessLanguage() {
+        let blocked = BrokerSocketError.connectionBlocked(EPERM)
+        XCTAssertEqual(helperErrorDescription(blocked, preferredLanguages: ["zh-Hans"]),
+                       "系统阻止了与 Ask Key 的连接，通常是客户端沙盒所致；请改用 Ask Key 的 MCP 工具，或在沙盒外运行。")
+        XCTAssertEqual(helperErrorDescription(blocked, preferredLanguages: ["en-US"]),
+                       "The system blocked the connection to Ask Key, often because of a client sandbox; "
+                           + "use Ask Key's MCP tools or run outside the sandbox.")
+        for languages in [["zh-Hans"], ["en-US"]] {
+            XCTAssertEqual(helperErrorDescription(BrokerSocketError.notRunning, preferredLanguages: languages),
+                           "The Ask Key Broker is not running.")
+        }
     }
 
     func testMissingOrInvalidCatalogFallsBackToEnglish() throws {

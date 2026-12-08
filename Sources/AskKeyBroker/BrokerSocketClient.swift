@@ -25,18 +25,8 @@ public final class BrokerSocketClient {
         var encoded = try JSONEncoder().encode(request)
         defer { encoded.resetBytes(in: encoded.startIndex..<encoded.endIndex) }
         guard encoded.count <= BrokerLimits.maximumFrameBytes else { throw BrokerSocketError.frameTooLarge }
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw BrokerSocketError.systemError("socket", errno) }
+        let fd = try connectSocket()
         defer { close(fd) }
-        try BrokerSocketIO.configure(fd: fd)
-
-        var address = try makeBrokerAddress(path: socketPath)
-        let result = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard result == 0 else { throw BrokerSocketError.notRunning }
         try signalSession?.attachRequest(socketFD: fd)
         defer { signalSession?.detach() }
         guard BrokerSocketIO.writeFrame(fd: fd, data: encoded) else {
@@ -130,12 +120,15 @@ public final class BrokerSocketClient {
         do {
             try BrokerSocketIO.configure(fd: fd)
             var address = try makeBrokerAddress(path: socketPath)
+            var connectError: Int32 = 0
             let result = withUnsafePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    let result = connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    if result != 0 { connectError = errno }
+                    return result
                 }
             }
-            guard result == 0 else { throw BrokerSocketError.notRunning }
+            guard result == 0 else { throw BrokerSocketError.connectFailure(errno: connectError) }
             return fd
         } catch {
             close(fd)

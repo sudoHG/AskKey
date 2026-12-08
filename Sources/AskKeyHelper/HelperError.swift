@@ -20,3 +20,14 @@ enum HelperError: Error, LocalizedError {
         }
     }
 }
+
+/// The helper's text for an error. A blocked Broker connection is the one
+/// Broker error the helper words in the user's language (ADR 0016).
+func helperErrorDescription(_ error: Error, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+    if case BrokerSocketError.connectionBlocked = error {
+        return HelperLocalization.localized(
+            BrokerSocketError.connectionBlockedMessage, preferredLanguages: preferredLanguages
+        )
+    }
+    return error.localizedDescription
+}
