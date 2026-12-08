@@ -7,7 +7,9 @@ import Foundation
 /// Ask Key edits whichever exists, and creates `opencode.json` when neither
 /// does. When both exist it edits the one that has an `mcp` member, so the
 /// other cannot hold an `askkey` entry, and stops when both or neither do.
-/// Project, system and managed configuration are never read or written.
+/// The legacy `config.json`, which OpenCode also loads, is only read to
+/// decide whether OpenCode may load the files. Project, system and managed
+/// configuration are never read or written.
 struct OpenCodeConfigFiles: Sendable {
     struct Target: Sendable {
         let file: URL
@@ -20,12 +22,29 @@ struct OpenCodeConfigFiles: Sendable {
     let jsoncURL: URL
     let json: ClientConfigFileWriter
     let jsonc: ClientConfigFileWriter
+    /// The legacy global file; read, never written.
+    let legacy: ClientConfigFileWriter
 
     init(directory: URL, backupDirectory: URL) {
         jsonURL = directory.appendingPathComponent("opencode.json")
         jsoncURL = directory.appendingPathComponent("opencode.jsonc")
         json = ClientConfigFileWriter(fileURL: jsonURL, backupDirectory: backupDirectory, name: "opencode-json")
         jsonc = ClientConfigFileWriter(fileURL: jsoncURL, backupDirectory: backupDirectory, name: "opencode-jsonc")
+        legacy = ClientConfigFileWriter(fileURL: directory.appendingPathComponent("config.json"),
+                                        backupDirectory: backupDirectory, name: "opencode-config-json")
+    }
+
+    /// Whether OpenCode can load the global files without changing them. It
+    /// stamps `$schema` into every loaded file that lacks a top-level one, so
+    /// each existing file must already have it. A file that cannot be read
+    /// safely counts as one OpenCode might change.
+    func loadLeavesFilesUnchanged() -> Bool {
+        for writer in [json, jsonc, legacy] {
+            let snapshot: ClientConfigFileWriter.Snapshot?
+            do { snapshot = try writer.read() } catch { return false }
+            if let snapshot, !OpenCodeMCPEntry.hasSchema(snapshot.bytes) { return false }
+        }
+        return true
     }
 
     func target() throws -> Target {

@@ -172,6 +172,7 @@ package enum E2EAppRuntime {
                 let discovery: CredentialDiscoveryReadiness? = switch client {
                 case .codex: .enabled
                 case .claudeCode, .cursor, .grok, .copilot, .antigravity: .configured
+                case .opencode: .notOffered
                 }
                 return AgentCheckReport(
                     outcome: .verifiedConnected,

@@ -424,6 +424,7 @@ struct AgentOnboardingView: View {
         case .grok: return "greaterthan.square"
         case .copilot: return "person.2"
         case .antigravity: return "macwindow.on.rectangle"
+        case .opencode: return "keyboard"
         }
     }
 

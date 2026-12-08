@@ -24,6 +24,10 @@ public struct OpenCodeMCPPlan: Equatable, Sendable {
     /// Identifies the file as it was planned, so `connect` writes only over
     /// that file. It holds a digest, never the file's contents.
     let fingerprint: Data?
+
+    /// Whether `connect` creates `file` rather than replacing it. A created
+    /// file has no backup: undoing the write removes it.
+    public var createsFile: Bool { fingerprint == nil }
 }
 
 public struct OpenCodeMCPStatus: Equatable, Sendable {
@@ -33,7 +37,9 @@ public struct OpenCodeMCPStatus: Equatable, Sendable {
     /// (OpenCode resolves another or a disabled `askkey`, for example from
     /// system or managed settings), `client_unreadable` (`debug config` failed
     /// or printed something unexpected), `helper_signature`, `helper_contract`
-    /// or `broker_unhealthy`.
+    /// or `broker_unhealthy`. The three `client_` reasons come only from
+    /// OpenCode's resolution, which runs only when every global file already
+    /// has a top-level `$schema`.
     public let reason: String
     public let version: String
     public let helperVersion: String

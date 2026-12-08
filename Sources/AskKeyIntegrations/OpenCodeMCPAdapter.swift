@@ -9,7 +9,9 @@ import Foundation
 /// never runs `opencode mcp add`, which cannot add a local command
 /// non-interactively, or `opencode mcp list`, which starts every configured
 /// server. Project, system and managed configuration, plugins and
-/// `OPENCODE_CONFIG*` overrides are not followed.
+/// `OPENCODE_CONFIG*` overrides are not followed. OpenCode itself loads the
+/// configuration only when that leaves every global file unchanged: see the
+/// verification extension.
 public struct OpenCodeMCPAdapter: Sendable {
     /// Serializes Ask Key's writes to OpenCode's files within this process.
     private static let mutationLock = NSLock()
@@ -99,9 +101,9 @@ public struct OpenCodeMCPAdapter: Sendable {
         }
     }
 
-    /// The current connection. Ask Key writes nothing, but OpenCode's
-    /// `debug config` stamps `$schema` into a loaded file that lacks it, so
-    /// this holds the mutation lock as well.
+    /// The current connection. Nothing is written: OpenCode's `debug config`
+    /// runs only when every global file already has `$schema`. It holds the
+    /// mutation lock so that it never reads during Ask Key's own write.
     public func verify() throws -> OpenCodeMCPStatus {
         try Self.mutationLock.withLock { try status(detect()) }
     }
@@ -151,10 +153,11 @@ extension OpenCodeMCPAdapter {
         catch { throw OpenCodeMCPError(error) }
     }
 
-    /// Undoes a write. Verification loads the file in OpenCode, which stamps
-    /// `$schema` into a file that lacks it; a file that holds exactly Ask
-    /// Key's bytes with that stamp, and Ask Key's mode and group, is still
-    /// Ask Key's write and is restored too. Anything else is left alone.
+    /// Undoes a write. Verification loads the files in OpenCode only when
+    /// they all have `$schema`, so OpenCode should never stamp one; as a
+    /// defence, a file that holds exactly Ask Key's bytes with that stamp,
+    /// and Ask Key's mode and group, is still Ask Key's write and is restored
+    /// too. Anything else is left alone.
     func rollback(_ receipt: ClientConfigFileWriter.Receipt, with writer: ClientConfigFileWriter) throws {
         do {
             try writer.rollback(receipt)

@@ -98,6 +98,15 @@ struct OpenCodeMCPEntry: Sendable {
         guard try inspect(bytes).state == .absent else { throw OpenCodeMCPError.verificationFailed("readback") }
     }
 
+    /// Whether the file is a JSONC object with a top-level `$schema`, which
+    /// OpenCode leaves as it is when it loads the file.
+    static func hasSchema(_ bytes: Data) -> Bool {
+        guard let document = try? JSONCDocument(bytes, syntax: .jsonc), case .object = document.root.kind else {
+            return false
+        }
+        return document.value(at: ["$schema"]) != nil
+    }
+
     /// The file as OpenCode 1.19 rewrites it in place when it loads a
     /// configuration without `$schema`: it replaces the leading blanks and
     /// the opening brace with `{` LF two spaces `"$schema": "<url>",`. Nil

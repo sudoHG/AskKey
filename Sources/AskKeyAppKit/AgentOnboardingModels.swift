@@ -83,6 +83,9 @@ package enum AgentOnboardingFailure: Error, Equatable, Sendable {
     case entryDisabled
     /// Another configuration of the client takes precedence over Ask Key's entry.
     case entryOverridden
+    /// OpenCode has both `opencode.json` and `opencode.jsonc`, and Ask Key
+    /// cannot tell which one to edit.
+    case ambiguousConfiguration
 }
 
 /// Files a failed restore kept for the user, named in the recovery notes.
@@ -91,6 +94,9 @@ struct AgentRecoveryFiles: Equatable, Sendable {
     var backup: URL?
     /// The version another program saved while Ask Key swapped the file.
     var preserved: URL?
+    /// The client's configuration file, named when there is no backup
+    /// because Ask Key created that file.
+    var configuration: URL?
 }
 
 package enum AgentAuthenticationOutcome: Equatable, Sendable {
@@ -124,6 +130,8 @@ package struct AgentOnboardingPlan: Equatable, Sendable {
     var commandHookPlan: CommandDiscoveryHookPlan? = nil
     /// The Antigravity MCP file as the check read it; `connect` writes only over that file.
     var antigravityMCPPlan: AntigravityMCPPlan? = nil
+    /// The OpenCode file as the check read it; `connect` writes only over that file.
+    var openCodeMCPPlan: OpenCodeMCPPlan? = nil
 }
 
 package struct AgentCheckReport: Equatable, Sendable {
@@ -330,6 +338,31 @@ extension AgentOnboardingFailure {
                 if reason.hasPrefix("broker_") { return .brokerUnavailable }
                 if reason == "configuration_disabled" { return .entryDisabled }
                 if reason == "configuration_conflict" { return .nameConflict }
+                return .verificationFailed
+            }
+        }
+        if let error = error as? OpenCodeMCPError {
+            switch error {
+            case .notInstalled: return .cliMissing
+            case .unsupportedVersion: return .unsupportedVersion
+            case .unsafeConfiguration, .writeFailed: return .unsafeConfig
+            case .invalidConfiguration: return .illegalConfig
+            case .ambiguousConfiguration: return .ambiguousConfiguration
+            case .conflictingEntry, .duplicateEntry: return .nameConflict
+            case .disabledEntry: return .entryDisabled
+            case .configurationChanged: return .planChanged
+            case .interveningWriter, .restoreFailed, .failedKeepingBackup, .rollbackFailed: return .restoreFailed
+            case .cancelled: return .cancelled
+            case .timeout: return .timedOut
+            case .outputTooLarge, .processFailed: return .communicationFailed
+            case .verificationFailed(let reason):
+                if reason.hasPrefix("helper_") { return .helperMismatch }
+                if reason.hasPrefix("broker_") { return .brokerUnavailable }
+                if reason == "configuration_disabled" { return .entryDisabled }
+                if reason == "configuration_conflict" { return .nameConflict }
+                // System, managed or another higher-precedence configuration resolves `askkey` differently.
+                if reason == "client_override" { return .entryOverridden }
+                if reason == "client_unreadable" { return .communicationFailed }
                 return .verificationFailed
             }
         }

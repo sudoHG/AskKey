@@ -9,6 +9,54 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Antigravity!!]" } }
       }
     },
+    "OpenCode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "OpenCode" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "OpenCode" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!OpenCode!!]" } }
+      }
+    },
+    "Install the opencode CLI, then check again. Before changing anything, Ask Key shows you what will change.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Install the opencode CLI, then check again. Before changing anything, Ask Key shows you what will change." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "安装 opencode CLI 后再检查一次。改动前，请旨会先给你看要改什么。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Install the opencode CLI, then check again. Before changing anything, Ask Key shows you what will change.!!]" } }
+      }
+    },
+    "Create %@ with Ask Key's entry.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Create %@ with Ask Key's entry." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "新建 %@，写入请旨的条目。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Create %@ with Ask Key's entry.!!]" } }
+      }
+    },
+    "OpenCode has both opencode.json and opencode.jsonc; put an mcp section in only one of them, then check again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "OpenCode has both opencode.json and opencode.jsonc; put an mcp section in only one of them, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "OpenCode 同时有 opencode.json 和 opencode.jsonc；只在其中一个里写 mcp 段，然后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!OpenCode has both opencode.json and opencode.jsonc; put an mcp section in only one of them, then check again.!!]" } }
+      }
+    },
+    "The connection did not finish, and Ask Key could not undo its change to %@. Writing has stopped.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The connection did not finish, and Ask Key could not undo its change to %@. Writing has stopped." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "连接未完成，请旨也未能撤销对 %@ 的改动。已停止写入。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The connection did not finish, and Ask Key could not undo its change to %@. Writing has stopped.!!]" } }
+      }
+    },
+    "Ask Key stopped changing %1$@'s settings because it could not undo its change to %2$@, and Ask Key will not retry this change on its own. Check that file, then open %1$@ and check that it still works. If it does not, report it on GitHub Issues with the client name and this message. Never include credential values.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key stopped changing %1$@'s settings because it could not undo its change to %2$@, and Ask Key will not retry this change on its own. Check that file, then open %1$@ and check that it still works. If it does not, report it on GitHub Issues with the client name and this message. Never include credential values." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨没能撤销对 %2$@ 的改动，因此已停止修改 %1$@ 的设置，也不会自行重试这次改动。请先检查这个文件，再打开 %1$@，确认它仍能正常使用。如果不能，请在 GitHub Issues 报告，附上客户端名称和这段说明。不要附上任何凭证值。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key stopped changing %1$@'s settings because it could not undo its change to %2$@, and Ask Key will not retry this change on its own. Check that file, then open %1$@ and check that it still works. If it does not, report it on GitHub Issues with the client name and this message. Never include credential values.!!]" } }
+      }
+    },
     "Commands you approve run outside Antigravity's sandbox.": {
       "extractionState": "manual",
       "localizations": {

@@ -234,49 +234,91 @@ final class OpenCodeMCPAdapterTests: XCTestCase {
         XCTAssertEqual(fixture.backupFiles, [])
     }
 
-    func testOpenCodesSchemaStampIsStillRolledBack() throws {
+    func testASchemaLessMatchingEntryIsCheckedWithoutLoadingOpenCode() throws {
         let fixture = try OpenCodeMCPFixture()
-        let before = "{\"mcp\": {}}\n"
-        try fixture.write(before)
+        let helper = fixture.helper.path
+        let text = "{\"mcp\": {\"servers\": {\"askkey\": {\"type\": \"local\", \"command\": [\"\(helper)\", \"mcp\"]}}}}\n"
+        try fixture.write(text)
         try fixture.set("mode", "stamp")
-        try fixture.set("helper-mode", "malformed")
         let adapter = fixture.adapter()
-        XCTAssertEqual(failure { try adapter.connect(adapter.plan()) }, .verificationFailed("helper_contract"))
-        XCTAssertEqual(fixture.contents(), before, "Ask Key's write with OpenCode's stamp is undone")
-        XCTAssertEqual(fixture.backupFiles, [])
-
-        try fixture.set("helper-mode", "ok")
+        XCTAssertEqual(try adapter.plan().state, .matching)
+        XCTAssertEqual(try adapter.verify(), .init(connected: true, reason: "ok", version: "1.19.6",
+                                                   helperVersion: AskKeyVersion.current))
         XCTAssertTrue(try adapter.connect(adapter.plan()).connected)
-        XCTAssertTrue(try XCTUnwrap(fixture.contents()).hasPrefix("{\n  \"$schema\": \"https://opencode.ai/config.json\",\"mcp\": {"))
-        XCTAssertTrue(try adapter.remove())
-        XCTAssertEqual(fixture.contents(), "{\n  \"$schema\": \"https://opencode.ai/config.json\",\"mcp\": {\"servers\": {}}}\n")
-        XCTAssertEqual(fixture.backupFiles, [])
+        XCTAssertEqual(fixture.contents(), text, "OpenCode would stamp the file, so it is not loaded")
+        XCTAssertFalse(fixture.calls.contains("debug config --pure"))
+        XCTAssertEqual(fixture.lines("helper-calls"), ["mcp", "health", "mcp", "health"])
+
+        // A schema-less legacy `config.json` holds the resolution back too.
+        let legacy = try OpenCodeMCPFixture()
+        try legacy.write("{\"theme\": \"synthetic\"}", to: "config.json")
+        try legacy.set("mode", "stamp")
+        let legacyAdapter = legacy.adapter()
+        XCTAssertTrue(try legacyAdapter.connect(legacyAdapter.plan()).connected)
+        XCTAssertEqual(legacy.contents("config.json"), "{\"theme\": \"synthetic\"}")
+        XCTAssertFalse(legacy.calls.contains("debug config --pure"))
+        XCTAssertTrue(try XCTUnwrap(legacy.contents()).contains("\"askkey\""))
     }
 
-    func testAStampThatDiffersByOneByteOrInModeIsNotRolledBack() throws {
-        for mode in ["stamp-near", "stamp-mode"] {
+    func testASchemaLessSiblingIsLeftAloneOnConnectAndRollback() throws {
+        let sibling = "{\"theme\": \"synthetic\"}\n"
+        let before = "{\"$schema\": \"https://opencode.ai/config.json\", \"mcp\": {}}\n"
+        for helperMode in ["ok", "malformed"] {
             let fixture = try OpenCodeMCPFixture()
-            let before = "{\"mcp\": {}}\n"
-            try fixture.write(before)
-            try fixture.set("mode", mode)
-            try fixture.set("helper-mode", "malformed")
+            try fixture.write(sibling, to: "opencode.json")
+            try fixture.write(before, to: "opencode.jsonc")
+            try fixture.set("mode", "stamp")
+            try fixture.set("helper-mode", helperMode)
             let adapter = fixture.adapter()
-            guard case .rollbackFailed(let original, let cleanup, let backup)? = failure({ try adapter.connect(adapter.plan()) }) else {
-                XCTFail("Expected a rollback failure for \(mode)")
-                continue
+            let plan = try adapter.plan()
+            XCTAssertEqual(plan.file, fixture.jsoncURL)
+            if helperMode == "ok" {
+                XCTAssertTrue(try adapter.connect(plan).connected)
+                XCTAssertTrue(try XCTUnwrap(fixture.contents("opencode.jsonc")).contains("\"askkey\""))
+            } else {
+                XCTAssertEqual(failure { try adapter.connect(plan) }, .verificationFailed("helper_contract"))
+                XCTAssertEqual(fixture.contents("opencode.jsonc"), before, "The failed probe's write is undone")
             }
-            XCTAssertEqual(original, .verificationFailed("helper_contract"))
-            XCTAssertEqual(cleanup, .restoreFailed)
-            XCTAssertNotEqual(fixture.contents(), before, "The file is left alone")
-            XCTAssertTrue(try XCTUnwrap(fixture.contents()).contains("\"askkey\""))
-            XCTAssertEqual(fixture.backupFiles.count, 1, "Incomplete recovery keeps the backup")
-            XCTAssertEqual(try backup.map { try String(contentsOf: $0, encoding: .utf8) }, before)
+            XCTAssertEqual(fixture.contents("opencode.json"), sibling, helperMode)
+            XCTAssertFalse(fixture.calls.contains("debug config --pure"), helperMode)
+            XCTAssertEqual(fixture.backupFiles, [], helperMode)
+        }
+    }
+
+    func testOpenCodesSchemaStampIsStillRolledBack() throws {
+        // Defensive: OpenCode loads only files that have `$schema`, so the
+        // stamp is emulated here on Ask Key's own write.
+        let before = "{\"mcp\": {}}\n"
+        let cases: [(name: String, stamp: (Data) -> Data, restored: Bool)] = [
+            ("stamp", { $0 }, true),
+            ("one byte off", { Data(String(decoding: $0, as: UTF8.self)
+                .replacingOccurrences(of: "config.json", with: "config.jsom").utf8) }, false),
+        ]
+        for (name, stamp, restored) in cases {
+            for changesMode in restored ? [false, true] : [false] {
+                let fixture = try OpenCodeMCPFixture()
+                try fixture.write(before)
+                let adapter = fixture.adapter()
+                let target = try adapter.planned().target
+                let receipt = try adapter.write(adapter.entry.inserting(into: target.snapshot?.bytes), to: target,
+                                                readback: adapter.entry.requireMatching)
+                let stamped = try XCTUnwrap(OpenCodeMCPEntry.schemaStamped(receipt.after.bytes))
+                try fixture.write(String(decoding: stamp(stamped), as: UTF8.self), mode: changesMode ? 0o640 : 0o600)
+                if restored && !changesMode {
+                    XCTAssertNoThrow(try adapter.rollback(receipt, with: target.writer), name)
+                    XCTAssertEqual(fixture.contents(), before, "Ask Key's write with OpenCode's stamp is undone")
+                } else {
+                    XCTAssertEqual(failure { try adapter.rollback(receipt, with: target.writer) }, .restoreFailed, name)
+                    XCTAssertTrue(try XCTUnwrap(fixture.contents()).contains("\"askkey\""), "The file is left alone")
+                }
+            }
         }
     }
 
     func testRollbackConflictKeepsTheOtherWritersFileAndTheBackup() throws {
         let fixture = try OpenCodeMCPFixture()
-        try fixture.write("{\"mcp\": {}}")
+        let before = "{\"$schema\": \"https://opencode.ai/config.json\", \"mcp\": {}}"
+        try fixture.write(before)
         try fixture.set("mode", "other-writer")
         let adapter = fixture.adapter()
         guard case .rollbackFailed(let original, let cleanup, let backup)? = failure({ try adapter.connect(adapter.plan()) }) else {
@@ -285,7 +327,7 @@ final class OpenCodeMCPAdapterTests: XCTestCase {
         XCTAssertEqual(original, .verificationFailed("client_mismatch"))
         XCTAssertEqual(cleanup, .restoreFailed)
         XCTAssertEqual(fixture.contents(), "{\"other-writer\": true}\n", "The other writer's file is left alone")
-        XCTAssertEqual(try backup.map { try String(contentsOf: $0, encoding: .utf8) }, "{\"mcp\": {}}")
+        XCTAssertEqual(try backup.map { try String(contentsOf: $0, encoding: .utf8) }, before)
         XCTAssertEqual(fixture.backupFiles.count, 1)
     }
 

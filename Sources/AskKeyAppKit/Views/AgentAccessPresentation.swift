@@ -108,7 +108,8 @@ struct AgentAccessPresentation: Equatable {
             detail = appLocalized("Ask Key is changing the settings, then verifying the connection.")
         case .recoveryRequired:
             headline = appLocalizedFormat("The original %@ settings could not be restored", name)
-            detail = AgentOnboardingCopy.message(for: client, failure: .restoreFailed, change: attempt.changeStatus)
+            detail = AgentOnboardingCopy.restoreFailedDetail(for: client, files: attempt.recoveryFiles,
+                                                             change: attempt.changeStatus)
         case .readyToConfirm:
             headline = appLocalizedFormat("Confirm the changes to %@", name)
             detail = session.plan?.scopeSummary ?? ""
@@ -211,12 +212,14 @@ enum AgentOnboardingCopy {
         return isDiscoveryReady(discovery, for: client)
     }
 
-    /// `notOffered` is ready only for a client without a discovery hook;
-    /// none of the current clients is one.
+    /// `notOffered` is ready only for OpenCode, the one client without a
+    /// discovery hook (ADR 0016, Option B).
     static func isDiscoveryReady(_ readiness: CredentialDiscoveryReadiness, for client: AgentClient) -> Bool {
         switch client {
         case .codex:
             return readiness == .enabled
+        case .opencode:
+            return readiness == .notOffered
         case .claudeCode, .cursor, .grok, .copilot, .antigravity:
             return readiness == .configured || readiness == .enabled
         }
@@ -230,7 +233,7 @@ enum AgentOnboardingCopy {
             return [appLocalized("Commands you approve run outside GitHub Copilot's sandbox.")]
         case .antigravity:
             return [appLocalized("Commands you approve run outside Antigravity's sandbox.")]
-        case .claudeCode, .codex, .cursor, .grok:
+        case .claudeCode, .codex, .cursor, .grok, .opencode:
             return []
         }
     }
@@ -243,6 +246,8 @@ enum AgentOnboardingCopy {
             return appLocalized("Install Copilot CLI or VS Code, then check again. Before changing anything, Ask Key shows you what will change.")
         case .antigravity:
             return appLocalized("Install the agy CLI or the Antigravity app, then check again. Before changing anything, Ask Key shows you what will change.")
+        case .opencode:
+            return appLocalized("Install the opencode CLI, then check again. Before changing anything, Ask Key shows you what will change.")
         case .claudeCode, .codex, .cursor, .grok:
             return appLocalizedFormat(
                 "Install or open %@, then check again. Before changing anything, Ask Key shows you what will change.",
@@ -345,13 +350,20 @@ enum AgentOnboardingCopy {
     }
 
     /// The reminder line of the connected guide. Antigravity's reminder
-    /// comes at the start of each session rather than before `ssh`.
+    /// comes at the start of each session rather than before `ssh`, and
+    /// OpenCode has none.
     static func reminderNote(for client: AgentClient) -> EmphasizedSentence {
-        guard client == .antigravity else { return sshReminderNote }
-        return EmphasizedSentence(
-            format: appLocalized("Reminder is on: each new Antigravity session starts with a note to check Ask Key before SSH."),
-            arguments: []
-        )
+        switch client {
+        case .antigravity:
+            return EmphasizedSentence(
+                format: appLocalized("Reminder is on: each new Antigravity session starts with a note to check Ask Key before SSH."),
+                arguments: []
+            )
+        case .opencode:
+            return EmphasizedSentence(format: discoveryStatus(.notOffered, for: client), arguments: [])
+        case .claudeCode, .codex, .cursor, .grok, .copilot:
+            return sshReminderNote
+        }
     }
 
     static func outcomeDetail(_ outcome: AgentKnownOutcome, for client: AgentClient) -> String {
@@ -401,6 +413,8 @@ enum AgentOnboardingCopy {
             return appLocalizedFormat("The askkey entry in %@ is turned off; review it, then check again.", name)
         case .entryOverridden:
             return appLocalizedFormat("Another %@ configuration overrides Ask Key's askkey entry; review it, then check again.", name)
+        case .ambiguousConfiguration:
+            return appLocalized("OpenCode has both opencode.json and opencode.jsonc; put an mcp section in only one of them, then check again.")
         case .discoverySetupCancelled:
             return appLocalized("Credential discovery setup was cancelled. The verified MCP connection was kept. Check again before continuing.")
         case .discoverySetupFailed:
@@ -452,14 +466,39 @@ enum AgentOnboardingCopy {
         }
     }
 
+    /// The detail of a change Ask Key could not undo. A file Ask Key created
+    /// has no backup, so the line names that file instead.
+    static func restoreFailedDetail(
+        for client: AgentClient,
+        files: AgentRecoveryFiles?,
+        change: AgentChangeStatus
+    ) -> String {
+        guard files?.backup == nil, let file = files?.configuration else {
+            return message(for: client, failure: .restoreFailed, change: change)
+        }
+        return appLocalizedFormat(
+            "The connection did not finish, and Ask Key could not undo its change to %@. Writing has stopped.",
+            displayPath(file)
+        )
+    }
+
     /// Self-contained notes for a change Ask Key could not undo: what
     /// happened, where the backup is and what to do next. Files the writer
-    /// kept are named with their paths.
+    /// kept are named with their paths; without a backup, the notes name the
+    /// file Ask Key created.
     static func recoveryNotes(for client: AgentClient, files: AgentRecoveryFiles? = nil) -> String {
-        var sentences = [appLocalizedFormat(
-            "Ask Key stopped changing %1$@'s settings because it could not put the original settings back. A copy of the original files was kept in Ask Key's data folder, under client-backups, and Ask Key will not retry this change on its own. Open %1$@ and check that it still works. If it does not, report it on GitHub Issues with the client name and this message. Never include credential values.",
-            client.rawValue
-        )]
+        var sentences: [String]
+        if files?.backup == nil, let file = files?.configuration {
+            sentences = [appLocalizedFormat(
+                "Ask Key stopped changing %1$@'s settings because it could not undo its change to %2$@, and Ask Key will not retry this change on its own. Check that file, then open %1$@ and check that it still works. If it does not, report it on GitHub Issues with the client name and this message. Never include credential values.",
+                client.rawValue, displayPath(file)
+            )]
+        } else {
+            sentences = [appLocalizedFormat(
+                "Ask Key stopped changing %1$@'s settings because it could not put the original settings back. A copy of the original files was kept in Ask Key's data folder, under client-backups, and Ask Key will not retry this change on its own. Open %1$@ and check that it still works. If it does not, report it on GitHub Issues with the client name and this message. Never include credential values.",
+                client.rawValue
+            )]
+        }
         if let backup = files?.backup {
             sentences.append(appLocalizedFormat("The original settings are in %@.", displayPath(backup)))
         }

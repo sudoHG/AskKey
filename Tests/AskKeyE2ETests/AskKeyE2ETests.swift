@@ -73,19 +73,38 @@ final class AskKeyE2ETests: E2EBaseCase {
         click("unlock-management")
         click("sidebar-agent")
 
-        // GitHub Copilot and Antigravity, like Claude Code, start sessions rather than tasks.
+        // GitHub Copilot, Antigravity and OpenCode, like Claude Code, start sessions rather than tasks.
         for (client, name, work) in [("cursor", "Cursor", "任务"), ("grok", "Grok CLI", "任务"),
-                                     ("copilot", "GitHub Copilot", "会话"), ("antigravity", "Antigravity", "会话")] {
-            click("onboarding-review-\(client)")
-            click("onboarding-check-\(client)")
+                                     ("copilot", "GitHub Copilot", "会话"), ("antigravity", "Antigravity", "会话"),
+                                     ("opencode", "OpenCode", "会话")] {
+            clickOnboardingControl("onboarding-review-\(client)")
+            clickOnboardingControl("onboarding-check-\(client)")
             let result = app.descendants(matching: .any)["onboarding-completion-\(client)"].firstMatch
             XCTAssertTrue(result.waitForExistence(timeout: 10), "Missing completion for \(name)")
             let completionText = try XCTUnwrap(result.value as? String)
             XCTAssertTrue(completionText.contains("\(name) 已接入"), completionText)
             XCTAssertTrue(completionText.contains("新开一个 \(name) \(work)"), completionText)
+            if client == "opencode" {
+                // OpenCode is connected without a reminder before SSH, and says so.
+                let note = app.staticTexts["onboarding-ssh-note-opencode"].firstMatch
+                XCTAssertTrue(note.waitForExistence(timeout: 5), "Missing reminder line for OpenCode")
+                let noteText = (note.value as? String) ?? note.label
+                XCTAssertTrue(noteText.contains("此客户端不提供 SSH 前提醒"), noteText)
+            }
             // Collapse the row so the next one stays in view.
-            click("onboarding-review-\(client)")
+            clickOnboardingControl("onboarding-review-\(client)")
         }
+    }
+
+    /// The last rows of Agent access can sit below the fold once expanded.
+    private func clickOnboardingControl(_ identifier: String) {
+        let button = app.buttons[identifier].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 8), "Missing control: \(identifier)")
+        let page = app.windows["settings"].scrollViews.containing(.button, identifier: identifier).firstMatch
+        for _ in 0..<6 where !button.isHittable {
+            page.scroll(byDeltaX: 0, deltaY: -300)
+        }
+        click(identifier)
     }
 
     func testCursorAndGrokMissingDiscoveryDoesNotShowComplete() {

@@ -72,6 +72,8 @@ extension AgentClientConnector {
             report = try checkCopilot()
         case .antigravity:
             report = try checkAntigravity()
+        case .opencode:
+            report = try checkOpenCode()
         }
         try throwIfCheckCancelled()
         return report
@@ -111,6 +113,8 @@ extension AgentClientConnector {
             return try applyCopilot(plan: plan)
         case .antigravity:
             return try applyAntigravity(plan: plan)
+        case .opencode:
+            return try applyOpenCode(plan: plan)
         }
     }
 
@@ -128,6 +132,8 @@ extension AgentClientConnector {
             return try Self.copilotConfigurationPresent(copilotAdapter())
         case .antigravity:
             return try Self.antigravityConfigurationPresent(antigravityAdapter().plan())
+        case .opencode:
+            return try Self.openCodeConfigurationPresent(openCodeAdapter().plan())
         }
     }
 
