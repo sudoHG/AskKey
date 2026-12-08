@@ -123,8 +123,18 @@ extension JSONCDocument {
         let member = object.members[index]
         var edits: [Edit] = []
         var start = member.keyRange.lowerBound
-        var end = member.comma.map { $0 + 1 } ?? member.value.range.upperBound
-        if member.comma == nil, index > 0, let previous = object.members[index - 1].comma {
+        let valueEnd = member.value.range.upperBound
+        var end = member.comma.map { $0 + 1 } ?? valueEnd
+        if let comma = member.comma,
+           bytes[valueEnd..<comma].contains(where: { !Self.isBlank($0) && !Self.isLineBreak($0) }) {
+            // A comment between the value and its comma stays: remove the
+            // comma on its own, with the blanks before content that follows.
+            var after = comma + 1
+            while after < bytes.count, Self.isBlank(bytes[after]) { after += 1 }
+            let commaEnd = after < bytes.count && !Self.isLineBreak(bytes[after]) ? after : comma + 1
+            edits.append(Edit(range: comma..<commaEnd, text: []))
+            end = valueEnd
+        } else if member.comma == nil, index > 0, let previous = object.members[index - 1].comma {
             // The last member without its own comma takes the separator
             // before it, so the new last member has none (or keeps a
             // trailing comma when the file used one there).

@@ -121,6 +121,11 @@ final class JSONCDocumentEditingTests: XCTestCase {
                        lines(["{", "  // servers", #"  "a": 1"#, "  /* Ask Key */", "}"]))
         let trailingComment = lines(["{", #"  "askkey": 2, // owned"#, #"  "a": 1"#, "}"])
         XCTAssertEqual(try remove(trailingComment, ["askkey"]), lines(["{", "  // owned", #"  "a": 1"#, "}"]))
+        // A comment between the value and its comma survives the removal.
+        let beforeComma = lines(["{", #"  "askkey": 1 /* keep */,"#, #"  "b": 2"#, "}"])
+        XCTAssertEqual(try remove(beforeComma, ["askkey"]), lines(["{", "  /* keep */", #"  "b": 2"#, "}"]))
+        let leadingComma = lines(["{", #"  "askkey": 1"#, "  // staging server", #"  , "b": 2"#, "}"])
+        XCTAssertEqual(try remove(leadingComma, ["askkey"]), lines(["{", "  // staging server", #"  "b": 2"#, "}"]))
     }
 
     func testRemoveNestedMember() throws {
