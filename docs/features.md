@@ -170,7 +170,7 @@ The iCloud rows record only the removed portions of shared files and shared test
 
 ## Supported clients and discovery onboarding
 
-AskKey supports Claude Code, Codex, Cursor, Grok CLI, GitHub Copilot (Copilot CLI and VS Code), Antigravity and OpenCode. The legacy tree supported only Codex, Cursor and Grok CLI, so the rows below cover those three; Claude Code ([ADR 0007](adr/0007-claude-code-integration.md)) and GitHub Copilot, Antigravity and OpenCode ([ADR 0016](adr/0016-copilot-antigravity-opencode-clients.md)) were added later and have no legacy counterpart. [Client integrations](client-integrations.md) describes all seven. Legacy Multica assertions inside shared tests are mapped to the removal rows below; the remaining supported-client behavior stays Keep.
+AskKey supports Claude Code, Codex, Cursor, Grok CLI, GitHub Copilot (Copilot CLI and VS Code), Antigravity and OpenCode. Of the legacy tree's clients, v0.1 kept Codex, Cursor and Grok CLI, so the rows below cover those three; Claude Code ([ADR 0007](adr/0007-claude-code-integration.md)) and GitHub Copilot, Antigravity and OpenCode ([ADR 0016](adr/0016-copilot-antigravity-opencode-clients.md)) were added later and have no legacy counterpart. [Client integrations](client-integrations.md) describes all seven. Legacy Multica assertions inside shared tests are mapped to the removal rows below; the remaining supported-client behavior stays Keep.
 
 | Feature | One-line description | Decision | Legacy source files | Legacy test files |
 |---|---|---|---|---|

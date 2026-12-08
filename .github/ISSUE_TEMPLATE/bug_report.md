@@ -13,6 +13,6 @@ labels: bug, needs-triage
 
 1. 
 
-**Environment**: macOS version, AskKey version, agent client (Claude Code / Codex / Cursor / Grok CLI / GitHub Copilot CLI or VS Code / Antigravity / OpenCode) if relevant.
+**Environment**: macOS version, AskKey version, agent client (Claude Code / Codex / Cursor / Grok CLI / GitHub Copilot (Copilot CLI or VS Code) / Antigravity / OpenCode) if relevant.
 
 Do not paste credentials, recovery keys or client configuration contents.
