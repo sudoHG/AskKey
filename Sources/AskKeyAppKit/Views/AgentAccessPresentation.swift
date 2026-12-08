@@ -115,13 +115,7 @@ struct AgentAccessPresentation: Equatable {
         default:
             if failure == .cliMissing {
                 headline = appLocalizedFormat("%@ was not found on this Mac", name)
-                // Ask Key looks for Copilot CLI and VS Code, not an app named GitHub Copilot.
-                detail = client == .copilot
-                    ? appLocalized("Install Copilot CLI or VS Code, then check again. Before changing anything, Ask Key shows you what will change.")
-                    : appLocalizedFormat(
-                        "Install or open %@, then check again. Before changing anything, Ask Key shows you what will change.",
-                        name
-                    )
+                detail = AgentOnboardingCopy.notFoundDetail(for: client)
             } else if let completion = AgentOnboardingCopy.completion(
                 for: client, session: session, hasSampleCredential: hasSampleCredential
             ) {
@@ -223,7 +217,7 @@ enum AgentOnboardingCopy {
         switch client {
         case .codex:
             return readiness == .enabled
-        case .claudeCode, .cursor, .grok, .copilot:
+        case .claudeCode, .cursor, .grok, .copilot, .antigravity:
             return readiness == .configured || readiness == .enabled
         }
     }
@@ -234,8 +228,26 @@ enum AgentOnboardingCopy {
         switch client {
         case .copilot:
             return [appLocalized("Commands you approve run outside GitHub Copilot's sandbox.")]
+        case .antigravity:
+            return [appLocalized("Commands you approve run outside Antigravity's sandbox.")]
         case .claudeCode, .codex, .cursor, .grok:
             return []
+        }
+    }
+
+    /// What to install when the client was not found, named as Ask Key
+    /// detects it.
+    static func notFoundDetail(for client: AgentClient) -> String {
+        switch client {
+        case .copilot:
+            return appLocalized("Install Copilot CLI or VS Code, then check again. Before changing anything, Ask Key shows you what will change.")
+        case .antigravity:
+            return appLocalized("Install the agy CLI or the Antigravity app, then check again. Before changing anything, Ask Key shows you what will change.")
+        case .claudeCode, .codex, .cursor, .grok:
+            return appLocalizedFormat(
+                "Install or open %@, then check again. Before changing anything, Ask Key shows you what will change.",
+                client.rawValue
+            )
         }
     }
 
@@ -332,6 +344,16 @@ enum AgentOnboardingCopy {
         )
     }
 
+    /// The reminder line of the connected guide. Antigravity's reminder
+    /// comes at the start of each session rather than before `ssh`.
+    static func reminderNote(for client: AgentClient) -> EmphasizedSentence {
+        guard client == .antigravity else { return sshReminderNote }
+        return EmphasizedSentence(
+            format: appLocalized("Reminder is on: each new Antigravity session starts with a note to check Ask Key before SSH."),
+            arguments: []
+        )
+    }
+
     static func outcomeDetail(_ outcome: AgentKnownOutcome, for client: AgentClient) -> String {
         switch outcome {
         case .notConfigured:
@@ -351,6 +373,10 @@ enum AgentOnboardingCopy {
         let name = client.rawValue
         switch failure {
         case .hooksDisabled:
+            if client == .antigravity {
+                // `"enabled": false` on Ask Key's member, Antigravity's own switch.
+                return appLocalized("Ask Key's reminder is turned off in Antigravity; turn it on, then check again.")
+            }
             return appLocalized("Claude Code hooks are disabled. Re-enable hooks in Claude Code, then check again.")
         case .customDiscoveryHook:
             if client == .copilot {
@@ -360,9 +386,19 @@ enum AgentOnboardingCopy {
                     "~/.copilot/hooks/askkey-discovery.json"
                 )
             }
+            if client == .antigravity {
+                // The member sits next to the user's own hooks and may hold
+                // handlers they added; removing it lets the next check add a fresh one.
+                return appLocalizedFormat(
+                    "Ask Key's askkey-discovery hook in %@ was edited; restore or remove it, then check again.",
+                    "~/.gemini/config/hooks.json"
+                )
+            }
             return appLocalized("An Ask Key command hook has been customized. Review the hook in your client settings, then check again.")
         case .entryDisabled:
-            return appLocalizedFormat("Ask Key is turned off in %@; turn it on, then check again.", name)
+            // The client reports an entry turned off before comparing its
+            // command, so it may not be Ask Key's: ask for a review, not to turn it on.
+            return appLocalizedFormat("The askkey entry in %@ is turned off; review it, then check again.", name)
         case .entryOverridden:
             return appLocalizedFormat("Another %@ configuration overrides Ask Key's askkey entry; review it, then check again.", name)
         case .discoverySetupCancelled:

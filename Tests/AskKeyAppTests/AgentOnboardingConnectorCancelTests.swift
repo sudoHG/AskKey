@@ -21,6 +21,10 @@ final class AgentOnboardingConnectorCancelTests: AskKeyAppTestCase {
         try await runConnectorCancel(client: .copilot, placeCursorConfig: false)
     }
 
+    func testAntigravityCheckCancelGoesThroughConnectorAndKillsProcessGroup() async throws {
+        try await runConnectorCancel(client: .antigravity, placeCursorConfig: false)
+    }
+
     func testCancelBeforeConnectorCheckDoesNotSpawn() async throws {
         let env = try IsolatedCancelHome()
         defer { env.tearDown() }
@@ -200,7 +204,7 @@ private struct IsolatedCancelHome {
             seconds: sleepSeconds,
             root: root
         )
-        for name in ["codex", "grok", "copilot"] {
+        for name in ["codex", "grok", "copilot", "agy"] {
             _ = try IsolatedCancelHome.writeSleepCLI(named: name, seconds: sleepSeconds, root: root)
         }
         cursorConfigBytes = try JSONSerialization.data(
@@ -245,6 +249,13 @@ private struct IsolatedCancelHome {
         )
         try Data("\n".utf8).write(to: copilot)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copilot.path)
+        let antigravity = root.appendingPathComponent(".gemini/config/mcp_config.json")
+        try FileManager.default.createDirectory(
+            at: antigravity.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("\n".utf8).write(to: antigravity)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: antigravity.path)
         connector = AgentClientConnector(
             home: root,
             installationHome: root,
@@ -276,6 +287,7 @@ private struct IsolatedCancelHome {
         case .cursor: return cursorConfigURL
         case .grok: return root.appendingPathComponent(".grok/config.toml")
         case .copilot: return root.appendingPathComponent(".copilot/mcp-config.json")
+        case .antigravity: return root.appendingPathComponent(".gemini/config/mcp_config.json")
         }
     }
 
@@ -293,7 +305,7 @@ private struct IsolatedCancelHome {
         } else {
             destination = root.appendingPathComponent(".local/bin/\(name)")
         }
-        let proof = name == "askkey-helper" ? "cursor" : name
+        let proof = name == "askkey-helper" ? "cursor" : (name == "agy" ? AgentClient.antigravity.proofID : name)
         let pid = root.appendingPathComponent("\(proof).pid")
         let child = root.appendingPathComponent("\(proof).child.pid")
         let script = """

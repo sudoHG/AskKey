@@ -10,12 +10,20 @@ struct CommandDiscoverySetupContext {
 }
 
 /// Product setup for the command-hook discovery integrations used by Cursor,
-/// Claude Code, Grok and GitHub Copilot. The command hook is independent from MCP: a healthy
+/// Claude Code, Grok, GitHub Copilot and Antigravity. The command hook is independent from MCP: a healthy
 /// existing connection is kept while discovery is repaired, and an unhealthy existing
 /// MCP configuration is never overwritten by this flow.
 enum CommandHookOnboardingSetup {
     static var reviewedHookDescription: String {
         appLocalized("Before the first direct SSH connection in a turn, ask the agent to check the credential catalog. Credential access still needs approval. If the catalog is unavailable or its callback is lost, the reminder stops blocking after 30 seconds without progress.")
+    }
+
+    /// What the reviewed hook does. Antigravity's is a reminder at the start
+    /// of a session, not a check before SSH (ADR 0016, Option B).
+    static func reviewedHookDescription(for client: AgentClient) -> String {
+        client == .antigravity
+            ? appLocalized("Each new Antigravity session starts with a reminder to check Ask Key before SSH.")
+            : reviewedHookDescription
     }
 
     typealias VerifyHelper = () throws -> Void
@@ -24,6 +32,9 @@ enum CommandHookOnboardingSetup {
     typealias PreviewMCP = () throws -> Void
     typealias ApplyMCP = () throws -> Void
     typealias RollbackMCP = () throws -> Void
+    /// Whether the client itself turned Ask Key's hook off. The hook file
+    /// reports that like any other edit; it is shown as discovery disabled.
+    typealias HookTurnedOff = () -> Bool
 
     static func readiness(for plan: CommandDiscoveryHookPlan) -> CredentialDiscoveryReadiness {
         plan.changed ? .missing : .configured
@@ -36,7 +47,8 @@ enum CommandHookOnboardingSetup {
         verifyHelper: @escaping VerifyHelper,
         hasMCPConfiguration: @escaping HasMCPConfiguration,
         isMCPConnected: @escaping IsMCPConnected,
-        previewMCP: @escaping PreviewMCP
+        previewMCP: @escaping PreviewMCP,
+        hookTurnedOff: @escaping HookTurnedOff = { false }
     ) throws -> AgentCheckReport {
         let configurationPresent: Bool
         do {
@@ -74,7 +86,7 @@ enum CommandHookOnboardingSetup {
                 client: client,
                 outcome: connected ? .configuredUnverified
                     : (configurationPresent ? .existingConfigUnverified : .notConfigured),
-                error: error
+                error: turnedOff(error, hookTurnedOff)
             )
         }
         let discovery = readiness(for: hookPlan)
@@ -139,7 +151,8 @@ enum CommandHookOnboardingSetup {
         isMCPConnected: @escaping IsMCPConnected,
         applyMCP: @escaping ApplyMCP,
         rollbackMCP: @escaping RollbackMCP = {},
-        applyVerifiesMCP: Bool = false
+        applyVerifiesMCP: Bool = false,
+        hookTurnedOff: @escaping HookTurnedOff = { false }
     ) throws -> AgentApplyReport {
         guard let frozen = plan.commandHookPlan else {
             throw AgentOnboardingFailure.planChanged
@@ -166,7 +179,7 @@ enum CommandHookOnboardingSetup {
         } catch {
             return try applyFailure(
                 client: client,
-                error: error,
+                error: turnedOff(error, hookTurnedOff),
                 changeStatus: .notWritten,
                 discovery: .unavailable,
                 outcome: plan.configurationPresent ? .existingConfigUnverified : .notConfigured
@@ -327,14 +340,20 @@ enum CommandHookOnboardingSetup {
 }
 
 private extension CommandHookOnboardingSetup {
-    /// A changed Claude Code hook or Copilot hook file has its own copy
-    /// instead of the name conflict it maps to elsewhere.
+    /// A changed Claude Code hook, Copilot hook file or Antigravity hook
+    /// member has its own copy instead of the name conflict it maps to elsewhere.
     static func failure(for error: Error, client: AgentClient) -> AgentOnboardingFailure {
-        if client == .claudeCode || client == .copilot,
+        if client == .claudeCode || client == .copilot || client == .antigravity,
            (error as? CommandDiscoveryHookConfigurationError) == .customHookMismatch {
             return .customDiscoveryHook
         }
         return .from(error)
+    }
+
+    static func turnedOff(_ error: Error, _ hookTurnedOff: HookTurnedOff) -> Error {
+        guard (error as? CommandDiscoveryHookConfigurationError) == .customHookMismatch,
+              hookTurnedOff() else { return error }
+        return CommandDiscoveryHookConfigurationError.hooksDisabled
     }
 
     static func applyFailure(

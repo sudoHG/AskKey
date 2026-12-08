@@ -1,6 +1,62 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Antigravity": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Antigravity" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Antigravity" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Antigravity!!]" } }
+      }
+    },
+    "Commands you approve run outside Antigravity's sandbox.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Commands you approve run outside Antigravity's sandbox." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "你批准的命令会在 Antigravity 的沙盒之外运行。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Commands you approve run outside Antigravity's sandbox.!!]" } }
+      }
+    },
+    "Install the agy CLI or the Antigravity app, then check again. Before changing anything, Ask Key shows you what will change.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Install the agy CLI or the Antigravity app, then check again. Before changing anything, Ask Key shows you what will change." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "安装 agy CLI 或 Antigravity 应用后再检查一次。改动前，请旨会先给你看要改什么。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Install the agy CLI or the Antigravity app, then check again. Before changing anything, Ask Key shows you what will change.!!]" } }
+      }
+    },
+    "Reminder is on: each new Antigravity session starts with a note to check Ask Key before SSH.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reminder is on: each new Antigravity session starts with a note to check Ask Key before SSH." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "提醒已开启：每个新的 Antigravity 会话开始时，都会提醒 Agent 在 SSH 前先查一下请旨。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Reminder is on: each new Antigravity session starts with a note to check Ask Key before SSH.!!]" } }
+      }
+    },
+    "Each new Antigravity session starts with a reminder to check Ask Key before SSH.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Each new Antigravity session starts with a reminder to check Ask Key before SSH." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每个新的 Antigravity 会话开始时，都会提醒 Agent 在 SSH 前先查一下请旨。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Each new Antigravity session starts with a reminder to check Ask Key before SSH.!!]" } }
+      }
+    },
+    "Ask Key's reminder is turned off in Antigravity; turn it on, then check again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key's reminder is turned off in Antigravity; turn it on, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨的提醒在 Antigravity 中已关闭，打开后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key's reminder is turned off in Antigravity; turn it on, then check again.!!]" } }
+      }
+    },
+    "Ask Key's askkey-discovery hook in %@ was edited; restore or remove it, then check again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key's askkey-discovery hook in %@ was edited; restore or remove it, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 中请旨的 askkey-discovery 钩子已被改动，恢复或删除后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key's askkey-discovery hook in %@ was edited; restore or remove it, then check again.!!]" } }
+      }
+    },
     "Ask Key's hook file %@ is outdated or was edited; move it out of the hooks folder, then check again.": {
       "extractionState": "manual",
       "localizations": {
@@ -41,12 +97,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Commands you approve run outside GitHub Copilot's sandbox.!!]" } }
       }
     },
-    "Ask Key is turned off in %@; turn it on, then check again.": {
+    "The askkey entry in %@ is turned off; review it, then check again.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Ask Key is turned off in %@; turn it on, then check again." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨在 %@ 中已停用，启用后重新检查。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key is turned off in %@; turn it on, then check again.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "The askkey entry in %@ is turned off; review it, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 中的 askkey 条目已停用，核对后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The askkey entry in %@ is turned off; review it, then check again.!!]" } }
       }
     },
     "The original settings are in %@.": {

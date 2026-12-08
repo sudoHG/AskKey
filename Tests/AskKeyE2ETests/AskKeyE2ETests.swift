@@ -73,9 +73,9 @@ final class AskKeyE2ETests: E2EBaseCase {
         click("unlock-management")
         click("sidebar-agent")
 
-        // GitHub Copilot, like Claude Code, starts sessions rather than tasks.
+        // GitHub Copilot and Antigravity, like Claude Code, start sessions rather than tasks.
         for (client, name, work) in [("cursor", "Cursor", "任务"), ("grok", "Grok CLI", "任务"),
-                                     ("copilot", "GitHub Copilot", "会话")] {
+                                     ("copilot", "GitHub Copilot", "会话"), ("antigravity", "Antigravity", "会话")] {
             click("onboarding-review-\(client)")
             click("onboarding-check-\(client)")
             let result = app.descendants(matching: .any)["onboarding-completion-\(client)"].firstMatch
@@ -94,7 +94,7 @@ final class AskKeyE2ETests: E2EBaseCase {
         click("unlock-management")
         click("sidebar-agent")
 
-        for client in ["cursor", "grok", "copilot"] {
+        for client in ["cursor", "grok", "copilot", "antigravity"] {
             click("onboarding-review-\(client)")
             click("onboarding-check-\(client)")
             let discovery = app.staticTexts["onboarding-discovery-\(client)"].firstMatch

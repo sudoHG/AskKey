@@ -21,7 +21,7 @@ final class AgentAccessPresentationCopilotTests: AskKeyAppTestCase {
     }
 
     func testCopilotRowComesAfterTheExistingFour() {
-        XCTAssertEqual(AgentClient.allCases, [.claudeCode, .codex, .cursor, .grok, .copilot])
+        XCTAssertEqual(Array(AgentClient.allCases.prefix(5)), [.claudeCode, .codex, .cursor, .grok, .copilot])
         XCTAssertEqual(AgentClient.copilot.rawValue, "GitHub Copilot")
         XCTAssertEqual(AgentClient.copilot.proofID, "copilot")
         XCTAssertEqual(AgentClient.copilot.discoveryClient, .copilot)
@@ -111,12 +111,12 @@ final class AgentAccessPresentationCopilotTests: AskKeyAppTestCase {
     func testCopilotFailureCopyIsOneSentenceInBothLanguages() {
         let english: [(AgentOnboardingFailure, String)] = [
             (.entryOverridden, "Another GitHub Copilot configuration overrides Ask Key's askkey entry; review it, then check again."),
-            (.entryDisabled, "Ask Key is turned off in GitHub Copilot; turn it on, then check again."),
+            (.entryDisabled, "The askkey entry in GitHub Copilot is turned off; review it, then check again."),
             (.customDiscoveryHook, "Ask Key's hook file ~/.copilot/hooks/askkey-discovery.json is outdated or was edited; move it out of the hooks folder, then check again."),
         ]
         let chinese: [(AgentOnboardingFailure, String)] = [
             (.entryOverridden, "另一份 GitHub Copilot 配置覆盖了请旨的 askkey 条目，核对后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
-            (.entryDisabled, "请旨在 GitHub Copilot 中已停用，启用后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
+            (.entryDisabled, "GitHub Copilot 中的 askkey 条目已停用，核对后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
             (.customDiscoveryHook, "请旨的钩子文件 ~/.copilot/hooks/askkey-discovery.json 已过期或被改动，把它移出 hooks 文件夹后重新检查。"), // i18n-literal: Assert the Simplified Chinese catalog value.
         ]
         for (failure, expected) in english {
@@ -153,7 +153,7 @@ final class AgentAccessPresentationCopilotTests: AskKeyAppTestCase {
         XCTAssertEqual(presentation.currentStep, .confirm)
         XCTAssertEqual(presentation.headline, "Confirm the changes to GitHub Copilot")
         XCTAssertEqual(presentation.notes, ["Commands you approve run outside GitHub Copilot's sandbox."])
-        for client in AgentClient.allCases where client != .copilot {
+        for client in [AgentClient.claudeCode, .codex, .cursor, .grok] {
             XCTAssertEqual(AgentAccessPresentation(client: client, session: pending).notes, [], client.rawValue)
         }
         AppLanguage.current = "zh-Hans"
