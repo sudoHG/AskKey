@@ -18,7 +18,7 @@ extension CommandDiscoveryHookConfiguration {
         switch format {
         case .claudeMerged:
             return try claudeDefinition(object)
-        case .grokOwned:
+        case .grokOwned, .copilotOwned:
             let commands = allCommands(in: object)
             guard !commands.isEmpty else { throw Error.invalidExpectedHooks }
             return Definition(
@@ -153,7 +153,7 @@ extension CommandDiscoveryHookConfiguration {
 
     private func allCommands(in value: Any) -> [String] {
         if let object = value as? [String: Any] {
-            var values = object["command"].flatMap { $0 as? String }.map { [$0] } ?? []
+            var values = format.handlerCommandKeys.compactMap { object[$0] as? String }
             values += object.values.flatMap { allCommands(in: $0) }
             return values
         }

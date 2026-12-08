@@ -15,7 +15,7 @@ extension CommandDiscoveryHookConfiguration {
             _ = try CommandHookJSON.parse(bytes)
             try checkClaudeHooksEnabled(in: existing)
             return try claudeMatches(in: existing, definition: definition).count == definition.groups.count
-        case .grokOwned:
+        case .grokOwned, .copilotOwned:
             if jsonEqual(existing, definition.root) { return true }
             if containsOwnLike(in: existing, commands: definition.commands) {
                 throw Error.customHookMismatch

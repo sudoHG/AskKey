@@ -2,13 +2,14 @@ import Foundation
 import AskKeySystem
 
 public enum CommandDiscoveryClient: String, Sendable {
-    case cursor, grok, claude
+    case cursor, grok, claude, copilot
 
     public func hooksURL(home: URL) -> URL {
         switch self {
         case .cursor: return home.appendingPathComponent(".cursor/hooks.json")
         case .grok: return home.appendingPathComponent(".grok/hooks/askkey-discovery.json")
         case .claude: return home.appendingPathComponent(".claude/settings.json")
+        case .copilot: return home.appendingPathComponent(".copilot/hooks/askkey-discovery.json")
         }
     }
 
@@ -17,6 +18,7 @@ public enum CommandDiscoveryClient: String, Sendable {
         case .cursor: return .cursorMerged
         case .grok: return .grokOwned
         case .claude: return .claudeMerged
+        case .copilot: return .copilotOwned
         }
     }
 
@@ -26,6 +28,7 @@ public enum CommandDiscoveryClient: String, Sendable {
     var commandForm: CommandDiscoveryHookCommandForm {
         switch self {
         case .cursor, .grok, .claude: return .plain
+        case .copilot: return .guarded
         }
     }
 
@@ -55,6 +58,17 @@ public enum CommandDiscoveryClient: String, Sendable {
             root = ["hooks": [
                 "UserPromptSubmit": [["hooks": [handler]]],
                 "PreToolUse": [group], "PostToolUse": [group], "PostToolUseFailure": [group],
+            ]]
+        case .copilot:
+            // camelCase event keys select Copilot's own payload, which Claude
+            // Code never sends. Tool names: `bash` and `<server>-<tool>`
+            // (Copilot CLI 1.0.122); the `/` form is the MCP-hook spelling.
+            let prompt: [String: Any] = ["type": "command", "bash": command, "timeoutSec": 3]
+            var tool = prompt
+            tool["matcher"] = "^(bash|askkey[-/]list_credentials)$"
+            root = ["version": 1, "hooks": [
+                "userPromptSubmitted": [prompt],
+                "preToolUse": [tool], "postToolUse": [tool], "postToolUseFailure": [tool],
             ]]
         }
         return try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .prettyPrinted])
