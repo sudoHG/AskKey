@@ -171,6 +171,59 @@ final class AgentOnboardingAntigravityTests: AskKeyAppTestCase {
         XCTAssertEqual(changed.changeStatus, .notWritten)
     }
 
+    /// A reminder change the hook writer could not undo keeps its files for
+    /// the recovery notes. Without a backup, the notes name `hooks.json`
+    /// instead of claiming one.
+    func testHookRestoreFailuresKeepTheirFilesForTheRecoveryNotes() throws {
+        let previousLanguage = AppLanguage.current
+        AppLanguage.current = "en"
+        defer { AppLanguage.current = previousLanguage }
+        let hooks = URL(fileURLWithPath: "/tmp/askkey-synthetic/.gemini/config/hooks.json")
+        let backup = URL(fileURLWithPath: "/tmp/askkey-synthetic/antigravity-hooks-synthetic.bak")
+        let preserved = URL(fileURLWithPath: "/tmp/askkey-synthetic/.gemini/config/.askkey-antigravity-hooks-synthetic")
+        let cases: [(CommandDiscoveryHookConfigurationError, AgentRecoveryFiles?)] = [
+            (.rollbackIncomplete(file: hooks, backup: backup, preserved: nil), AgentRecoveryFiles(backup: backup)),
+            (.rollbackIncomplete(file: hooks, backup: backup, preserved: preserved),
+             AgentRecoveryFiles(backup: backup, preserved: preserved)),
+            (.rollbackIncomplete(file: hooks, backup: nil, preserved: preserved),
+             AgentRecoveryFiles(preserved: preserved, configuration: hooks)),
+            (.rollbackIncomplete(file: hooks, backup: nil, preserved: nil), AgentRecoveryFiles(configuration: hooks)),
+            (.rollbackFailed, nil),
+        ]
+        for (error, files) in cases {
+            XCTAssertEqual(AgentOnboardingFailure.from(error), .restoreFailed, "\(error)")
+            let report = try XCTUnwrap(CommandHookOnboardingSetup.restoreFailedReport(client: .antigravity, error: error))
+            XCTAssertEqual(report.outcome, .configuredUnverified, "\(error)")
+            XCTAssertEqual(report.changeStatus, .restoreFailed, "\(error)")
+            XCTAssertEqual(report.failure, .restoreFailed, "\(error)")
+            XCTAssertEqual(report.recoveryFiles, files, "\(error)")
+        }
+        XCTAssertNil(CommandHookOnboardingSetup.restoreFailedReport(
+            client: .antigravity, error: CommandDiscoveryHookConfigurationError.writeFailed))
+
+        let plain = AgentOnboardingCopy.recoveryNotes(for: .antigravity)
+        XCTAssertEqual(
+            AgentOnboardingCopy.recoveryNotes(for: .antigravity, files: AgentRecoveryFiles(backup: backup, preserved: preserved)),
+            plain + " The original settings are in /tmp/askkey-synthetic/antigravity-hooks-synthetic.bak."
+                + " A copy saved by another program is in /tmp/askkey-synthetic/.gemini/config/.askkey-antigravity-hooks-synthetic."
+        )
+        let unbacked = AgentOnboardingCopy.recoveryNotes(
+            for: .antigravity, files: AgentRecoveryFiles(preserved: preserved, configuration: hooks)
+        )
+        XCTAssertTrue(unbacked.contains("could not undo its change to /tmp/askkey-synthetic/.gemini/config/hooks.json"),
+                      unbacked)
+        XCTAssertTrue(unbacked.hasSuffix(
+            " A copy saved by another program is in /tmp/askkey-synthetic/.gemini/config/.askkey-antigravity-hooks-synthetic."
+        ), unbacked)
+        XCTAssertFalse(unbacked.contains("backup"), unbacked)
+        XCTAssertFalse(unbacked.contains("original settings"), unbacked)
+        XCTAssertEqual(
+            AgentOnboardingCopy.restoreFailedDetail(for: .antigravity, files: AgentRecoveryFiles(configuration: hooks),
+                                                    change: .restoreFailed),
+            "The connection did not finish, and Ask Key could not undo its change to /tmp/askkey-synthetic/.gemini/config/hooks.json. Writing has stopped."
+        )
+    }
+
     @MainActor
     func testTheCoordinatorKeepsRecoveryFilesAndDropsTheReviewedPlan() async throws {
         let files = AgentRecoveryFiles(

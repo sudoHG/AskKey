@@ -110,6 +110,27 @@ extension CommandDiscoveryHookConfiguration {
         guard JSONCValue.object(effective) == member.value else { throw Error.customHookMismatch }
         return true
     }
+
+    /// Runs one call to the writer and maps its failures. When the file is
+    /// not back at the planned snapshot, the error names the files the
+    /// writer kept for recovery.
+    func antigravityWriterCall<T>(_ body: () throws -> T) throws -> T {
+        do { return try body() }
+        catch let error as Error { throw error }
+        catch let failure as ClientConfigFileWriter.Failure {
+            switch failure {
+            case .unsafeFile, .unsafeDirectory: throw Error.unsafeHooksFile
+            case .unsafeBackupDirectory: throw Error.unsafeBackupDirectory
+            case .fileTooLarge: throw Error.fileTooLarge
+            case .concurrentModification: throw Error.concurrentModification
+            case .backupFailed: throw Error.backupFailed
+            case .writeFailed, .readbackFailed: throw Error.writeFailed
+            case .interveningWriter, .restoreFailed, .failedKeepingBackup:
+                throw antigravityRollbackIncomplete(failure)
+            }
+        }
+        catch { throw Error.writeFailed }
+    }
 }
 
 private extension CommandDiscoveryHookConfiguration {
@@ -146,22 +167,14 @@ private extension CommandDiscoveryHookConfiguration {
         }
     }
 
-    func antigravityWriterCall<T>(_ body: () throws -> T) throws -> T {
-        do { return try body() }
-        catch let error as Error { throw error }
-        catch let failure as ClientConfigFileWriter.Failure {
-            switch failure {
-            case .unsafeFile, .unsafeDirectory: throw Error.unsafeHooksFile
-            case .unsafeBackupDirectory: throw Error.unsafeBackupDirectory
-            case .fileTooLarge: throw Error.fileTooLarge
-            case .concurrentModification: throw Error.concurrentModification
-            case .backupFailed: throw Error.backupFailed
-            case .writeFailed, .readbackFailed: throw Error.writeFailed
-            // The file is not back at the planned snapshot; the writer kept
-            // the other writer's file or the backup for recovery.
-            case .interveningWriter, .restoreFailed, .failedKeepingBackup: throw Error.rollbackFailed
-            }
-        }
-        catch { throw Error.writeFailed }
+    /// The backup only when the writer kept one, and the version another
+    /// program saved while Ask Key swapped the file.
+    func antigravityRollbackIncomplete(_ failure: ClientConfigFileWriter.Failure) -> Error {
+        var cause = failure
+        var backup: URL?
+        if case .failedKeepingBackup(let underlying, let kept) = failure { (cause, backup) = (underlying, kept) }
+        var preserved: URL?
+        if case .interveningWriter(let kept) = cause { preserved = kept }
+        return .rollbackIncomplete(file: hooksURL, backup: backup, preserved: preserved)
     }
 }

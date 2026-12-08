@@ -318,15 +318,8 @@ enum CommandHookOnboardingSetup {
                     discovery: .unavailable
                 )
             }
-            if let fileError = error as? CommandDiscoveryHookConfigurationError,
-               fileError == .rollbackFailed {
-                return AgentApplyReport(
-                    outcome: .configuredUnverified,
-                    changeStatus: .restoreFailed,
-                    failure: .restoreFailed,
-                    targetSummary: client.rawValue,
-                    discovery: .unavailable
-                )
+            if let restoreFailed = restoreFailedReport(client: client, error: error) {
+                return restoreFailed
             }
             return AgentApplyReport(
                 outcome: .configuredUnverified,
@@ -336,6 +329,25 @@ enum CommandHookOnboardingSetup {
                 discovery: .unavailable
             )
         }
+    }
+}
+
+extension CommandHookOnboardingSetup {
+    /// The report for a hook change Ask Key could not undo, or nil for any
+    /// other error. Files the writer kept go to the recovery notes; without
+    /// a backup, the notes name the hook file instead of claiming one.
+    static func restoreFailedReport(client: AgentClient, error: Error) -> AgentApplyReport? {
+        let files: AgentRecoveryFiles?
+        switch error as? CommandDiscoveryHookConfigurationError {
+        case .rollbackFailed?:
+            files = nil
+        case .rollbackIncomplete(let file, let backup, let preserved)?:
+            files = AgentRecoveryFiles(backup: backup, preserved: preserved, configuration: backup == nil ? file : nil)
+        default:
+            return nil
+        }
+        return AgentApplyReport(outcome: .configuredUnverified, changeStatus: .restoreFailed, failure: .restoreFailed,
+                                targetSummary: client.rawValue, discovery: .unavailable, recoveryFiles: files)
     }
 }
 
