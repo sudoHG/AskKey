@@ -256,14 +256,10 @@ final class AgentOnboardingCoordinator {
             sessions[client] = session
             return
         }
-        if report.failure == nil {
-            session.lastKnownResult = AgentLastKnownResult(
-                outcome: report.outcome,
-                checkedAt: clock(),
-                targetSummary: report.targetSummary,
-                discovery: report.discovery
-            )
-        } else if session.lastKnownResult == nil {
+        // An inconclusive failure keeps an earlier result; a definitive one
+        // is the client's real answer and replaces it.
+        let inconclusive = report.failure.map { !$0.isDefinitiveCheckResult } ?? false
+        if !inconclusive || session.lastKnownResult == nil {
             session.lastKnownResult = AgentLastKnownResult(
                 outcome: report.outcome,
                 checkedAt: clock(),
@@ -312,6 +308,15 @@ final class AgentOnboardingCoordinator {
             session.attempt.failure = lockedChange.flatMap(recoveryFailure)
             sessions[client] = session
             return
+        }
+        if failure.isDefinitiveCheckResult {
+            // Without a report, a definitive failure still means Ask Key
+            // found an existing configuration it does not accept.
+            session.lastKnownResult = AgentLastKnownResult(
+                outcome: .existingConfigUnverified,
+                checkedAt: clock(),
+                targetSummary: session.lastKnownResult?.targetSummary ?? client.rawValue
+            )
         }
         session.attempt.phase = lockedChange != nil ? .recoveryRequired : .needsAction
         session.attempt.failure = failure

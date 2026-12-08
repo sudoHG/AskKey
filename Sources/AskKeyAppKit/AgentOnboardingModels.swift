@@ -225,6 +225,27 @@ package struct AgentOnboardingOperations: Sendable {
 }
 
 extension AgentOnboardingFailure {
+    /// Whether a failed check proves the client's configuration state wrong:
+    /// Ask Key's entry is turned off, overridden or in conflict, or its
+    /// discovery hook is disabled or customized. Checking again gives the
+    /// same answer until the user changes the configuration, so the result
+    /// replaces an earlier success. Every other failure is inconclusive (a
+    /// timeout, a failed process, the helper or Broker unavailable, a state
+    /// the check could not confirm) and keeps the last result. The switch is
+    /// exhaustive so that a new failure has to be classified here.
+    var isDefinitiveCheckResult: Bool {
+        switch self {
+        case .entryDisabled, .entryOverridden, .nameConflict, .ambiguousConfiguration,
+             .hooksDisabled, .customDiscoveryHook:
+            return true
+        case .cancelled, .permissionDenied, .unsupportedVersion, .unsafeConfig, .illegalConfig,
+             .helperMismatch, .brokerUnavailable, .verificationFailed, .restoreFailed, .cliMissing,
+             .timedOut, .claudeWriteTimedOut, .communicationFailed, .planChanged,
+             .discoverySetupFailed, .discoverySetupCancelled:
+            return false
+        }
+    }
+
     static func from(_ error: Error) -> AgentOnboardingFailure {
         if let failure = error as? AgentOnboardingFailure { return failure }
         if let error = error as? ClaudeCodeMCPError {
