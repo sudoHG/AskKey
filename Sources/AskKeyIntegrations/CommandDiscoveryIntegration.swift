@@ -107,12 +107,14 @@ extension CommandDiscoveryClient {
     /// The shell text of a hook handler. The helper path is single-quoted
     /// with the existing escaping; the selector is a fixed client name.
     ///
-    /// The guarded form (ADR 0016) returns the neutral result, empty output
-    /// with status 0, when the helper is not an executable file or exits
-    /// non-zero, for example after Ask Key is deleted or downgraded to a
-    /// helper without the selector. The helper writes its result once, at
-    /// the end, and reports usage errors on stderr, so a failed run leaves
-    /// stdout empty; a result it does print passes through unchanged.
+    /// The guarded form (ADR 0016) prints nothing and exits 0 when the helper
+    /// is not an executable file or exits non-zero, for example after Ask Key
+    /// is deleted or downgraded to a helper without the selector. The helper
+    /// writes its result once, at the end, and reports usage errors on
+    /// stderr, so a failed run leaves stdout empty; a result it does print
+    /// passes through unchanged. For Antigravity the helper's own neutral
+    /// result is `{}`; agy 1.5.26 accepts both `{}` and empty output as no
+    /// injection.
     static func hookCommand(helper: URL, selector: String, form: CommandDiscoveryHookCommandForm) -> String {
         precondition(!selector.isEmpty && selector.unicodeScalars.allSatisfy { ("a"..."z").contains($0) },
                      "Hook selectors are fixed lowercase client names")

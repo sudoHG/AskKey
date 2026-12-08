@@ -9,10 +9,15 @@ import Foundation
 /// only through `ClientConfigFileWriter`. The member is Ask Key's only when it
 /// is exactly the reviewed definition; `"enabled": true` is the default and is
 /// accepted. `"enabled": false`, another handler or another event makes it a
-/// customized hook, and another named hook that runs Ask Key's command makes
-/// a second one. Both are reported and left alone.
+/// customized hook, and another named hook that runs Ask Key's selector makes
+/// a second one. Both are reported and left alone. A named hook whose event
+/// holds something other than an array is a file agy cannot load, so the
+/// file is invalid; other unknown fields are kept as they are.
 extension CommandDiscoveryHookConfiguration {
     static let antigravityHookName = "askkey-discovery"
+    static let antigravityEvents: Set<String> = [
+        "SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop",
+    ]
 
     func antigravityDefinition(_ root: [String: Any]) throws -> Definition {
         let member = try antigravityMember()
@@ -74,7 +79,8 @@ extension CommandDiscoveryHookConfiguration {
     }
 
     /// Whether `bytes` hold Ask Key's member. Throws for a file that does not
-    /// parse, a customized member or a second hook running Ask Key's command.
+    /// parse or that agy cannot load, a customized member or a second hook
+    /// running Ask Key's selector.
     func antigravityHasMember(_ bytes: Data?, definition: Definition) throws -> Bool {
         guard let bytes else { return false }
         let member = try antigravityMember()
@@ -85,11 +91,17 @@ extension CommandDiscoveryHookConfiguration {
             }
             root = members
         } catch { throw Error.invalidHooksFile }
+        for case (_, .object(let fields)) in root {
+            for (event, value) in fields where Self.antigravityEvents.contains(event) {
+                guard case .array = value else { throw Error.invalidHooksFile }
+            }
+        }
         var own: JSONCValue?
         for (name, value) in root {
             if JSONCValue.sameScalars(name, Self.antigravityHookName) { own = value; continue }
+            // As for Codex: the exact command, or one naming the helper and the selector.
             if Self.commands(in: value).contains(where: {
-                definition.commands.contains($0) || $0.contains(format.invocationMarker)
+                definition.commands.contains($0) || ($0.contains("askkey") && $0.contains(format.invocationMarker))
             }) { throw Error.multipleExpectedHooks }
         }
         guard let own else { return false }

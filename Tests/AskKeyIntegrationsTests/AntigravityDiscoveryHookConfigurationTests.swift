@@ -59,7 +59,7 @@ final class AntigravityDiscoveryHookConfigurationTests: XCTestCase {
                     { "matcher": "run_command", "hooks": [ { "type": "command", "command": "./scripts/lint.sh" } ] }
                 ]
             },
-            "safety-gate": {"enabled": false, "PreToolUse": [{"matcher": "run_command",
+            "safety-gate": {"enabled": false, "note": "kept", "PreToolUse": [{"matcher": "run_command",
                 "hooks": [{"command": "./scripts/safety-check.sh"}]}]}
         }
 
@@ -134,20 +134,33 @@ final class AntigravityDiscoveryHookConfigurationTests: XCTestCase {
             }
             XCTAssertEqual(try harness.read(), harness.original, name)
         }
+
+        // A user script that happens to take the same words is not Ask Key's.
+        let script = try Harness(existing: Self.file([
+            "my-reminder": ["SessionStart": [["type": "command", "command": "./scripts/hook antigravity"]]],
+        ]))
+        try script.configuration.apply(plan: script.configuration.preview())
+        XCTAssertTrue(try script.configuration.hasExpectedHook())
     }
 
-    func testFileThatDoesNotParseStopsSetup() throws {
+    func testFileThatDoesNotParseOrLoadStopsSetup() throws {
+        let unloadable: [String: Any] = ["lint": ["SessionStart": ["command": "./lint.sh"]]]
         let files = [
             ("comment", "// mine\n{}\n"), ("trailing comma", #"{"a": {},}"#),
             ("duplicate key", #"{"askkey-discovery": {}, "askkey-discovery": {}}"#),
             ("array root", "[]"), ("empty", ""),
+            ("event not an array", #"{"lint":{"SessionStart":{"command":"./lint.sh"}}}"#),
+            ("event not an array, next to Ask Key's member",
+             Self.file(unloadable.merging(["askkey-discovery": try Self.member()]) { old, _ in old })),
         ]
         for (name, text) in files {
             let harness = try Harness(existing: text)
             XCTAssertThrowsError(try harness.configuration.preview(), name) {
                 XCTAssertEqual($0 as? CommandDiscoveryHookConfigurationError, .invalidHooksFile, name)
             }
-            XCTAssertThrowsError(try harness.configuration.hasExpectedHook(), name)
+            XCTAssertThrowsError(try harness.configuration.hasExpectedHook(), name) {
+                XCTAssertEqual($0 as? CommandDiscoveryHookConfigurationError, .invalidHooksFile, name)
+            }
             XCTAssertEqual(try harness.read(), harness.original, name)
         }
     }

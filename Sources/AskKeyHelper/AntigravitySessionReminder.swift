@@ -9,7 +9,8 @@ import Foundation
 /// `SessionStartHookResult`, whose only field is `injectSteps`. Only
 /// Antigravity's own `SessionStart` envelope gets the message. Anything else,
 /// including another client's envelope or unreadable input, gets `{}`, a
-/// valid result that injects nothing.
+/// valid result that injects nothing. The hook's guard prints nothing when
+/// the helper is missing or fails; agy 1.5.26 accepts both as no injection.
 enum AntigravitySessionReminder {
     static func response(to input: Data?) -> [String: Any] {
         guard let input,
