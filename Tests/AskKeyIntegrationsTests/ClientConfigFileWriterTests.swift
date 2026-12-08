@@ -61,12 +61,37 @@ final class ClientConfigFileWriterTests: XCTestCase {
         let planned = try XCTUnwrap(harness.writer.read())
         var writer = harness.writer
         let file = harness.file
+        let swaps = SwapCounter()
         writer.swapObserver = { step in
-            if step == .willSwap { try? Data("other writer\n".utf8).write(to: file, options: .atomic) }
+            guard step == .willSwap, swaps.next() == 1 else { return }
+            try? Data("other writer\n".utf8).write(to: file, options: .atomic)
         }
         XCTAssertEqual(failure { try writer.write(Data("ask key\n".utf8), expecting: planned) }, .concurrentModification)
+        XCTAssertEqual(swaps.count, 2, "Ask Key's file was swapped in and back out")
         XCTAssertEqual(try harness.contents(), "other writer\n")
         XCTAssertEqual(try harness.directoryListing(), [harness.file.lastPathComponent])
+    }
+
+    func testSaveBetweenRecoveryCheckAndSwapIsKept() throws {
+        let harness = try Harness(existing: "original\n")
+        let planned = try XCTUnwrap(harness.writer.read())
+        var writer = harness.writer
+        let file = harness.file
+        let swaps = SwapCounter()
+        writer.swapObserver = { step in
+            guard step == .willSwap else { return }
+            // The first save races the swap; the second lands after the
+            // recovery check has seen Ask Key's bytes, before the swap back.
+            let text = swaps.next() == 1 ? "second writer\n" : "newest save\n"
+            try? Data(text.utf8).write(to: file, options: .atomic)
+        }
+        guard case .interveningWriter(let preserved)? = failure({
+            try writer.write(Data("ask key\n".utf8), expecting: planned)
+        }) else { return XCTFail("Expected the newest save to be kept") }
+        XCTAssertEqual(swaps.count, 2)
+        XCTAssertEqual(try String(contentsOf: preserved, encoding: .utf8), "newest save\n")
+        XCTAssertEqual(try harness.contents(), "second writer\n")
+        XCTAssertEqual(try harness.directoryListing(), [harness.file.lastPathComponent, preserved.lastPathComponent].sorted())
     }
 
     func testTwoInterveningWritersKeepBothFilesAndReportWhere() throws {
@@ -221,6 +246,13 @@ final class ClientConfigFileWriterTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    private final class SwapCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls = 0
+        var count: Int { lock.lock(); defer { lock.unlock() }; return calls }
+        func next() -> Int { lock.lock(); defer { lock.unlock() }; calls += 1; return calls }
+    }
 
     private func failure<T>(_ body: () throws -> T) -> Failure? {
         do { _ = try body(); return nil } catch { return error as? Failure }

@@ -169,8 +169,16 @@ private extension ClientConfigFileWriter {
         } catch {
             // Another writer's file was displaced. Put it back only while Ask
             // Key's replacement still occupies the path; otherwise keep both.
-            let published = try? snapshot(at: fileURL)
-            guard published == replacement, (try? swap(temporary)) != nil else {
+            guard (try? snapshot(at: fileURL)) == replacement else {
+                removeTemporary = false
+                throw Failure.interveningWriter(preserved: temporary)
+            }
+            swapObserver(.willSwap)
+            let swappedBack = (try? swap(temporary)) != nil
+            swapObserver(.didSwap)
+            // A save between that check and the swap now sits in the
+            // temporary: delete it only if it is exactly Ask Key's bytes.
+            guard swappedBack, (try? snapshot(at: temporary))?.bytes == replacement.bytes else {
                 removeTemporary = false
                 throw Failure.interveningWriter(preserved: temporary)
             }
