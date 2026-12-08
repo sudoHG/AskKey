@@ -103,7 +103,7 @@ final class CodexCommandDiscoveryHookTests: XCTestCase {
         let output = try fixture.call(Data(), arguments: ["hook", "capabilities"])
         let response = try XCTUnwrap(JSONSerialization.jsonObject(with: output) as? [String: Any])
         XCTAssertEqual(response["protocolVersion"] as? Int, 1)
-        XCTAssertEqual(Set(try XCTUnwrap(response["clients"] as? [String])), ["cursor", "grok", "claude", "codex"])
+        XCTAssertEqual(Set(try XCTUnwrap(response["clients"] as? [String])), ["cursor", "grok", "claude", "codex", "copilot"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.stateURL.path))
     }
 

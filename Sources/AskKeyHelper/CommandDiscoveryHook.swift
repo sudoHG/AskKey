@@ -4,8 +4,8 @@ import AskKeyBroker
 /// Adapts native command hooks to the same SSH discovery reminder as Codex.
 /// It never executes tool input or accesses credentials.
 enum CommandDiscoveryHook {
-    /// Claude and Codex send one JSON document terminated by EOF, rather than an MCP
-    /// line. Bound its total size before attempting to decode the envelope.
+    /// Claude, Codex and Copilot send one JSON document terminated by EOF, rather
+    /// than an MCP line. Bound its total size before attempting to decode the envelope.
     static func readClaudeInput(maximumBytes: Int) -> Data? {
         var bytes = Data()
         do {
@@ -23,6 +23,7 @@ enum CommandDiscoveryHook {
         let turn: String?, arguments: [String: Any]
         let store = DiscoveryTurnStore(directory: try BrokerConfiguration.resolvedSocketURL()
             .deletingLastPathComponent().appendingPathComponent("credential-discovery"))
+        if client == "copilot" { return try CopilotDiscoveryHook.response(input: input, store: store) }
         if client == "cursor" {
             // Grok can import Cursor definitions, but delivers Grok's native
             // envelope. Ignore that invocation so its own adapter runs once.
