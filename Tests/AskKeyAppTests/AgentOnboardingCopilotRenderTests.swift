@@ -41,7 +41,7 @@ final class AgentOnboardingCopilotRenderTests: AskKeyAppTestCase {
         if !keepsRenders { try? FileManager.default.removeItem(at: directory) }
     }
 
-    func testCopilotRowInBothLanguagesThroughTheManagementWindow() async throws {
+    func testCopilotRowInBothLanguagesThroughTheManagementWindow() throws {
         let previousLanguage = AppLanguage.current
         defer { AppLanguage.current = previousLanguage }
         var names: [String] = []
@@ -56,12 +56,18 @@ final class AgentOnboardingCopilotRenderTests: AskKeyAppTestCase {
                 XCTAssertTrue(model.vault.reloadCredentials())
                 if state != .page {
                     let report = try checkReport(state)
-                    model.vault.onboarding = AgentOnboardingCoordinator(operations: .init(
+                    let coordinator = AgentOnboardingCoordinator(operations: .init(
                         check: { _, _ in report },
                         apply: { _, _, _ in XCTFail("Rendering must not apply settings"); throw AgentOnboardingFailure.cancelled },
                         authenticate: { XCTFail("Rendering must not authenticate"); return .cancelled }
                     ))
-                    await model.vault.onboarding.startCheck(.copilot)
+                    model.vault.onboarding = coordinator
+                    let checked = expectation(description: "Check finished")
+                    Task { @MainActor in
+                        await coordinator.startCheck(.copilot)
+                        checked.fulfill()
+                    }
+                    wait(for: [checked], timeout: 5)
                 }
                 assertPresentation(state, session: model.vault.onboarding.session(for: .copilot))
                 let name = "0\(index + 1)-\(tag)-\(state.rawValue)"
@@ -136,13 +142,16 @@ final class AgentOnboardingCopilotRenderTests: AskKeyAppTestCase {
 
     private func render(_ model: NoticeLayoutFixtures.Model, as name: String) throws {
         _ = NSApplication.shared
-        let window = ManagementWindowConfiguration.makeWindow(rootView:
-            CredentialManagementView(initialRoute: .agentAccess, previewMode: true)
+        let navigation = ManagementNavigation()
+        navigation.section = .agentAccess
+        navigation.route = .agentAccess
+        let window = ManagementWindowConfiguration.makeWindow(
+            rootView: SettingsView(navigation: navigation)
                 .environment(model.vault)
                 .environment(\.locale, model.vault.appLocale)
-                .preferredColorScheme(.light)
         )
         defer { window.close() }
+        ManagementWindowConfiguration.apply(to: window)
         window.appearance = NSAppearance(named: .aqua)
         let view = try XCTUnwrap(window.contentView)
         settle(window)
