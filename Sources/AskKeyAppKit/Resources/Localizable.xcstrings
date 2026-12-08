@@ -1,6 +1,70 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Ask Key's hook file %@ is outdated or was edited; move it out of the hooks folder, then check again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key's hook file %@ is outdated or was edited; move it out of the hooks folder, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨的钩子文件 %@ 已过期或被改动，把它移出 hooks 文件夹后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key's hook file %@ is outdated or was edited; move it out of the hooks folder, then check again.!!]" } }
+      }
+    },
+    "Another %@ configuration overrides Ask Key's askkey entry; review it, then check again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Another %@ configuration overrides Ask Key's askkey entry; review it, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "另一份 %@ 配置覆盖了请旨的 askkey 条目，核对后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Another %@ configuration overrides Ask Key's askkey entry; review it, then check again.!!]" } }
+      }
+    },
+    "Install Copilot CLI or VS Code, then check again. Before changing anything, Ask Key shows you what will change.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Install Copilot CLI or VS Code, then check again. Before changing anything, Ask Key shows you what will change." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "安装 Copilot CLI 或 VS Code 后再检查一次。改动前，请旨会先给你看要改什么。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Install Copilot CLI or VS Code, then check again. Before changing anything, Ask Key shows you what will change.!!]" } }
+      }
+    },
+    "GitHub Copilot": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "GitHub Copilot" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "GitHub Copilot" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!GitHub Copilot!!]" } }
+      }
+    },
+    "Commands you approve run outside GitHub Copilot's sandbox.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Commands you approve run outside GitHub Copilot's sandbox." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "你批准的命令会在 GitHub Copilot 的沙盒之外运行。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Commands you approve run outside GitHub Copilot's sandbox.!!]" } }
+      }
+    },
+    "Ask Key is turned off in %@; turn it on, then check again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key is turned off in %@; turn it on, then check again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨在 %@ 中已停用，启用后重新检查。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key is turned off in %@; turn it on, then check again.!!]" } }
+      }
+    },
+    "The original settings are in %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The original settings are in %@." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "原始设置在 %@。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The original settings are in %@.!!]" } }
+      }
+    },
+    "A copy saved by another program is in %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A copy saved by another program is in %@." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "另一个程序同时保存的副本在 %@。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!A copy saved by another program is in %@.!!]" } }
+      }
+    },
     "Update and open Ask Key on this iPhone.": {
       "extractionState": "manual",
       "localizations": {

@@ -79,11 +79,11 @@ final class AgentAccessPresentationTests: AskKeyAppTestCase {
                 )
                 let expected: String
                 if language == "en" {
-                    expected = client == .claudeCode
+                    expected = client.startsSessions
                         ? "Start a new \(client.rawValue) session to use it."
                         : "Start a new \(client.rawValue) task to use it."
                 } else {
-                    expected = client == .claudeCode
+                    expected = client.startsSessions
                         ? "新开一个 \(client.rawValue) 会话就能用。" // i18n-literal: Assert the Simplified Chinese catalog value.
                         : "新开一个 \(client.rawValue) 任务就能用。" // i18n-literal: Assert the Simplified Chinese catalog value.
                 }

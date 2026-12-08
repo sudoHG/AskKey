@@ -73,14 +73,18 @@ final class AskKeyE2ETests: E2EBaseCase {
         click("unlock-management")
         click("sidebar-agent")
 
-        for (client, name) in [("cursor", "Cursor"), ("grok", "Grok CLI")] {
+        // GitHub Copilot, like Claude Code, starts sessions rather than tasks.
+        for (client, name, work) in [("cursor", "Cursor", "任务"), ("grok", "Grok CLI", "任务"),
+                                     ("copilot", "GitHub Copilot", "会话")] {
             click("onboarding-review-\(client)")
             click("onboarding-check-\(client)")
             let result = app.descendants(matching: .any)["onboarding-completion-\(client)"].firstMatch
             XCTAssertTrue(result.waitForExistence(timeout: 10), "Missing completion for \(name)")
             let completionText = try XCTUnwrap(result.value as? String)
             XCTAssertTrue(completionText.contains("\(name) 已接入"), completionText)
-            XCTAssertTrue(completionText.contains("新开一个 \(name) 任务"), completionText)
+            XCTAssertTrue(completionText.contains("新开一个 \(name) \(work)"), completionText)
+            // Collapse the row so the next one stays in view.
+            click("onboarding-review-\(client)")
         }
     }
 
@@ -90,7 +94,7 @@ final class AskKeyE2ETests: E2EBaseCase {
         click("unlock-management")
         click("sidebar-agent")
 
-        for client in ["cursor", "grok"] {
+        for client in ["cursor", "grok", "copilot"] {
             click("onboarding-review-\(client)")
             click("onboarding-check-\(client)")
             let discovery = app.staticTexts["onboarding-discovery-\(client)"].firstMatch
@@ -99,6 +103,7 @@ final class AskKeyE2ETests: E2EBaseCase {
             XCTAssertTrue(text.contains("尚未安装"), text)
             XCTAssertFalse(app.descendants(matching: .any)["onboarding-completion-\(client)"].exists)
             XCTAssertTrue(app.buttons["onboarding-check-\(client)"].isHittable)
+            click("onboarding-review-\(client)")
         }
     }
 

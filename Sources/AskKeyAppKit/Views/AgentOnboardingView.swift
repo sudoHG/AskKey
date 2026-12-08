@@ -104,6 +104,7 @@ struct AgentOnboardingView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.md) {
             stepProgress(presentation)
             headlineBlock(client, presentation: presentation)
+            clientNotes(client, presentation: presentation)
             if let plan = session.plan, session.attempt.phase == .readyToConfirm {
                 planDetails(plan)
             }
@@ -172,6 +173,22 @@ struct AgentOnboardingView: View {
             }
         } else {
             headlineTexts(presentation)
+        }
+    }
+
+    @ViewBuilder
+    private func clientNotes(_ client: AgentClient, presentation: AgentAccessPresentation) -> some View {
+        if !presentation.notes.isEmpty {
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                ForEach(presentation.notes, id: \.self) { note in
+                    Text(note)
+                        .font(Theme.Fonts.secondary)
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("onboarding-client-notes-\(client.proofID)")
         }
     }
 
@@ -317,7 +334,7 @@ struct AgentOnboardingView: View {
                     .buttonStyle(.secondaryAction)
                     .accessibilityIdentifier("onboarding-recovery-\(client.proofID)")
                     .popover(isPresented: $showingRecoveryNotes) {
-                        Text(AgentOnboardingCopy.recoveryNotes(for: client))
+                        Text(AgentOnboardingCopy.recoveryNotes(for: client, files: session.attempt.recoveryFiles))
                             .font(Theme.Fonts.secondary)
                             .foregroundStyle(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
@@ -405,6 +422,7 @@ struct AgentOnboardingView: View {
         case .codex: return "chevron.left.forwardslash.chevron.right"
         case .cursor: return "cursorarrow"
         case .grok: return "greaterthan.square"
+        case .copilot: return "person.2"
         }
     }
 

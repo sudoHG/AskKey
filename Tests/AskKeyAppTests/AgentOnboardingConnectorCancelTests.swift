@@ -17,6 +17,10 @@ final class AgentOnboardingConnectorCancelTests: AskKeyAppTestCase {
         try await runConnectorCancel(client: .grok, placeCursorConfig: false)
     }
 
+    func testCopilotCheckCancelGoesThroughConnectorAndKillsProcessGroup() async throws {
+        try await runConnectorCancel(client: .copilot, placeCursorConfig: false)
+    }
+
     func testCancelBeforeConnectorCheckDoesNotSpawn() async throws {
         let env = try IsolatedCancelHome()
         defer { env.tearDown() }
@@ -196,7 +200,7 @@ private struct IsolatedCancelHome {
             seconds: sleepSeconds,
             root: root
         )
-        for name in ["codex", "grok"] {
+        for name in ["codex", "grok", "copilot"] {
             _ = try IsolatedCancelHome.writeSleepCLI(named: name, seconds: sleepSeconds, root: root)
         }
         cursorConfigBytes = try JSONSerialization.data(
@@ -234,6 +238,13 @@ private struct IsolatedCancelHome {
         )
         try Data("\n".utf8).write(to: codex)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: codex.path)
+        let copilot = root.appendingPathComponent(".copilot/mcp-config.json")
+        try FileManager.default.createDirectory(
+            at: copilot.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("\n".utf8).write(to: copilot)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copilot.path)
         connector = AgentClientConnector(
             home: root,
             installationHome: root,
@@ -264,6 +275,7 @@ private struct IsolatedCancelHome {
         case .codex: return CodexUserMCP.userConfigURL(home: root)
         case .cursor: return cursorConfigURL
         case .grok: return root.appendingPathComponent(".grok/config.toml")
+        case .copilot: return root.appendingPathComponent(".copilot/mcp-config.json")
         }
     }
 

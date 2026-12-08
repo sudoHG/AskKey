@@ -338,7 +338,7 @@ final class AgentOnboardingCoordinator {
     private func applyApplyReport(_ client: AgentClient, _ report: AgentApplyReport) {
         var session = session(for: client)
         if let failure = report.failure {
-            if client == .codex || client == .cursor || client == .grok,
+            if client == .codex || client == .cursor || client == .grok || client == .copilot,
                report.discovery != nil {
                 // A local write may have succeeded before a lost response.
                 // Discard the old approval plan: only a fresh read can offer
@@ -347,6 +347,7 @@ final class AgentOnboardingCoordinator {
             }
             session.attempt.failure = failure
             session.attempt.changeStatus = report.changeStatus
+            session.attempt.recoveryFiles = report.recoveryFiles
             switch report.changeStatus {
             case .restoreFailed:
                 session.attempt.phase = .recoveryRequired

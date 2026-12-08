@@ -8,16 +8,31 @@ package enum AgentClient: String, CaseIterable, Identifiable, Sendable {
     case codex = "Codex"
     case cursor = "Cursor"
     case grok = "Grok CLI"
+    case copilot = "GitHub Copilot"
 
     package var id: String { rawValue }
+    /// Names the client in accessibility identifiers and backup directories.
     var proofID: String {
         switch self {
         case .claudeCode: return "claude"
         case .codex: return "codex"
         case .cursor: return "cursor"
         case .grok: return "grok"
+        case .copilot: return "copilot"
         }
     }
+    /// The command-hook integration; Codex's hook has its own writer.
+    var discoveryClient: CommandDiscoveryClient? {
+        switch self {
+        case .claudeCode: return .claude
+        case .codex: return nil
+        case .cursor: return .cursor
+        case .grok: return .grok
+        case .copilot: return .copilot
+        }
+    }
+    /// New work in the client starts as a session rather than a task.
+    var startsSessions: Bool { self == .claudeCode || self == .copilot }
     var isAutomatic: Bool { true }
 
     var connectionPreviewSummary: String {
@@ -148,11 +163,11 @@ struct AgentConnectionGate {
 }
 
 package struct AgentClientConnector: Sendable {
-    private static let claudeMutationLock = NSLock()
-    private static let codexMutationLock = NSLock()
-    private static let cursorMutationLock = NSLock()
-    private static let grokMutationLock = NSLock()
-    private let home: URL
+    /// One lock per client serializes its writes within the App.
+    private static let mutationLocks = Dictionary(
+        uniqueKeysWithValues: AgentClient.allCases.map { ($0, NSLock()) }
+    )
+    let home: URL
     private let installationHome: URL
     private let supportDirectoryOverride: URL?
     private let helperURLOverride: URL?
@@ -183,7 +198,7 @@ package struct AgentClientConnector: Sendable {
 
     package func preview(_ client: AgentClient) throws -> AgentClientPreview {
         switch client {
-        case .claudeCode:
+        case .claudeCode, .copilot:
             let report = try check(client)
             if let failure = report.failure { throw failure }
             return AgentClientPreview(
@@ -209,44 +224,14 @@ package struct AgentClientConnector: Sendable {
     }
 
     package func connect(_ client: AgentClient) throws -> Bool {
-        switch client {
-        case .claudeCode:
-            let report = try check(client)
-            if report.outcome == .verifiedConnected { return true }
-            guard let plan = report.plan, report.failure == nil else {
-                throw report.failure ?? AgentOnboardingFailure.verificationFailed
-            }
-            let result = try apply(client, plan: plan)
-            if let failure = result.failure { throw failure }
-            return result.outcome == .verifiedConnected
-        case .codex:
-            let report = try check(.codex)
-            if report.outcome == .verifiedConnected { return true }
-            guard let plan = report.plan, report.failure == nil else {
-                throw report.failure ?? AgentOnboardingFailure.verificationFailed
-            }
-            let result = try apply(.codex, plan: plan)
-            if let failure = result.failure { throw failure }
-            return result.outcome == .verifiedConnected
-        case .cursor:
-            let report = try check(.cursor)
-            if report.outcome == .verifiedConnected { return true }
-            guard let plan = report.plan, report.failure == nil else {
-                throw report.failure ?? AgentOnboardingFailure.verificationFailed
-            }
-            let result = try apply(.cursor, plan: plan)
-            if let failure = result.failure { throw failure }
-            return result.outcome == .verifiedConnected
-        case .grok:
-            let report = try check(.grok)
-            if report.outcome == .verifiedConnected { return true }
-            guard let plan = report.plan, report.failure == nil else {
-                throw report.failure ?? AgentOnboardingFailure.verificationFailed
-            }
-            let result = try apply(.grok, plan: plan)
-            if let failure = result.failure { throw failure }
-            return result.outcome == .verifiedConnected
+        let report = try check(client)
+        if report.outcome == .verifiedConnected { return true }
+        guard let plan = report.plan, report.failure == nil else {
+            throw report.failure ?? AgentOnboardingFailure.verificationFailed
         }
+        let result = try apply(client, plan: plan)
+        if let failure = result.failure { throw failure }
+        return result.outcome == .verifiedConnected
     }
 
     static func connectCursorExclusively(_ adapter: CursorUserMCPAdapter) throws -> Bool {
@@ -254,13 +239,7 @@ package struct AgentClientConnector: Sendable {
     }
 
     static func performExclusive<T>(client: AgentClient, _ body: () throws -> T) rethrows -> T {
-        let lock: NSLock
-        switch client {
-        case .claudeCode: lock = claudeMutationLock
-        case .codex: lock = codexMutationLock
-        case .cursor: lock = cursorMutationLock
-        case .grok: lock = grokMutationLock
-        }
+        let lock = mutationLocks[client]!
         lock.lock()
         defer { lock.unlock() }
         return try body()
@@ -341,7 +320,7 @@ package struct AgentClientConnector: Sendable {
             ?? VaultConfiguration.daemonSocketURL.deletingLastPathComponent()
     }
 
-    private func resolvedHelperURL() throws -> URL {
+    func resolvedHelperURL() throws -> URL {
         if let helperURLOverride {
             return helperURLOverride
         }
@@ -352,12 +331,8 @@ package struct AgentClientConnector: Sendable {
     }
 
     func commandDiscoveryContext(for client: AgentClient) throws -> CommandDiscoverySetupContext {
-        let discoveryClient: CommandDiscoveryClient
-        switch client {
-        case .claudeCode: discoveryClient = .claude
-        case .cursor: discoveryClient = .cursor
-        case .grok: discoveryClient = .grok
-        default: throw AgentOnboardingFailure.unsupportedVersion
+        guard let discoveryClient = client.discoveryClient else {
+            throw AgentOnboardingFailure.unsupportedVersion
         }
         let helper = try resolvedHelperURL()
         let workingDirectory = home
@@ -379,7 +354,7 @@ package struct AgentClientConnector: Sendable {
         )
     }
 
-    private var isolatedSigning: CodexHelperSigning {
+    var isolatedSigning: CodexHelperSigning {
         helperURLOverride == nil ? .executable : .development
     }
 

@@ -163,7 +163,7 @@ package enum E2EAppRuntime {
                     )
                 }
                 if selectedScenario == "discovery-missing-local",
-                   client == .cursor || client == .grok {
+                   client == .cursor || client == .grok || client == .copilot {
                     return AgentCheckReport(
                         outcome: .verifiedConnected, targetSummary: client.rawValue, plan: nil,
                         failure: nil, discovery: .missing
@@ -171,7 +171,7 @@ package enum E2EAppRuntime {
                 }
                 let discovery: CredentialDiscoveryReadiness? = switch client {
                 case .codex: .enabled
-                case .claudeCode, .cursor, .grok: .configured
+                case .claudeCode, .cursor, .grok, .copilot: .configured
                 }
                 return AgentCheckReport(
                     outcome: .verifiedConnected,

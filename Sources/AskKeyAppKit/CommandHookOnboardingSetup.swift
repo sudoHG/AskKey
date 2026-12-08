@@ -10,7 +10,7 @@ struct CommandDiscoverySetupContext {
 }
 
 /// Product setup for the command-hook discovery integrations used by Cursor,
-/// Claude Code and Grok. The command hook is independent from MCP: a healthy
+/// Claude Code, Grok and GitHub Copilot. The command hook is independent from MCP: a healthy
 /// existing connection is kept while discovery is repaired, and an unhealthy existing
 /// MCP configuration is never overwritten by this flow.
 enum CommandHookOnboardingSetup {
@@ -327,8 +327,10 @@ enum CommandHookOnboardingSetup {
 }
 
 private extension CommandHookOnboardingSetup {
+    /// A changed Claude Code hook or Copilot hook file has its own copy
+    /// instead of the name conflict it maps to elsewhere.
     static func failure(for error: Error, client: AgentClient) -> AgentOnboardingFailure {
-        if client == .claudeCode,
+        if client == .claudeCode || client == .copilot,
            (error as? CommandDiscoveryHookConfigurationError) == .customHookMismatch {
             return .customDiscoveryHook
         }

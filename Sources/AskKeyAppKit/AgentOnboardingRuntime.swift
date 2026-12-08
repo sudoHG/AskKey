@@ -68,6 +68,8 @@ extension AgentClientConnector {
             report = try checkCursor()
         case .grok:
             report = try checkGrok()
+        case .copilot:
+            report = try checkCopilot()
         }
         try throwIfCheckCancelled()
         return report
@@ -103,6 +105,8 @@ extension AgentClientConnector {
             return try applyCursor(plan: plan)
         case .grok:
             return try applyGrok(plan: plan)
+        case .copilot:
+            return try applyCopilot(plan: plan)
         }
     }
 
@@ -116,6 +120,8 @@ extension AgentClientConnector {
             return try cursorAdapter().hasConfiguration()
         case .grok:
             return try grokAdapter().hasConfiguration()
+        case .copilot:
+            return try Self.copilotConfigurationPresent(copilotAdapter())
         }
     }
 
@@ -269,7 +275,7 @@ extension AgentClientConnector {
         }
     }
 
-    private func applyFailure(_ error: Error, plan: AgentOnboardingPlan) -> AgentApplyReport {
+    func applyFailure(_ error: Error, plan: AgentOnboardingPlan) -> AgentApplyReport {
         let failure = AgentOnboardingFailure.from(error)
         let change: AgentChangeStatus
         switch failure {
@@ -284,7 +290,7 @@ extension AgentClientConnector {
         )
     }
 
-    private func localPlan(for client: AgentClient) -> AgentOnboardingPlan {
+    func localPlan(for client: AgentClient) -> AgentOnboardingPlan {
         AgentOnboardingPlan(
             client: client,
             createdAt: Date(),

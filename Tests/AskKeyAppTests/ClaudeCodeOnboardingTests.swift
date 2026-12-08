@@ -7,7 +7,7 @@ import AskKeySystem
 
 final class ClaudeCodeOnboardingTests: AskKeyAppTestCase {
     func testClaudeCodeIsFirstAndUsesItsOwnDiscoveryConfiguration() throws {
-        XCTAssertEqual(AgentClient.allCases, [.claudeCode, .codex, .cursor, .grok])
+        XCTAssertEqual(AgentClient.allCases.first, .claudeCode)
         XCTAssertEqual(AgentClient.claudeCode.rawValue, "Claude Code")
         let fixture = try ClaudeOnboardingFixture()
         let context = try fixture.connector.commandDiscoveryContext(for: .claudeCode)
