@@ -98,6 +98,17 @@ final class CodexCommandDiscoveryHookTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.stateURL.path))
     }
 
+    /// Codex sends a shell command's output in `PostToolUse`. An oversized
+    /// document is read to EOF, so the writer never gets a broken pipe
+    /// (`call` fails on EPIPE), and gets the neutral result.
+    func testOversizedShellOutputIsDrainedAndGivesNoOutputWithoutCreatingState() throws {
+        let fixture = try Fixture()
+        var envelope = fixture.envelope("PostToolUse")
+        envelope["tool_response"] = String(repeating: "x", count: 8 * BrokerLimits.maximumFrameBytes)
+        XCTAssertTrue(try fixture.call(JSONSerialization.data(withJSONObject: envelope)).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.stateURL.path))
+    }
+
     func testHookCapabilitiesAdvertiseCodexWithoutContactingBroker() throws {
         let fixture = try Fixture()
         let output = try fixture.call(Data(), arguments: ["hook", "capabilities"])
@@ -161,6 +172,8 @@ final class CodexCommandDiscoveryHookTests: XCTestCase {
             process.terminationHandler = { _ in exited.fulfill() }
             try process.run()
             defer { if process.isRunning { process.terminate() } }
+            // Report a helper that stops reading early as EPIPE, not SIGPIPE.
+            XCTAssertEqual(fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1), 0)
             try input.fileHandleForWriting.write(contentsOf: data)
             try input.fileHandleForWriting.close()
             XCTAssertEqual(XCTWaiter.wait(for: [exited], timeout: 3), .completed)
