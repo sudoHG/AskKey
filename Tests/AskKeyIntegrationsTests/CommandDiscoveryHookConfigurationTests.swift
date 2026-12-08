@@ -350,9 +350,11 @@ private extension CommandDiscoveryHookConfigurationTests {
             existing: [String: Any]? = nil
         ) throws {
             root = try CommandDiscoveryHookConfigurationTests.makeRoot()
-            hooksURL = root.appendingPathComponent(
-                format == .cursorMerged ? "home/.cursor/hooks.json" : "home/.grok/hooks/askkey-discovery.json"
-            )
+            switch format {
+            case .cursorMerged: hooksURL = root.appendingPathComponent("home/.cursor/hooks.json")
+            case .copilotOwned: hooksURL = root.appendingPathComponent("home/.copilot/hooks/askkey-discovery.json")
+            default: hooksURL = root.appendingPathComponent("home/.grok/hooks/askkey-discovery.json")
+            }
             backupDirectory = root.appendingPathComponent("support/backups")
             let expected = try Self.expectedData(format: format)
             configuration = CommandDiscoveryHookConfiguration(
@@ -399,6 +401,10 @@ private extension CommandDiscoveryHookConfigurationTests {
             switch format {
             case .claudeMerged:
                 return try CommandDiscoveryClient.claude.definition(
+                    helper: URL(fileURLWithPath: "/signed/Ask Key.app/Contents/Resources/askkey")
+                )
+            case .copilotOwned:
+                return try CommandDiscoveryClient.copilot.definition(
                     helper: URL(fileURLWithPath: "/signed/Ask Key.app/Contents/Resources/askkey")
                 )
             case .cursorMerged:

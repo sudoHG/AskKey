@@ -14,17 +14,24 @@ struct RecordedHookClient {
 /// The table for the cross-envelope test (ADR 0016, "Each parser accepts only
 /// its own client's envelope"). Each client task adds its client here.
 enum HookEnvelopeRecordings {
-    static let clients = [cursor, grok, claude, codex]
+    static let clients = [cursor, grok, claude, codex, copilot]
 
     /// Foreign events that an existing parser accepts today. The behavior is
     /// left unchanged; the test fails if this list grows or shrinks. Codex
     /// sends Claude-compatible snake_case events with the same event names,
-    /// so the `claude` parser cannot tell them apart.
+    /// so the `claude` parser cannot tell them apart. Copilot does the same
+    /// when it runs a repository `.claude/settings.json` hook (its PascalCase
+    /// event keys), including `tool_use_id`: ADR 0016's reminder-only case.
+    /// Copilot's catalog name there is `askkey-list_credentials`, which the
+    /// `claude` parser does not recognize, so that extra denial ends with the
+    /// 30-second no-progress release.
     static let knownForeignAcceptance = [
         "claude <- codex UserPromptSubmit",
         "claude <- codex PreToolUse Bash ssh",
         "claude <- codex PreToolUse catalog",
         "claude <- codex PostToolUse catalog",
+        "claude <- copilot UserPromptSubmit (Claude-style)",
+        "claude <- copilot PreToolUse Bash (Claude-style)",
     ]
 
     static let ssh = "ssh example.invalid uptime"
@@ -136,6 +143,55 @@ enum HookEnvelopeRecordings {
                 ("PostToolUse catalog", event("PostToolUse", [
                     "tool_name": "mcp__askkey__list_credentials", "tool_use_id": "codex-catalog", "tool_input": [:],
                     "tool_response": [:],
+                ])),
+            ]
+        )
+    }()
+
+    /// Copilot CLI 1.0.122 sends camelCase payloads with no event name for
+    /// camelCase event keys, and Claude-style payloads for PascalCase keys.
+    static let copilot: RecordedHookClient = {
+        let common: [String: Any] = ["sessionId": "copilot-session", "timestamp": 1_796_000_000_000, "cwd": workspace]
+        func event(_ fields: [String: Any]) -> [String: Any] {
+            common.merging(fields) { _, new in new }
+        }
+        func claudeStyle(_ name: String, _ fields: [String: Any]) -> [String: Any] {
+            fields.merging([
+                "hook_event_name": name, "session_id": "copilot-session",
+                "timestamp": "2026-12-08T00:00:00.000Z", "cwd": workspace,
+            ]) { _, new in new }
+        }
+        let prompt = event(["prompt": "synthetic prompt"])
+        return RecordedHookClient(
+            selector: "copilot", neutralOutput: Data(), seed: prompt,
+            payloads: [
+                ("userPromptSubmitted", prompt),
+                ("preToolUse bash ssh", event([
+                    "toolCallId": "copilot-shell", "toolName": "bash",
+                    "toolArgs": ["command": ssh, "description": "Check uptime"],
+                ])),
+                ("preToolUse catalog", event([
+                    "toolCallId": "copilot-catalog", "toolName": "askkey-list_credentials", "toolArgs": [:],
+                ])),
+                ("postToolUse catalog", event([
+                    "toolCallId": "copilot-catalog", "toolName": "askkey-list_credentials", "toolArgs": [:],
+                    "toolResult": ["resultType": "success", "textResultForLlm": "{}"],
+                ])),
+                ("postToolUseFailure catalog", event([
+                    "toolCallId": "copilot-catalog", "toolName": "askkey-list_credentials", "toolArgs": [:],
+                    "error": "synthetic failure",
+                ])),
+                ("UserPromptSubmit (Claude-style)", claudeStyle("UserPromptSubmit", ["prompt": "synthetic prompt"])),
+                ("PreToolUse Bash (Claude-style)", claudeStyle("PreToolUse", [
+                    "tool_use_id": "copilot-shell", "tool_name": "Bash",
+                    "tool_input": ["command": ssh, "description": "Check uptime"],
+                ])),
+                ("PreToolUse catalog (Claude-style)", claudeStyle("PreToolUse", [
+                    "tool_use_id": "copilot-catalog", "tool_name": "askkey-list_credentials", "tool_input": [:],
+                ])),
+                ("PostToolUse catalog (Claude-style)", claudeStyle("PostToolUse", [
+                    "tool_use_id": "copilot-catalog", "tool_name": "askkey-list_credentials", "tool_input": [:],
+                    "tool_result": ["result_type": "success", "text_result_for_llm": "{}"],
                 ])),
             ]
         )

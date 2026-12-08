@@ -18,7 +18,7 @@ extension CommandDiscoveryHookConfiguration {
         switch format {
         case .claudeMerged:
             return try claudeDefinition(object)
-        case .grokOwned:
+        case .grokOwned, .copilotOwned:
             let commands = allCommands(in: object)
             guard !commands.isEmpty else { throw Error.invalidExpectedHooks }
             return Definition(
@@ -51,6 +51,13 @@ extension CommandDiscoveryHookConfiguration {
                 canonical: try serialize(object, error: .invalidExpectedHooks)
             )
         }
+    }
+
+    /// Copilot's owned file must also be strict JSON without duplicate keys,
+    /// so a second `bash` member cannot hide behind the one that matches.
+    func checkStrictJSON(_ bytes: Data) throws {
+        guard format == .copilotOwned else { return }
+        do { _ = try JSONCDocument(bytes, syntax: .json) } catch { throw Error.invalidHooksFile }
     }
 
     func object(_ bytes: Data, error: Error) throws -> [String: Any] {
@@ -153,7 +160,7 @@ extension CommandDiscoveryHookConfiguration {
 
     private func allCommands(in value: Any) -> [String] {
         if let object = value as? [String: Any] {
-            var values = object["command"].flatMap { $0 as? String }.map { [$0] } ?? []
+            var values = format.handlerCommandKeys.compactMap { object[$0] as? String }
             values += object.values.flatMap { allCommands(in: $0) }
             return values
         }

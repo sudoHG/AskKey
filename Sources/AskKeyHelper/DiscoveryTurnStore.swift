@@ -21,6 +21,7 @@ struct DiscoveryTurnStore {
         // Optional fields keep existing Cursor/Grok state readable.
         var claudeTurns: [String: Generation]?
         var claudeCalls: [String: Generation]?
+        var copilotTurns: [String: Generation]?
     }
     let directory: URL
 
@@ -32,6 +33,47 @@ struct DiscoveryTurnStore {
                 key: UUID().uuidString, touched: Date().timeIntervalSince1970
             )
             state.claudeTurns = turns
+        }
+    }
+
+    func beginCopilotTurn(session: String) throws {
+        guard !session.isEmpty, session.utf8.count <= 4096 else { throw Failure.invalid }
+        try withState { state in
+            var turns = state.copilotTurns ?? [:]
+            turns[Self.hash(["copilot", session])] = Generation(
+                key: UUID().uuidString, touched: Date().timeIntervalSince1970
+            )
+            state.copilotTurns = turns
+        }
+    }
+
+    /// GitHub Copilot sends no turn ID and also fires `userPromptSubmitted`
+    /// for a message sent while the agent is still working. A tool's callback
+    /// arrives before the agent stops, so a catalog callback that follows a
+    /// newer prompt belongs to work still in progress. Any finished catalog
+    /// call therefore settles the session's current turn, whether or not its
+    /// start was recorded: a mistaken settle skips one reminder, and a
+    /// mistaken block stops a shell command. `catalog` is nil for an SSH
+    /// check, which records no progress.
+    func copilotCatalogAttemptSettled(session: String, catalog: Phase?) throws -> Bool {
+        guard !session.isEmpty, session.utf8.count <= 4096 else { throw Failure.invalid }
+        return try withState { state in
+            let now = Date().timeIntervalSince1970
+            state.turns = state.turns.filter { now - $0.value.touched < 86_400 }
+            var turns = state.copilotTurns ?? [:]
+            let sessionKey = Self.hash(["copilot", session])
+            let key = turns[sessionKey]?.key ?? UUID().uuidString
+            turns[sessionKey] = Generation(key: key, touched: now)
+            state.copilotTurns = turns
+            var entry = state.turns[key] ?? Turn(touched: now)
+            switch catalog {
+            case .before?: entry.touched = now
+            case .after?: entry.completed = true; entry.touched = now
+            case nil: break
+            }
+            state.turns[key] = entry
+            Self.limitTurns(&state)
+            return entry.completed || now - entry.touched >= 30
         }
     }
 
@@ -104,17 +146,20 @@ struct DiscoveryTurnStore {
                 if client != "codex" || progressed { entry.touched = now }
                 state.turns[key] = entry
             }
-            if state.turns.count > 256 {
-                for key in state.turns.sorted(by: { $0.value.touched < $1.value.touched })
-                    .prefix(state.turns.count - 256).map(\.key) {
-                    state.turns.removeValue(forKey: key)
-                }
-            }
+            Self.limitTurns(&state)
             // Missing tools and lost post callbacks must not turn a routing
             // reminder into a permanent execution barrier. After 30 seconds
             // without catalog progress, continue with normal client/Broker
             // permissions. Do not falsely record a completed catalog lookup.
             return entry.completed || now - entry.touched >= 30
+        }
+    }
+
+    private static func limitTurns(_ state: inout State) {
+        guard state.turns.count > 256 else { return }
+        for key in state.turns.sorted(by: { $0.value.touched < $1.value.touched })
+            .prefix(state.turns.count - 256).map(\.key) {
+            state.turns.removeValue(forKey: key)
         }
     }
 
@@ -158,12 +203,13 @@ struct DiscoveryTurnStore {
                 .prefix(max(0, entries.count - 512)).map(\.key) { entries.removeValue(forKey: key) }
             if isCalls { state.grokCalls = entries } else { state.grokTurns = entries }
         }
-        for isCalls in [false, true] {
-            guard var entries = isCalls ? state.claudeCalls : state.claudeTurns else { continue }
+        let optional: [WritableKeyPath<State, [String: Generation]?>] = [\.claudeTurns, \.claudeCalls, \.copilotTurns]
+        for path in optional {
+            guard var entries = state[keyPath: path] else { continue }
             entries = entries.filter { $0.value.touched > cutoff }
             for key in entries.sorted(by: { $0.value.touched < $1.value.touched })
                 .prefix(max(0, entries.count - 512)).map(\.key) { entries.removeValue(forKey: key) }
-            if isCalls { state.claudeCalls = entries } else { state.claudeTurns = entries }
+            state[keyPath: path] = entries
         }
         let next = try JSONEncoder().encode(state)
         guard next.count <= 1_048_576 else { throw Failure.invalid }

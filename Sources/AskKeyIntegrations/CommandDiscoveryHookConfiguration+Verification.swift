@@ -9,13 +9,14 @@ extension CommandDiscoveryHookConfiguration {
         return try hasExpectedHook(in: snapshot.bytes, definition: definition)
     }
     private func hasExpectedHook(in bytes: Data, definition: Definition) throws -> Bool {
+        try checkStrictJSON(bytes)
         let existing = try object(bytes, error: .invalidHooksFile)
         switch format {
         case .claudeMerged:
             _ = try CommandHookJSON.parse(bytes)
             try checkClaudeHooksEnabled(in: existing)
             return try claudeMatches(in: existing, definition: definition).count == definition.groups.count
-        case .grokOwned:
+        case .grokOwned, .copilotOwned:
             if jsonEqual(existing, definition.root) { return true }
             if containsOwnLike(in: existing, commands: definition.commands) {
                 throw Error.customHookMismatch

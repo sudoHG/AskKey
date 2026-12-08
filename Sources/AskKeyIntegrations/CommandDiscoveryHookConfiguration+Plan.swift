@@ -12,8 +12,9 @@ extension CommandDiscoveryHookConfiguration {
         switch format {
         case .claudeMerged:
             return try claudePlan(snapshot: snapshot, definition: definition)
-        case .grokOwned:
+        case .grokOwned, .copilotOwned:
             if let snapshot {
+                try checkStrictJSON(snapshot.bytes)
                 let existing = try object(snapshot.bytes, error: .invalidHooksFile)
                 if jsonEqual(existing, definition.root) { return noChange(snapshot) }
                 if containsOwnLike(in: existing, commands: definition.commands) {
@@ -23,7 +24,7 @@ extension CommandDiscoveryHookConfiguration {
             }
             return CommandDiscoveryHookPlan(
                 before: nil, after: definition.canonical, changed: true,
-                summary: "Add Ask Key's Grok discovery command hook.", format: format,
+                summary: "Add Ask Key's \(format.name) discovery command hook.", format: format,
                 beforeMode: nil, afterMode: 0o600
             )
 

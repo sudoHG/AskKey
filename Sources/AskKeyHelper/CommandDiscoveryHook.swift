@@ -4,17 +4,28 @@ import AskKeyBroker
 /// Adapts native command hooks to the same SSH discovery reminder as Codex.
 /// It never executes tool input or accesses credentials.
 enum CommandDiscoveryHook {
-    /// Claude and Codex send one JSON document terminated by EOF, rather than an MCP
-    /// line. Bound its total size before attempting to decode the envelope.
-    static func readClaudeInput(maximumBytes: Int) -> Data? {
+    /// Claude, Codex and Copilot send one JSON document terminated by EOF, rather
+    /// than an MCP line. Bound its total size before attempting to decode the envelope.
+    /// With `drainingExcess`, an oversized document is still read to EOF and
+    /// discarded, so the client never sees a broken pipe (Copilot sends whole
+    /// shell output in `postToolUse`).
+    static func readClaudeInput(maximumBytes: Int, drainingExcess: Bool = false) -> Data? {
         var bytes = Data()
+        var oversized = false
         do {
-            while let chunk = try FileHandle.standardInput.read(upToCount: 8192), !chunk.isEmpty {
-                guard bytes.count + chunk.count <= maximumBytes else { return nil }
+            while let chunk = try FileHandle.standardInput.read(upToCount: oversized ? 65_536 : 8192),
+                  !chunk.isEmpty {
+                if oversized { continue }
+                guard bytes.count + chunk.count <= maximumBytes else {
+                    guard drainingExcess else { return nil }
+                    oversized = true
+                    bytes = Data()
+                    continue
+                }
                 bytes.append(chunk)
             }
         } catch { return nil }
-        return bytes
+        return oversized ? nil : bytes
     }
 
     static func response(client: String, input: [String: Any]) throws -> [String: Any] {
@@ -23,6 +34,7 @@ enum CommandDiscoveryHook {
         let turn: String?, arguments: [String: Any]
         let store = DiscoveryTurnStore(directory: try BrokerConfiguration.resolvedSocketURL()
             .deletingLastPathComponent().appendingPathComponent("credential-discovery"))
+        if client == "copilot" { return try CopilotDiscoveryHook.response(input: input, store: store) }
         if client == "cursor" {
             // Grok can import Cursor definitions, but delivers Grok's native
             // envelope. Ignore that invocation so its own adapter runs once.
