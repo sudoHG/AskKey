@@ -33,8 +33,8 @@ ADR 0004 constrains any sync. ADR 0012 left its upload and sync requirements bin
 
 - **In the sync channel,** credential values and metadata (name, usage instructions, notes, group, expiry) leave a Mac only as ciphertext that member Macs can read. Paired iPhones still receive credential names in approval requests, as before (ADR 0014).
 - **No change made on another Mac** creates an Allow, an approval or a timed allowance.
-- **Each Mac compares versions itself:** it turns its Allow into Ask every time when a remote change reactivates a credential or changes its delivery mappings or usage instructions.
-- **A departed Mac** cannot enroll or remove anyone.
+- **Each Mac compares versions itself:** it turns its Allow into Ask every time when a version it applies shows a reactivation, a changed delivery mapping or changed usage instructions, or carries a raised access generation.
+- **A departed Mac** cannot enroll or remove anyone on a Mac that has applied its departure.
 - **No Mac applies a version** older than one it has already applied.
 
 **From whom.**
@@ -53,8 +53,9 @@ ADR 0004 constrains any sync. ADR 0012 left its upload and sync requirements bin
 **What is accepted.**
 
 - **Removal.** A departed Mac keeps everything it received, and can read anything sealed under a key it held. That includes a change another member writes before that member switches to the new key; if CloudKit withholds the removal from that member, nothing bounds how long this lasts.
-- **Standing Allow.** Under a standing Allow, another member can replace a value. A target may treat that value as configuration that decides what it runs (decision 3).
-- **Withholding.** CloudKit can keep a Mac on stale data, or on one branch of a forked membership history, and suppress notices, until another member's head reveals the gap.
+- **Standing Allow.** Under a standing Allow, another member can replace a value. A target may treat that value as configuration that decides what it runs (decision 3). A malicious member can also hide and then unhide a credential without raising its generation while a Mac sleeps; that Mac's Allow survives.
+- **Withholding.** CloudKit can keep a Mac on stale data and suppress notices until another member's head reveals the gap.
+- **A departed Mac that is still signed in.** It can fork the membership chain, which freezes sync on every Mac that sees the fork. If it also deletes the real statement, a member that has not yet fetched its departure follows its branch until a member saves that statement again, or until the person compares the Devices lists.
 - **Metadata.** Apple sees counts, padded sizes, change times and which device saved each record.
 - **Delay.** A restriction made on another Mac takes effect at the next fetch.
 - **No recovery from iCloud.** Once no member remains, iCloud offers no way back. Backup files are the recovery path.
@@ -83,9 +84,11 @@ ADR 0004 constrains any sync. ADR 0012 left its upload and sync requirements bin
 - differs in any delivery mapping, including an added or removed component;
 - differs in its usage instructions (decision 3).
 
-The writer cannot avoid this comparison, because the receiving Mac makes it.
+The writer cannot avoid this comparison, because the receiving Mac makes it. It runs against the old row, and the resulting permission commits in the same transaction as the new version (Receiving a version, step 5).
 
-Each version also carries an **access generation**, which honest writers raise with each of those changes. It covers changes that happened in versions this Mac never saw, such as a hide followed by an unhide. A raised generation also resets Allow. A version whose generation is lower than the one it replaces is refused. Local changes reset nothing on the Mac where the person made them.
+Each version also carries an **access generation**, which honest writers raise with each of those changes. It covers changes in versions this Mac never saw, such as a hide followed by an unhide. A raised generation also resets Allow. A version whose generation is lower than the one it replaces has its content refused, but its restrictions still apply (step 4). Local changes reset nothing on the Mac where the person made them.
+
+The guarantee therefore covers the transitions a Mac observes, and the generations that honest writers raise. A malicious member can hide and then unhide a credential without raising the generation while this Mac sleeps, and this Mac's Allow then survives. That is accepted.
 
 On each Mac the effective permission is:
 
@@ -97,7 +100,10 @@ On each Mac the effective permission is:
 
 - **Library key.** 256 random bits for each **key epoch**. A content key derived from the epoch key seals items and heads.
 - **Membership key.** 256 random bits, fixed for the life of the library. It seals membership statements, which keeps them from Apple; their authority comes from their signatures. Former members keep the membership key, so they can read later statements: who joins and who leaves, never content.
-- **Envelopes.** An envelope is sealed with ADR 0015's hybrid sealing to one Mac's recipient keys, scoped to the library ID, and carried inside a signed statement. It holds the membership key and one or more epoch keys.
+- **Envelopes.** An envelope is sealed with ADR 0015's hybrid sealing to one Mac's recipient keys, and holds the membership key and one or more epoch keys.
+  - It travels in its statement's record beside the membership-sealed body, not inside it, and the statement's signatures cover it.
+  - Its sealing binds the library ID, the recipient and the statement's place in the chain.
+  - An Add's envelope also binds the pairing transcript, and carries a tag derived from it, so the joining Mac can find and open its envelope before it holds any library key.
 - **At rest, a Mac stores only envelopes sealed to its own Secure Enclave recipient keys,** and unseals them into memory when needed. Those keys work after first unlock without a prompt.
   - A copy moved to another Mac by Migration Assistant or Time Machine opens nothing, because the Secure Enclave keys do not move (ADR 0013). That Mac asks to join again.
   - No Mac's vault key ever leaves that Mac (decision 1). The Broker and the helper never load sync keys.
@@ -107,11 +113,11 @@ On each Mac the effective permission is:
 |---|---|---|
 | `SyncItem` (credentials and groups) and `SyncHead` | the epoch's content key | members that hold that epoch, and former members for every epoch they held |
 | `SyncMember` (membership statements) | the membership key, and signed | every member and former member |
-| Envelopes, inside statements | the recipient's Secure Enclave keys | that Mac only |
+| Envelopes, beside statements | the recipient's Secure Enclave keys | that Mac only |
 
 This covers three cases:
 
-- **A Mac that joins after rotations.** Its envelope holds the membership key and every epoch key still in use. It follows the membership chain from the founding statement.
+- **A Mac that joins after rotations.** It finds its envelope in its Add record by the transcript tag. The envelope holds the membership key and every epoch key still in use. The Mac then follows the membership chain from Found to its Add.
 - **A member that missed two rotations.** Each rotation carried an envelope for it, so it opens the newest one directly.
 - **A departed Mac.** It reads its own removal with the membership key.
 
@@ -121,13 +127,15 @@ Membership is a **chain** of signed statements, and **one rule governs it:**
 
 > A statement is valid only if it names the digest of the statement before it, and its signer is a member of the set that the chain produces up to that point.
 
-Each Mac follows the chain from the founding statement. Each statement is saved under a record name derived from its predecessor's digest, with CloudKit's change tag. Two honest Macs that append at once therefore collide; the loser reads the new tip and appends again if its change still makes sense.
+**Found** is the base case: the only statement with no predecessor, signed by the founder's approval keys. A Mac trusts it because the Add that admitted that Mac, verified with the card of the member it paired with, commits to the chain back to Found.
+
+Each statement is saved under a record name derived from its own digest, so two children of one statement both stay visible. A separate **tip** record, saved with CloudKit's change tag, names the latest statement. An appender first moves the tip, then saves its statement; if the tip moved under it, the appender reads the new tip and appends again if its change still makes sense. A Mac that finds a statement it applied missing saves it again.
 
 | Statement | Signed with | Effect |
 |---|---|---|
 | Found | the founder's approval keys | creates the library ID, epoch 1 and the founder's membership, with its envelope |
 | Add | the adding member's approval keys, in the management session after fresh system authentication | admits one Mac, with an envelope for the current epoch keys |
-| Remove | message keys | removes a member, rotates the key, and lists the departed Mac's versions it applied (see Removal) |
+| Remove | message keys | removes a current member, named by its Add or Found; rotates the key; lists the departed Mac's versions it applied (see Removal) |
 | Leave | the departing Mac's approval keys, after system authentication there | removes its signer; the next member to act appends a Rotate |
 | Rotate | message keys | a new epoch, with an envelope for each current member, and the departed Mac's versions it applied |
 
@@ -135,24 +143,23 @@ Add and Leave carry approval-key signatures under ADR 0013's invariant: an Add h
 
 What the rule implies:
 
-- **A departed Mac** (removed or left) can append nothing after its departure, in any delivery order: it cannot enroll, remove or rotate.
+- **A departed Mac** (removed or left) can append nothing after its departure, in any delivery order. On a Mac that has applied its departure, it cannot enroll, remove or rotate.
 - **Macs a departed Mac enrolled earlier** stay members (decision 6). The removal screen lists them as "added by", each with **Remove**.
-- **Statements naming earlier points.** A statement that a departed Mac signs against an earlier point, where it was still a member, makes a second child of a statement: a **fork**.
-  - A Mac that sees a fork stops sending and shows the signer of each branch. It keeps the branch it applied first until the person chooses one on that Mac.
-  - A fork costs availability, as deleting the zone does. It can mislead only a Mac from which CloudKit withholds the real chain.
 - **Removal is final.** A Remove or Leave names the Add or Found that it cancels. That Mac returns only through a new pairing and a new Add.
-- **Concurrent changes.** Two removals that race are serialized by the chain: the second is invalid if its signer was the target of the first. Two Adds are serialized the same way, so the eighth member is a limit the chain enforces. Only a fork can exceed it, and every Mac that sees the fork shows it.
+- **Concurrent changes.** Two removals that race are serialized by the tip: the second is invalid if its signer was the target of the first. Two Adds are serialized the same way, so on one chain the eighth member is a hard limit.
+- **Forks.** A departed Mac that is still signed in can save a statement against an earlier point, where it was still a member. That makes a second child of a statement: a **fork**.
+  - **Freeze.** On a fork, or on any evidence that a Mac cannot place, the Mac stops applying remote statements and versions, and stops sending. Evidence includes a record it cannot open, and a head whose digest at some chain position differs from this Mac's digest there, even a head that is behind. The Mac shows each branch and who signed it. It resumes by itself if the evidence later fits its chain; a fork needs the person.
+  - **Choosing a branch.** The person chooses a branch on that Mac, by comparing the Devices lists on their Macs. Before sends resume, a member of the chosen branch rotates to a fresh epoch sealed only to that branch's members.
+  - **What cannot be undone.** Keys already released on the other branch cannot be recalled, and the eight-member limit applies to each branch separately.
+  - **Deleting the real statement.** A departed Mac that also deletes the real statement leads a member that has not yet fetched its departure onto its own branch. There it can enroll and remove. This lasts until a member saves the statement again or the person compares the Devices lists (What is accepted).
 
 **Sending.**
 
 - A member fetches, and follows the chain, before it sends.
 - It sends only under the epoch of the latest rotation in its chain, and only if no Remove or Leave follows that rotation.
-- It stops sending whenever verified evidence shows a chain position or an epoch beyond its own: a statement, a record, or another member's head. It resumes once it has fetched and applied up to that point. If it cannot get there, it shows that it may have been removed, or that changes are being withheld.
+- It also stops when verified evidence shows a chain position or an epoch beyond its own: a statement, a record, or another member's head. It resumes once it has fetched and applied up to that point. If it cannot get there, it freezes as for a fork, and shows that it may have been removed or that changes are being withheld.
 
-**Visibility.** Every member, the enroller included, lists the members, who added each and when. A notice about a new member stays until the person dismisses it. Heads carry each member's chain position:
-
-- a member that is behind shows as not yet updated;
-- a member that is ahead, or at the same position with a different digest, is evidence that stops sending and is shown.
+**Visibility.** Every member, the enroller included, lists the members, who added each and when. A notice about a new member stays until the person dismisses it. Heads carry each member's chain position and the digest there. A member whose digest matches this Mac's at a position that is behind shows as not yet updated; any mismatch is a fork.
 
 ### Joining a Mac
 
@@ -163,8 +170,8 @@ The joining Mac must be in no library. Both Macs need macOS 26, a Secure Enclave
 3. **Pairing.** The exchange is ADR 0015's, with a Mac as responder and a transcript label for sync enrollment. The library ID is bound into the transcript.
 4. **First code: the member checks the joining Mac.** The joining Mac shows a six-digit code, and the person types it on the member. The member then asks for system authentication. Its confirmation says that the named Mac will be able to read every credential in the library, and that removing it later cannot take this back.
 5. **Second code: the joining Mac checks the member.** The member shows a second code, derived from the same transcript with another label, and the person types it on the joining Mac. Until it matches, the joining Mac signs nothing and uploads nothing. Neither side can steer either code (ADR 0013), so a substituted link leads the joining Mac to a Mac whose code the person never sees. The joining Mac then confirms with system authentication.
-6. **The library is released.** Once the member holds that verified confirmation, it appends the Add, with the envelope and its own head counter. A founder first appends Found and uploads its credentials. **The member's confirmation in step 4 is what releases the library.** If the chain moved in the meantime, the member checks the limit again and either appends again or tells the person. Neither Mac adds a paired-device entry.
-7. **The joining Mac plans its merge.** It fetches the zone for the bound library ID and follows the chain to its Add. It checks that the Add is signed by the member it paired with, and opens its envelope. It then checks items against a head from that member with at least the Add's counter. It writes nothing yet, and plans the merge of its own credentials:
+6. **The library is released.** Once the member holds that verified confirmation, it appends the Add, with its own head counter and, beside it, the transcript-bound envelope. A founder first appends Found and uploads its credentials. **The member's confirmation in step 4 is what releases the library.** If the chain moved in the meantime, the member checks the limit again and either appends again or tells the person. Neither Mac adds a paired-device entry.
+7. **The joining Mac plans its merge.** It fetches the zone for the bound library ID, finds its envelope by the transcript tag and opens it. With the membership key it follows the chain from Found to its Add, and checks that the Add is signed by the member it paired with and covers that envelope. It then checks items against a head from that member with at least the Add's counter. It writes nothing yet, and plans the merge of its own credentials:
    - a credential whose name is free is added to the library;
    - a credential identical in content by ADR 0012's rule is linked to the library's record;
    - where linked copies differ in Hidden, recycle state, expiry or group, the plan lists the difference, and the stricter Hidden, recycle state and earlier expiry apply;
@@ -179,7 +186,7 @@ The joining Mac must be in no library. Both Macs need macOS 26, a Secure Enclave
 ### Records and transport
 
 - **Layout.** One custom zone per library, `library_<library ID>`, in the existing container's private database.
-  - Three record types: `SyncItem` (one per credential and one per group), `SyncMember` (statements) and `SyncHead` (one per member).
+  - Three record types: `SyncItem` (one per credential and one per group), `SyncMember` (statements with their envelopes, and the tip) and `SyncHead` (one per member).
   - Item and head names are random 16-byte IDs, never derived from a credential's name or ID. Each Mac maps them to its own credential IDs.
   - The record types go into `CloudKit/schema.ckdb`, and into Development before Production (#290).
   - Each Mac creates its CloudKit sync engine only once it founds or joins a library.
@@ -198,7 +205,7 @@ The joining Mac must be in no library. Both Macs need macOS 26, a Secure Enclave
 
   Without an unsent local change, this means "apply any authorized version that is newer", and missing intermediate versions do no harm. The rule also catches a version that overwrote a saved one on a server that ignored the change tag.
 - **Counters after a restore.** Each Mac keeps its writer counter's high-water mark in a keychain item. If its database is behind that mark, which is what a database-only restore leaves, it writes nothing until a fetch has returned its own versions up to the mark. A restore of the whole Mac, keychain included, is not detected: the Mac can reuse counters, and its new versions can silently replace its own later edits on other Macs (see Limits).
-- **Repair.** A Mac sometimes fetches a record that is missing, does not open, or is dominated by a version it holds. It then saves its own version again, at most once per record per hour. A record that does not open or verify also shows as tampering in the Devices section.
+- **Repair.** When a Mac finds a record missing, or dominated by a version it holds, it saves its own version again, at most once per record per hour. It never repairs with a held version. A record that does not open or verify is evidence the Mac cannot place: it freezes the Mac (see Forks), and shows as tampering in the Devices section. If the cause stays unknown, the person can tell the Mac to ignore that record, which is then repaired like a missing one.
 - **Tombstones.** Permanent deletion saves a final version with no content, and members never delete library records.
   - By default, every remote tombstone first moves the credential into this Mac's Recycle Bin. The Mac deletes it 30 days after it applied the recycle, never counting from the originating deleted time (decision 8). Every automatic purge uses that local time; today's purge reads the originating deleted time.
   - Restoring a credential whose record already holds a tombstone re-creates it as a new record.
@@ -223,15 +230,20 @@ The joining Mac must be in no library. Both Macs need macOS 26, a Secure Enclave
 
 ### Receiving a version
 
-1. **Follow the chain first.** Process new statements before any item.
-2. **Open and authorize the item.** On failure, apply the repair rule.
-   - The writer must be a current member that holds the item's epoch.
-   - Once a Mac has departed, its versions apply only if the Remove or Rotate that excluded it lists them. Any other version it wrote is held for the person to keep or discard, including one this Mac had already applied.
-   - A version under an old epoch is accepted only from a current member, and goes on Credentials to Change if a departed Mac held that epoch.
-3. **Verify and validate.** Verify both signatures with the writer's card, and validate the content as creation does. Refuse a version whose access generation is lower than the one it replaces.
-4. **Restrictions apply at once.** If a version would hide, recycle or shorten the expiry of a credential this Mac knows, that restriction applies to the credential at once, under the local access gate. This holds even while the rest of the version waits on a conflict or a name collision.
-5. **Apply the version rule.** A version that applies goes through the Vault's management change path, in one transaction under the local vault key, together with the engine state. Name collisions are evaluated after the whole fetch has been applied, and a held arrival is retried when its name becomes free. Plaintext exists only in memory.
-6. **Revalidate** as a local management change does (ADR 0002): cancel the credential's pending requests, remove it from timed allowances, stop prepared runs that have not passed the final launch check, and clean up delivered temporary files. Then apply the Allow comparison and fire the catalog-change notification.
+1. **Follow the chain first.** Before applying or repairing anything from a fetch, process every new statement and check every head's chain position. On a fork, or on evidence the Mac cannot place, freeze (see Forks).
+2. **Open the item.** A record that does not open freezes the Mac, as above.
+3. **Check eligibility, signatures and order.** A version is eligible when either:
+   - its writer is a current member that holds the item's epoch; or
+   - it is an exact signed version, matched by digest, that is listed by the Remove or Rotate that excluded its writer.
+
+   Every other version by a departed writer is **held** for the person to keep or discard. If this Mac had already applied such a version, it is withdrawn from Broker use when the Remove arrives: that credential counts as Hidden on this Mac until the person decides. Keeping a held version saves it again as this Mac's own.
+
+   The hold protects exact signed versions only. If a survivor edits a credential after applying such a version, the edit carries that content forward under the survivor's signature. That is accepted, and provenance is not tracked.
+
+   A version under an old epoch from a current member goes on Credentials to Change if a departed Mac held that epoch. Finally, verify both signatures with the writer's card, validate the content as creation does, and compare vectors.
+4. **Restrictions apply at once.** A verified version that dominates or is concurrent with this Mac's version can hide or recycle a credential this Mac knows, or shorten its expiry. That restriction applies at once, under the local access gate, even when a lower access generation, a conflict or a name collision keeps the rest of its content from applying. Dominated versions are ignored.
+5. **Apply the version rule.** Refuse the content of a version whose access generation is lower than the one it replaces. A version that applies goes through the Vault's management change path in one transaction under the local vault key. That transaction also commits the effective permission, from the Allow comparison against the old row, and the engine state. Name collisions are evaluated after the whole fetch has been applied, and a held arrival is retried when its name becomes free. Plaintext exists only in memory.
+6. **Revalidate** as a local management change does (ADR 0002): cancel the credential's pending requests, remove it from timed allowances, stop prepared runs that have not passed the final launch check, and clean up delivered temporary files. Then fire the catalog-change notification.
 
 Each Mac keeps a bounded local list of the remote changes it applied: which Mac, which credential, what kind of change, and when. The list marks unhides, restores, expiry changes and deletions.
 
@@ -241,7 +253,7 @@ While a conflict is open, the restrictions in step 4 hold, and everything else s
 
 - **Concurrent edits.** The Mac that holds its own conflicting version saves it as a **branch**: a new `SyncItem` linked to the original record. Every member then shows the same conflict.
   - The choices are **Keep This Mac's**, **Keep the Other's** and **Keep Both**; with Keep Both, the other version becomes `<name> (from <Mac>)`. Values are masked, and revealing one needs system authentication.
-  - Resolving needs the management session and system authentication. The resolution's vector dominates both tips, and it names both tip digests. It then tombstones the branch.
+  - Resolving needs the management session and system authentication. The resolution's vector dominates both tips, and it names both tip digests. It then tombstones the branch. Every Mac that applies the resolution runs the Allow comparison, as for any version, and so does the resolving Mac when it chooses **Keep the Other's**.
   - Versions with identical content are not a conflict, and fields are never merged (decision 4).
 - **Delete versus edit.** Recycling and restoring are versions, so they conflict like edits. Against a tombstone, the person can keep the edit, which re-creates it as a new record, or accept the deletion.
 - **Name collisions.** When an arriving credential has the name of a different credential, this Mac keeps its own, and holds the arrival out of its library and its catalog. A Mac that has neither takes the one with the lower record name. The person renames one, keeps both under different names, or keeps one.
@@ -254,7 +266,7 @@ While a conflict is open, the restrictions in step 4 hold, and everything else s
   - The person is asked whether that Mac is lost or out of their control. **Yes** puts every credential it could read on **Credentials to Change**. **No** (the Mac was replaced or reset) adds one collapsed entry, which expands to the full list.
 - **Leave.** On the departing Mac, with system authentication, the person chooses **Leave Sync**, which adds one collapsed entry on the other members. The next member to act appends a Rotate. Cancelling a join is a Leave.
 - **Local erase.** It tries to publish a Leave for at most 10 seconds, then erases without waiting, as ADR 0013 requires. It deletes the envelopes, sync tables and engine state with the rest of the library. A Mac erased offline stays a member until it is removed from another member.
-- **Re-encryption.** After a rotation, the rotating Mac re-encrypts every item from its own stored signed bytes, never from what CloudKit holds at that moment. Other members re-encrypt only versions they hold that it lacks and that pass step 2. The inner bytes stay the same, so the original signatures stay valid.
+- **Re-encryption.** After a rotation, the rotating Mac re-encrypts every item from its own stored signed bytes, never from what CloudKit holds at that moment. Other members re-encrypt only versions they hold that it lacks and that are eligible (Receiving a version, step 3). The inner bytes stay the same, so the original signatures stay valid.
 - **Protection is per member.** A member stops exposing its new writes only once it holds the new epoch.
   - Until then, the departed Mac can read what that member writes. Fetching before each send, and stopping on evidence of a newer epoch, shorten this to the time until the member's next successful fetch.
   - If CloudKit withholds all such evidence from a member, that member stays exposed with no time bound (decision 7).
@@ -275,8 +287,8 @@ While a conflict is open, the restrictions in step 4 hold, and everything else s
 | Who | Can | Cannot |
 |---|---|---|
 | Apple, or anyone controlling the person's Apple Account, including by running Ask Key on their own Mac under it | See what is listed under What CloudKit sees, including which device saved each record. Delete, withhold, delay or replay records and pushes. | Read or forge items, statements, envelopes or heads without a member's keys. Enroll a Mac without both codes and authentication on both Macs. Make a Mac apply a version older than one it has applied. |
-| A departed Mac (removed or left) | Read everything it received, and any ciphertext under the epochs it held, including what a member writes before switching. Read later statements. Fork the membership chain at a point where it was a member, which stops sync wherever the fork is seen. | Append a statement after its departure: enroll, remove or rotate. Have a version it wrote after the excluding rotation applied without the person's choice. Open anything under a later epoch. |
-| A malicious member: a compromised Mac, or one enrolled by mistake | Read the whole library. Change, hide, unhide, restore, delete or corrupt any credential, and replace a value under another Mac's Allow. Cancel pending requests and allowances for any credential it touches. Enroll or remove Macs, which every member shows. | Set Allow, approve, grant an allowance, lift a pause or read access records on another Mac. Keep another Mac's Allow across a reactivation, a mapping change or an instructions change. |
+| A departed Mac (removed or left) | Read everything it received, and any ciphertext under the epochs it held, including what a member writes before switching. Read later statements. While still signed in, fork the chain at a point where it was a member, which freezes sync wherever the fork is seen. If it also deletes the real statement, lead a member that has not fetched its departure onto its branch, where it can enroll and remove, until a member saves the statement again. | Append a statement that a Mac which has applied its departure accepts. Have a version it wrote after the excluding rotation applied without the person's choice. Open anything under a later epoch. |
+| A malicious member: a compromised Mac, or one enrolled by mistake | Read the whole library. Change, hide, unhide, restore, delete or corrupt any credential, and replace a value under another Mac's Allow. Hide and then unhide a credential without raising its generation while another Mac sleeps, so that Mac's Allow survives. Cancel pending requests and allowances for any credential it touches. Enroll or remove Macs, which every member shows. | Set Allow, approve, grant an allowance, lift a pause or read access records on another Mac. Keep another Mac's Allow across a reactivation, mapping change or instructions change that Mac observes. |
 | A thief with an unlocked, logged-in Mac | What they can do on that Mac today: use its Allow credentials through agents | Reveal values, change permissions, enroll a Mac or resolve conflicts without the owner's system authentication |
 | A thief with a locked or powered-off Mac | Nothing at rest, under FileVault and an unknown password. A running Mac with a locked screen keeps syncing until it is removed. | Read the library without the login password |
 | An agent on one Mac | What that Mac's Broker allows. An agent write approved there syncs as the person's change. | Reach sync in any way: no Broker operation lists, triggers, joins, removes or resolves anything. Create Allow on another Mac. |
@@ -285,7 +297,7 @@ Limits:
 
 - **Withholding.**
   - A Mac that sees no head listing a newer version can be held at the older one.
-  - A fork shown consistently to one Mac is noticed only through another member's head.
+  - A fork is noticed when a Mac sees the other child, another member's head, or a record it cannot open. If the real statement and every such sign are deleted or withheld, nothing is noticed until they return.
   - Withholding an Add together with every head that reveals it suppresses the notice on the Macs it is withheld from.
 - **Rollback.** Rolling back a whole Mac, both its database and its keychain, is not detected, as for ADR 0001 and ADR 0013.
 - **Enrollment** rests on the person typing only the codes that Ask Key shows on the two Macs.
@@ -298,9 +310,10 @@ CloudKit sees:
 - the zone name, with its random library ID;
 - record types and record names;
 - creation and modification times, and the device that saved each record ([CloudKit record fields](https://developer.apple.com/library/archive/documentation/DataManagement/Conceptual/CloudKitWebServicesReference/Types.html): "the device where the change occurred");
-- each record's format version, epoch and padded size.
+- each record's format version, epoch and padded size;
+- the envelope ciphertext beside each statement, with an Add's transcript tag.
 
-From these, Apple can infer how many credentials, groups, tombstones, members and rotations a library has, and when changes happen. It cannot see names, values, instructions, notes, permissions, the Hidden flag, filenames or member cards. Switching between Allow and Ask, approvals, allowances and agent reads upload nothing.
+From these, Apple can infer how many credentials, groups, tombstones, members and rotations a library has, how many envelopes each statement carries, and when changes happen. It cannot see names, values, instructions, notes, permissions, the Hidden flag, filenames or member cards. Switching between Allow and Ask, approvals, allowances and agent reads upload nothing.
 
 Under Standard Data Protection, Apple holds the keys for CloudKit fields. Even with Advanced Data Protection, some metadata, such as modification times, stays under Apple's keys ([iCloud data security overview](https://support.apple.com/en-us/102651)). This design assumes Apple reads every field.
 
@@ -427,6 +440,6 @@ A person with several Macs types each credential once. Each Mac still decides wh
 
 Removing a Mac protects each remaining member's new writes only from the moment that member switches keys. Until then, and without any time bound if CloudKit withholds the rotation, the departed Mac can read what that member writes. It always keeps what it already received. The person has to change and revoke those credentials at their services; Credentials to Change lists the known ones.
 
-The new trust boundary is that every member holds the whole library. Two codes and authentication on both Macs guard enrollment, and a signed chain, the only path to membership, ends a Mac's authority when it departs. Sync needs macOS 26 on every Mac, a member at hand to add a Mac, and iCloud storage. Conflicts wait for the person, but restrictions apply at once. Sync is not backup.
+The new trust boundary is that every member holds the whole library. Two codes and authentication on both Macs guard enrollment, and a signed chain, the only path to membership, ends a Mac's authority on every Mac that has applied its departure. Sync needs macOS 26 on every Mac, a member at hand to add a Mac, and iCloud storage. Conflicts wait for the person, but restrictions apply at once. Sync is not backup.
 
 Keys, sealing, the membership chain, enrollment, rotation and every path that applies a received version are `risk:security`, and are reviewed line by line. CI tests sync with software keys and an in-memory transport. CloudKit, CKSyncEngine and the Secure Enclave are verified on real Macs before release.
