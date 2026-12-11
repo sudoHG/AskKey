@@ -243,10 +243,10 @@ extension AgentClientConnector {
     }
 
     /// Grok CLI's check of an existing entry. A `[mcp_servers.askkey]` table
-    /// with a `url`, or with another command or other arguments, is read
-    /// from the user file. `not_configured` stays an unverified connection:
-    /// it also covers an entry Ask Key's reader does not parse and a failed
-    /// re-read of the file.
+    /// with a `url` or with another command is read from the user file.
+    /// `not_configured` stays an unverified connection: it also covers Ask
+    /// Key's command with arguments the reader does not match, an entry the
+    /// reader does not parse, and a failed re-read of the file.
     static func grokConnected(_ status: GrokCLIConnectResult) throws -> Bool {
         if status.reason == "remote_connector" || status.reason == "command_mismatch" {
             throw CommandHookOnboardingSetup.ProvenEntryProblem(failure: .nameConflict)

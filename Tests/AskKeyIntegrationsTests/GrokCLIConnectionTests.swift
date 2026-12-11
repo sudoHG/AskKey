@@ -20,14 +20,20 @@ final class GrokCLIConnectionTests: GrokCLIAdapterTests {
         XCTAssertFalse(withoutBroker.connected)
         XCTAssertEqual(withoutBroker.reason, "broker_unhealthy")
     }
-    func testAnEditedAskKeyTableIsACommandMismatchAndAnUnreadEntryIsNotConfigured() throws {
+    func testAnotherCommandIsACommandMismatchAndAnUnmatchedEntryIsNotConfigured() throws {
         let fixture = try Fixture()
         let helper = fixture.helperURL.path
         let cases: [(String, String)] = [
             ("[mcp_servers.askkey]\ncommand = \"/usr/bin/true\"\nargs = [\"mcp\"]\nenabled = true\n", "command_mismatch"),
-            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\nargs = [\"serve\"]\n", "command_mismatch"),
-            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\n", "command_mismatch"),
+            ("[mcp_servers.askkey]\ncommand = '/usr/bin/true'\nargs = ['mcp']\n", "command_mismatch"),
             ("[mcp_servers.askkey]\nurl = \"https://mcp.example.invalid/askkey\"\n", "remote_connector"),
+            // TOML literal strings are Ask Key's entry; without the CLI the check stops at `list`.
+            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\nargs = ['mcp']\n", "list_unavailable"),
+            ("[mcp_servers.askkey]\ncommand = '\(helper)'\nargs = [\"mcp\"]\n", "list_unavailable"),
+            // Ask Key's command with arguments the reader does not match proves nothing.
+            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\nargs = [\"serve\"]\n", "not_configured"),
+            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\n\"args\" = [\"mcp\"]\n", "not_configured"),
+            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\n", "not_configured"),
             // Ask Key's reader parses only a `[mcp_servers.askkey]` table with a command.
             ("[mcp_servers]\naskkey = { command = \"\(helper)\", args = [\"mcp\"] }\n", "not_configured"),
             ("[mcp_servers.askkey]\nenabled = true\n", "not_configured"),

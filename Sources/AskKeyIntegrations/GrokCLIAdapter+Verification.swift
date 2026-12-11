@@ -33,11 +33,13 @@ extension GrokCLIAdapter {
             return result(connected: false, reason: "remote_connector", diff: diff, listJSON: "", doctorJSON: "", version: "")
         case .stdio(let command, let args) where command == helperExecutable.path && args == ["mcp"]:
             break
-        case .stdio:
-            // The table names another command or other arguments.
+        case .stdio(let command, _) where command != helperExecutable.path:
+            // The table names another command.
             return result(connected: false, reason: "command_mismatch", diff: diff, listJSON: "", doctorJSON: "", version: "")
-        case .missing, .other:
-            // No `[mcp_servers.askkey]` table with a command, or the file could not be read again.
+        case .stdio, .missing, .other:
+            // Ask Key's command with arguments this reader does not match (a
+            // quoted key, for example), no `[mcp_servers.askkey]` table with a
+            // command, or the file could not be read again.
             return result(connected: false, reason: "not_configured", diff: diff, listJSON: "", doctorJSON: "", version: "")
         }
 

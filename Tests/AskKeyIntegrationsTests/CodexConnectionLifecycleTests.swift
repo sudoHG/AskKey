@@ -26,6 +26,8 @@ final class CodexConnectionLifecycleTests: CodexUserMCPAdapterTests {
             (connected + "enabled = false\n", .disabled),
             ("[mcp_servers.askkey]\ncommand = \"/usr/bin/true\"\nargs = []\nenabled = false\n", .disabled),
             ("[mcp_servers]\naskkey = { command = \"\(helper)\", args = [\"mcp\"], enabled = false }\n", .disabled),
+            // The reader keeps an inline command quoted, so a turned-on inline entry is not compared.
+            ("[mcp_servers]\naskkey = { command = \"\(helper)\", args = [\"mcp\"] }\n", .unknown),
             ("[mcp_servers.askkey]\ncommand = \"/usr/bin/true\"\nargs = [\"mcp\"]\n", .different),
             ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\nargs = [\"serve\"]\n", .different),
             // Without `args` Ask Key's reader finds no entry it can compare.

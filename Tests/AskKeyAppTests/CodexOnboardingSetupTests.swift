@@ -153,7 +153,7 @@ final class CodexOnboardingSetupTests: AskKeyAppTestCase {
         XCTAssertNil(checkedAgain.plan)
     }
 
-    func testATurnedOffOrEditedEntryIsDefinitiveAndABrokerOutageIsNot() throws {
+    func testATurnedOffOrEditedEntryIsDefinitiveAndAnUncomparedEntryOrABrokerOutageIsNot() throws {
         let fixture = try CodexSetupFixture(nativeMode: .missing)
         defer { fixture.close() }
         try fixture.connect()
@@ -163,11 +163,14 @@ final class CodexOnboardingSetupTests: AskKeyAppTestCase {
             (connected + "enabled = false\n", .entryDisabled),
             (connected.replacingOccurrences(of: fixture.mcp.helperURL.path, with: "/usr/bin/true"), .nameConflict),
             (connected.replacingOccurrences(of: #"["mcp"]"#, with: #"["serve"]"#), .nameConflict),
+            // A turned-on inline entry with Ask Key's helper is not compared.
+            ("[mcp_servers]\naskkey = { command = \"\(fixture.mcp.helperURL.path)\", args = [\"mcp\"] }\n",
+             .verificationFailed),
             // Ask Key's own entry while the Broker is down.
             (connected, .verificationFailed),
         ]
         for (config, failure) in cases {
-            if failure == .verificationFailed { fixture.broker.stop() }
+            if config == connected { fixture.broker.stop() }
             try fixture.writeConfig(config)
 
             let report = try CodexOnboardingSetup.check(

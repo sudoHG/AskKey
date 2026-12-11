@@ -24,7 +24,8 @@ extension CodexUserMCPAdapter {
     }
 
     private func hasExpectedAskKey(_ text: String) -> Bool {
-        askKeyEntryState(in: text) == .matching
+        guard let entry = try? CodexAskKeyTOML.askKey(in: text) else { return false }
+        return entry.enabled && entry.command == helperURL.path && entry.args == ["mcp"]
     }
 
     /// The `askkey` entry as the config file holds it. Runs nothing, so a
@@ -38,6 +39,9 @@ extension CodexUserMCPAdapter {
     private func askKeyEntryState(in text: String) -> CodexAskKeyEntryState {
         guard let entry = try? CodexAskKeyTOML.askKey(in: text) else { return .unknown }
         if !entry.enabled { return .disabled }
+        // The reader keeps an inline table's command quoted, so an inline
+        // entry is never compared.
+        if entry.inline { return .unknown }
         return entry.command == helperURL.path && entry.args == ["mcp"] ? .matching : .different
     }
 

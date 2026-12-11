@@ -182,6 +182,9 @@ enum GrokUserTOML {
             value = String(value.dropFirst().dropLast())
             value = value.replacingOccurrences(of: "\\\"", with: "\"")
             value = value.replacingOccurrences(of: "\\\\", with: "\\")
+        } else if value.hasPrefix("'"), value.hasSuffix("'"), value.count >= 2 {
+            // A TOML literal string has no escapes.
+            value = String(value.dropFirst().dropLast())
         }
         return value
     }

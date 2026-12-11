@@ -100,11 +100,14 @@ enum CodexAskKeyTOML {
         }
     }
 
-    static func askKey(in text: String) throws -> (command: String, args: [String], enabled: Bool)? {
+    /// The askkey entry's values. `inline` says they came from an inline
+    /// table, whose command this reader keeps quoted.
+    static func askKey(in text: String) throws -> (command: String, args: [String], enabled: Bool, inline: Bool)? {
         let parts = try sections(in: text)
         var command: String?
         var args: [String]?
         var enabled = true
+        var fromInline = false
         for part in parts {
             if part.name?.isAskKey == true, part.name?.parts.count == 2 {
                 for line in lines(of: part.body, newline: part.newline) {
@@ -112,6 +115,7 @@ enum CodexAskKeyTOML {
                     let trimmed = code.trimmingCharacters(in: .whitespaces)
                     if trimmed.hasPrefix("command") {
                         command = try scalarValue(trimmed)
+                        fromInline = false
                     } else if trimmed.hasPrefix("args") {
                         args = try arrayValue(trimmed)
                     } else if keyName(trimmed).flatMap(dottedParts) == ["enabled"] {
@@ -128,6 +132,7 @@ enum CodexAskKeyTOML {
                         if code.hasPrefix("askkey") || code.hasPrefix("\"askkey\"") {
                             if let inline = inlineTable(code) {
                                 command = inline["command"]
+                                fromInline = true
                                 if let rawArgs = inline["args"] {
                                     args = try arrayLiteral(rawArgs)
                                 }
@@ -141,7 +146,7 @@ enum CodexAskKeyTOML {
             }
         }
         guard let command, let args else { return nil }
-        return (command, args, enabled)
+        return (command, args, enabled, fromInline)
     }
 
     static func preservesNonAskKey(original: String, current: String) throws -> Bool {
