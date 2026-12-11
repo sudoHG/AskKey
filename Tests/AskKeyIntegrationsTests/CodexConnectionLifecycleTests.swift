@@ -15,6 +15,29 @@ final class CodexConnectionLifecycleTests: CodexUserMCPAdapterTests {
         XCTAssertEqual(harness.adapter.status(), .notConnected)
         XCTAssertEqual(try harness.configText(), config)
     }
+    func testEntryStateTellsATurnedOffOrEditedEntryFromOneAskKeyCannotRead() throws {
+        let harness = try makeHarness()
+        XCTAssertEqual(harness.adapter.askKeyEntryState(), .unknown)
+        _ = try harness.adapter.apply()
+        XCTAssertEqual(harness.adapter.askKeyEntryState(), .matching)
+        let connected = try harness.configText()
+        let helper = harness.helperURL.path
+        let cases: [(String, CodexAskKeyEntryState)] = [
+            (connected + "enabled = false\n", .disabled),
+            ("[mcp_servers.askkey]\ncommand = \"/usr/bin/true\"\nargs = []\nenabled = false\n", .disabled),
+            ("[mcp_servers]\naskkey = { command = \"\(helper)\", args = [\"mcp\"], enabled = false }\n", .disabled),
+            ("[mcp_servers.askkey]\ncommand = \"/usr/bin/true\"\nargs = [\"mcp\"]\n", .different),
+            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\nargs = [\"serve\"]\n", .different),
+            // Without `args` Ask Key's reader finds no entry it can compare.
+            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\n", .unknown),
+        ]
+        for (config, state) in cases {
+            try harness.writeConfig(config, mode: 0o600)
+            XCTAssertEqual(harness.adapter.askKeyEntryState(), state, config)
+            XCTAssertEqual(harness.adapter.status(), .notConnected, config)
+            XCTAssertEqual(try harness.configText(), config)
+        }
+    }
     func testDiscoverySetupRejectsALegacyHelperWithoutTheGuardTool() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("legacy-helper-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

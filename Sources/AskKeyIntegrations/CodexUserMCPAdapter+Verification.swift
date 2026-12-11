@@ -24,8 +24,21 @@ extension CodexUserMCPAdapter {
     }
 
     private func hasExpectedAskKey(_ text: String) -> Bool {
-        guard let entry = try? CodexAskKeyTOML.askKey(in: text) else { return false }
-        return entry.enabled && entry.command == helperURL.path && entry.args == ["mcp"]
+        askKeyEntryState(in: text) == .matching
+    }
+
+    /// The `askkey` entry as the config file holds it. Runs nothing, so a
+    /// failed connection check can tell a turned-off or edited entry apart
+    /// from a helper or Broker problem.
+    public func askKeyEntryState() -> CodexAskKeyEntryState {
+        guard let text = try? readConfig()?.text else { return .unknown }
+        return askKeyEntryState(in: text)
+    }
+
+    private func askKeyEntryState(in text: String) -> CodexAskKeyEntryState {
+        guard let entry = try? CodexAskKeyTOML.askKey(in: text) else { return .unknown }
+        if !entry.enabled { return .disabled }
+        return entry.command == helperURL.path && entry.args == ["mcp"] ? .matching : .different
     }
 
     func assertTrustedHelper() throws {
