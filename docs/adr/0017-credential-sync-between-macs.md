@@ -6,7 +6,7 @@ Proposed for stage 5 of the multi-device roadmap in [#269](https://github.com/su
 
 Once accepted, it amends [ADR 0001](0001-domain-storage-and-schema.md) (storage), [ADR 0002](0002-broker-and-approval-protocol.md) (the Broker and approvals), [ADR 0004](0004-backup-removal-and-future-design.md) (constraints on sync), [ADR 0013](0013-device-identity-and-pairing.md) (device identity and pairing) and [ADR 0015](0015-post-quantum-device-protocol.md) (the device protocol), as described under [Amendments](#amendments). It reuses the snapshot format of [ADR 0012](0012-encrypted-backup-export-and-import.md). It leaves remote approval ([ADR 0014](0014-remote-approval.md)) unchanged.
 
-[Decisions for the maintainer](#decisions-for-the-maintainer) lists the open choices, each with a recommendation. The Decision sections assume the recommended options. Byte layouts, domain labels and test vectors are fixed in an implementation specification after those decisions, as [#282](https://github.com/sudoHG/AskKey/issues/282) did for ADR 0013.
+[Maintainer decisions](#maintainer-decisions) records the choices the maintainer made on 2026-12-11, and the Decision sections follow them. Byte layouts, domain labels and test vectors are fixed in an implementation specification after those decisions, as [#282](https://github.com/sudoHG/AskKey/issues/282) did for ADR 0013.
 
 ## Context
 
@@ -31,9 +31,9 @@ ADR 0004 constrains any sync. ADR 0012 left its upload and sync requirements bin
 
 **What is protected.**
 
-- **In the sync channel,** credential values and metadata (name, usage instructions, notes, group, expiry) leave a Mac only as ciphertext that member Macs can read. Paired iPhones still receive credential names in approval requests, as before (ADR 0014).
-- **No change made on another Mac** creates an Allow, an approval or a timed allowance.
-- **Each Mac compares versions itself:** it turns its Allow into Ask every time when a version it applies shows a reactivation, a changed delivery mapping or changed usage instructions, or carries a raised access generation.
+- **In the sync channel,** credential values and metadata (name, usage instructions, notes, group, expiry, permission) leave a Mac only as ciphertext that member Macs, and the recovery key if the person created one, can read. Paired iPhones still receive credential names in approval requests, as before (ADR 0014).
+- **No change made on another Mac** creates an approval or a timed allowance. An Allow set on another Mac, with system authentication there, applies only on Macs where Use Allow from other Macs is on (decision 2).
+- **A Mac where that setting is off** keeps its own Allow, and turns it into Ask every time whenever it applies a remote version of that credential.
 - **A departed Mac** cannot enroll or remove anyone on a Mac that has applied its departure.
 - **No Mac applies a version** older than one it has already applied.
 
@@ -49,16 +49,17 @@ ADR 0004 constrains any sync. ADR 0012 left its upload and sync requirements bin
 - Every member Mac holds the whole library.
 - A Mac joins only after the person types one code on each of the two Macs and authenticates on both.
 - macOS, the Secure Enclave and genuine Ask Key builds are trusted, as in ADR 0013 and ADR 0015.
+- The person keeps the recovery key, if they create one, outside the Apple Account.
 
 **What is accepted.**
 
 - **Removal.** A departed Mac keeps everything it received, and can read anything sealed under a key it held. That includes a change another member writes before that member switches to the new key; if CloudKit withholds the removal from that member, nothing bounds how long this lasts.
-- **Standing Allow.** Under a standing Allow, another member can replace a value. A target may treat that value as configuration that decides what it runs (decision 3). A malicious member can also hide and then unhide a credential without raising its generation while a Mac sleeps; that Mac's Allow survives.
+- **Allow from another member.** Any member can set Allow on every Mac that uses Allow from other Macs, and change a value, mapping or instructions under it; agents there then use the credential without a prompt. A target may treat a value or mapping as configuration that decides what it runs. A malicious member already holds every value in plaintext.
+- **The recovery key.** Whoever holds it and the CloudKit data, Apple or anyone controlling the Apple Account included, reads the whole library without any device. Its entropy and the person's custody are the protection.
 - **Withholding.** CloudKit can keep a Mac on stale data and suppress notices until another member's head reveals the gap.
 - **A departed Mac that is still signed in.** It can fork the membership chain, which freezes sync on every Mac that sees the fork. If it also deletes the real statement, a member that has not yet fetched its departure follows its branch until a member saves that statement again, or until the person compares the Devices lists.
 - **Metadata.** Apple sees counts, padded sizes, change times and which device saved each record.
 - **Delay.** A restriction made on another Mac takes effect at the next fetch.
-- **No recovery from iCloud.** Once no member remains, iCloud offers no way back. Backup files are the recovery path.
 
 ## Decision
 
@@ -69,32 +70,19 @@ ADR 0004 constrains any sync. ADR 0012 left its upload and sync requirements bin
 | Credential values: text, file bytes and filenames, components and delivery mappings | Yes | This is what sync is for. |
 | Name, usage instructions, private notes, group, expiry | Yes | They are part of the credential. Agents choose by name, so names stay unique across the library. |
 | Groups, including empty ones | Yes | Groups confer no authority (ADR 0001). |
-| Hidden | Yes, both ways (decision 2) | Hidden means agents must not see the credential, wherever they run. |
-| Allow or Ask every time | No | An Allow on one Mac must not widen access on another. A credential that arrives is Ask every time, or Hidden. |
+| Permission: Allow, Ask every time or Hidden | Yes (decision 2) | It is part of the credential. A Mac can stop using Allow from other Macs; Hidden still applies everywhere. |
 | Recycling, restoring and permanent deletion | Yes | A credential deleted on one Mac must leave every catalog. Each Mac keeps its own 30 days (decision 8). |
 | Timed allowances, pending approvals, prepared runs | No | They are Broker state, bound to this Mac's process, lock state and clock (ADR 0002). |
 | Agent write receipts, access records | No | They are durable records of what this Mac's Broker did. Receipts make retries idempotent there; syncing access records would upload a timeline of agent activity. |
-| Agent access policy, App preferences, client configurations, expiry reminders | No | Each bounds or configures one Mac; a relaxed setting would widen access on another. |
+| Agent access policy, Use Allow from other Macs, App preferences, client configurations, expiry reminders | No | Each bounds or configures one Mac; a relaxed setting would widen access on another. |
 | Device identity, paired iPhones and approvers | No | Each Mac pairs its own approvers (ADR 0014). |
 
-**Allow covers only what this Mac approved.** When a remote version replaces the version a Mac has, the Mac compares the two. It turns its Allow into Ask every time if the credential:
+**Use Allow from other Macs.** Each Mac has this setting, on by default. Setting Allow still needs system authentication on the Mac where the person sets it.
 
-- was unhidden or restored;
-- now expires later, or never;
-- differs in any delivery mapping, including an added or removed component;
-- differs in its usage instructions (decision 3).
-
-The writer cannot avoid this comparison, because the receiving Mac makes it. It runs against the old row, and the resulting permission commits in the same transaction as the new version (Receiving a version, step 5).
-
-Each version also carries an **access generation**, which honest writers raise with each of those changes. It covers changes in versions this Mac never saw, such as a hide followed by an unhide. A raised generation also resets Allow. A version whose generation is lower than the one it replaces has its content refused, but its restrictions still apply (step 4). Local changes reset nothing on the Mac where the person made them.
-
-The guarantee therefore covers the transitions a Mac observes, and the generations that honest writers raise. A malicious member can hide and then unhide a credential without raising the generation while this Mac sleeps, and this Mac's Allow then survives. That is accepted.
-
-On each Mac the effective permission is:
-
-- Hidden, when the synced flag says Hidden;
-- otherwise Allow, when this Mac set Allow and nothing above has reset it;
-- otherwise Ask every time.
+- **On.** This Mac's permission is the synced one. A change made on another member to a value, delivery mapping or usage instructions keeps Allow, as it would on the Mac where it was made.
+- **Off.** This Mac keeps its own Allow and Ask every time, and ignores synced Allow. Hidden still applies both ways: a Hide from another member applies here, and a Hide made here applies everywhere. A credential that arrives is Ask every time, or Hidden. Any remote version this Mac applies to a credential turns its Allow for that credential into Ask every time, including after a hide and an unhide while it slept.
+- **What a Mac with the setting off publishes.** Its versions carry forward the synced permission they replace. A Hide made there publishes Hidden, and a credential created or unhidden there publishes Ask every time, so its own Allow never reaches another Mac.
+- **Changing it.** Turning it on can widen access, so it needs system authentication on that Mac, which then adopts the synced permissions. Turning it off keeps the current permissions as this Mac's own.
 
 ### Keys
 
@@ -114,6 +102,7 @@ On each Mac the effective permission is:
 | `SyncItem` (credentials and groups) and `SyncHead` | the epoch's content key | members that hold that epoch, and former members for every epoch they held |
 | `SyncMember` (membership statements) | the membership key, and signed | every member and former member |
 | Envelopes, beside statements | the recipient's Secure Enclave keys | that Mac only |
+| Recovery envelopes | the recovery key's recipient keys | whoever holds the recovery key |
 
 This covers three cases:
 
@@ -138,8 +127,9 @@ Each statement is saved under a record name derived from its own digest, so two 
 | Remove | message keys | removes a current member, named by its Add or Found; rotates the key; lists the departed Mac's versions it applied (see Removal) |
 | Leave | the departing Mac's approval keys, after system authentication there | removes its signer; the next member to act appends a Rotate |
 | Rotate | message keys | a new epoch, with an envelope for each current member, and the departed Mac's versions it applied |
+| Recovery | a member's approval keys, in the management session after fresh system authentication | sets, replaces or removes the recovery key; a replacement or removal also rotates (see Recovery from iCloud) |
 
-Add and Leave carry approval-key signatures under ADR 0013's invariant: an Add hands over the library, and a Leave decides how the person is told about it.
+Add, Leave and Recovery carry approval-key signatures under ADR 0013's invariant: an Add hands over the library, a Recovery hands it to whoever holds the key, and a Leave decides how the person is told about it.
 
 What the rule implies:
 
@@ -159,7 +149,7 @@ What the rule implies:
 - It sends only under the epoch of the latest rotation in its chain, and only if no Remove or Leave follows that rotation.
 - It also stops when verified evidence shows a chain position or an epoch beyond its own: a statement, a record, or another member's head. It resumes once it has fetched and applied up to that point. If it cannot get there, it freezes as for a fork, and shows that it may have been removed or that changes are being withheld.
 
-**Visibility.** Every member, the enroller included, lists the members, who added each and when. A notice about a new member stays until the person dismisses it. Heads carry each member's chain position and the digest there. A member whose digest matches this Mac's at a position that is behind shows as not yet updated; any mismatch is a fork.
+**Visibility.** Every member, the enroller included, lists the members, who added each and when, and which Mac last set the recovery key. A notice about a new member or a changed recovery key stays until the person dismisses it. Heads carry each member's chain position and the digest there. A member whose digest matches this Mac's at a position that is behind shows as not yet updated; any mismatch is a fork.
 
 ### Joining a Mac
 
@@ -174,19 +164,20 @@ The joining Mac must be in no library. Both Macs need macOS 26, a Secure Enclave
 7. **The joining Mac plans its merge.** It fetches the zone for the bound library ID, finds its envelope by the transcript tag and opens it. With the membership key it follows the chain from Found to its Add, and checks that the Add is signed by the member it paired with and covers that envelope. It then checks items against a head from that member with at least the Add's counter. It writes nothing yet, and plans the merge of its own credentials:
    - a credential whose name is free is added to the library;
    - a credential identical in content by ADR 0012's rule is linked to the library's record;
-   - where linked copies differ in Hidden, recycle state, expiry or group, the plan lists the difference, and the stricter Hidden, recycle state and earlier expiry apply;
+   - where linked copies differ in permission, recycle state, expiry or group, the plan lists the difference, and the more restrictive permission and recycle state and the earlier expiry apply;
    - a different credential under a taken name is renamed with the joining Mac's name as a suffix;
    - a recycled credential is uploaded as recycled, and keeps its local recycle time.
 
    Nothing is skipped and nothing is overwritten.
 8. **The person confirms the plan, with system authentication.** Only then are the library's credentials written to this Mac, and **this confirmation is what releases the joining Mac's credentials.**
+   - The plan shows Use Allow from other Macs, which starts on, so that the library's Allow applies here and this Mac's Allow on the others. The person can turn it off before confirming.
    - An unconfirmed plan waits across launches.
    - **Cancel** publishes a Leave and deletes the joining Mac's envelopes. The joining Mac keeps its own library exactly as it was.
 
 ### Records and transport
 
 - **Layout.** One custom zone per library, `library_<library ID>`, in the existing container's private database.
-  - Three record types: `SyncItem` (one per credential and one per group), `SyncMember` (statements with their envelopes, and the tip) and `SyncHead` (one per member).
+  - Three record types: `SyncItem` (one per credential and one per group), `SyncMember` (statements with their envelopes, the tip and recovery envelopes) and `SyncHead` (one per member).
   - Item and head names are random 16-byte IDs, never derived from a credential's name or ID. Each Mac maps them to its own credential IDs.
   - The record types go into `CloudKit/schema.ckdb`, and into Development before Production (#290).
   - Each Mac creates its CloudKit sync engine only once it founds or joins a library.
@@ -194,8 +185,8 @@ The joining Mac must be in no library. Both Macs need macOS 26, a Secure Enclave
   - Items are padded to the next power of two, at least 4 KiB.
   - A credential can hold 5 MiB, but CloudKit allows 1 MB per record outside assets ([limits](https://developer.apple.com/library/archive/documentation/DataManagement/Conceptual/CloudKitWebServicesReference/PropertyMetrics.html)). Above 900 KB the ciphertext goes into a `CKAsset`, which holds only ciphertext and is deleted locally after the save.
 - **Items.** An item's signed inner part holds:
-  - a header: record name, kind, version vector, access generation and writer;
-  - the content: ADR 0012's snapshot credential object, with `permission` replaced by a `hidden` flag, or a group name with a present flag;
+  - a header: record name, kind, version vector and writer;
+  - the content: ADR 0012's snapshot credential object, permission included, or a group name with a present flag;
   - the writer's two message signatures.
 
   Each version is complete, signed and valid on its own; there are no multi-record batches. The content is validated as creation is, and the format follows ADR 0012's version policy. A Mac never writes a record whose current version has a format newer than it can read. CloudKit sees which device saved a record, but not who originally signed the version inside it.
@@ -241,11 +232,11 @@ The joining Mac must be in no library. Both Macs need macOS 26, a Secure Enclave
    The hold protects exact signed versions only. If a survivor edits a credential after applying such a version, the edit carries that content forward under the survivor's signature. That is accepted, and provenance is not tracked.
 
    A version under an old epoch from a current member goes on Credentials to Change if a departed Mac held that epoch. Finally, verify both signatures with the writer's card, validate the content as creation does, and compare vectors.
-4. **Restrictions apply at once.** A verified version that dominates or is concurrent with this Mac's version can hide or recycle a credential this Mac knows, or shorten its expiry. That restriction applies at once, under the local access gate, even when a lower access generation, a conflict or a name collision keeps the rest of its content from applying. Dominated versions are ignored.
-5. **Apply the version rule.** Refuse the content of a version whose access generation is lower than the one it replaces. A version that applies goes through the Vault's management change path in one transaction under the local vault key. That transaction also commits the effective permission, from the Allow comparison against the old row, and the engine state. Name collisions are evaluated after the whole fetch has been applied, and a held arrival is retried when its name becomes free. Plaintext exists only in memory.
+4. **Restrictions apply at once.** A verified version that dominates or is concurrent with this Mac's version can hide or recycle a credential this Mac knows, turn its synced Allow into Ask every time, or shorten its expiry. That restriction applies at once, under the local access gate, even when a conflict or a name collision keeps the rest of its content from applying. Dominated versions are ignored.
+5. **Apply the version rule.** A version that applies goes through the Vault's management change path in one transaction under the local vault key. That transaction also commits this Mac's permission (see Use Allow from other Macs) and the engine state. Name collisions are evaluated after the whole fetch has been applied, and a held arrival is retried when its name becomes free. Plaintext exists only in memory.
 6. **Revalidate** as a local management change does (ADR 0002): cancel the credential's pending requests, remove it from timed allowances, stop prepared runs that have not passed the final launch check, and clean up delivered temporary files. Then fire the catalog-change notification.
 
-Each Mac keeps a bounded local list of the remote changes it applied: which Mac, which credential, what kind of change, and when. The list marks unhides, restores, expiry changes and deletions.
+Each Mac keeps a bounded local list of the remote changes it applied: which Mac, which credential, what kind of change, and when. The list marks permission changes, restores, expiry changes and deletions.
 
 ### Conflicts
 
@@ -253,8 +244,9 @@ While a conflict is open, the restrictions in step 4 hold, and everything else s
 
 - **Concurrent edits.** The Mac that holds its own conflicting version saves it as a **branch**: a new `SyncItem` linked to the original record. Every member then shows the same conflict.
   - The choices are **Keep This Mac's**, **Keep the Other's** and **Keep Both**; with Keep Both, the other version becomes `<name> (from <Mac>)`. Values are masked, and revealing one needs system authentication.
-  - Resolving needs the management session and system authentication. The resolution's vector dominates both tips, and it names both tip digests. It then tombstones the branch. Every Mac that applies the resolution runs the Allow comparison, as for any version, and so does the resolving Mac when it chooses **Keep the Other's**.
+  - Resolving needs the management session and system authentication. The resolution's vector dominates both tips, and it names both tip digests. It then tombstones the branch. On a Mac with Use Allow from other Macs off, applying the resolution resets Allow, as any remote version does, and so does choosing **Keep the Other's** there.
   - Versions with identical content are not a conflict, and fields are never merged (decision 4).
+- **Permission only.** Concurrent versions that differ only in permission resolve automatically to the more restrictive one: Hidden, then Ask every time, then Allow. The Mac that holds its own conflicting version saves that resolution instead of a branch.
 - **Delete versus edit.** Recycling and restoring are versions, so they conflict like edits. Against a tombstone, the person can keep the edit, which re-creates it as a new record, or accept the deletion.
 - **Name collisions.** When an arriving credential has the name of a different credential, this Mac keeps its own, and holds the arrival out of its library and its catalog. A Mac that has neither takes the one with the lower record name. The person renames one, keeps both under different names, or keeps one.
 - **Groups.** Concurrent versions of a group resolve automatically, to the version that keeps the group. Two groups with the same name collapse into one, because groups confer no authority.
@@ -279,17 +271,32 @@ While a conflict is open, the restrictions in step 4 hold, and everything else s
 - **The removed Mac.** Once it learns of its removal, it stops syncing, keeps its library, and shows which Mac removed it, with **Erase Local Data** (decision 10).
 - **A lost Mac.** The person removes it from any other member. Until each member has switched epochs, a lost Mac that runs online keeps reading their changes, even with its screen locked.
 - **The only other Mac lost.** The remaining Mac removes it and rotates to a library of one member. It keeps the whole library locally.
-- **No member left.** Only former members can open the CloudKit data, and only under the epochs they held. There is no recovery from iCloud (decision 9): the App says, during setup and before a Mac becomes the last member, that a backup file is the recovery path.
+- **No member left.** Only the recovery key, and former members under the epochs they held, can open the CloudKit data. Without a recovery key, the App says during setup and before a Mac becomes the last member that a backup file is the recovery path (decision 9).
 - **Stopping sync for everyone.** **Delete Synced Library from iCloud** needs a separate confirmation and system authentication. It deletes the zone and leaves every local library in place.
+
+### Recovery from iCloud
+
+A **recovery key** restores the library when no member Mac is left (decision 9). It is a recipient, not a member: it can read, and it never signs, writes, enrolls or removes.
+
+- **Creating it.** When a library is founded, the App offers to create one; later, any member can, in Settings with system authentication. The App generates a new secret in ADR 0012's recovery-key format, separate from any backup key, and shows it once, to print or keep in a password manager. Skipping is allowed. Ask Key never stores the secret, and never offers to put it in iCloud Keychain, which would reduce the library's protection to the Apple Account's.
+- **Keys.** HKDF derives a P-256 and an ML-KEM-768 private key from the secret, matching a Mac's recipient keys. They are software keys, held only in memory while the App creates the key or restores. The library stores only the public keys, in a Recovery statement.
+- **Envelopes.** While a recovery key is set, the Recovery statement and every later Rotate and Remove issue a recovery envelope: ADR 0015's hybrid sealing to those public keys, holding the membership key and every epoch key in use. Any member can keep it current without the secret, and a statement that rotates without one is invalid. A recovery envelope is its own record, whose digest the issuing statement signs, so deleting it breaks no signature.
+- **Replacing or removing it** appends a Recovery statement that rotates to a new epoch, and members delete the recovery envelopes sealed to the old key; these are the only library records a member deletes. Deletion retracts nothing: whoever holds the old key and a copy of its envelopes, which Apple may keep, still reads every epoch they open and later membership statements, as a departed Mac does.
+- **Restoring.** On a Mac signed in to the same Apple Account, with macOS 26 and a Secure Enclave, the person chooses Settings → Devices → **Restore from iCloud…**, enters the recovery key and authenticates. The App lists the old library's members and their last activity, and points to joining from one of them if any remains.
+  - The App opens its recovery envelopes, follows the chain from Found, and verifies every version as a member would (Receiving a version, steps 1 to 3). Open conflicts restore as Keep Both, and any item it cannot open is listed. CloudKit can withhold newer records and so restore an older state; no member is left to notice.
+  - It then founds a new library from that content, with a new ID, fresh keys and the offer of a new recovery key. It never joins the old library, whose zone stays until the person deletes it.
+  - As ADR 0004 requires, the restore replaces the local library atomically and recoverably, and finishes before agent service opens. Credentials return to Ask every time, Hidden stays Hidden, read authentication is turned on, and stale grants and deliveries are invalidated.
+- **Not a backup.** Recovery restores only the latest state: a deletion or a bad edit propagates, apart from each Mac's 30-day Recycle Bin. Point-in-time history is out of scope.
 
 ### Threat model
 
 | Who | Can | Cannot |
 |---|---|---|
-| Apple, or anyone controlling the person's Apple Account, including by running Ask Key on their own Mac under it | See what is listed under What CloudKit sees, including which device saved each record. Delete, withhold, delay or replay records and pushes. | Read or forge items, statements, envelopes or heads without a member's keys. Enroll a Mac without both codes and authentication on both Macs. Make a Mac apply a version older than one it has applied. |
+| Apple, or anyone controlling the person's Apple Account, including by running Ask Key on their own Mac under it | See what is listed under What CloudKit sees, including which device saved each record. Delete, withhold, delay or replay records and pushes. | Read items, statements, envelopes or heads without a member's keys or the recovery key, or forge them without a member's keys. Enroll a Mac without both codes and authentication on both Macs. Make a Mac apply a version older than one it has applied. |
 | A departed Mac (removed or left) | Read everything it received, and any ciphertext under the epochs it held, including what a member writes before switching. Read later statements. While still signed in, fork the chain at a point where it was a member, which freezes sync wherever the fork is seen. If it also deletes the real statement, lead a member that has not fetched its departure onto its branch, where it can enroll and remove, until a member saves the statement again. | Append a statement that a Mac which has applied its departure accepts. Have a version it wrote after the excluding rotation applied without the person's choice. Open anything under a later epoch. |
-| A malicious member: a compromised Mac, or one enrolled by mistake | Read the whole library. Change, hide, unhide, restore, delete or corrupt any credential, and replace a value under another Mac's Allow. Hide and then unhide a credential without raising its generation while another Mac sleeps, so that Mac's Allow survives. Cancel pending requests and allowances for any credential it touches. Enroll or remove Macs, which every member shows. | Set Allow, approve, grant an allowance, lift a pause or read access records on another Mac. Keep another Mac's Allow across a reactivation, mapping change or instructions change that Mac observes. |
-| A thief with an unlocked, logged-in Mac | What they can do on that Mac today: use its Allow credentials through agents | Reveal values, change permissions, enroll a Mac or resolve conflicts without the owner's system authentication |
+| A malicious member: a compromised Mac, or one enrolled by mistake, whatever its own Use Allow from other Macs setting | Read the whole library. Change, hide, unhide, restore, delete or corrupt any credential. On every Mac that uses Allow from other Macs, set Allow and change values, mappings and instructions under it, which agents there then use without a prompt. Cancel pending requests and allowances for any credential it touches. Enroll or remove Macs, and replace or remove the recovery key, which every member shows. | Set Allow on a Mac with that setting off, or keep that Mac's Allow across a change it applies. Approve, grant an allowance, lift a pause or read access records on another Mac. |
+| Someone with the recovery key and the CloudKit data, such as anyone controlling the Apple Account who obtains the key | Read the whole library without any device, and restore it on a Mac signed in to that account. With a replaced key and a copy of its envelopes, read the epochs that key opened. | Sign, write, enroll or remove anything in the library. |
+| A thief with an unlocked, logged-in Mac | What they can do on that Mac today: use its Allow credentials through agents | Reveal values, change permissions, enroll a Mac, set the recovery key or resolve conflicts without the owner's system authentication |
 | A thief with a locked or powered-off Mac | Nothing at rest, under FileVault and an unknown password. A running Mac with a locked screen keeps syncing until it is removed. | Read the library without the login password |
 | An agent on one Mac | What that Mac's Broker allows. An agent write approved there syncs as the person's change. | Reach sync in any way: no Broker operation lists, triggers, joins, removes or resolves anything. Create Allow on another Mac. |
 
@@ -311,9 +318,9 @@ CloudKit sees:
 - record types and record names;
 - creation and modification times, and the device that saved each record ([CloudKit record fields](https://developer.apple.com/library/archive/documentation/DataManagement/Conceptual/CloudKitWebServicesReference/Types.html): "the device where the change occurred");
 - each record's format version, epoch and padded size;
-- the envelope ciphertext beside each statement, with an Add's transcript tag.
+- the envelope ciphertext beside each statement, with an Add's transcript tag, and the recovery envelopes.
 
-From these, Apple can infer how many credentials, groups, tombstones, members and rotations a library has, how many envelopes each statement carries, and when changes happen. It cannot see names, values, instructions, notes, permissions, the Hidden flag, filenames or member cards. Switching between Allow and Ask, approvals, allowances and agent reads upload nothing.
+From these, Apple can infer how many credentials, groups, tombstones, members and rotations a library has, how many envelopes each statement carries, whether a recovery key is set, and when changes happen. It cannot see names, values, instructions, notes, permissions, filenames or member cards. Approvals, allowances and agent reads upload nothing; a synced permission change uploads a version, as any edit does.
 
 Under Standard Data Protection, Apple holds the keys for CloudKit fields. Even with Advanced Data Protection, some metadata, such as modification times, stays under Apple's keys ([iCloud data security overview](https://support.apple.com/en-us/102651)). This design assumes Apple reads every field.
 
@@ -323,8 +330,8 @@ Under Standard Data Protection, Apple holds the keys for CloudKit fields. Even w
 - A value leaves the vault only inside a sealed item. A decrypted record is never written to disk, logged or pushed.
 - A remote change applies without local authentication, because the person authenticated it on the Mac where it was made, or approved the agent write there.
   - It goes through the local management path and revalidates the same way.
-  - It never creates an Allow, an approval or an allowance, never lifts a pause, and never changes the policy.
-- An arriving credential enters the catalog as Ask every time, unless it is Hidden.
+  - It never creates an approval or an allowance, never lifts a pause, and never changes the policy. It sets Allow only on a Mac that uses Allow from other Macs.
+- An arriving credential enters the catalog with its synced permission on a Mac that uses Allow from other Macs, and as Ask every time or Hidden on one that does not.
 - Remote approval is unchanged: each Mac sends its own requests to its own approvers.
 
 ### Amendments
@@ -332,21 +339,20 @@ Under Standard Data Protection, Apple holds the keys for CloudKit fields. Even w
 #### ADR 0001
 
 - **Sync tables.** A new migration, `askkey-0004-sync`, adds:
-  - the record-name mapping, and the applied vector, digest and access generation of each credential;
-  - the version this Mac's Allow was set against;
+  - the record-name mapping, and the applied vector and digest of each credential;
   - the signed inner bytes of applied versions, held arrivals and branches, and the outbound queue;
   - local recycle times, the membership chain and this Mac's envelopes;
   - the last head counters, and the engine state.
 
   Every row that holds credential material is sealed (AES-GCM under the local vault key). Other rows are authenticated under it. The writer counter's high-water mark is a keychain item.
 - **No downgrade.** Credential rows and the name index are unchanged. A build without the migration refuses the library with ADR 0001's unsupported-history message.
-- **Permission.** The permission stored in a row is this Mac's effective permission. Hidden mirrors the synced flag.
+- **Permission.** The permission stored in a row is this Mac's permission under decision 2. Use Allow from other Macs is stored and authenticated like the agent access policy.
 - **Names and background changes.** Name uniqueness becomes library-wide through the collision rule, enforced locally by the index. A library can now change in the background, through the exclusive-change gate.
 
 #### ADR 0002
 
 - **Remote management changes.** ADR 0002 keeps permission and group management, and permanent deletion, as authenticated App operations. Changes that arrive from another member satisfy that rule on the Mac where they were made. On this Mac they apply without authentication, and only through the rules above.
-- **Allow.** Allow can now end without the local person, through the Allow comparison.
+- **Allow.** Allow can now be set on another member Mac, with system authentication there, and applies on every Mac that uses Allow from other Macs. Turning that setting on needs system authentication. Allow can also end without the local person, through a remote change.
 - **Background applies.** These take the exclusive-change gate briefly. An agent request that arrives meanwhile must wait for the apply, within a bound, and not fail with `agent_access_paused`.
 - The protocol, approvals and timed allowances are otherwise unchanged.
 
@@ -355,19 +361,21 @@ Under Standard Data Protection, Apple holds the keys for CloudKit fields. Even w
 ADR 0012 left these requirements binding. They are met as follows.
 
 - **Authenticated encryption before upload:** every record is sealed and signed.
-- **Independent high-entropy key material:** the keys are random and independent of every vault key. No password or recovery key exists, so there is no recovery from iCloud.
+- **Independent high-entropy key material:** the keys are random and independent of every vault key. The recovery key is a separate secret that the App generates; no password exists.
 - **No credential names in metadata:** zone and record names are random or derived from digests.
-- **A complete snapshot verified before replacement:** a joining Mac replaces nothing. It verifies the library against its enroller's head before it writes, and system authentication precedes its merge (ADR 0012).
+- **A complete snapshot verified before replacement:** a joining Mac replaces nothing. It verifies the library against its enroller's head before it writes, and system authentication precedes its merge (ADR 0012). A restore from iCloud verifies the chain and every version before it replaces the local library.
 - **Partial publication and propagation order:** each version is a complete, verified credential that stands on its own. A change spanning several credentials, such as a group rename, appears record by record; groups confer no authority.
 - **"Authenticated immutable generations and commit manifests, or an equally justified design":** signed versions with version vectors stand in for generations. A signed membership chain and per-member signed heads stand in for manifests.
-- **Explicit human resolution of conflicting writers:** met for credentials. Groups resolve automatically, identical content collapses, and restrictions apply at once while the person decides.
-- **Key rotation and retained material:** removal and leaving rotate the key; old local envelopes are retired; former members keep what they could read, and the docs say so. Deleting the synced library needs a separate confirmation.
-- **Restore, as ADR 0012 amended it:** joining adds and never replaces, an arrival never widens a permission, and the read-authentication setting is left alone.
-- **Backup and sync:** "no claim of multi-device sync follows from backup" stays, and its converse is added: sync is not backup.
+- **Explicit human resolution of conflicting writers:** met for credentials. Groups and differences in permission alone resolve automatically, identical content collapses, and restrictions apply at once while the person decides.
+- **Key rotation and retained material:** removal, leaving and replacing the recovery key rotate the key; old local envelopes are retired, and superseded recovery envelopes deleted; former members keep what they could read, and the docs say so. Deleting the synced library needs a separate confirmation.
+- **Joining, as ADR 0012 amended restore:** it adds and never replaces, and leaves the read-authentication setting alone. An arrival brings Allow only to a Mac that uses Allow from other Macs, which the joining Mac's authenticated confirmation covers.
+- **Restore from iCloud** meets ADR 0004's original rule, as Recovery from iCloud describes.
+- **Backup and sync:** "no claim of multi-device sync follows from backup" stays, and its converse is added: sync, recovery included, is not point-in-time backup.
 
 #### ADR 0013
 
-- **The invariant.** The approval-key invariant governs trust between devices and approval authority, and applies to Found, Add and Leave. Synced versions signed with message keys can unhide, restore or extend a credential on other Macs. That is accepted, because the person authenticated these changes where they were made, and the receiving Mac resets its Allow.
+- **The invariant.** The approval-key invariant governs trust between devices and approval authority, and applies to Found, Add, Leave and Recovery. Synced versions signed with message keys can unhide, restore or extend a credential on other Macs, and set Allow on Macs that use Allow from other Macs. That is accepted: the person authenticated these changes where they were made, and a Mac approval-key signature would prove no more, because that key has no per-use authentication.
+- **Software keys.** The recovery key's recipient keys are software keys, held only in memory. They are not a device identity, and ADR 0013's rule against software device keys stands.
 - **Trust.** A member trusts the cards that the membership chain admits, not only cards it paired with. The chain is a second source of trust, used only for sync.
 - **Pairing two Macs.** Mac-to-Mac pairing exists for sync enrollment, which ADR 0013's decision 1 had deferred. It adds no paired-device entry.
 - **Local erase.** It now tries to publish a Leave for at most 10 seconds before it erases. It still does not wait for the network beyond that.
@@ -375,7 +383,7 @@ ADR 0012 left these requirements binding. They are met as follows.
 #### ADR 0015
 
 - **Pairing.** It gains a Mac responder, a sync-enrollment transcript label with the library ID bound in, and the second code. A sync pairing session commits by appending the Add, not by writing the paired-device list.
-- **Envelopes.** They reuse its hybrid sealing, scoped to the library ID.
+- **Envelopes.** They reuse its hybrid sealing, scoped to the library ID, for Macs and for the recovery key's recipient keys.
 - **CloudKit gate.** Sync traffic through CKSyncEngine is exempt from the permit check at `CKDatabase.add`, because the engine submits its own operations. The App enforces the device-state gate at the delegate, by cancelling operations when the gate closes, and by checking every completion before it changes durable state. That last check is ADR 0015's durable-result rule.
 
 ### Documentation before release
@@ -383,8 +391,9 @@ ADR 0012 left these requirements binding. They are met as follows.
 The README and its translation:
 
 - what sync does; that every Mac needs macOS 26 and the same Apple Account; and that adding a Mac takes both Macs and one code typed on each;
-- what syncs and what stays on each Mac, and that Allow is set on each Mac and resets when another Mac reactivates a credential or changes its mappings or instructions;
+- what syncs and what stays on each Mac; that Allow applies on every Mac that uses Allow from other Macs, and that a Mac with this off keeps its own Allow, which any change from another Mac resets;
 - that removing a Mac rotates the key, but that Mac keeps everything it received, and other Macs stay exposed until they switch, so the person should change and revoke those credentials;
+- the optional recovery key: shown once, it opens the library with the iCloud data alone, and restoring founds a new library;
 - that sync is not backup, and that it uses iCloud storage; the iPhone never stores credentials.
 
 SECURITY.md:
@@ -393,29 +402,31 @@ SECURITY.md:
 - the keys and signatures; the two codes and the authentication on both Macs; the membership chain; who can enroll; the notices;
 - the per-member removal guarantee, exposure by epoch, and the known-exposure list;
 - the limits on detecting withholding, forks and rollback, and what a malicious member or a departed Mac can do;
-- the Allow rule and what a standing Allow still accepts; that the Broker is unchanged;
-- that there is no recovery from iCloud.
+- the Allow rule, the per-Mac setting, and what any member can do through synced Allow; that the Broker is unchanged;
+- what the recovery key opens, with the CloudKit data and without any device, and what a replaced key still opens.
 
 The glossary, the feature inventory and the architecture guide change in the same release.
 
-### Decisions for the maintainer
+### Maintainer decisions
 
-1. **Library key or vault key.** (a) Use a separate library key, sealed to each Mac and rotated on removal. (b) Share and rotate the vault key itself, as #269 reads. *Recommend (a).* Under (b), each rotation rewrites every database, and any member could forge another Mac's list, policy and erase journal tags.
-2. **Permissions.** (a) Keep all three on each Mac. (b) Hiding and unhiding sync, while Allow stays on each Mac. (c) Hiding syncs and unhiding stays local. (d) Sync all three. *Recommend (b).* Unhiding elsewhere makes a credential only Ask every time there, and resets Allow. (c) keeps catalogs narrower, but makes the person unhide a credential on every Mac. (d) lets an Allow spread.
-3. **Allow after remote content changes.** (a) A changed value keeps Allow, while a changed delivery mapping or usage instruction resets it. (b) All three reset it. (c) Only a mapping change resets it. *Recommend (a).*
-   - A mapping decides which variable or file a value lands in, and can put an arbitrary variable into the target. Usage instructions steer what agents do; ADR 0010 calls them an injection surface.
-   - Rotating a value is the common reason to sync. What (a) still accepts: under a standing Allow, another member can replace a value that the target treats as executable configuration, such as a kubeconfig `exec` entry or an AWS `credential_process` line. (b) closes that, but makes every rotation ask again on every Mac.
-4. **Concurrent edits.** (a) Ask the person, unless the content is identical. (b) Merge changes to different fields automatically. *Recommend (a).* Values, components and mappings depend on each other, and concurrent edits are rare for one person.
-5. **Pairing two Macs.** (a) Two codes, one typed on each Mac, with the link pasted or scanned. (b) One code, accepting that a substituted link can enroll the joining Mac into an attacker's library. *Recommend (a).*
-6. **Enrollment.** (a) Any member can enroll; Macs it enrolled stay after it departs, listed "added by" on the removal screen. (b) Any member can enroll, and its enrollees go with it. (c) One designated Mac enrolls. *Recommend (a).* (b) can remove the person's own Macs, and (c) stalls when that Mac is away.
-7. **What removal promises.** (a) Protection per member: a member is protected once it holds the new epoch, helped by fetching before each send and stopping on evidence of a newer epoch. (b) Also hold every member's sends until all members confirm the new epoch. *Recommend (a).* (b) delays honest members while any Mac sleeps, and still cannot reach a member that CloudKit keeps in the dark.
-8. **Remote permanent deletion.** (a) Delete at once on every Mac. (b) Each Mac keeps the credential in its Recycle Bin for 30 days from when it applied the recycle. *Recommend (b).* It protects against a mistaken Delete Permanently, or a purge driven by one Mac's wrong clock. It does not stop a compromised member, which can overwrite every value anyway. Its cost: a deleted secret stays 30 days on the other Macs.
-9. **No member left.** (a) No recovery from iCloud; backup files are the path. (b) An optional envelope sealed under a recovery key. *Recommend (a).* Under (b), CloudKit plus one string opens the library without any device.
-10. **A Mac that learns it was removed.** (a) It keeps its library and offers Erase Local Data. (b) It erases itself. *Recommend (a).* A thief can keep the Mac offline, and (b) would suggest that removal deletes data.
-11. **CKSyncEngine.** (a) Use CKSyncEngine with automatic sync off. It is exempt from ADR 0015's permit check at `CKDatabase.add`, and gated at the delegate, by cancellation, and by a check of every completion. (b) Build a hand-rolled layer on the inbox transport, which keeps the permit check. *Recommend (a),* accepting one residue: a save already handed to CloudKit can complete after the gate closes, as ADR 0015 already accepts for submitted operations. Do the real-Mac check before the implementation specification, and fall back to (b) if the engine ignores the operation group or stalls.
+The maintainer decided these on 2026-12-11. The numbers are those of revision 4, which earlier review comments use.
+
+1. **Library key or vault key.** A separate library key, sealed to each Mac and rotated on removal. Rejected: sharing and rotating the vault key, which rewrites every database on each rotation and lets any member forge another Mac's list, policy and erase journal tags.
+2. **Permissions.** Allow, Ask every time and Hidden sync with the credential; each Mac's Use Allow from other Macs is on by default, and with it off the Mac keeps its own Allow and Ask, still applies Hidden everywhere, and resets its Allow on any remote change. Rejected: Allow kept on each Mac, and a prompt per credential on each Mac (see Rejected alternatives).
+3. **Allow after remote content changes.** Folded into decision 2.
+4. **Concurrent edits.** Ask the person, unless the content is identical. Rejected: merging changes to different fields, because values, components and mappings depend on each other.
+5. **Pairing two Macs.** Two codes, one typed on each Mac, with the link pasted or scanned. Rejected: one code, which lets a substituted link enroll the joining Mac into an attacker's library.
+6. **Enrollment.** Any member can enroll, and Macs it enrolled stay after it departs, listed "added by" on the removal screen. Rejected: enrollees leaving with their enroller, which can remove the person's own Macs, and one designated enroller, which stalls when that Mac is away.
+7. **What removal promises.** Protection per member, helped by fetching before each send and stopping on evidence of a newer epoch. Rejected: holding every member's sends until all confirm, which delays honest members and still cannot reach a member that CloudKit keeps in the dark.
+8. **Remote permanent deletion.** Each Mac keeps the credential in its Recycle Bin for 30 days from when it applied the recycle, which guards against a mistaken or clock-driven purge but not a compromised member. Rejected: deleting at once on every Mac.
+9. **No member left.** An optional recovery key (see Recovery from iCloud), changing revision 4's recommendation. Rejected: no recovery from iCloud, with backup files as the only path.
+10. **A Mac that learns it was removed.** It keeps its library and offers Erase Local Data. Rejected: erasing itself, which a thief avoids by keeping the Mac offline, and which would suggest that removal deletes data.
+11. **CKSyncEngine.** CKSyncEngine with automatic sync off, accepting that a save already handed to CloudKit can complete after the gate closes. The real-Mac check comes before the implementation specification. Rejected as the default: a hand-rolled layer on the inbox transport, which becomes the fallback if the engine ignores the operation group or stalls.
 
 ### Rejected alternatives
 
+- **A prompt per credential on each Mac,** such as "This is Allow on MacBook. Allow here too?". The maintainer found it too many prompts.
+- **Allow kept on each Mac, reset by comparing versions.** Revisions 2 to 4 did this, with an access generation for changes a Mac missed. It made the person set Allow on every Mac.
 - **iCloud Keychain.** #269 excludes it. Apple's [`kSecAttrSynchronizable`](https://developer.apple.com/documentation/security/ksecattrsynchronizable) also forbids `SecAccess` lists and `ThisDeviceOnly`, and its updates and deletes change every copy. With it, no Mac can be removed or rekeyed alone.
 - **iCloud Drive files.** This is the removed v0.1 path (ADR 0004): whole-file conflict copies, with visible names, sizes and times.
 - **CloudKit encrypted fields as the protection.** [`encryptedValues`](https://developer.apple.com/documentation/cloudkit/ckrecord/encryptedvalues) are end-to-end only "when you enable Advanced Data Protection", under account keys.
@@ -432,14 +443,15 @@ The glossary, the feature inventory and the architecture guide change in the sam
 - **Its subscription:** whether it still creates or saves its database subscription with automatic sync off, whether Production accepts that subscription without a Development step, and whether its pushes wake the iPhone app.
 - **Skipped versions:** whether a zone fetch skips superseded versions; Apple's documentation does not say. The version rule works either way.
 - **Cost and speed:** the cost of fetching every 5 minutes, and how fast ML-DSA-65 signs in the Secure Enclave when a join uploads hundreds of credentials.
+- **Recovery keys:** whether CryptoKit derives an ML-KEM-768 private key deterministically from a seed, as the recovery key needs.
 - **CloudKit limits:** the current asset size limit (the cited reference, from 2016, says 50 MB), and whether CloudKit keeps old record versions.
 
 ## Consequences
 
-A person with several Macs types each credential once. Each Mac still decides what its agents may read without asking. Its Allow ends whenever another Mac reactivates a credential or changes its mappings or instructions, though not when only a value changes. Values cross devices only as ciphertext between enrolled Macs, under keys that neither Apple nor the iPhone holds.
+A person with several Macs types each credential, and sets its permission, once. A Mac that turns off Use Allow from other Macs decides its own Allow, and loses it whenever another Mac changes the credential. Values cross devices only as ciphertext between enrolled Macs, under keys that neither Apple nor the iPhone holds. An optional recovery key, kept by the person, opens the library from iCloud when no Mac is left; with the CloudKit data it needs no device.
 
 Removing a Mac protects each remaining member's new writes only from the moment that member switches keys. Until then, and without any time bound if CloudKit withholds the rotation, the departed Mac can read what that member writes. It always keeps what it already received. The person has to change and revoke those credentials at their services; Credentials to Change lists the known ones.
 
-The new trust boundary is that every member holds the whole library. Two codes and authentication on both Macs guard enrollment, and a signed chain, the only path to membership, ends a Mac's authority on every Mac that has applied its departure. Sync needs macOS 26 on every Mac, a member at hand to add a Mac, and iCloud storage. Conflicts wait for the person, but restrictions apply at once. Sync is not backup.
+The new trust boundary is that every member holds the whole library, and can set Allow on every Mac that uses Allow from other Macs. Two codes and authentication on both Macs guard enrollment, and a signed chain, the only path to membership, ends a Mac's authority on every Mac that has applied its departure. Sync needs macOS 26 on every Mac, a member at hand to add a Mac, and iCloud storage. Conflicts wait for the person, but restrictions apply at once. Sync is not backup.
 
-Keys, sealing, the membership chain, enrollment, rotation and every path that applies a received version are `risk:security`, and are reviewed line by line. CI tests sync with software keys and an in-memory transport. CloudKit, CKSyncEngine and the Secure Enclave are verified on real Macs before release.
+Keys, sealing, the membership chain, enrollment, rotation, recovery and every path that applies a received version are `risk:security`, and are reviewed line by line. CI tests sync with software keys and an in-memory transport. CloudKit, CKSyncEngine and the Secure Enclave are verified on real Macs before release.
