@@ -84,6 +84,122 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
         }
     }
 
+    func testACodexEntryTurnedOffOrEditedOutlivesACancelledRecheck() async throws {
+        // A real setup reads as Connected, then the user edits `[mcp_servers.askkey]`.
+        let fixture = try CodexSetupFixture(nativeMode: .missing)
+        defer { fixture.close() }
+        try fixture.connect()
+        let connected = try String(contentsOf: fixture.mcp.configURL, encoding: .utf8)
+        let edits: [(String, AgentOnboardingFailure)] = [
+            (connected + "enabled = false\n", .entryDisabled),
+            (connected.replacingOccurrences(of: fixture.mcp.helperURL.path, with: "/usr/bin/true"), .nameConflict),
+        ]
+        for (config, failure) in edits {
+            try fixture.writeConfig(config)
+            let report = try CodexOnboardingSetup.check(
+                mcp: fixture.mcp, hook: fixture.hook, native: fixture.native, plan: fixture.plan
+            )
+            XCTAssertEqual(report.failure, failure, config)
+            let run = await connectedThenRecheckCancelled(.codex) { report }
+            assertReplacesConnected(run, .codex, report)
+        }
+    }
+
+    func testAnEditedCursorEntryOutlivesACancelledRecheck() async throws {
+        let fixture = try CursorCommandFixture()
+        defer { fixture.close() }
+        let plan = try XCTUnwrap(fixture.connector.check(.cursor).plan)
+        XCTAssertEqual(try fixture.connector.apply(.cursor, plan: plan).outcome, .verifiedConnected)
+        XCTAssertEqual(try fixture.connector.check(.cursor).outcome, .verifiedConnected)
+        try Data(#"{"mcpServers":{"askkey":{"command":"/usr/bin/true","args":["mcp"]}}}"#.utf8).write(to: fixture.mcpURL)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
+                                              ofItemAtPath: fixture.mcpURL.path)
+
+        let report = try fixture.connector.check(.cursor)
+
+        XCTAssertEqual(report.failure, .nameConflict)
+        let run = await connectedThenRecheckCancelled(.cursor) { report }
+        assertReplacesConnected(run, .cursor, report)
+    }
+
+    func testARemoteOrEditedGrokEntryOutlivesACancelledRecheckAndAnUnprovenOneDoesNot() async throws {
+        // Connected comes from the harness: a real one needs the official
+        // CLI's `mcp list` and `mcp doctor`. The failed check is the connector's.
+        let home = try GrokOnboardingHome()
+        let edits = [
+            "[mcp_servers.askkey]\nurl = \"https://mcp.example.invalid/askkey\"\n",
+            "[mcp_servers.askkey]\ncommand = \"/usr/bin/true\"\nargs = [\"mcp\"]\nenabled = true\n",
+        ]
+        for config in edits {
+            try home.writeConfig(config)
+            let report = try home.connector.check(.grok)
+            XCTAssertEqual(report.failure, .nameConflict, config)
+            let run = await connectedThenRecheckCancelled(.grok) { report }
+            assertReplacesConnected(run, .grok, report)
+        }
+
+        try home.writeConfig("[mcp_servers]\naskkey = { command = \"\(home.helper.path)\", args = [\"mcp\"] }\n")
+        let unproven = try home.connector.check(.grok)
+        XCTAssertEqual(unproven.failure, .verificationFailed)
+        let run = await connectedThenRecheckCancelled(.grok) { unproven }
+        XCTAssertEqual(run.session.lastKnownResult?.outcome, .verifiedConnected)
+        XCTAssertEqual(run.session.lastKnownResult?.checkedAt, connectedAt)
+        XCTAssertEqual(run.cancelled.status, .connected)
+    }
+
+    func testEachClientsProvenEntryProblemIsDefinitive() {
+        func failure(_ check: () throws -> Bool) -> AgentOnboardingFailure? {
+            do {
+                return try check() ? nil : .verificationFailed
+            } catch let problem as CommandHookOnboardingSetup.ProvenEntryProblem {
+                return problem.failure
+            } catch {
+                return .from(error)
+            }
+        }
+        XCTAssertEqual(CodexOnboardingSetup.failure(for: .disabled), .entryDisabled)
+        XCTAssertEqual(CodexOnboardingSetup.failure(for: .different), .nameConflict)
+        XCTAssertEqual(CodexOnboardingSetup.failure(for: .matching), .verificationFailed)
+        XCTAssertEqual(CodexOnboardingSetup.failure(for: .unknown), .verificationFailed)
+
+        func cursor(config: Bool, broker: Bool) -> CursorMCPConnectionStatus {
+            CursorMCPConnectionStatus(connected: config && broker, configReady: config, helperReady: true,
+                                      protocolReady: config, brokerHealthy: broker)
+        }
+        XCTAssertEqual(failure { try AgentClientConnector.cursorConnected(cursor(config: false, broker: true)) },
+                       .nameConflict)
+        XCTAssertEqual(failure { try AgentClientConnector.cursorConnected(cursor(config: true, broker: false)) },
+                       .verificationFailed)
+        XCTAssertNil(failure { try AgentClientConnector.cursorConnected(cursor(config: true, broker: true)) })
+
+        let grok: [(String, AgentOnboardingFailure?)] = [
+            ("remote_connector", .nameConflict), ("command_mismatch", .nameConflict),
+            ("not_configured", .verificationFailed), ("list_unavailable", .verificationFailed),
+            ("list_mismatch", .verificationFailed), ("doctor_unhealthy", .verificationFailed),
+            ("broker_unhealthy", .verificationFailed), ("ok", nil),
+        ]
+        for (reason, expected) in grok {
+            let status = GrokCLIConnectResult(connected: reason == "ok", reason: reason, diff: "", listJSON: "",
+                                              doctorJSON: "", helperVersion: "")
+            XCTAssertEqual(failure { try AgentClientConnector.grokConnected(status) }, expected, reason)
+        }
+
+        let copilot: [(String, AgentOnboardingFailure?)] = [
+            ("entry_not_loaded", .entryNotLoaded), ("client_mismatch", .verificationFailed),
+            ("entry_disabled", .entryDisabled), ("broker_unhealthy", .brokerUnavailable), ("ok", nil),
+        ]
+        for (reason, expected) in copilot {
+            let status = CopilotMCPConnectionStatus(
+                connected: reason == "ok", reason: reason,
+                installation: CopilotInstallation(cliVersion: "1.0.122", vscodeVersion: nil), helperVersion: ""
+            )
+            XCTAssertEqual(failure { try AgentClientConnector.copilotConnected(status) }, expected, reason)
+        }
+        for proven in [AgentOnboardingFailure.entryDisabled, .nameConflict, .entryNotLoaded] {
+            XCTAssertTrue(proven.isDefinitiveCheckResult, "\(proven)")
+        }
+    }
+
     func testAThrownDefinitiveFailureStillReplacesConnected() async {
         // `CodexOnboardingSetup.check` lets the hook preview throw, for
         // example when the file changed after the native status read it.
@@ -269,6 +385,21 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
         await recheck.value
         return Run(failed: failed, session: coordinator.session(for: client),
                    cancelled: presentation(coordinator, client))
+    }
+
+    /// A check that proved the entry wrong leads the row with that entry's
+    /// failure and replaces Connected; the cancelled re-check leaves it.
+    private func assertReplacesConnected(_ run: Run, _ client: AgentClient, _ report: AgentCheckReport,
+                                         file: StaticString = #filePath, line: UInt = #line) {
+        let failure = report.failure ?? .verificationFailed
+        XCTAssertEqual(run.failed.status, .needsAttention, file: file, line: line)
+        XCTAssertEqual(run.failed.headline, appLocalizedFormat("%@ needs attention", client.rawValue),
+                       file: file, line: line)
+        XCTAssertEqual(run.failed.detail, AgentOnboardingCopy.message(for: client, failure: failure, change: .notWritten),
+                       file: file, line: line)
+        XCTAssertEqual(run.session.lastKnownResult, report.lastKnownResult(checkedAt: failedAt), file: file, line: line)
+        XCTAssertEqual(run.session.attempt.phase, .explanation, file: file, line: line)
+        XCTAssertEqual(run.cancelled.status, .needsAttention, file: file, line: line)
     }
 
     private func presentation(_ coordinator: AgentOnboardingCoordinator,
