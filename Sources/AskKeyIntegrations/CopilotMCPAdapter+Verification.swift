@@ -45,7 +45,9 @@ extension CopilotMCPAdapter {
             case .matching: break
             case .disabled: return status("entry_disabled", helperVersion: inspected.version)
             case .overridden: return status("entry_overridden", helperVersion: inspected.version)
-            case .absent, .different, .unreadable: return status("client_mismatch", helperVersion: inspected.version)
+            // Copilot's exact "not found" answer although the user file holds Ask Key's entry.
+            case .absent: return status("entry_not_loaded", helperVersion: inspected.version)
+            case .different, .unreadable: return status("client_mismatch", helperVersion: inspected.version)
             }
         }
         return status("ok", helperVersion: inspected.version)

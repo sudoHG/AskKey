@@ -31,8 +31,17 @@ extension AgentClientConnector {
     }
 
     /// The adapter's check of the entry, keeping a helper or Broker reason.
+    /// Copilot's own answer that it has no `askkey` server, while the user
+    /// file holds Ask Key's entry, proves the entry is not loaded; a
+    /// different or unreadable answer stays an unverified connection.
     static func copilotConnected(_ adapter: CopilotMCPAdapter) throws -> Bool {
-        let status = try adapter.verify()
+        try copilotConnected(adapter.verify())
+    }
+
+    static func copilotConnected(_ status: CopilotMCPConnectionStatus) throws -> Bool {
+        if status.reason == "entry_not_loaded" {
+            throw CommandHookOnboardingSetup.ProvenEntryProblem(failure: .entryNotLoaded)
+        }
         return try verified(connected: status.connected, reason: status.reason) {
             CopilotMCPError.verificationFailed($0)
         }

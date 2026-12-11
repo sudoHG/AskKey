@@ -14,7 +14,8 @@ public struct CopilotMCPPlan: Equatable, Sendable {
         /// disable it. With the CLI, an answer of another source or a
         /// disabled entry gives `.overridden` or `.disabled` instead; any
         /// other answer (absent, different or unreadable) still gives
-        /// `.matching`, and verification then reports `client_mismatch`.
+        /// `.matching`, and verification then reports `entry_not_loaded`
+        /// (absent) or `client_mismatch`.
         case matching
         /// An `askkey` entry with anything else; left untouched.
         case different
@@ -31,8 +32,9 @@ public struct CopilotMCPPlan: Equatable, Sendable {
 public struct CopilotMCPConnectionStatus: Equatable, Sendable {
     public let connected: Bool
     /// One of `ok`, `configuration_mismatch`, `entry_disabled`,
-    /// `entry_overridden`, `client_mismatch`, `helper_signature`,
-    /// `helper_contract` or `broker_unhealthy`.
+    /// `entry_overridden`, `entry_not_loaded` (Copilot answers that it has
+    /// no `askkey` server), `client_mismatch` (a different or unreadable
+    /// answer), `helper_signature`, `helper_contract` or `broker_unhealthy`.
     public let reason: String
     public let installation: CopilotInstallation
     public let helperVersion: String
