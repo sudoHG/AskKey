@@ -155,20 +155,25 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
     func testOffersFollowTheTimedAllowanceSettings() async throws {
         try await harness.pairApprover()
         // Defaults: timed allowances on for 30 minutes, End Timed Allow on Lock off.
-        try harness.submitRead()
+        // Each upload returns, so it is in the iPhone's inbox, before the next request is submitted.
+        let first = try harness.submitRead()
         try await harness.waitForRequests(1)
+        try await harness.waitUntil { harness.entries(first).first?.sentAt != nil }
         try harness.vault.updateTimedAllowance(enabled: false, minutes: 30)
-        try harness.submitRead()
+        let second = try harness.submitRead()
         try await harness.waitForRequests(2)
+        try await harness.waitUntil { harness.entries(second).first?.sentAt != nil }
         try harness.vault.updateTimedAllowance(enabled: true, minutes: 15)
         try harness.vault.updateEndTimedAllowancesOnLock(true, using: .allow)
-        try harness.submitRead()
+        let third = try harness.submitRead()
         try await harness.waitForRequests(3)
+        try await harness.waitUntil { harness.entries(third).first?.sentAt != nil }
         harness.script.screenUnlocked = true
-        try harness.submitRead()
+        let fourth = try harness.submitRead()
         harness.clock.advance(by: 20)
         await harness.coordinator.remoteApprovalTick()
         try await harness.waitForRequests(4)
+        try await harness.waitUntil { harness.entries(fourth).first?.sentAt != nil }
         let requests = try await harness.phoneRequests().compactMap(\.approvalRequest)
         XCTAssertEqual(requests.map(\.offers), [.all, .denyOrAllowOnce, .denyOrAllowOnce, .denyOrAllowOnce])
         XCTAssertEqual(requests.map(\.timedDuration), [1_800, 0, 0, 0])
@@ -176,20 +181,20 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
 
     func testShortenedDisplayAndUnavailableMetadataOfferOnlyDeny() async throws {
         try await harness.pairApprover()
-        try harness.submitRead(command: ["/usr/bin/true", String(repeating: "x", count: 4_000), String(repeating: "y", count: 4_000)])
+        let long = try harness.submitRead(command: ["/usr/bin/true", String(repeating: "x", count: 4_000), String(repeating: "y", count: 4_000)])
         let unavailable = BrokerApprovalOperationRequest.Display(
             commandLine: "/usr/bin/true", workingDirectory: nil, executableBasename: "true",
             environmentVariables: nil, temporaryFileVariables: nil)
-        try harness.submitDirect(.read, display: unavailable)
+        let direct = try harness.submitDirect(.read, display: unavailable)
         try await harness.waitForRequests(2)
+        try await harness.waitUntil { [long, direct].allSatisfy { harness.entries($0).first?.sentAt != nil } }
         let requests = try await harness.phoneRequests().compactMap(\.approvalRequest)
         XCTAssertEqual(requests.map(\.offers), [.denyOnly, .denyOnly])
         // The two uploads run at the same time and can reach the iPhone in either order.
         let shortened = requests.filter { $0.shortened.contains(.commandLine) }
         let metadataUnavailable = requests.filter(\.deliveryMetadataUnavailable)
-        XCTAssertEqual(shortened.count, 1)
-        XCTAssertEqual(metadataUnavailable.count, 1)
-        XCTAssertNotEqual(shortened.first?.responseID, metadataUnavailable.first?.responseID, "two different requests")
+        XCTAssertEqual(shortened.map(\.responseID), harness.entries(long).map(\.responseID))
+        XCTAssertEqual(metadataUnavailable.map(\.responseID), harness.entries(direct).map(\.responseID))
         let recorded = harness.coordinator.remoteRequests.values.flatMap(\.entries).map(\.offers)
         XCTAssertEqual(recorded, [.denyOnly, .denyOnly], "the outstanding entry records what was sealed")
     }
