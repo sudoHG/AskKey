@@ -213,9 +213,19 @@ extension AgentClientConnector {
             plan: localPlan(for: .cursor),
             verifyHelper: context.verifyHelper,
             hasMCPConfiguration: { try adapter.hasConfiguration() },
-            isMCPConnected: { try adapter.status().connected },
+            isMCPConnected: { try Self.cursorConnected(adapter.status()) },
             previewMCP: { _ = try adapter.preview() }
         )
+    }
+
+    /// Cursor's check of an existing entry. An `askkey` entry in `mcp.json`
+    /// with another command or other arguments is read from the file; a
+    /// helper, protocol or Broker problem stays an unverified connection.
+    static func cursorConnected(_ status: CursorMCPConnectionStatus) throws -> Bool {
+        guard status.configReady else {
+            throw CommandHookOnboardingSetup.ProvenEntryProblem(failure: .nameConflict)
+        }
+        return status.connected
     }
 
     private func checkGrok() throws -> AgentCheckReport {
@@ -227,9 +237,21 @@ extension AgentClientConnector {
             plan: localPlan(for: .grok),
             verifyHelper: context.verifyHelper,
             hasMCPConfiguration: { try adapter.hasConfiguration() },
-            isMCPConnected: { try adapter.status().connected },
+            isMCPConnected: { try Self.grokConnected(adapter.status()) },
             previewMCP: { _ = try adapter.preview() }
         )
+    }
+
+    /// Grok CLI's check of an existing entry. A `[mcp_servers.askkey]` table
+    /// with a `url`, or with another command or other arguments, is read
+    /// from the user file. `not_configured` stays an unverified connection:
+    /// it also covers an entry Ask Key's reader does not parse and a failed
+    /// re-read of the file.
+    static func grokConnected(_ status: GrokCLIConnectResult) throws -> Bool {
+        if status.reason == "remote_connector" || status.reason == "command_mismatch" {
+            throw CommandHookOnboardingSetup.ProvenEntryProblem(failure: .nameConflict)
+        }
+        return status.connected
     }
 
     private func applyCodex(plan: AgentOnboardingPlan) throws -> AgentApplyReport {

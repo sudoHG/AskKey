@@ -28,10 +28,16 @@ extension GrokCLIAdapter {
     func verify(before: String) throws -> GrokCLIConnectResult {
         let after = (try? String(contentsOf: configURL, encoding: .utf8)) ?? ""
         let diff = GrokUserTOML.redactedDiff(before: before, after: after)
-        if GrokUserTOML.askKeyTransport(in: after) == .remote {
+        switch GrokUserTOML.askKeyTransport(in: after) {
+        case .remote:
             return result(connected: false, reason: "remote_connector", diff: diff, listJSON: "", doctorJSON: "", version: "")
-        }
-        if GrokUserTOML.askKeyTransport(in: after) != .stdio(command: helperExecutable.path, args: ["mcp"]) {
+        case .stdio(let command, let args) where command == helperExecutable.path && args == ["mcp"]:
+            break
+        case .stdio:
+            // The table names another command or other arguments.
+            return result(connected: false, reason: "command_mismatch", diff: diff, listJSON: "", doctorJSON: "", version: "")
+        case .missing, .other:
+            // No `[mcp_servers.askkey]` table with a command, or the file could not be read again.
             return result(connected: false, reason: "not_configured", diff: diff, listJSON: "", doctorJSON: "", version: "")
         }
 
