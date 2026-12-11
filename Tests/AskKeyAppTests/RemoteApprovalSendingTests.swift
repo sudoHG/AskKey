@@ -184,8 +184,12 @@ final class RemoteApprovalSendingTests: AskKeyAppTestCase {
         try await harness.waitForRequests(2)
         let requests = try await harness.phoneRequests().compactMap(\.approvalRequest)
         XCTAssertEqual(requests.map(\.offers), [.denyOnly, .denyOnly])
-        XCTAssertTrue(requests[0].shortened.contains(.commandLine))
-        XCTAssertTrue(requests[1].deliveryMetadataUnavailable)
+        // The two uploads run at the same time and can reach the iPhone in either order.
+        let shortened = requests.filter { $0.shortened.contains(.commandLine) }
+        let metadataUnavailable = requests.filter(\.deliveryMetadataUnavailable)
+        XCTAssertEqual(shortened.count, 1)
+        XCTAssertEqual(metadataUnavailable.count, 1)
+        XCTAssertNotEqual(shortened.first?.responseID, metadataUnavailable.first?.responseID, "two different requests")
         let recorded = harness.coordinator.remoteRequests.values.flatMap(\.entries).map(\.offers)
         XCTAssertEqual(recorded, [.denyOnly, .denyOnly], "the outstanding entry records what was sealed")
     }
