@@ -36,6 +36,14 @@ enum CommandHookOnboardingSetup {
     /// reports that like any other edit; it is shown as discovery disabled.
     typealias HookTurnedOff = () -> Bool
 
+    /// Thrown by `isMCPConnected` when the client's configuration or its own
+    /// answer proves Ask Key's entry wrong, for example another command under
+    /// `askkey`. The check still reads the hook and reports this failure in
+    /// place of an unverified connection.
+    struct ProvenEntryProblem: Error, Equatable {
+        let failure: AgentOnboardingFailure
+    }
+
     static func readiness(for plan: CommandDiscoveryHookPlan) -> CredentialDiscoveryReadiness {
         plan.changed ? .missing : .configured
     }
@@ -68,8 +76,12 @@ enum CommandHookOnboardingSetup {
         }
 
         let connected: Bool
+        var unverified = AgentOnboardingFailure.verificationFailed
         do {
             connected = configurationPresent ? try isMCPConnected() : false
+        } catch let problem as ProvenEntryProblem {
+            connected = false
+            unverified = problem.failure
         } catch {
             return try checkFailure(
                 client: client,
@@ -98,7 +110,7 @@ enum CommandHookOnboardingSetup {
                 outcome: .existingConfigUnverified,
                 targetSummary: client.rawValue,
                 plan: nil,
-                failure: .verificationFailed,
+                failure: unverified,
                 discovery: discovery
             )
         }
@@ -354,7 +366,9 @@ extension CommandHookOnboardingSetup {
 private extension CommandHookOnboardingSetup {
     /// A changed Claude Code hook, Copilot hook file or Antigravity hook
     /// member has its own copy instead of the name conflict it maps to elsewhere.
+    /// A proven entry problem keeps the failure it names.
     static func failure(for error: Error, client: AgentClient) -> AgentOnboardingFailure {
+        if let problem = error as? ProvenEntryProblem { return problem.failure }
         if client == .claudeCode || client == .copilot || client == .antigravity,
            (error as? CommandDiscoveryHookConfigurationError) == .customHookMismatch {
             return .customDiscoveryHook

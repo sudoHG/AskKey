@@ -28,6 +28,23 @@ extension CodexUserMCPAdapter {
         return entry.enabled && entry.command == helperURL.path && entry.args == ["mcp"]
     }
 
+    /// The `askkey` entry as the config file holds it. Runs nothing, so a
+    /// failed connection check can tell a turned-off or edited entry apart
+    /// from a helper or Broker problem.
+    public func askKeyEntryState() -> CodexAskKeyEntryState {
+        guard let text = try? readConfig()?.text else { return .unknown }
+        return askKeyEntryState(in: text)
+    }
+
+    private func askKeyEntryState(in text: String) -> CodexAskKeyEntryState {
+        guard let entry = try? CodexAskKeyTOML.askKey(in: text) else { return .unknown }
+        if !entry.enabled { return .disabled }
+        // The reader keeps an inline table's command quoted, so an inline
+        // entry is never compared.
+        if entry.inline { return .unknown }
+        return entry.command == helperURL.path && entry.args == ["mcp"] ? .matching : .different
+    }
+
     func assertTrustedHelper() throws {
         if !signing.isTrusted(helperURL) || isSymlink(helperURL)
             || !FileManager.default.isExecutableFile(atPath: helperURL.path) {

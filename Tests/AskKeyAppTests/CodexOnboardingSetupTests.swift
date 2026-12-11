@@ -153,6 +153,40 @@ final class CodexOnboardingSetupTests: AskKeyAppTestCase {
         XCTAssertNil(checkedAgain.plan)
     }
 
+    func testATurnedOffOrEditedEntryIsDefinitiveAndAnUncomparedEntryOrABrokerOutageIsNot() throws {
+        let fixture = try CodexSetupFixture(nativeMode: .missing)
+        defer { fixture.close() }
+        try fixture.connect()
+        let connected = try String(contentsOf: fixture.mcp.configURL, encoding: .utf8)
+        let hooks = try Data(contentsOf: fixture.hooksURL)
+        let cases: [(String, AgentOnboardingFailure)] = [
+            (connected + "enabled = false\n", .entryDisabled),
+            (connected.replacingOccurrences(of: fixture.mcp.helperURL.path, with: "/usr/bin/true"), .nameConflict),
+            (connected.replacingOccurrences(of: #"["mcp"]"#, with: #"["serve"]"#), .nameConflict),
+            // A turned-on inline entry with Ask Key's helper is not compared.
+            ("[mcp_servers]\naskkey = { command = \"\(fixture.mcp.helperURL.path)\", args = [\"mcp\"] }\n",
+             .verificationFailed),
+            // Ask Key's own entry while the Broker is down.
+            (connected, .verificationFailed),
+        ]
+        for (config, failure) in cases {
+            if config == connected { fixture.broker.stop() }
+            try fixture.writeConfig(config)
+
+            let report = try CodexOnboardingSetup.check(
+                mcp: fixture.mcp, hook: fixture.hook, native: fixture.native, plan: fixture.plan
+            )
+
+            XCTAssertEqual(report.failure, failure, config)
+            XCTAssertEqual(report.outcome, .existingConfigUnverified, config)
+            XCTAssertEqual(report.discovery, .enabled, config)
+            XCTAssertNil(report.plan, config)
+            XCTAssertEqual(report.replacesLastKnownResult, failure != .verificationFailed, config)
+            XCTAssertEqual(try String(contentsOf: fixture.mcp.configURL, encoding: .utf8), config)
+            XCTAssertEqual(try Data(contentsOf: fixture.hooksURL), hooks)
+        }
+    }
+
     func testVerifiedMCPWithoutHooksFileCreatesItAndNextCheckIsVerified() throws {
         let fixture = try CodexSetupFixture(nativeMode: .missing)
         defer { fixture.close() }
@@ -207,7 +241,7 @@ final class CodexOnboardingSetupTests: AskKeyAppTestCase {
     }
 }
 
-private final class CodexSetupFixture {
+final class CodexSetupFixture {
     enum NativeMode: Equatable {
         case unavailable
         case missing
@@ -271,6 +305,22 @@ private final class CodexSetupFixture {
     func close() {
         broker.stop()
         try? FileManager.default.removeItem(at: root)
+    }
+
+    /// Runs the first setup and checks that Codex then reads as Connected.
+    func connect() throws {
+        let checked = try CodexOnboardingSetup.check(mcp: mcp, hook: hook, native: native, plan: plan)
+        let applied = try CodexOnboardingSetup.apply(mcp: mcp, hook: hook, native: native, plan: XCTUnwrap(checked.plan))
+        XCTAssertEqual(applied.outcome, .verifiedConnected)
+        let again = try CodexOnboardingSetup.check(mcp: mcp, hook: hook, native: native, plan: plan)
+        XCTAssertEqual(again.outcome, .verifiedConnected)
+        XCTAssertNil(again.failure)
+    }
+
+    func writeConfig(_ text: String) throws {
+        try Data(text.utf8).write(to: mcp.configURL)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
+                                              ofItemAtPath: mcp.configURL.path)
     }
 
     private static func writeOtherHookDocument(to url: URL) throws {

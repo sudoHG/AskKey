@@ -57,6 +57,26 @@ final class AgentOnboardingCopilotTests: AskKeyAppTestCase {
         XCTAssertTrue(try home.connector.commandDiscoveryContext(for: .copilot).hook.hasExpectedHook())
     }
 
+    func testCopilotNotFindingAskKeysEntryIsDefinitiveAndAnUnreadableAnswerIsNot() throws {
+        let home = try CopilotOnboardingHome()
+        _ = try home.connector.apply(.copilot, plan: XCTUnwrap(home.connector.check(.copilot).plan))
+        let mcp = try Data(contentsOf: home.mcp)
+        let hooks = try Data(contentsOf: home.hooks)
+
+        for (source, failure) in [("missing", AgentOnboardingFailure.entryNotLoaded), ("garbage", .verificationFailed)] {
+            try home.write("source", source)
+            let report = try home.connector.check(.copilot)
+            XCTAssertEqual(report.failure, failure, source)
+            XCTAssertEqual(report.replacesLastKnownResult, failure == .entryNotLoaded, source)
+            XCTAssertEqual(report.outcome, .existingConfigUnverified, source)
+            // The check still reads the hook and keeps its discovery state.
+            XCTAssertEqual(report.discovery, .configured, source)
+            XCTAssertNil(report.plan, source)
+            XCTAssertEqual(try Data(contentsOf: home.mcp), mcp, source)
+            XCTAssertEqual(try Data(contentsOf: home.hooks), hooks, source)
+        }
+    }
+
     func testOverrideAndDisabledEntriesAreReportedAndLeftAlone() throws {
         let home = try CopilotOnboardingHome()
         try home.write("source", "workspace")
@@ -179,7 +199,8 @@ final class AgentOnboardingCopilotTests: AskKeyAppTestCase {
 
 /// An isolated home with a synthetic Copilot CLI and Ask Key helper. The
 /// CLI answers `mcp get askkey --json` from the user file, or as another
-/// source when `source` says so.
+/// source when `source` says so; `missing` answers "not found" and
+/// `garbage` gives output that does not parse.
 private final class CopilotOnboardingHome {
     let root: URL
     let home: URL
@@ -213,6 +234,8 @@ private final class CopilotOnboardingHome {
           "mcp list --help") printf 'Usage: copilot mcp list [options]\\n  --json  Output JSON\\n'; exit 0;;
           "mcp get askkey --json")
             source=$(cat "$HOME/source")
+            [ "$source" = missing ] && { printf 'Error: Server "askkey" not found.\\n' >&2; exit 1; }
+            [ "$source" = garbage ] && { printf 'askkey\\n  Type: local\\n'; exit 0; }
             if [ "$source" != user ] || grep -q '"askkey"' "$HOME/.copilot/mcp-config.json" 2>/dev/null; then
               printf '{"askkey":{"tools":["*"],"source":"%s","command":"%s","args":["mcp"],"enabled":true}}\\n' \\
                 "$source" '\(helper.path)'

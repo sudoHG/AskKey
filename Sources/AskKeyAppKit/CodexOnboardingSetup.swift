@@ -19,6 +19,18 @@ enum CodexOnboardingSetup {
         }
     }
 
+    /// Why an existing `askkey` entry did not connect. A turned-off entry or
+    /// another command is read from the config file, so checking again gives
+    /// the same answer; a matching entry failed on its helper, Broker or
+    /// protocol, and an entry Ask Key cannot read proves nothing.
+    static func failure(for entry: CodexAskKeyEntryState) -> AgentOnboardingFailure {
+        switch entry {
+        case .disabled: return .entryDisabled
+        case .different: return .nameConflict
+        case .matching, .unknown: return .verificationFailed
+        }
+    }
+
     static func check(
         mcp: CodexUserMCPAdapter,
         hook: CodexDiscoveryHookConfiguration,
@@ -54,7 +66,7 @@ enum CodexOnboardingSetup {
         // discovery repair. Its helper/Broker problem must be fixed first.
         if present && !connected {
             return AgentCheckReport(outcome: .existingConfigUnverified, targetSummary: "Codex", plan: nil,
-                                    failure: .verificationFailed, discovery: readiness(state))
+                                    failure: failure(for: mcp.askKeyEntryState()), discovery: readiness(state))
         }
         if !present { _ = try mcp.preview() }
         var proposed = plan

@@ -47,21 +47,29 @@ final class CommandHookOnboardingSetupTests: AskKeyAppTestCase {
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: NSNumber(value: 0o700)]
         )
-        let original = Data(#"{"mcpServers":{"askkey":{"command":"/missing/askkey","args":["mcp"]}}}"#.utf8)
-        try original.write(to: fixture.mcpURL)
-        try FileManager.default.setAttributes(
-            [.posixPermissions: NSNumber(value: 0o600)],
-            ofItemAtPath: fixture.mcpURL.path
-        )
+        // An edited command is read from the file and is definitive; Ask
+        // Key's own entry with the Broker down proves nothing.
+        let edited = #"{"mcpServers":{"askkey":{"command":"/missing/askkey","args":["mcp"]}}}"#
+        let matching = #"{"mcpServers":{"askkey":{"command":"\#(fixture.helper.path)","args":["mcp"]}}}"#
+        for (config, failure) in [(edited, AgentOnboardingFailure.nameConflict), (matching, .verificationFailed)] {
+            if failure == .verificationFailed { fixture.broker.stop() }
+            let original = Data(config.utf8)
+            try original.write(to: fixture.mcpURL)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: NSNumber(value: 0o600)],
+                ofItemAtPath: fixture.mcpURL.path
+            )
 
-        let report = try fixture.connector.check(.cursor)
+            let report = try fixture.connector.check(.cursor)
 
-        XCTAssertEqual(report.outcome, .existingConfigUnverified)
-        XCTAssertEqual(report.failure, .verificationFailed)
-        XCTAssertEqual(report.discovery, .missing)
-        XCTAssertNil(report.plan)
-        XCTAssertEqual(try Data(contentsOf: fixture.mcpURL), original)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.hooksURL.path))
+            XCTAssertEqual(report.outcome, .existingConfigUnverified, config)
+            XCTAssertEqual(report.failure, failure, config)
+            XCTAssertEqual(report.failure?.isDefinitiveCheckResult, failure == .nameConflict, config)
+            XCTAssertEqual(report.discovery, .missing, config)
+            XCTAssertNil(report.plan, config)
+            XCTAssertEqual(try Data(contentsOf: fixture.mcpURL), original, config)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.hooksURL.path), config)
+        }
     }
 
     func testHookFailureKeepsVerifiedMCPAndClearsDiscoveryReadiness() throws {
@@ -147,7 +155,7 @@ private func makePlan(configurationPresent: Bool) -> AgentOnboardingPlan {
     )
 }
 
-private final class CursorCommandFixture {
+final class CursorCommandFixture {
     let root: URL
     let home: URL
     let support: URL

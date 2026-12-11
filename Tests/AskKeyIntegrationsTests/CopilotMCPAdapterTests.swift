@@ -113,7 +113,7 @@ final class CopilotMCPAdapterTests: XCTestCase {
             ("helper-mode", "nonzero", "helper_contract"),
             ("helper-mode", "malformed", "helper_contract"),
             ("helper-mode", "unhealthy", "broker_unhealthy"),
-            ("get-mode", "missing-when-ours", "client_mismatch"),
+            ("get-mode", "missing-when-ours", "entry_not_loaded"),
         ]
         for (control, value, reason) in cases {
             for original in [nil, "{\n  \"mcpServers\": {}\n}\n"] {
@@ -237,7 +237,7 @@ final class CopilotMCPAdapterTests: XCTestCase {
             ("get-mode", "disabled", "entry_disabled"),
             ("get-mode", "environment", "client_mismatch"),
             ("get-mode", "garbage", "client_mismatch"),
-            ("get-mode", "missing-when-ours", "client_mismatch"),
+            ("get-mode", "missing-when-ours", "entry_not_loaded"),
             ("helper-mode", "unhealthy", "broker_unhealthy"),
         ] {
             try fixture.set("get-mode", "auto")
