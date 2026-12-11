@@ -26,6 +26,7 @@ See the [changelog](../CHANGELOG.md) for release changes and known limitations.
 - [ADR 0013](adr/0013-device-identity-and-pairing.md): Secure Enclave device identity, pairing by QR code and a code entered on the Mac, and sealed messages through CloudKit.
 - [ADR 0014](adr/0014-remote-approval.md): remote approval of agent read requests from a paired iPhone, with Face ID for Allow, and its notification extension.
 - [ADR 0016](adr/0016-copilot-antigravity-opencode-clients.md): adding GitHub Copilot, Antigravity and OpenCode as supported clients, with amendments from the implementation.
+- [ADR 0017](adr/0017-credential-sync-between-macs.md) (proposed): credential sync between Macs, with a library key sealed to each Mac, per-record encryption in CloudKit, conflicts resolved by the person and key rotation when a Mac is removed.
 
 ## Contributing and project rules
 
