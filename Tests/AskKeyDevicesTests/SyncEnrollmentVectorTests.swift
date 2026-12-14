@@ -74,6 +74,17 @@ final class SyncEnrollmentVectorTests: XCTestCase {
         let preimage = SyncEnrollmentDerivation.confirmationBytes(libraryID: T.library, joinerID: card.deviceID, transcript: transcript)
         XCTAssertEqual(Data(SHA256.hash(data: preimage)).hex, file.confirmation.preimageHash)
         XCTAssertTrue(SyncSignature.hasLowS(confirmation.signature))
+        // Each half on its own, under the card's approval keys.
+        let curve = try P256.Signing.ECDSASignature(rawRepresentation: confirmation.signature.prefix(64))
+        XCTAssertTrue(card.approvalPublicKey.isValidSignature(curve, for: preimage), "the ECDSA half")
+        let lattice = try MLDSA65.PublicKey(rawRepresentation: XCTUnwrap(card.latticeKeys).approval)
+        XCTAssertTrue(lattice.isValidSignature(Data(confirmation.signature.dropFirst(64)), for: preimage), "the ML-DSA half")
+        let repeats = [
+            (0..<20).filter { _ in card.approvalPublicKey.isValidSignature(curve, for: preimage) }.count,
+            (0..<20).filter { _ in lattice.isValidSignature(Data(confirmation.signature.dropFirst(64)), for: preimage) }.count,
+            (0..<20).filter { _ in confirmation.isValid(libraryID: T.library, transcript: transcript, joinerCard: card) }.count,
+        ]
+        XCTAssertEqual(repeats, [20, 20, 20], "ECDSA, ML-DSA and pair verifications that passed out of 20")
         XCTAssertTrue(confirmation.isValid(libraryID: T.library, transcript: transcript, joinerCard: card))
 
         // Another library or transcript, or the same pair with a high `s`, does not verify.
