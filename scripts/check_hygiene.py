@@ -27,6 +27,7 @@ CJK_ALLOWLIST = {
     "site/zh/privacy/index.html",  # Simplified Chinese privacy policy (#318).
     "site/pair.html",  # Bilingual page behind the pairing QR code's link (#304).
     "docs/glossary.md",  # Chinese UI terms alongside English glossary prose (#67).
+    "docs/specs/credential-sync.md",  # Simplified Chinese UI copy alongside the English sync specification (#434).
     "Sources/AskKeyAppKit/Resources/zh-Hans.lproj/InfoPlist.strings",  # Localized product name.
     "iOS/AskKeyiOSKit/Resources/Localizable.xcstrings",  # English and Simplified Chinese iPhone UI catalog (#289).
     "iOS/AskKeyiOS/Resources/Localizable.xcstrings",  # iPhone push alert text, which must live in the app bundle (#289).
