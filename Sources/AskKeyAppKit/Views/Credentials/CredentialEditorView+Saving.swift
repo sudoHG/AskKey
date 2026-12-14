@@ -127,7 +127,8 @@ extension CredentialEditorView {
     static var importedName: String { appLocalized("Imported environment variables") }
 
     /// Imported pairs as drafts; items already in `existing` keep their
-    /// delivery and masking by name, as a replacement does.
+    /// delivery and masking by name, as a replacement does. New keys that
+    /// would change how a process starts are kept in the App.
     static func importedDrafts(
         _ pairs: [(name: String, value: String)],
         keeping existing: [CredentialComponentDraft] = []
@@ -138,7 +139,7 @@ extension CredentialEditorView {
             let delivery = draft.delivery ?? (draft.kind == .file ? .temporaryFile(name) : .environmentVariable(name))
             return ManagedCredentialComponent(name: name, kind: draft.kind, value: nil, delivery: delivery, masked: draft.masked)
         }
-        let imported = pairs.map { CredentialComponentInput(name: $0.name, value: .text($0.value)) }
+        let imported = FrozenFileImportMapping.components(fromEnv: pairs)
         return zip(pairs, CredentialImportReplacement.components(imported, replacing: current)).map { pair, merged in
             var draft = CredentialComponentDraft(name: pair.name, text: pair.value)
             // A default mapping stays implicit so it follows a renamed key.

@@ -182,9 +182,17 @@ struct FrozenFileImportPage: View {
                 .padding(.horizontal, Theme.Spacing.lg)
                 .padding(.vertical, Theme.Spacing.md)
             } else {
+                let deliveries = savedDeliveries
                 ForEach(Array(preview.enumerated()), id: \.offset) { index, item in
                     FrozenImportTableLayout {
-                        Text(item.name).font(Theme.Fonts.mono)
+                        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                            Text(item.name).font(Theme.Fonts.mono)
+                            if deliveries[index] == .none, DeliveryEnvironmentPolicy.denies(item.name) {
+                                Text(FrozenEditorCopy.keepInAppLabel)
+                                    .font(Theme.Fonts.secondary)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                        }
                         FrozenImportedValue(value: item.value)
                     }
                     .padding(.horizontal, Theme.Spacing.lg)
@@ -248,7 +256,15 @@ struct FrozenFileImportPage: View {
         if let importedFile {
             return [FrozenFileImportMapping.component(from: importedFile)]
         }
-        return preview.map { .init(name: $0.name, value: .text($0.value)) }
+        return FrozenFileImportMapping.components(fromEnv: preview)
+    }
+
+    /// What saving delivers each row as: a replacement keeps existing items' deliveries.
+    private var savedDeliveries: [CredentialComponentDelivery] {
+        guard let existingCredential, conflictChoice == .replace else { return importedComponents.map(\.delivery) }
+        return CredentialImportReplacement.components(
+            importedComponents, replacing: CredentialImportReplacement.existingComponents(of: existingCredential)
+        ).map(\.delivery)
     }
 
     private func save() {

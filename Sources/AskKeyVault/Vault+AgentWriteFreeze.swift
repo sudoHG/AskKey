@@ -88,7 +88,8 @@ extension Vault {
                 }
             }
             proposed = componentChanges.compactMap { if case .upsert(let input) = $0 { return input }; return nil }
-            guard DeliveryEnvironmentPolicy.firstDenied(proposed.map(\.delivery), keeping: before.map(\.delivery)) == nil else {
+            guard DeliveryEnvironmentPolicy.firstDeniedChange(proposed.map { ($0.name, $0.delivery) },
+                                                              keeping: before.map { ($0.name, $0.delivery) }) == nil else {
                 throw BrokerApprovalError.invalidRequest
             }
             after = try FrozenAgentComponentChange.applying(componentChanges, to: before,

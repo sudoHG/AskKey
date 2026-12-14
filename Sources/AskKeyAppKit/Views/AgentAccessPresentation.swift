@@ -305,7 +305,8 @@ enum AgentOnboardingCopy {
         return (appLocalizedFormat("%@ is connected", name), detail)
     }
 
-    /// Only suggest credentials whose components can actually be delivered.
+    /// Only suggest credentials whose components can actually be delivered,
+    /// so none with a mapping that delivery refuses (ADR 0017).
     static func sampleCredentialName(in credentials: [ManagedTextCredential], now: Date = Date()) -> String? {
         credentials
             .filter { credential in
@@ -316,7 +317,7 @@ enum AgentOnboardingCopy {
                     : credential.components.contains { $0.delivery != .none }
                 return credential.deletedAt == nil && credential.permission != .hidden
                     && credential.expiresAt.map { $0 > now } != false
-                    && hasDelivery
+                    && hasDelivery && credential.deniedDeliveryMapping == nil
             }
             .map(\.name)
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }

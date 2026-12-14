@@ -41,25 +41,9 @@ public enum DeliveryEnvironmentPolicy {
         return names.contains(upper) || prefixes.contains { upper.hasPrefix($0) }
     }
 
-    /// The first mapping in `deliveries` to a denied name that `stored`, the
-    /// credential's current deliveries, does not already have. A mapping the
-    /// credential already has is carried unchanged.
-    public static func firstDenied(
-        _ deliveries: [BrokerComponentDelivery],
-        keeping stored: [BrokerComponentDelivery] = []
-    ) -> String? {
-        deliveries.first { delivery in
-            guard let name = delivery.environmentVariable, denies(name) else { return false }
-            return !stored.contains(delivery)
-        }?.environmentVariable
-    }
-
-    /// Refuses a write that sets a denied mapping (`DeniedMapping`).
-    public static func checkWrite(
-        _ deliveries: [BrokerComponentDelivery],
-        keeping stored: [BrokerComponentDelivery] = []
-    ) throws {
-        if let name = firstDenied(deliveries, keeping: stored) { throw DeniedMapping(name: name) }
+    /// The first mapping in `deliveries` to a denied name.
+    public static func firstDenied(_ deliveries: [BrokerComponentDelivery]) -> String? {
+        deliveries.lazy.compactMap(\.environmentVariable).first(where: denies)
     }
 
     /// Refuses delivering anything when one environment name is denied, for

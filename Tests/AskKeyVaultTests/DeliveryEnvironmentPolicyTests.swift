@@ -47,16 +47,28 @@ final class DeliveryEnvironmentPolicyTests: DeliveryEnvironmentPolicyTestCase {
         XCTAssertFalse(DeliveryEnvironmentPolicy.denies("ED\u{131}TOR"))
     }
 
-    func testWritesRefuseNewMappingsAndCarryOnlyTheSameStoredDelivery() throws {
+    func testWritesRefuseNewMappingsAndCarryOnlyTheSameItemsUnchangedDelivery() throws {
         let path = BrokerComponentDelivery.environmentVariable("PATH")
         XCTAssertNil(DeliveryEnvironmentPolicy.firstDenied([.environmentVariable("TOKEN"), .none]))
         XCTAssertEqual(DeliveryEnvironmentPolicy.firstDenied([.none, .temporaryFile("bash_env"), path]), "bash_env")
-        XCTAssertNil(DeliveryEnvironmentPolicy.firstDenied([path], keeping: [path]))
-        XCTAssertEqual(DeliveryEnvironmentPolicy.firstDenied([.temporaryFile("PATH")], keeping: [path]), "PATH")
-        XCTAssertThrowsError(try DeliveryEnvironmentPolicy.checkWrite([path])) {
-            XCTAssertEqual($0 as? DeliveryEnvironmentPolicy.DeniedMapping, .init(name: "PATH"))
-            XCTAssertEqual(($0 as? LocalizedError)?.errorDescription, "Change the mapping PATH to use this credential.")
+
+        let stored: [(name: String, delivery: CredentialComponentDelivery)] = [("Search", path), ("Token", .environmentVariable("TOKEN"))]
+        func change(_ items: [(name: String, delivery: CredentialComponentDelivery)]) -> String? {
+            DeliveryEnvironmentPolicy.firstDeniedChange(items, keeping: stored)
         }
+        // The same item, by normalized name, with exactly the stored delivery.
+        XCTAssertNil(change([("Search", path), ("Token", .environmentVariable("TOKEN"))]))
+        XCTAssertNil(change([("SEARCH", path)]))
+        XCTAssertNil(change([("Token", .none), ("Other", .environmentVariable("OTHER"))]))
+        // Another item, another form or another spelling is a new mapping.
+        XCTAssertEqual(change([("Other", path)]), "PATH")
+        XCTAssertEqual(change([("Token", path)]), "PATH")
+        XCTAssertEqual(change([("Search", .temporaryFile("PATH"))]), "PATH")
+        XCTAssertEqual(change([("Search", .environmentVariable("Path"))]), "Path")
+        XCTAssertEqual(DeliveryEnvironmentPolicy.firstDeniedChange([("Search", path)], keeping: []), "PATH")
+
+        let denied = DeliveryEnvironmentPolicy.DeniedMapping(name: "PATH")
+        XCTAssertEqual(denied.errorDescription, "Change the mapping PATH to use this credential.")
         XCTAssertThrowsError(try DeliveryEnvironmentPolicy.checkDelivery(["TOKEN", "Node_Options"])) {
             XCTAssertEqual($0 as? BrokerTextRuntimeError, .invalidCredentialMapping)
         }

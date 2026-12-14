@@ -92,6 +92,21 @@ final class DeliveryEnvironmentPolicyWriteTests: DeliveryEnvironmentPolicyTestCa
                 .init(name: "Script", value: .text("synthetic"), delivery: .environmentVariable("BASH_ENV")),
             ]), using: .allow)
         }
+        // The mapping belongs to its item: it cannot move to a renamed or another item.
+        for components in [
+            [CredentialComponentInput(name: "Hook", value: .text("synthetic"), delivery: .temporaryFile("BASH_ENV"))],
+            [.init(name: "Script", value: .text("synthetic"), delivery: .none),
+             .init(name: "Other", value: .text("synthetic-other"), delivery: .temporaryFile("BASH_ENV"))],
+        ] {
+            assertDenied("BASH_ENV") {
+                _ = try vault.updateBundleCredential(id: existing, .init(name: "Existing", components: components),
+                                                     using: .allow)
+            }
+        }
+        // The same item under another case of its name is still that item.
+        _ = try vault.updateBundleCredential(id: existing, .init(name: "Existing", components: [
+            .init(name: "SCRIPT", value: .text("synthetic-again"), delivery: .temporaryFile("BASH_ENV")),
+        ]), using: .allow)
         _ = try vault.updateBundleCredential(id: existing, .init(name: "Existing", components: [
             .init(name: "Script", value: .text("synthetic"), delivery: .temporaryFile("SCRIPT_FILE")),
         ]), using: .allow)
@@ -126,6 +141,17 @@ final class DeliveryEnvironmentPolicyWriteTests: DeliveryEnvironmentPolicyTestCa
         ], using: .allow)
         XCTAssertEqual(replaced.components.map(\.delivery), [.environmentVariable("PAGER")])
         XCTAssertEqual(replaced.deniedDeliveryMapping, "PAGER")
+
+        // A new item never takes over the denied mapping of an item the import removes.
+        let mover = try storeExisting(.init(name: "Mover", components: [
+            .init(name: "A", value: .text("synthetic-a"), delivery: .environmentVariable("PATH")),
+        ]), in: library)
+        assertDenied("PATH") {
+            _ = try vault.replaceImportedBundleCredential(id: mover, components: [
+                .init(name: "PATH", value: .text("synthetic-path")),
+            ], using: .allow)
+        }
+        XCTAssertEqual(try vault.revealTextCredential(id: mover, using: .allow).components.map(\.name), ["A"])
     }
 
     func testAgentWritesRefuseDeniedMappingsAtFreezeWithoutAnApproval() throws {
@@ -157,11 +183,21 @@ final class DeliveryEnvironmentPolicyWriteTests: DeliveryEnvironmentPolicyTestCa
         XCTAssertEqual(vault.approvalRequests.pendingRequests(), [])
         XCTAssertNil(vault.agentTextWrites.entry(operationID: "denied-modify"))
 
-        // Rotating the value of an item that already has a denied mapping
-        // freezes and asks as before.
-        try storeExisting(.init(name: "Existing", components: [
+        let existing = try storeExisting(.init(name: "Existing", components: [
             .init(name: "Token", value: .text("synthetic"), delivery: .environmentVariable("SSH_ASKPASS")),
         ]), in: library)
+        // An agent cannot move that mapping to another item.
+        let move = AgentTextWriteRequest(operationID: "denied-move", action: .modifyBundle(name: "Existing", changes: [
+            .remove("Token"),
+            .upsert(.init(name: "Helper", value: .text("synthetic-new"), delivery: .environmentVariable("SSH_ASKPASS"))),
+        ]))
+        XCTAssertThrowsError(try vault.requestAgentTextWrite(move)) {
+            XCTAssertEqual($0 as? BrokerApprovalError, .invalidRequest)
+        }
+        XCTAssertEqual(vault.approvalRequests.pendingRequests(), [])
+
+        // Rotating the value of the item that already has it asks, commits
+        // and keeps the mapping, which delivery still refuses.
         let rotate = AgentTextWriteRequest(operationID: "rotate", action: .modifyBundle(name: "Existing", changes: [
             .upsert(.init(name: "Token", value: .text("synthetic-new"), delivery: .environmentVariable("SSH_ASKPASS"))),
         ]))
@@ -169,7 +205,17 @@ final class DeliveryEnvironmentPolicyWriteTests: DeliveryEnvironmentPolicyTestCa
             return XCTFail("an unchanged mapping is carried")
         }
         XCTAssertEqual(submission.state, .pending)
-        XCTAssertEqual(vault.approvalRequests.pendingRequests().count, 1)
+        _ = try vault.approvalRequests.decide(requestID: submission.requestID, capability: submission.capability,
+                                              decision: .once)
+        _ = try vault.commitAgentTextWrite(rotate, requestID: submission.requestID, capability: submission.capability)
+        let rotated = try vault.revealTextCredential(id: existing, using: .allow)
+        XCTAssertEqual(rotated.components.count, 1)
+        XCTAssertEqual(rotated.components.first?.value, .text("synthetic-new"))
+        XCTAssertEqual(rotated.components.map(\.delivery), [.environmentVariable("SSH_ASKPASS")])
+        let run = BrokerTextRunRequest(command: ["/usr/bin/true"], credentialNames: ["Existing"])
+        XCTAssertThrowsError(try vault.brokerTextCredentials(for: run, cancellation: .init())) {
+            XCTAssertEqual($0 as? BrokerTextRuntimeError, .invalidCredentialMapping)
+        }
     }
 
     private func fileSnapshot() throws -> FileImport.FrozenFile {
