@@ -90,20 +90,25 @@ extension VaultStore {
 
     /// Every 0003 library must already carry a valid completion marker.
     /// Even an empty existing library never initializes a missing marker.
+    /// 0004 runs only once 0003 is complete, and its errors stay out of
+    /// `componentMetadataIssue` (`prepareSyncStorage`).
     func prepareComponentMetadata(using key: SymmetricKey) throws {
         guard componentMetadataIssue == nil else { return }
         do {
             let opening = try db.read(CurrentLibrarySchema.opening)
-            if opening != .current {
+            if !opening.hasComponentMetadata {
                 try migrate(componentMetadataKey: key)
                 hasComponentMetadataColumn = true
             }
             try db.write { try Self.verifyAndUpgradeComponentMetadataCompletion($0, using: key) }
         } catch let issue as ComponentMetadataUpgradeError {
             componentMetadataIssue = issue
+            return
         } catch is DatabaseError {
             componentMetadataIssue = ComponentMetadataUpgradeError(reason: .storage, credentialNames: [])
+            return
         }
+        prepareSyncStorage()
     }
 
     func requireComponentMetadata() throws {

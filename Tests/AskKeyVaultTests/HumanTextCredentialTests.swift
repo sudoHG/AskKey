@@ -198,7 +198,7 @@ final class HumanTextCredentialTests: XCTestCase {
         vault.endManagementSession()
         clock.now.addTimeInterval(30 * 24 * 60 * 60 + 1)
 
-        XCTAssertEqual(try vault.purgeExpiredRecycledCredentials(), 1)
+        XCTAssertEqual(try vault.purgeExpiredRecycledCredentials(), [credential.id])
         XCTAssertFalse(vault.hasActiveManagementSession)
         try vault.beginManagementSession(using: .allow)
         XCTAssertTrue(try vault.listRecycledTextCredentials().isEmpty)

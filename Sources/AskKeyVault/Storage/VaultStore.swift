@@ -11,6 +11,10 @@ package final class VaultStore {
     private var credentialAuthenticationKey: SymmetricKey?
     var componentMetadataIssue: ComponentMetadataUpgradeError?
     var hasComponentMetadataColumn = true
+    /// What this opening has confirmed about `askkey-0004-sync`.
+    var syncSchema = SyncSchemaState.unconfirmed
+    /// 0004 is attempted at most once per opening; adoption keeps the outcome.
+    var syncStoragePrepared = false
 
     func bindCredentialAuthenticationKey(_ key: SymmetricKey?) {
         authenticationLock.lock()
@@ -18,7 +22,7 @@ package final class VaultStore {
         authenticationLock.unlock()
     }
 
-    private func requireCredentialAuthenticationKey() throws -> SymmetricKey {
+    func requireCredentialAuthenticationKey() throws -> SymmetricKey {
         authenticationLock.lock()
         defer { authenticationLock.unlock() }
         guard let key = credentialAuthenticationKey else { throw VaultError.vaultLocked }
@@ -128,12 +132,15 @@ package final class VaultStore {
         // Already current libraries only verify completion.
         if let authenticationKey {
             try prepareComponentMetadata(using: authenticationKey)
-        } else if opening != .current {
+        } else if opening?.hasComponentMetadata != true {
             // First creation stays at 0002 until its generated key is promoted.
             // The key-bound 0003 migration always includes its completion marker.
             try CurrentLibrarySchema.migrator().migrate(db, upTo: CurrentLibrarySchema.dropLegacyTablesIdentifier)
         }
-        hasComponentMetadataColumn = try db.read { try CurrentLibrarySchema.opening($0) == .current }
+        // The column comes from 0003's completion, not from being current.
+        let final = try db.read(CurrentLibrarySchema.opening)
+        hasComponentMetadataColumn = final.hasComponentMetadata
+        syncSchema = final == .current ? .current : .beforeSync
     }
 
     init(readOnlyPath path: String) throws {

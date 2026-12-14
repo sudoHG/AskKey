@@ -7,8 +7,11 @@ extension Vault {
         deviceState.endEpoch()
     }
 
+    /// Also the resumed reset's path: the device items, both sync Keychain
+    /// values among them, then this Mac's sync envelopes and engine state.
     func finishDeviceReset(keys: AppKeyStore, pendingInbox: DeviceID?) throws {
         try deleteDeviceItems(from: keys)
+        try deleteSyncIdentityState()
         try removeDeviceInboxStateFile()
         if pendingInbox == nil { try keys.deleteDeviceItem(.resetIntent) }
     }
@@ -189,10 +192,12 @@ extension Vault {
         return DeviceKeyBlobAuthentication.seal(bytes, account: .writeIntent, using: key)
     }
 
-    private func replaceDeviceItem(_ raw: Data, account: DeviceKeychainAccount, keys: AppKeyStore, key: SymmetricKey) throws {
+    /// Journals the replacement first, so a crash between the Keychain's delete
+    /// and add is finished by `recoverDeviceIntent` on the next access.
+    func replaceDeviceItem(_ raw: Data, account: DeviceKeychainAccount, keys: AppKeyStore, key: SymmetricKey) throws {
         let old = try keys.loadDeviceItem(account)
         guard raw.count <= account.maximumItemSize else { throw DeviceStorageError.identityRefused }
-        var intent = Data([2, account == .identityV2 ? 1 : 2, old == nil ? 0 : 1])
+        var intent = Data([2, account == .identityV2 ? 1 : account == .syncWriterMark ? 4 : 2, old == nil ? 0 : 1])
         intent += old.map { Data(SHA256.hash(data: $0)) } ?? Data(count: 32)
         let sealed = writeIntent(header: intent, item: raw, key: key)
         try keys.addDeviceItem(sealed, account: .writeIntent)
@@ -202,10 +207,10 @@ extension Vault {
 
     func recoverDeviceIntent(_ intent: Data, keys: AppKeyStore, key: SymmetricKey) throws {
         let body = try DeviceKeyBlobAuthentication.open(intent, account: .writeIntent, using: key)
-        guard body.count >= 39, body[0] == 2, (1...3).contains(body[1]), body[2] <= 1 else {
+        guard body.count >= 39, body[0] == 2, (1...4).contains(body[1]), body[2] <= 1 else {
             throw DeviceStorageError.identityRefused
         }
-        let target: DeviceKeychainAccount = body[1] == 1 ? .identityV2 : .pairedDevices
+        let target: DeviceKeychainAccount = body[1] == 1 ? .identityV2 : body[1] == 4 ? .syncWriterMark : .pairedDevices
         let hash = Data(body[3..<35])
         let count = body[35..<39].reduce(0) { $0 << 8 | Int($1) }
         guard count <= target.maximumItemSize, count == body.count - 39, body[2] != 0 || hash == Data(count: 32)
@@ -234,6 +239,8 @@ extension Vault {
             if current != raw, let before = try identityItem(keys: keys, key: key) {
                 guard !before.installed, before.blobs == item.blobs else { throw DeviceStorageError.identityRefused }
             }
+        } else if target == .syncWriterMark {
+            _ = try SyncWriterMark(item: raw, key: key)
         } else {
             guard let owner = try identityItem(keys: keys, key: key)?.blobs.hybrid?.card else { throw DeviceStorageError.identityRefused }
             _ = try PairedDeviceListAuthentication.open(raw, owner: owner, using: key)

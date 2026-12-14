@@ -6,8 +6,10 @@ enum CurrentLibrarySchema {
     static let baselineIdentifier = "askkey-0001-baseline"
     static let dropLegacyTablesIdentifier = "askkey-0002-drop-legacy-tables"
     static let componentMetadataIdentifier = "askkey-0003-component-metadata"
+    static let syncIdentifier = "askkey-0004-sync"
     static let preMetadataIdentifiers = [baselineIdentifier, dropLegacyTablesIdentifier]
-    static let currentIdentifiers = preMetadataIdentifiers + [componentMetadataIdentifier]
+    static let componentMetadataIdentifiers = preMetadataIdentifiers + [componentMetadataIdentifier]
+    static let currentIdentifiers = componentMetadataIdentifiers + [syncIdentifier]
     static let legacyIdentifiers = [
         "v1", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11",
         "v12-remove-folder-associations", "v13-remove-project-path",
@@ -71,6 +73,11 @@ enum CurrentLibrarySchema {
             guard let componentMetadataKey else { throw VaultBootstrapError.missingKey }
             try VaultStore.backfillComponentMetadata(db, using: componentMetadataKey)
         }
+        // Runs only after 0003 is complete (`prepareSyncStorage`); tables only, no backfill.
+        migrator.registerMigration(syncIdentifier, foreignKeyChecks: .immediate) { db in
+            guard try opening(db) == .componentMetadata else { throw VaultBootstrapError.invalidState }
+            try db.execute(sql: SyncStorageSchema.createTablesSQL)
+        }
         return migrator
     }
 
@@ -113,7 +120,13 @@ enum CurrentLibrarySchema {
 
     /// `.current` libraries are at all AskKey identifiers, with the legacy
     /// tables either dropped or kept because they may hold user data.
-    enum Opening: Equatable { case baseline, legacyV15, preMetadata, current }
+    /// `.componentMetadata` is 0001–0003: before 0004, or after it failed.
+    enum Opening: Equatable {
+        case baseline, legacyV15, preMetadata, componentMetadata, current
+
+        /// Whether 0003 is complete; not the same as being current.
+        var hasComponentMetadata: Bool { self == .componentMetadata || self == .current }
+    }
 
     static func opening(_ db: Database) throws -> Opening {
         guard try db.tableExists("grdb_migrations") else {
@@ -125,12 +138,14 @@ enum CurrentLibrarySchema {
         if identifiers == [baselineIdentifier] { (opening, acceptedSchemas) = (.baseline, [false]) }
         else if identifiers == legacyIdentifiers { (opening, acceptedSchemas) = (.legacyV15, [false]) }
         else if identifiers == preMetadataIdentifiers { (opening, acceptedSchemas) = (.preMetadata, [true, false]) }
+        else if identifiers == componentMetadataIdentifiers { (opening, acceptedSchemas) = (.componentMetadata, [true, false]) }
         else if identifiers == currentIdentifiers { (opening, acceptedSchemas) = (.current, [true, false]) }
         else { throw VaultBootstrapError.unsupportedMigrations }
 
         let schema = try normalizedSchema(db)
         guard try acceptedSchemas.contains(where: {
-            try expectedSchema(legacyTablesDropped: $0, componentMetadata: opening == .current) == schema
+            try expectedSchema(legacyTablesDropped: $0, componentMetadata: opening.hasComponentMetadata,
+                               syncTables: opening == .current) == schema
         }) else {
             throw VaultBootstrapError.schemaMismatch
         }
@@ -139,13 +154,14 @@ enum CurrentLibrarySchema {
 
     /// Built directly rather than by running the full migrator, because
     /// the drop migration itself calls `opening`.
-    private static func expectedSchema(legacyTablesDropped: Bool, componentMetadata: Bool) throws -> [String] {
+    private static func expectedSchema(legacyTablesDropped: Bool, componentMetadata: Bool, syncTables: Bool) throws -> [String] {
         let expected = try DatabaseQueue()
         defer { try? expected.close() }
         try migrator().migrate(expected, upTo: baselineIdentifier)
         return try expected.write { db in
             if legacyTablesDropped { try dropLegacyTables(db) }
             if componentMetadata { try addComponentMetadata(db) }
+            if syncTables { try db.execute(sql: SyncStorageSchema.createTablesSQL) }
             return try normalizedSchema(db)
         }
     }
@@ -216,7 +232,10 @@ enum CurrentLibrarySchema {
 }
 
 extension VaultStore {
+    /// Migrates through 0003 only; 0004 runs separately, so its failure is no
+    /// component-metadata issue (`prepareSyncStorage`).
     func migrate(componentMetadataKey: SymmetricKey? = nil) throws {
-        try CurrentLibrarySchema.migrator(componentMetadataKey: componentMetadataKey).migrate(db)
+        try CurrentLibrarySchema.migrator(componentMetadataKey: componentMetadataKey)
+            .migrate(db, upTo: CurrentLibrarySchema.componentMetadataIdentifier)
     }
 }

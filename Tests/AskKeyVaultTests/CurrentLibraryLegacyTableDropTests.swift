@@ -291,6 +291,7 @@ extension CurrentLibraryAdoptionTests {
             try db.execute(sql: String(contentsOf: fixture("schema.sql"), encoding: .utf8))
             try db.execute(sql: Self.dropLegacyTablesSQL)
             try db.execute(sql: "ALTER TABLE credentials ADD COLUMN encrypted_component_metadata BLOB")
+            try db.execute(sql: Self.specifiedSyncTablesSQL)
             return try CurrentLibrarySchema.normalizedSchema(db)
         }
     }

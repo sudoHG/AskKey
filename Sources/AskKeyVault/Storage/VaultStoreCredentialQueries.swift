@@ -75,6 +75,7 @@ extension VaultStore {
             guard record.deletedAt != nil else { throw VaultError.credentialNotFound(id) }
             record.deletedAt = nil
             try credentialForPersistence(record).update(db)
+            try deleteRecycleClocks(db, credentialIDs: [id])
         }
     }
 
@@ -87,16 +88,20 @@ extension VaultStore {
                 .filter(Column("id") == id && Column("deleted_at") != nil)
                 .deleteAll(db)
             guard deleted > 0 else { throw VaultError.credentialNotFound(id) }
+            try deleteRecycleClocks(db, credentialIDs: [id])
         }
     }
 
-    func purgeRecycledCredentials(deletedOnOrBefore cutoff: String) throws -> Int {
+    /// Purges by the local recycle clock where one exists, otherwise by
+    /// `deleted_at`, and returns the purged IDs so their tombstones can be queued.
+    func purgeRecycledCredentials(deletedOnOrBefore cutoff: String) throws -> [String] {
         try db.write { db in
-            let records = try CredentialRecord
-                .filter(Column("deleted_at") != nil && Column("deleted_at") <= cutoff)
-                .fetchAll(db)
+            let records = try recycledCredentialsDue(db, cutoff: cutoff)
             for record in records { _ = try authenticatedCredential(record) }
-            return try CredentialRecord.filter(records.map(\.id).contains(Column("id"))).deleteAll(db)
+            let ids = records.map(\.id)
+            try CredentialRecord.filter(ids.contains(Column("id"))).deleteAll(db)
+            try deleteRecycleClocks(db, credentialIDs: ids)
+            return ids
         }
     }
 

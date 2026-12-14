@@ -400,7 +400,8 @@ final class CurrentLibraryAdoptionTests: XCTestCase {
         XCTAssertEqual(keys.mutations, 0)
     }
 
-    static let currentIdentifiers = ["askkey-0001-baseline", "askkey-0002-drop-legacy-tables", "askkey-0003-component-metadata"]
+    static let currentIdentifiers = ["askkey-0001-baseline", "askkey-0002-drop-legacy-tables",
+                                     "askkey-0003-component-metadata", "askkey-0004-sync"]
 
     private struct InterruptedCreation: Error {}
 
@@ -480,7 +481,8 @@ final class CurrentLibraryAdoptionTests: XCTestCase {
             let database = try DatabaseQueue(path: snapshot.path)
             defer { try? database.close() }
             return try database.read { db in
-                let tables = try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name != 'grdb_migrations' ORDER BY name")
+                // The empty sync tables 0004 adds are checked in CurrentLibraryAdoptionTests+Sync.
+                let tables = try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB 'sync_*' AND name != 'grdb_migrations' ORDER BY name")
                 return try Dictionary(uniqueKeysWithValues: tables.map { table in
                     // Compare every field except the metadata/tag pair and
                     // completion marker; migration tests verify those changes.

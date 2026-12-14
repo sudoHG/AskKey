@@ -3,6 +3,7 @@ import Foundation
 package enum AppKeychainItemKind: Equatable, Sendable {
     case vaultKey, pendingKey, legacyKey, agentAccessPolicy
     case deviceMessageKey, deviceAgreementKey, deviceApprovalKey, pairedDevices, deviceIdentityV2, deviceWriteIntent, deviceResetIntent
+    case syncWriterMark, syncAllowRemote
 
     package var conflictMessage: String {
         switch self {
@@ -27,13 +28,17 @@ package enum AppKeychainItemKind: Equatable, Sendable {
             return "Ask Key found a paired-devices item outside login.keychain-db or duplicate paired-devices items. Quit Ask Key. In Keychain Access, remove the conflicting Ask Key paired-devices items, then reopen Ask Key and pair your devices again. Do not remove vault-key items."
         case .deviceResetIntent:
             return "Ask Key found conflicting device-reset-v2 items. Quit Ask Key and inspect login.keychain-db in Keychain Access. Do not remove vault-key items."
+        case .syncWriterMark, .syncAllowRemote:
+            let account = self == .syncWriterMark ? "sync-writer-mark" : "sync-allow-remote"
+            return "Ask Key found a \(account) item outside login.keychain-db or duplicate \(account) items. Quit Ask Key. In Keychain Access, remove the Ask Key \(account) items that are not in the login keychain, then reopen Ask Key. Do not remove vault-key items."
         }
     }
 }
 
 /// The device items under the existing App service (ADR 0013 → Identifiers):
 /// the three Secure Enclave key blobs and the authenticated paired-device
-/// list. Every device helper names its account explicitly.
+/// list, and the two sync values (credential-sync spec → Local storage).
+/// Every device helper names its account explicitly.
 package enum DeviceKeychainAccount: String, CaseIterable, Sendable {
     case messageKey = "device-message-key"
     case agreementKey = "device-agreement-key"
@@ -42,6 +47,8 @@ package enum DeviceKeychainAccount: String, CaseIterable, Sendable {
     case identityV2 = "device-identity-v2"
     case writeIntent = "device-state-write-v2"
     case resetIntent = "device-reset-v2"
+    case syncWriterMark = "sync-writer-mark"
+    case syncAllowRemote = "sync-allow-remote"
 
     package var itemKind: AppKeychainItemKind {
         switch self {
@@ -52,6 +59,8 @@ package enum DeviceKeychainAccount: String, CaseIterable, Sendable {
         case .identityV2: return .deviceIdentityV2
         case .writeIntent: return .deviceWriteIntent
         case .resetIntent: return .deviceResetIntent
+        case .syncWriterMark: return .syncWriterMark
+        case .syncAllowRemote: return .syncAllowRemote
         }
     }
 
