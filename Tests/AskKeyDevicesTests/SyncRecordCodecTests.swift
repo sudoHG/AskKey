@@ -150,9 +150,19 @@ final class SyncRecordCodecTests: XCTestCase {
         later.epoch = 2
         T.assertRefused(try open(SyncSealing.seal(later.bytes, key: T.key, libraryID: T.library, name: name, epoch: 1), name),
                         .wrongBinding)
+        // A head's epoch must equal the record's, not merely be no later.
+        T.assertRefused(try open(SyncSealing.seal(head.bytes, key: T.key, libraryID: T.library, name: name, epoch: 2), name,
+                                 epoch: 2), .wrongBinding)
+        // A head naming another library, sealed under this one.
+        var foreign = T.Head()
+        foreign.library = T.id("other library")
+        T.assertRefused(try open(SyncSealing.seal(foreign.bytes, key: T.key, libraryID: T.library, name: name, epoch: 1), name),
+                        .wrongBinding)
         // Over the limit, refused before opening.
-        T.assertRefused(try open(Data(count: SyncSealing.maximumSealedCount + 1), name))
-        T.assertRefused(try open(Data(count: SyncSealing.maximumSealedCount), name), .doesNotOpen)
+        let limit = SyncSealing.maximumSealedCount(for: .head)
+        XCTAssertEqual(limit, (32 << 20) + 28)
+        T.assertRefused(try open(Data(count: limit + 1), name))
+        T.assertRefused(try open(Data(count: limit), name), .doesNotOpen)
         XCTAssertEqual(try SyncHead.open(record: Data(), name: name, libraryID: T.library, formatVersion: 2, epoch: 1,
                                          contentKey: T.key), .newer)
     }
@@ -222,8 +232,10 @@ final class SyncRecordCodecTests: XCTestCase {
         for epoch in [0, Int64(UInt32.max) + 1] { T.assertRefused(try open(sealed, name, epoch: epoch)) }
         T.assertRefused(try open(sealed, name, format: 0))
         T.assertRefused(try open(Data(count: 27), name))
-        T.assertRefused(try open(Data(count: SyncSealing.maximumSealedCount + 1), name))
-        T.assertRefused(try open(Data(count: SyncSealing.maximumSealedCount), name), .doesNotOpen)
+        let limit = SyncSealing.maximumSealedCount(for: .item)
+        XCTAssertEqual(limit, (32 << 20) + 28)
+        T.assertRefused(try open(Data(count: limit + 1), name))
+        T.assertRefused(try open(Data(count: limit), name), .doesNotOpen)
     }
 
     func testNewerFormatsAreKeptUnverified() throws {
@@ -261,6 +273,22 @@ final class SyncRecordCodecTests: XCTestCase {
         T.assertRefused(try SyncSealing.seal(Data([1]), key: T.key, libraryID: T.library, name: .recoveryEnvelope(T.digest("r")),
                                              epoch: 0))
         T.assertRefused(try SyncSealing.seal(Data([1]), key: T.key, libraryID: T.library, name: .item(T.id("item")), epoch: 0))
+
+        // Statements and the tip have their own limit, 8 MiB + 64 KiB sealed, in both directions.
+        let limit = SyncSealing.maximumSealedCount(for: .member)
+        XCTAssertEqual(limit, 8_454_144)
+        let largest = Data(repeating: 1, count: limit - SyncSealing.overhead)
+        for name in [SyncRecordName.tip, .statement(T.digest("s"))] {
+            func open(_ sealed: Data) throws -> SyncOpened<Data> {
+                try SyncSealing.open(sealed, key: T.key, libraryID: T.library, name: name, formatVersion: 1, epoch: 0)
+            }
+            let sealed = try SyncSealing.seal(largest, key: T.key, libraryID: T.library, name: name, epoch: 0)
+            XCTAssertEqual(sealed.count, limit)
+            XCTAssertEqual(try open(sealed), .current(largest))
+            T.assertRefused(try SyncSealing.seal(largest + [1], key: T.key, libraryID: T.library, name: name, epoch: 0))
+            T.assertRefused(try open(Data(count: limit + 1)))
+            T.assertRefused(try open(Data(count: limit)), .doesNotOpen)
+        }
     }
 
     private func seal(_ inner: Data, _ name: SyncRecordName, epoch: UInt32 = 2) throws -> Data {

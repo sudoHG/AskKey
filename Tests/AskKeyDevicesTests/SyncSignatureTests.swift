@@ -26,6 +26,22 @@ final class SyncSignatureTests: XCTestCase {
         XCTAssertEqual(head.digest.rawValue, Data(SHA256.hash(data: SyncLabel.v1("head digest") + head.signedBytes)))
     }
 
+    func testAValidPairFromAnotherMacThanTheNamedWriterIsRefused() throws {
+        // The raw item names ID("M") as its writer and the head ID("M") as its member, but this
+        // Mac signs them: its pair verifies under its card, yet the card is not the named one.
+        let (identity, card) = try T.signer()
+        let itemBytes = T.Item().bytes.dropLast(HybridSignature.byteCount)
+        let itemPair = try SyncSignature.signWithMessageKey(Data(itemBytes), label: SyncLabel.v1("item"), identity: identity)
+        let item = try SyncItemVersion(bytes: itemBytes + itemPair)
+        XCTAssertTrue(SyncSignature.isValid(itemPair, label: SyncLabel.v1("item"), signedBytes: item.signedBytes, card: card))
+        XCTAssertFalse(item.hasValidSignature(from: card))
+        let headBytes = T.Head().bytes.dropLast(HybridSignature.byteCount)
+        let headPair = try SyncSignature.signWithMessageKey(Data(headBytes), label: SyncLabel.v1("head"), identity: identity)
+        let head = try SyncHead(bytes: headBytes + headPair)
+        XCTAssertTrue(SyncSignature.isValid(headPair, label: SyncLabel.v1("head"), signedBytes: head.signedBytes, card: card))
+        XCTAssertFalse(head.hasValidSignature(from: card))
+    }
+
     func testEachHalfCorruptedRemovedOrExchangedIsRefused() throws {
         let (identity, card) = try T.signer()
         let (stranger, _) = try T.signer()

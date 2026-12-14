@@ -54,12 +54,19 @@ public enum SyncSealing {
     public static let minimumPaddedCount = 4_096
     /// The 12-byte nonce and the 16-byte tag.
     public static let overhead = 28
-    /// The largest sealed item or head a reader opens.
-    public static let maximumSealedCount = maximumPaddedCount + overhead
     /// Sealed bytes over this go into `bodyAsset`, the rest into `body`.
     public static let assetThreshold = 900_000
 
     public static func usesAsset(sealedCount: Int) -> Bool { sealedCount > assetThreshold }
+
+    /// The largest sealed body a reader opens, checked before opening: 32 MiB + 28 bytes for
+    /// `SyncItem` and `SyncHead`, 8 MiB + 64 KiB for `SyncMember` (statements and the tip).
+    public static func maximumSealedCount(for type: SyncRecordType) -> Int {
+        switch type {
+        case .item, .head: maximumPaddedCount + overhead
+        case .member: (8 << 20) + (64 << 10)
+        }
+    }
 
     /// `S("record") ‖ libraryID ‖ u8(type) ‖ u8(len(recordName)) ‖ recordName ‖ u16(formatVersion) ‖ u32(epoch)`.
     static func additionalData(libraryID: SyncID, name: SyncRecordName, epoch: UInt32) -> Data {
@@ -77,7 +84,8 @@ public enum SyncSealing {
 
     /// Seals a head, statement or tip, or an item's padded plaintext, with a fresh random nonce:
     /// `nonce[12] ‖ ciphertext ‖ tag[16]`. Items and heads use their wrap epoch's content key,
-    /// statements and the tip epoch 0 and the membership record key.
+    /// statements and the tip epoch 0 and the membership record key. Refuses a plaintext whose
+    /// sealed body would exceed the reader limit for the record type.
     public static func seal(_ plaintext: Data, key: SymmetricKey, libraryID: SyncID, name: SyncRecordName,
                             epoch: UInt32) throws -> Data {
         try seal(plaintext, key: key, libraryID: libraryID, name: name, epoch: epoch, nonce: AES.GCM.Nonce())
@@ -85,7 +93,8 @@ public enum SyncSealing {
 
     static func seal(_ plaintext: Data, key: SymmetricKey, libraryID: SyncID, name: SyncRecordName, epoch: UInt32,
                      nonce: AES.GCM.Nonce) throws -> Data {
-        guard try plainEpoch(Int64(epoch), for: name) == epoch, plaintext.count <= maximumPaddedCount,
+        guard try plainEpoch(Int64(epoch), for: name) == epoch,
+              plaintext.count <= maximumSealedCount(for: name.recordType) - overhead,
               let sealed = try AES.GCM.seal(plaintext, using: key, nonce: nonce,
                                             authenticating: additionalData(libraryID: libraryID, name: name, epoch: epoch)).combined
         else { throw SyncRecordError.malformed }
@@ -93,14 +102,16 @@ public enum SyncSealing {
     }
 
     /// Opens a record's sealed bytes. A plaintext `formatVersion` above 1 is newer and is not
-    /// opened; one below 1, an epoch out of range for the record type, or sealed bytes over the
-    /// reader limit are refused before any decryption.
+    /// opened; one below 1, an epoch out of range for the record type, or a sealed body over the
+    /// record type's limit (`maximumSealedCount(for:)`) is refused before any decryption.
     public static func open(_ sealed: Data, key: SymmetricKey, libraryID: SyncID, name: SyncRecordName,
                             formatVersion: Int64, epoch: Int64) throws -> SyncOpened<Data> {
         guard formatVersion >= 1 else { throw SyncRecordError.malformed }
         guard formatVersion == Int64(SyncLabel.formatVersion) else { return .newer }
         let epoch = try plainEpoch(epoch, for: name)
-        guard sealed.count >= overhead, sealed.count <= maximumSealedCount else { throw SyncRecordError.malformed }
+        guard sealed.count >= overhead, sealed.count <= maximumSealedCount(for: name.recordType) else {
+            throw SyncRecordError.malformed
+        }
         do {
             let box = try AES.GCM.SealedBox(combined: sealed)
             return .current(try AES.GCM.open(box, using: key,

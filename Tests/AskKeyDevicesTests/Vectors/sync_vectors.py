@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Independent generator for sync.json (docs/specs/credential-sync.md, Testing Decisions, Vectors).
 
-Every deterministic value comes from the Python 3 standard library: the spec's table rows, P-256
-ECDSA with RFC 6979 nonces and low s, and AES-256-GCM. OpenSSL 3.5 or later makes the ML-DSA-65
+Every deterministic value comes from the Python 3 standard library: all 22 rows of the spec's table,
+P-256 ECDSA with RFC 6979 nonces and low s, and AES-256-GCM. OpenSSL 3.5 or later makes the ML-DSA-65
 halves (deterministic signing) and the ML-DSA-65 and ML-KEM-768 public keys from fixed seeds, as for
-hybrid.json. The script refuses to write anything if a row differs from the spec's table. CI does
-not run it.
+hybrid.json. The script refuses to write anything if any row differs from the spec's table, then
+writes the rows the table assigns to T2 and the T2 fixtures. CI does not run it.
 
     OPENSSL=<path to openssl 3.5+> python3 sync_vectors.py   # rewrites sync.json beside it
 """
@@ -287,6 +287,8 @@ EXPECTED = {
                  (524285, 1048576, "asset")]],
 }
 
+# The rows the table assigns to T2. T3a and T5 write theirs when they add their code.
+T2_ROWS = ("contentKeyLabel", "contentKey", "membershipRecordKey", "itemAADHash", "localTableKey", "zone", "padding")
 LIBRARY = ID("library")
 
 
@@ -370,8 +372,6 @@ def rows():
     out["zone"] = "library_" + base32(LIBRARY)
     out["padding"] = [{"inner": n, "padded": padded(n), "field": "asset" if padded(n) + 28 > 900_000 else "body"}
                       for n in (1, 4092, 4093, 524_284, 524_285)]
-    out["recoveryP256Public"] = compressed(int.from_bytes(candidate, "big")).hex()
-    out["recoveryMLKEMPublic"] = b64(lattice_key("ML-KEM-768", bytes.fromhex(out["recoveryMLKEMSeed"]), 1184))
     return out
 
 
@@ -396,7 +396,7 @@ def fixtures():
     me, other = signer.device_id, ID("J")
     credential = json.dumps({
         "components": [{"delivery": {"name": "EXAMPLE_TOKEN", "type": "environmentVariable"}, "masked": True,
-                        "name": "token", "value": {"text": "synthetic-token-value", "type": "text"}}],
+                        "name": "EXAMPLE_TOKEN", "value": {"text": "synthetic-token-value", "type": "text"}}],
         "createdAt": "2027-01-15T08:00:00Z", "deletedAt": None, "expiresAt": None, "group": "Work",
         "name": "Example API", "payloadKind": "text", "permission": "ask", "privateNotes": "",
         "updatedAt": "2027-01-15T08:00:00Z", "usageInstructions": "",
@@ -443,7 +443,7 @@ def main():
         print(f"row {name}: spec {expected}, computed {actual}", file=sys.stderr)
     if wrong:
         sys.exit(1)
-    document = {"rows": computed, **fixtures()}
+    document = {"rows": {name: computed[name] for name in T2_ROWS}, **fixtures()}
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sync.json")
     with open(path, "w") as handle:
         json.dump(document, handle, indent=1, sort_keys=True)

@@ -55,6 +55,7 @@ enum SyncTestData {
 
     struct Head {
         var format: UInt8 = 1
+        var library = SyncTestData.library
         var headID = id("head")
         var counter: UInt64 = 5
         var epoch: UInt32 = 1
@@ -69,7 +70,7 @@ enum SyncTestData {
         var bytes: Data {
             let entries: [Data] = versions.map { [$0.0.rawValue, SyncTestData.vector($0.1), $0.2.rawValue].reduce(Data(), +) }
             let parts: [Data] = [
-                Data([format]), library.rawValue, headID.rawValue, device("M").rawValue, digest("found").rawValue,
+                Data([format]), self.library.rawValue, headID.rawValue, device("M").rawValue, digest("found").rawValue,
                 be(counter), be(epoch), be(UInt32(0)), digest("found").rawValue, be(UInt64(1_800_000_060)),
                 be(versionCount ?? UInt32(versions.count)), Data(entries.joined()), be(UInt16(branches.count)),
                 Data(branches.map { $0.0.rawValue + $0.1.rawValue }.joined()), Data(count: HybridSignature.byteCount), trailing,

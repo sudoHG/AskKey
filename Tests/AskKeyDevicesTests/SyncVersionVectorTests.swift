@@ -37,6 +37,25 @@ final class SyncVersionVectorTests: XCTestCase {
         }
     }
 
+    func testListsSortByRawBytesNotBase32Text() throws {
+        // 0x00… is "aaa…" and 0xf8… is "7aa…": raw order puts the first first, ASCII text order the second.
+        let low = DeviceID(rawValue: Data(count: 16))!
+        let high = DeviceID(rawValue: Data([0xF8]) + Data(count: 15))!
+        XCTAssertTrue(high.text < low.text)
+        XCTAssertEqual(try SyncVersionVector([high: 1, low: 2]).entries.map(\.device), [low, high])
+        var reader = ByteReader(T.vector([(low, 2), (high, 1)]))
+        XCTAssertNoThrow(try SyncVersionVector(reading: &reader))
+        reader = ByteReader(T.vector([(high, 1), (low, 2)]))
+        T.assertRefused(try SyncVersionVector(reading: &reader))
+        var head = T.Head()
+        head.versions = [(SyncID(rawValue: low.rawValue)!, [(low, 1)], T.digest("a")),
+                         (SyncID(rawValue: high.rawValue)!, [(low, 1)], T.digest("b"))]
+        head.branches = []
+        XCTAssertNoThrow(try head.parsed())
+        head.versions.reverse()
+        T.assertRefused(try head.parsed())
+    }
+
     func testComparisonCountsMissingEntriesAsZero() throws {
         let base = try SyncVersionVector([m: 2, j: 1])
         let cases: [([DeviceID: UInt64], SyncVectorOrder)] = [

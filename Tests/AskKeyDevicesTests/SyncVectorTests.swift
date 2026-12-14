@@ -122,7 +122,40 @@ final class SyncVectorTests: XCTestCase {
             hybrid: HybridDeviceKeyBlobs(message: file.signer.messageSeed, recipient: file.signer.recipientSeed,
                                          approval: file.signer.approvalSeed, card: card)))
         XCTAssertEqual(identity.deviceID, card.deviceID)
-        XCTAssertTrue(try T.signedItem(identity).hasValidSignature(from: card))
+
+        // The Swift writers rebuild every fixture's `U` byte for byte; only the signatures differ.
+        let fixtures = try file.items.mapValues { try SyncItemVersion(bytes: $0.bytes) }
+        func make(_ kind: SyncItemKind, _ item: String, origin: String? = nil, counter: UInt64, other: UInt64? = 2,
+                  resolves: [SyncDigest] = [], format: UInt16 = 1, content: Data) throws -> SyncItemVersion {
+            var counters = [identity.deviceID: counter]
+            if let other { counters[T.device("J")] = other }
+            return try SyncItemVersion.make(kind: kind, libraryID: T.library, itemID: T.id(item), originID: origin.map { T.id($0) },
+                                            writerAdmission: T.digest("found"), firstEpoch: 1,
+                                            writtenAt: UnixTime.date(1_800_000_000), vector: SyncVersionVector(counters),
+                                            resolves: resolves, contentFormat: format, content: content, identity: identity)
+        }
+        let content = try XCTUnwrap(fixtures["credential"]).content
+        let credential = try make(.credential, "item", counter: 3, content: content)
+        let group = try make(.group, "group", counter: 1, other: nil, content: Data(#"{"name":"Work","present":true}"#.utf8))
+        let branch = try make(.branch, "branch", origin: "item", counter: 4, content: content)
+        let cleanup = try make(.branch, "branch", origin: "item", counter: 6, resolves: [credential.digest, branch.digest].sorted(),
+                               format: 0, content: Data())
+        for (name, built) in ["credential": credential, "group": group, "branch": branch, "cleanup": cleanup] {
+            XCTAssertEqual(built.signedBytes, fixtures[name]?.signedBytes, name)
+            XCTAssertEqual(built.digest, fixtures[name]?.digest, name)
+            XCTAssertTrue(built.hasValidSignature(from: card), name)
+        }
+        // `make` sorts the head's lists, so they go in out of order here.
+        let head = try SyncHead.make(libraryID: T.library, headID: T.id("head"), memberAdmission: T.digest("found"), counter: 5,
+                                     epoch: 1, chainPosition: 0, chainDigest: T.digest("found"),
+                                     writtenAt: UnixTime.date(1_800_000_060),
+                                     versions: [branch, group, credential].map {
+                                         SyncHead.Version(itemID: $0.itemID, vector: $0.vector, digest: $0.digest)
+                                     },
+                                     branches: [SyncHead.Branch(originID: T.id("item"), branchID: T.id("branch"))],
+                                     identity: identity)
+        XCTAssertEqual(head.signedBytes, try SyncHead(bytes: file.head.bytes).signedBytes)
+        XCTAssertTrue(head.hasValidSignature(from: card))
     }
 }
 
