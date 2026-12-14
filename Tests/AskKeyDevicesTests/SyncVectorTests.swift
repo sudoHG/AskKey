@@ -13,18 +13,27 @@ final class SyncVectorTests: XCTestCase {
             struct Padding: Decodable { let inner, padded: Int; let field: String }
             let contentKeyLabel, contentKey, membershipRecordKey, itemAADHash, localTableKey, zone: String
             let padding: [Padding]
+            let envelopeInfoHash, envelopePSK, recoveryP256Candidate, recoveryMLKEMSeed, recoveryAnchorKey, recoveryRecipientID,
+                recoveryAnchor, recoveryStatementDigest, recoveryMessagePreimageHash, recoveryApprovalPreimageHash: String
         }
 
         struct Signer: Decodable { let card, messageSeed, recipientSeed, approvalSeed: Data; let scalars: [UInt8] }
-        struct Signed: Decodable { let bytes: Data; let digest, preimageHash: String }
+        struct Signed: Decodable { let bytes: Data; let digest, preimageHash: String; let approvalPreimageHash: String? }
         struct Sealed: Decodable { let name: String; let epoch: Int64; let body: Data }
+        struct Envelope: Decodable { let bytes: Data; let digest, infoHash, psk, transcript, predecessor: String; let position: UInt32 }
+        struct RecoveryKey: Decodable { let secret: String; let publicKeys: Data }
 
         let rows: Rows
-        let signer: Signer
-        let items: [String: Signed]
+        let signer, joiner: Signer
+        let items, statements: [String: Signed]
         let head: Signed
         let sealedItem, sealedHead: Sealed
+        let envelope: Envelope
+        let recoveryKey: RecoveryKey
     }
+
+    /// The chain the generator signs, in order.
+    private static let chain = ["found", "add", "recovery", "remove", "rotate", "leave"]
 
     private func load() throws -> File {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "sync", withExtension: "json"))
@@ -106,11 +115,11 @@ final class SyncVectorTests: XCTestCase {
                        file.sealedHead.body)
     }
 
-    func testCryptoKitDerivesTheGeneratorsKeys() throws {
+    /// The generator's Mac as a software identity: the same scalars and seeds give the card's keys.
+    private func softwareIdentity(_ signer: File.Signer) throws -> (SoftwareDeviceIdentity, DeviceCard) {
         guard #available(macOS 26, *) else { throw XCTSkip("Hybrid signatures require macOS 26") }
-        let file = try load()
-        let card = try DeviceCard(bytes: file.signer.card)
-        let scalars = try file.signer.scalars.map { Data(count: 31) + [$0] }
+        let card = try DeviceCard(bytes: signer.card)
+        let scalars = signer.scalars.map { Data(count: 31) + [$0] }
         let identity = try SoftwareDeviceIdentity(messageKey: .init(rawRepresentation: scalars[0]),
                                                   agreementKey: .init(rawRepresentation: scalars[1]),
                                                   approvalKey: .init(rawRepresentation: scalars[2]))
@@ -119,9 +128,15 @@ final class SyncVectorTests: XCTestCase {
         // `restoreHybrid` throws unless CryptoKit's lattice keys from these seeds are the card's.
         try identity.restoreHybrid(DeviceIdentityKeyBlobs(
             message: Data(), agreement: Data(), approval: Data(),
-            hybrid: HybridDeviceKeyBlobs(message: file.signer.messageSeed, recipient: file.signer.recipientSeed,
-                                         approval: file.signer.approvalSeed, card: card)))
+            hybrid: HybridDeviceKeyBlobs(message: signer.messageSeed, recipient: signer.recipientSeed,
+                                         approval: signer.approvalSeed, card: card)))
         XCTAssertEqual(identity.deviceID, card.deviceID)
+        return (identity, card)
+    }
+
+    func testCryptoKitDerivesTheGeneratorsKeys() throws {
+        let file = try load()
+        let (identity, card) = try softwareIdentity(file.signer)
 
         // The Swift writers rebuild every fixture's `U` byte for byte; only the signatures differ.
         let fixtures = try file.items.mapValues { try SyncItemVersion(bytes: $0.bytes) }
@@ -156,6 +171,139 @@ final class SyncVectorTests: XCTestCase {
                                      identity: identity)
         XCTAssertEqual(head.signedBytes, try SyncHead(bytes: file.head.bytes).signedBytes)
         XCTAssertTrue(head.hasValidSignature(from: card))
+    }
+
+    func testT3aTableRows() throws {
+        let file = try load()
+        let rows = file.rows
+        let transcript = try XCTUnwrap(SyncDigest(rawValue: T.bytes(hex: file.envelope.transcript)))
+        let header = SyncEnvelope.header(purpose: .member, recipient: T.id("J").rawValue, transcript: transcript)
+        XCTAssertEqual(header.count, 50)
+        let (info, psk) = SyncEnvelope.parameters(header: header, libraryID: T.library, curve: Data(repeating: 65, count: 33),
+                                                  lattice: Data(repeating: 75, count: 1_184),
+                                                  encapsulation: Data(repeating: 69, count: 1_088), secret: Self.key("Z"))
+        let infoLabel = SyncLabel.v1("envelope HPKE")
+        XCTAssertEqual(info.count, infoLabel.count + 98)
+        XCTAssertEqual(psk.identifier, SyncLabel.v1("envelope psk id") + info.dropFirst(infoLabel.count))
+        XCTAssertEqual(Data(SHA256.hash(data: info)).hex, rows.envelopeInfoHash)
+        XCTAssertEqual(psk.key.hex, rows.envelopePSK)
+
+        XCTAssertEqual(file.recoveryKey.secret, Data(0..<16).hex)
+        let recovery = try T.recoveryKey(secret: T.bytes(hex: file.recoveryKey.secret))
+        XCTAssertEqual(recovery.agreementKey.rawRepresentation.hex, rows.recoveryP256Candidate)
+        XCTAssertEqual(recovery.latticeSeed.hex, rows.recoveryMLKEMSeed)
+        XCTAssertEqual(recovery.anchorKey.hex, rows.recoveryAnchorKey)
+        XCTAssertEqual(recovery.publicKeys.bytes, file.recoveryKey.publicKeys)
+        let keys = Data(repeating: 65, count: 33) + Data(repeating: 75, count: 1_184)
+        XCTAssertEqual(SyncRecoveryPublicKeys.recipientID(of: keys).hex, rows.recoveryRecipientID)
+
+        // The row's Recovery statement, action 1, written here from the specification.
+        let body = Data([1]) + T.be(UInt32(0)) + keys
+        let prefix = Data([1, 6]) + T.library.rawValue + T.be(UInt32(5)) + T.digest("pred").rawValue + T.digest("signer").rawValue
+            + T.be(UInt64(1_800_000_000)) + T.be(UInt32(body.count + 32)) + body
+        XCTAssertEqual(prefix.count, 1_320)
+        let anchor = recovery.anchor(foundDigest: T.digest("found"), prefix: prefix)
+        XCTAssertEqual(anchor.hex, rows.recoveryAnchor)
+        let signed = prefix + anchor + [0] + T.digest("recovery envelope").rawValue
+        XCTAssertEqual(signed.count, 1_385)
+        XCTAssertEqual(SyncStatement.digest(signedBytes: signed).rawValue.hex, rows.recoveryStatementDigest)
+        XCTAssertEqual(Data(SHA256.hash(data: SyncStatement.messageLabel + signed)).hex, rows.recoveryMessagePreimageHash)
+        XCTAssertEqual(Data(SHA256.hash(data: SyncStatement.approvalLabel + signed)).hex, rows.recoveryApprovalPreimageHash)
+    }
+
+    func testIndependentStatementsFormAChainAndVerify() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid signatures require macOS 26") }
+        let file = try load()
+        let card = try DeviceCard(bytes: file.signer.card)
+        let joiner = try DeviceCard(bytes: file.joiner.card)
+        XCTAssertEqual(file.statements.count, Self.chain.count)
+        let statements = try Self.chain.map { name -> SyncStatement in
+            let vector = try XCTUnwrap(file.statements[name])
+            let statement = try SyncStatement(bytes: vector.bytes)
+            let signed = statement.signedBytes
+            XCTAssertEqual(statement.digest.rawValue.hex, vector.digest, name)
+            XCTAssertEqual(Data(SHA256.hash(data: SyncStatement.messageLabel + signed)).hex, vector.preimageHash, name)
+            XCTAssertEqual(vector.approvalPreimageHash, statement.body.requiresApproval
+                           ? Data(SHA256.hash(data: SyncStatement.approvalLabel + signed)).hex : nil, name)
+            XCTAssertTrue(statement.hasValidSignatures(from: card), name)
+            XCTAssertFalse(statement.hasValidSignatures(from: joiner), name)
+            let pairs = statement.bytes.dropFirst(signed.count)
+            for offset in stride(from: 0, to: pairs.count, by: HybridSignature.byteCount) {
+                XCTAssertTrue(SyncSignature.hasLowS(Data(pairs.dropFirst(offset).prefix(HybridSignature.byteCount))), name)
+            }
+            return statement
+        }
+        XCTAssertEqual(statements.map(\.kind), [.found, .add, .recovery, .remove, .rotate, .leave])
+        let found = statements[0]
+        for (index, (previous, next)) in zip(statements, statements.dropFirst()).enumerated() {
+            XCTAssertEqual(next.position, UInt32(index + 1))
+            XCTAssertEqual(next.predecessor, previous.digest)
+            XCTAssertEqual(next.signer, found.digest)
+        }
+        XCTAssertEqual(found.body, .found(.init(card: card, headID: T.id("head"), displayName: "Studio Mac")))
+        guard case .add(let member, _, 5) = statements[1].body else { return XCTFail("not the Add") }
+        XCTAssertEqual(member, .init(card: joiner, headID: T.id("joiner head"), displayName: "Travel Mac"))
+        let recovery = try T.recoveryKey()
+        XCTAssertEqual(statements[2].body, .recovery(.set(recovery.publicKeys)))
+        XCTAssertTrue(recovery.anchors(statements[2], foundDigest: found.digest))
+        guard case .remove(let target, .replacedOrReset, 2, let departed, .keep) = statements[3].body else {
+            return XCTFail("not the Remove")
+        }
+        XCTAssertEqual(target, statements[1].digest)
+        XCTAssertEqual(departed.map(\.writerAdmission), [statements[1].digest, statements[1].digest])
+        XCTAssertEqual(statements[3].recoveryEnvelope, T.digest("remove recovery envelope"))
+        XCTAssertEqual(statements[4].body, .rotate(leaves: [], newEpoch: 3, departed: [], recoveryKey: .keep))
+        let head = try XCTUnwrap(SyncDigest(rawValue: T.bytes(hex: file.head.digest)))
+        XCTAssertEqual(statements[5].body, .leave(.leaveSync, finalHead: .init(counter: 5, digest: head)))
+    }
+
+    func testIndependentEnvelopeOpensForTheJoinerAtItsAdd() throws {
+        let file = try load()
+        let (joiner, _) = try softwareIdentity(file.joiner)
+        let card = try DeviceCard(bytes: file.signer.card)
+        let envelope = try SyncEnvelope(bytes: file.envelope.bytes)
+        XCTAssertEqual(envelope.digest.rawValue.hex, file.envelope.digest)
+        let found = try SyncStatement(bytes: XCTUnwrap(file.statements["found"]).bytes)
+        let add = try SyncStatement(bytes: XCTUnwrap(file.statements["add"]).bytes)
+        XCTAssertEqual(add.envelopes, [.init(recipient: .zero, digest: envelope.digest)])
+        let transcript = try XCTUnwrap(SyncDigest(rawValue: T.bytes(hex: file.envelope.transcript)))
+        // The generator's HPKE parameters, from CryptoKit's decapsulation as the joiner.
+        let encapsulation = file.envelope.bytes.subdata(in: 1..<1_089)
+        let (info, psk) = SyncEnvelope.parameters(
+            header: SyncEnvelope.header(purpose: .member, recipient: joiner.deviceID.rawValue, transcript: transcript),
+            libraryID: T.library, curve: joiner.agreementPublicKey.compressedRepresentation,
+            lattice: try XCTUnwrap(joiner.latticeKeys).recipient, encapsulation: encapsulation,
+            secret: try joiner.decapsulate(encapsulation))
+        XCTAssertEqual(Data(SHA256.hash(data: info)).hex, file.envelope.infoHash)
+        XCTAssertEqual(psk.key.hex, file.envelope.psk)
+        let opened = try envelope.open(identity: joiner, purpose: .member, transcript: transcript, libraryID: T.library)
+        XCTAssertEqual(opened.position, file.envelope.position)
+        XCTAssertEqual(opened.predecessor.rawValue.hex, file.envelope.predecessor)
+        XCTAssertEqual(opened.predecessor, found.digest)
+        // Membership key 32 × K gives the table's membership record key.
+        XCTAssertEqual(opened.membershipRecordKey.hex, file.rows.membershipRecordKey)
+        let keys = try opened.accept(add, signerCard: card)
+        XCTAssertEqual(keys.membershipKey.hex, Data(repeating: 75, count: 32).hex)
+        XCTAssertEqual(keys.epochKeys.mapValues(\.hex), [1: Data(repeating: 69, count: 32).hex])
+        T.assertRefused(try opened.accept(found, signerCard: card), .wrongBinding)
+        T.assertRefused(try envelope.open(identity: joiner, purpose: .member, transcript: nil, libraryID: T.library), .doesNotOpen)
+    }
+
+    func testSwiftWritersRebuildTheStatements() async throws {
+        let file = try load()
+        let (identity, card) = try softwareIdentity(file.signer)
+        let fixtures = try Self.chain.map { try SyncStatement(bytes: XCTUnwrap(file.statements[$0]).bytes) }
+        let recovery = try T.recoveryKey()
+        for fixture in fixtures {
+            let statement = try await SyncStatement.make(
+                libraryID: fixture.libraryID, position: fixture.position, predecessor: fixture.predecessor, signer: fixture.signer,
+                createdAt: fixture.createdAt, body: fixture.body, envelopes: fixture.envelopes,
+                recoveryEnvelope: fixture.recoveryEnvelope, recoveryKey: recovery, foundDigest: fixtures[0].digest,
+                identity: identity, approvalReason: "sign")
+            XCTAssertEqual(statement.signedBytes, fixture.signedBytes, "\(fixture.kind)")
+            XCTAssertEqual(statement.digest, fixture.digest)
+            XCTAssertTrue(statement.hasValidSignatures(from: card))
+        }
     }
 }
 

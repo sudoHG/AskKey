@@ -2,10 +2,11 @@
 """Independent generator for sync.json (docs/specs/credential-sync.md, Testing Decisions, Vectors).
 
 Every deterministic value comes from the Python 3 standard library: all 22 rows of the spec's table,
-P-256 ECDSA with RFC 6979 nonces and low s, and AES-256-GCM. OpenSSL 3.5 or later makes the ML-DSA-65
-halves (deterministic signing) and the ML-DSA-65 and ML-KEM-768 public keys from fixed seeds, as for
-hybrid.json. The script refuses to write anything if any row differs from the spec's table, then
-writes the rows the table assigns to T2 and the T2 fixtures. CI does not run it.
+P-256 ECDSA with RFC 6979 nonces and low s, RFC 9180 DHKEM(P-256) with the PSK key schedule, and
+AES-256-GCM. OpenSSL 3.5 or later makes the ML-DSA-65 halves (deterministic signing), the ML-DSA-65
+and ML-KEM-768 public keys from fixed seeds, and the ML-KEM-768 encapsulation from fixed entropy, as
+for hybrid.json. The script refuses to write anything if any row differs from the spec's table, then
+writes the rows the table assigns to T2 and T3a with their fixtures. CI does not run it.
 
     OPENSSL=<path to openssl 3.5+> python3 sync_vectors.py   # rewrites sync.json beside it
 """
@@ -26,13 +27,16 @@ def H(data):
     return hashlib.sha256(data).digest()
 
 
-def K(ikm, salt, info, n):
-    prk = hmac.new(salt, ikm, hashlib.sha256).digest()
+def expand(prk, info, n):
     out, block, counter = b"", b"", 1
     while len(out) < n:
         block = hmac.new(prk, block + info + bytes([counter]), hashlib.sha256).digest()
         out, counter = out + block, counter + 1
     return out[:n]
+
+
+def K(ikm, salt, info, n):
+    return expand(hmac.new(salt, ikm, hashlib.sha256).digest(), info, n)
 
 
 def S(x):
@@ -96,6 +100,10 @@ def ec_mul(k, point=G):
 def compressed(d):
     x, y = ec_mul(d)
     return bytes([2 + (y & 1)]) + x.to_bytes(32, "big")
+
+
+def uncompressed(point):
+    return b"\4" + point[0].to_bytes(32, "big") + point[1].to_bytes(32, "big")
 
 
 def ecdsa(d, message):
@@ -209,6 +217,25 @@ def aes_gcm_seal(key, nonce, plaintext, aad):
     return nonce + bytes(out) + tag.to_bytes(16, "big")
 
 
+def hpke_psk_seal(recipient, ephemeral, info, psk, psk_id, plaintext):
+    """RFC 9180 single-shot PSK mode with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM and empty
+    AAD, to the P-256 scalar `recipient` with the ephemeral scalar `ephemeral`: (enc, ciphertext with tag)."""
+    def extract(suite, salt, label, ikm):
+        return hmac.new(salt, b"HPKE-v1" + suite + label + ikm, hashlib.sha256).digest()
+
+    def expand_labeled(suite, prk, label, info, n):
+        return expand(prk, u16(n) + b"HPKE-v1" + suite + label + info, n)
+    kem = b"KEM" + u16(0x10)
+    receiver, enc = ec_mul(recipient), uncompressed(ec_mul(ephemeral))
+    dh = ec_mul(ephemeral, receiver)[0].to_bytes(32, "big")
+    shared = expand_labeled(kem, extract(kem, b"", b"eae_prk", dh), b"shared_secret", enc + uncompressed(receiver), 32)
+    suite = b"HPKE" + u16(0x10) + u16(1) + u16(2)
+    schedule = b"\1" + extract(suite, b"", b"psk_id_hash", psk_id) + extract(suite, b"", b"info_hash", info)
+    secret = extract(suite, shared, b"secret", psk)
+    key, nonce = expand_labeled(suite, secret, b"key", schedule, 32), expand_labeled(suite, secret, b"base_nonce", schedule, 12)
+    return enc, aes_gcm_seal(key, nonce, plaintext, b"")[12:]
+
+
 def self_test():
     keys = aes_round_keys(bytes(range(32)))
     assert aes_block(keys, bytes.fromhex("00112233445566778899aabbccddeeff")).hex() == "8ea2b7ca516745bfeafc49904b496089"
@@ -235,6 +262,18 @@ def lattice_key(algorithm, seed, size, message=None):
         return openssl("pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", path, "-pkeyopt", "deterministic:1")
 
 
+def kem_encapsulate(seed, entropy):
+    """OpenSSL's ML-KEM-768 encapsulation to the key from `seed`, with fixed entropy: (E, Z)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        key, public, ciphertext, secret = (os.path.join(tmp, name) for name in ("key.pem", "public.pem", "e", "z"))
+        openssl("genpkey", "-algorithm", "ML-KEM-768", "-pkeyopt", "hexseed:" + seed.hex(), "-out", key)
+        openssl("pkey", "-in", key, "-pubout", "-out", public)
+        openssl("pkeyutl", "-encap", "-pubin", "-inkey", public, "-out", ciphertext, "-secret", secret,
+                "-pkeyopt", "hexikme:" + entropy.hex())
+        with open(ciphertext, "rb") as e, open(secret, "rb") as z:
+            return e.read(), z.read()
+
+
 class Signer:
     """A Mac with fixed P-256 scalars and ML-DSA and ML-KEM seeds."""
 
@@ -242,17 +281,22 @@ class Signer:
         self.message, self.agreement, self.approval = scalars
         self.message_seed, self.recipient_seed, self.approval_seed = seeds
         body = bytes([2, 1]) + u64(created) + b"".join(compressed(d) for d in scalars)
-        body += lattice_key("ML-DSA-65", self.message_seed, 1952) + lattice_key("ML-KEM-768", self.recipient_seed, 1184)
+        self.recipient_key = lattice_key("ML-KEM-768", self.recipient_seed, 1184)
+        body += lattice_key("ML-DSA-65", self.message_seed, 1952) + self.recipient_key
         body += lattice_key("ML-DSA-65", self.approval_seed, 1952)
         self.card = body + self.pair(L("device card") + body)
         assert len(self.card) == 8570
         self.device_id = H(b"AskKey device id v1\0" + compressed(self.message))[:16]
 
-    def pair(self, preimage):
-        curve = ecdsa(self.message, preimage)
-        lattice = lattice_key("ML-DSA-65", self.message_seed, 1952, preimage)
+    def pair(self, preimage, approval=False):
+        curve = ecdsa(self.approval if approval else self.message, preimage)
+        lattice = lattice_key("ML-DSA-65", self.approval_seed if approval else self.message_seed, 1952, preimage)
         assert len(lattice) == 3309
         return curve + lattice
+
+    def json(self, scalars):
+        return {"card": b64(self.card), "scalars": scalars, "messageSeed": b64(self.message_seed),
+                "recipientSeed": b64(self.recipient_seed), "approvalSeed": b64(self.approval_seed)}
 
 
 # The spec's table, copied verbatim. The generator stops on any difference.
@@ -287,8 +331,11 @@ EXPECTED = {
                  (524285, 1048576, "asset")]],
 }
 
-# The rows the table assigns to T2. T3a and T5 write theirs when they add their code.
+# The rows the table assigns to T2 and T3a. T5 writes its own when it adds its code.
 T2_ROWS = ("contentKeyLabel", "contentKey", "membershipRecordKey", "itemAADHash", "localTableKey", "zone", "padding")
+T3A_ROWS = ("envelopeInfoHash", "envelopePSK", "recoveryP256Candidate", "recoveryMLKEMSeed", "recoveryAnchorKey",
+            "recoveryRecipientID", "recoveryAnchor", "recoveryStatementDigest", "recoveryMessagePreimageHash",
+            "recoveryApprovalPreimageHash")
 LIBRARY = ID("library")
 
 
@@ -425,13 +472,85 @@ def fixtures():
     sealed_head = aes_gcm_seal(key, bytes(range(12, 24)), head[0], record_aad(2, head_name, 1, 1))
     entry = lambda made: {"bytes": b64(made[0]), "digest": made[1].hex(), "preimageHash": made[2].hex()}
     return {
-        "signer": {"card": b64(signer.card), "scalars": [7, 8, 9], "messageSeed": b64(signer.message_seed),
-                   "recipientSeed": b64(signer.recipient_seed), "approvalSeed": b64(signer.approval_seed)},
+        "signer": signer.json([7, 8, 9]),
         "items": {name: entry(value) for name, value in made.items()},
         "head": entry(head),
         "sealedItem": {"name": item_name, "epoch": 1, "body": b64(sealed_item)},
         "sealedHead": {"name": head_name, "epoch": 1, "body": b64(sealed_head)},
+        **statement_fixtures(signer, head[1]),
     }
+
+
+def statement_header(kind, position, predecessor, admission):
+    return b"\1" + u8(kind) + LIBRARY + u32(position) + predecessor + admission + u64(1_800_000_000 + 60 * position)
+
+
+def statement(signer, kind, position, predecessor, admission, body, envelopes, recovery=b"\0" * 32, approval=True):
+    signed = (statement_header(kind, position, predecessor, admission) + var(body) + u8(len(envelopes))
+              + b"".join(r + d for r, d in sorted(envelopes)) + recovery)
+    pairs = signer.pair(S("statement") + signed) + (signer.pair(S("statement approval") + signed, True) if approval else b"")
+    digest = H(S("statement digest") + signed)
+    made = {"bytes": b64(signed + pairs), "digest": digest.hex(), "preimageHash": H(S("statement") + signed).hex()}
+    if approval:
+        made["approvalPreimageHash"] = H(S("statement approval") + signed).hex()
+    return made, digest
+
+
+def recovery_keys(secret):
+    """The recovery public keys `p256[33] | mlkem[1184]` and the anchor key for the library."""
+    for c in range(256):
+        d = int.from_bytes(K(secret, LIBRARY, S("recovery P-256") + u8(c), 32), "big")
+        if 0 < d < N:
+            break
+    seed = K(secret, LIBRARY, S("recovery ML-KEM-768"), 64)
+    return compressed(d) + lattice_key("ML-KEM-768", seed, 1184), K(secret, LIBRARY, S("recovery anchor key"), 32)
+
+
+def envelope(recipient, purpose, recipient_id, transcript, position, predecessor, epochs):
+    """The hybrid envelope to a Signer's recipient keys, holding membership key 32 x K."""
+    plaintext = (b"\1" + u32(position) + predecessor + b"K" * 32 + u8(len(epochs))
+                 + b"".join(u32(epoch) + key for epoch, key in epochs))
+    encapsulation, secret = kem_encapsulate(recipient.recipient_seed, bytes(range(32, 64)))
+    header = b"\1" + u8(purpose) + recipient_id + transcript
+    context = header + LIBRARY + H(compressed(recipient.agreement) + recipient.recipient_key + encapsulation)
+    assert (len(header), len(context)) == (50, 98)
+    info, psk = S("envelope HPKE") + context, K(secret, b"", S("envelope ML-KEM psk") + context, 32)
+    ephemeral = int.from_bytes(H(b"ephemeral"), "big") % N
+    enc, ciphertext = hpke_psk_seal(recipient.agreement, ephemeral, info, psk, S("envelope psk id") + context, plaintext)
+    blob = b"\1" + encapsulation + enc + ciphertext
+    return {"bytes": b64(blob), "digest": H(S("envelope digest") + blob).hex(), "infoHash": H(info).hex(),
+            "psk": psk.hex(), "transcript": transcript.hex(), "position": position,
+            "predecessor": predecessor.hex()}, H(S("envelope digest") + blob)
+
+
+def statement_fixtures(signer, head_digest):
+    """A valid chain of one statement of each type, signed by the signer: Found; Add of the joiner with
+    its hybrid envelope (epoch 1 key 32 x E, transcript T); Recovery action 1 with the keys and anchor
+    of secret bytes 0...15; Remove of the joiner; a Rotate with an empty list; and the signer's Leave
+    as the last member, naming the T2 head as its final head."""
+    joiner = Signer((10, 11, 12), (b"j" * 32, b"k" * 64, b"l" * 32), 1_800_000_000)
+    zero, made = b"\0" * 32, {}
+    made["found"], found = statement(signer, 1, 0, zero, zero, signer.card + ID("head") + var(b"Studio Mac"),
+                                     [(zero, H(b"found envelope"))])
+    transcript, tag = bytes.fromhex(EXPECTED["transcript"]), bytes.fromhex(EXPECTED["enrollmentTag"])
+    sealed, envelope_digest = envelope(joiner, 1, joiner.device_id, transcript, 1, found, [(1, b"E" * 32)])
+    made["add"], add = statement(signer, 2, 1, found, found,
+                                 joiner.card + ID("joiner head") + tag + u64(5) + var(b"Travel Mac"),
+                                 [(zero, envelope_digest)])
+    keys, anchor_key = recovery_keys(bytes(range(16)))
+    body = b"\1" + u32(0) + keys
+    prefix = statement_header(6, 2, add, found) + u32(len(body) + 32) + body
+    anchor = hmac.new(anchor_key, S("recovery anchor") + LIBRARY + found + prefix, hashlib.sha256).digest()
+    made["recovery"], recovery = statement(signer, 6, 2, add, found, body + anchor, [], H(b"recovery envelope 2"))
+    departed = sorted([add + ID("item") + H(b"departed item"), add + ID("group") + H(b"departed group")])
+    made["remove"], remove = statement(signer, 3, 3, recovery, found, add + b"\2" + u32(2) + u32(2) + b"".join(departed)
+                                       + b"\0", [(found, H(b"remove envelope"))], H(b"remove recovery envelope"),
+                                       approval=False)
+    made["rotate"], rotate = statement(signer, 5, 4, remove, found, b"\0" + u32(3) + u32(0) + b"\0",
+                                       [(found, H(b"rotate envelope"))], H(b"rotate recovery envelope"), approval=False)
+    made["leave"], _ = statement(signer, 4, 5, rotate, found, b"\1" + u64(5) + head_digest, [])
+    return {"joiner": joiner.json([10, 11, 12]), "statements": made, "envelope": sealed,
+            "recoveryKey": {"secret": bytes(range(16)).hex(), "publicKeys": b64(keys)}}
 
 
 def main():
@@ -443,7 +562,7 @@ def main():
         print(f"row {name}: spec {expected}, computed {actual}", file=sys.stderr)
     if wrong:
         sys.exit(1)
-    document = {"rows": {name: computed[name] for name in T2_ROWS}, **fixtures()}
+    document = {"rows": {name: computed[name] for name in T2_ROWS + T3A_ROWS}, **fixtures()}
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sync.json")
     with open(path, "w") as handle:
         json.dump(document, handle, indent=1, sort_keys=True)
