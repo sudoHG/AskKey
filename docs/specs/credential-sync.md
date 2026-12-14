@@ -1,0 +1,679 @@
+# Credential sync between Macs: implementation specification
+
+Normative specification for stage 5 of the multi-device roadmap ([#269](https://github.com/sudoHG/AskKey/issues/269)). It implements [ADR 0017](../adr/0017-credential-sync-between-macs.md). The problem statement, user stories, tasks, acceptance, maintainer decisions and the corrections to ADR 0017 are in [#434](https://github.com/sudoHG/AskKey/issues/434). Each task issue holds its own scope and acceptance; where a task issue differs from this document, the task issue wins, and this document is corrected in the same PR.
+
+## Implementation Decisions
+
+Everything here follows ADR 0017 and the [Corrections](https://github.com/sudoHG/AskKey/issues/434#corrections-to-adr-0017), which await the maintainer's yes or no; a passage that cites a correction or amendment is provisional until it is answered. "Not verified" marks claims that need T1 or T18.
+
+### Conventions
+
+- `S(x)` is ASCII `AskKey sync `, the text `x`, ASCII ` v1` and one NUL byte, following ADR 0015's `L(x)` (`AskKey x v2` and a NUL, `DomainLabel.v2` in `Encoding/ByteCoding.swift`); `v1` is the sync format version. `S` is public in `AskKeyDevices`, because `AskKeyVault` uses it for the local table key and row AAD (T6). `L(x)` is used only where ADR 0015's structures are reused unchanged.
+- `H` is SHA-256. `K(ikm, salt, info, n)` is HKDF-SHA256 with an `n`-byte output; an empty salt is the empty string. `MAC(k, m)` is HMAC-SHA256. CryptoKit only.
+- Integers are unsigned big-endian (`u8`, `u16`, `u32`, `u64`). Times are `u64` whole Unix seconds in ADR 0015's range. `var(x)` is a `u32` length followed by `x`. IDs inside binary structures are 16 raw bytes. Their text form is lowercase unpadded RFC 4648 Base32 (`Base32` in `Encoding/TextEncodings.swift`): 26 characters for 16 bytes, 52 for 32. Sorted lists are in ascending unsigned byte order of the raw fields in layout order, an entry of several fields by its first field, then its second, and so on; an absent vector entry compares as 0.
+- A **pair** is ADR 0015's 3,373-byte signature pair: raw ECDSA P-256 `r ‖ s` (64 bytes), then ML-DSA-65 (3,309 bytes) with an empty context. A *message pair* uses the signer's two message keys, an *approval pair* its two approval keys; both halves must verify under the signer's card. Sync signers replace a high `s` with `n − s`, and sync readers refuse `s > n/2`; ADR 0015's kinds are unchanged.
+- **Signed bytes.** For every item, head and statement, `U` is its bytes up to the start of its own signature pair, the first of a statement's two; pairs inside an embedded card do not end it. A pair covers `label ‖ U`, with the label given in each layout; a statement's approval pair covers `S("statement approval") ‖ U` and so does not cover the message pair. Digests are computed over `U` too, so a signature never changes an object's identity. The enrollment confirmation has no `U`: its approval pair covers the preimage given in [Enrollment](#enrollment-pairing).
+- **Parsing** is strict, as in ADR 0015: check lengths before allocating, require canonical encodings, refuse trailing bytes, and hash or verify the exact received bytes. JSON content is checked for its exact key set and canonical timestamps, never re-encoded and compared, because `JSONEncoder`'s bytes may change between macOS releases.
+- **Newer formats.** A record's plaintext `formatVersion`, or the format byte of what opens under v1 sealing, above the reader's version is *newer*, never invalid: the record is kept unverified, never applied, set aside, repaired or overwritten. The format byte is the first byte of a head, statement or tip, and of an item's `inner`, read after the length prefix and padding are checked, since they belong to v1 sealing. A newer statement stops the chain there, and the Mac sends nothing and says the library needs a newer Ask Key, without a freeze. A newer head or tip is ignored; a newer item is counted as needing a newer Ask Key, as a newer content format is ([Items](#items-syncitem)).
+- `ID(s)` in vectors is the first 16 bytes of `H` of the ASCII text `s`, as in ADR 0015. `n × X` is `n` copies of the ASCII byte `X`.
+
+### Identifiers and names
+
+| Name | Form |
+|---|---|
+| Library ID | 16 random bytes, drawn when a Mac founds |
+| Zone | `library_` + Base32(library ID), 34 characters, in the private database of `iCloud.com.sudohg.askkey` |
+| Item ID, head ID | 16 random bytes each, never derived from a credential's name or ID |
+| Admission | the 32-byte statement digest of a member's Found or Add |
+| Device ID | ADR 0013's, from the card |
+| Record names | items `i_` + Base32(item ID); heads `h_` + Base32(head ID); statements `s_` + Base32(statement digest); recovery envelopes `r_` + Base32(envelope digest); the tip `tip` |
+
+The prefixes keep the five kinds apart. **Record binding:** a reader sets a record aside unless what it opens matches the name. An item's `itemID` and a head's `headID` must equal the ID in the record name, and a statement's or recovery envelope's recomputed digest must equal the name. A head is accepted only from the admission whose Found or Add assigned that head ID.
+
+### Keys
+
+- **Membership key**: 32 random bytes, fixed for the life of the library.
+- **Epoch key** `E(e)`: 32 random bytes per epoch. Epochs are `u32` and start at 1 with Found.
+- **Content key**: `K(E(e), libraryID, S("content key") ‖ u32(e), 32)`. It seals items and heads.
+- **Membership record key**: `K(membershipKey, libraryID, S("membership record key"), 32)`. It seals statements and the tip.
+- **Local table key**: `K(vaultKey, empty, S("local table key"), 32)`. It seals sync table rows (see [Local storage](#local-storage)). It never leaves the Mac.
+
+At rest a Mac keeps the membership and epoch keys only in envelopes sealed to its own Secure Enclave recipient keys, unsealing them into memory when needed (ADR 0017 → Keys). The Broker and the helper never load them.
+
+### Sealed records
+
+Every `SyncItem`, `SyncHead` and statement or tip record has two plaintext fields, `formatVersion` (`INT64`, 1) and `epoch` (`INT64`), plus exactly one of `body` (`BYTES`) and `bodyAsset` (`ASSET`).
+
+- `epoch` is the epoch whose content key seals an item or head (the *wrap epoch*); 0 for `SyncMember`.
+- `sealed = nonce[12] ‖ AES-256-GCM ciphertext ‖ tag[16]`, with a fresh random nonce, under the content key of `epoch` or the membership record key.
+- `AAD = S("record") ‖ libraryID ‖ u8(type) ‖ u8(len(recordName)) ‖ recordName (ASCII) ‖ u16(formatVersion) ‖ u32(epoch)`, with type 1 `SyncItem`, 2 `SyncHead`, 3 `SyncMember` (ADR 0017 → Sealing).
+- **Item padding.** An item's plaintext is `u32(len(inner)) ‖ inner ‖ zero bytes`, padded to `B = max(4,096, smallest power of two ≥ len(inner) + 4)`. A reader requires `B` to be a power of two no larger than 32 MiB, minimal for the stated length, with every padding byte zero. This reader limit is fixed. Heads and statements are not padded.
+- **Writer's cap** ([decision Q1](https://github.com/sudoHG/AskKey/issues/434#maintainer-decisions)). A version with new content is built only if its `inner` fits `cap − 4` bytes with 32 KiB to spare, room for a 1,024-entry vector, two `resolves` digests and the longest recycle, expiry and permission values. `cap` is the largest padded size `B` a writer uses: 32 MiB unless P8 lowers it before the first release, and never changes after, so a version that reuses published content (restriction-only, Keep, Discard, a resolution, a rewrap) always fits. Content over the bound stays local, listed as too large to sync.
+- **Assets.** Sealed bytes over 900,000 go into `bodyAsset`, otherwise into `body`; for items, 512 KiB and below use `body`, 1 MiB and above an asset. The local asset file is deleted after the save. A reader refuses a record with both fields or neither.
+- A credential's JSON can exceed its 5 MiB material cap (Base64 file bytes, escaped characters, private notes), so the largest sealed item is 32 MiB + 28 bytes; whether CloudKit takes it is not verified (P8).
+- **Before opening**, a reader refuses a sealed body over 32 MiB + 28 bytes for `SyncItem` and `SyncHead`, or over 8 MiB + 64 KiB for `SyncMember`, and the transport checks an asset file's size against that limit before reading it into memory.
+
+### Items (`SyncItem`)
+
+```text
+inner = 01                                  format
+      | kind[1]                             1 credential, 2 group, 3 credential branch
+      | libraryID[16] | itemID[16]
+      | originID[16]                        kind 3: the item ID of the original record; otherwise zeros
+      | writerDevice[16] | writerAdmission[32]
+      | firstEpoch[4]                       the epoch the version was first written under
+      | writtenAt[8]
+      | vectorCount[2] | (deviceID[16] | counter[8]) * vectorCount
+      | resolvesCount[1] | versionDigest[32] * resolvesCount
+      | contentFormat[2]
+      | var(content)
+      | messagePair                         over S("item") ‖ U
+```
+
+- The version digest is `H(S("item digest") ‖ U)`.
+- The vector has 1 to 1,024 entries, sorted by device ID, unique, with counters ≥ 1, and it contains `writerDevice`.
+- `originID` is zeros for kinds 1 and 2; for kind 3 it is non-zero and differs from `itemID`. `resolvesCount` is 0 or 2, and two digests are distinct and in ascending byte order.
+- `writerAdmission` must name a Found or Add whose card has device ID `writerDevice`; `firstEpoch` must lie in its epoch range and not exceed the wrap epoch ([Eligibility](#admissions-epochs-and-eligibility)).
+- `contentFormat` 1 carries, for kinds 1 and 3, ADR 0012's snapshot credential object, version 1: the object `CodedCredential` writes in `Backup/BackupSnapshot+Coding.swift`, with exactly its 11 keys, sorted keys, no escaped slashes and canonical timestamps, permission included; for kind 2, the group object `{"name": <display name>, "present": <bool>}`, with exactly those keys, encoded the same way. `contentFormat` 0 is a **tombstone**, with empty content. Among formats 0 and 1, every other combination is invalid:
+
+  | Kind | Format 1, no `resolves` | Format 1, two | Format 0, no `resolves` | Format 0, two |
+  |---|---|---|---|---|
+  | 1 credential | a version | a resolution, naming the two concurrent versions it resolves | a deletion | a resolution that deletes |
+  | 2 group | a version | a resolution | — | — |
+  | 3 branch | a branch | — | a branch made from a deletion | a **cleanup tombstone**, naming the same two digests as the resolution that closed the branch ([Conflicts](#5-conflicts-collisions-and-holds)) |
+
+- A `contentFormat` above 1 is newer for every kind and either `resolvesCount`; only the three rules above the table are checked, and the reader holds the version unapplied (ADR 0012 version policy) and never overwrites a record whose current version has one (ADR 0017 → Items).
+- Content is validated as creation is: `BackupSnapshot.Credential.validate`, with its group-list check replaced by a group-name check, plus the [mapping policy](#mappings-that-change-how-a-process-starts). Every group name must equal its `CredentialName.displayName` form: empty is invalid, absent means Ungrouped, and names that normalize alike are one group. A version that fails validation is set aside.
+
+**Versions.** Each Mac numbers its writes with one `u64` counter shared by items and heads. A version's vector holds, for each Mac that wrote the record, its latest counter there. The writer sets its own entry to a fresh counter and keeps the others from the version it replaces, after taking the pointwise maximum of both tips for a resolution, of the branch version and the resolution for a cleanup tombstone, or of the reused and held versions for a covering version ([Holds](#5-conflicts-collisions-and-holds)). Compared with this Mac's newest version of the record, sent or not, an arriving version is:
+
+- applied if its vector dominates (≥ everywhere and > somewhere);
+- ignored if it is dominated, or equal with the same digest;
+- a conflict if it is concurrent, or equal with a different digest.
+
+**Unsent changes.** A pending intent ([Sending](#4-sending-counters-heads-and-repair)) has no counter; for comparison it counts as its base vector plus an entry for this Mac above every counter. It receives a real counter only when built, after an applied [complete fetch](#transport-seam): the base vector with this Mac's entry set to that counter, and the content of its revision. That vector stays concurrent with any arrival found concurrent, which exceeds the base somewhere and lacks the new counter.
+
+**Identical versions** are those whose content matches except `createdAt` and `updatedAt`: name, payload kind, components (names, values, filenames, mappings, masked flags), usage instructions, private notes, group, expiry, permission, and whether `deletedAt` is set (Correction C3).
+
+### Heads (`SyncHead`)
+
+```text
+head = 01 | libraryID[16] | headID[16] | memberDevice[16] | memberAdmission[32]
+     | counter[8] | epoch[4]                newest epoch the member holds
+     | chainPosition[4] | chainDigest[32]  the statement at that position on the member's chain
+     | writtenAt[8]
+     | versionCount[4] | (itemID[16] | vectorCount[2] | entries | versionDigest[32]) * versionCount   sorted by item ID
+     | branchCount[2] | (originID[16] | branchID[16]) * branchCount                                  sorted
+     | messagePair                          over S("head") ‖ U
+```
+
+- The head digest is `H(S("head digest") ‖ U)`. A head is sealed under its `epoch`'s content key, and that `epoch` equals the record's plaintext `epoch`. A reader refuses a sealed head over 32 MiB + 28 bytes before opening it, and checks each count against the bytes left before allocating.
+- The version list names, for each item this Mac has a version of, branches and tombstones included, its newest version confirmed saved in CloudKit (fetched, or sent and confirmed), never a held or set-aside one. Entries are sorted by item ID and unique; each vector follows the item rules except the writer check.
+- The branch list names each open branch in the version list by origin and branch ID, sorted and unique. A branch is open until its resolution or cleanup tombstone applies.
+- The decoder (T2) checks structure only: the limit, the epoch, sorted and unique entries, the vector rules, and each branch ID in the version list. Checks that need the listed items run in the receiver (T10a) once they are present: each pair's origin must be its branch item's `originID`. Whether every open branch is named cannot be decided from the head, so it is not checked; each Mac decides open branches from the items it holds.
+- A head that breaks a rule is set aside.
+- A head is saved under its head ID's record name at most once a minute after the Mac applies or sends something, and also right after an Add and just before a Leave. A head whose counter is not above the last seen from that member is ignored. A listed version is present when this Mac's version dominates it or equals it with the same digest. One still missing 10 minutes after an applied [complete fetch](#transport-seam) produces a notice that changes from that member have not arrived; nothing is treated as deleted.
+
+### Membership statements
+
+```text
+statement = 01
+          | type[1]                         1 Found, 2 Add, 3 Remove, 4 Leave, 5 Rotate, 6 Recovery
+          | libraryID[16]
+          | position[4]                     Found is 0; otherwise the predecessor's position + 1
+          | predecessor[32]                 zeros for Found
+          | signer[32]                      the signer's admission; zeros for Found
+          | createdAt[8]
+          | var(body)                       at most 8 MiB, by type below
+          | envelopeCount[1] | (recipient[32] | envelopeDigest[32]) * envelopeCount
+          | recoveryEnvelope[32]            digest of the recovery envelope this statement issues, or zeros
+          | messagePair                     over S("statement") ‖ U
+          | approvalPair                    types 1, 2, 4, 6, and type 3 with recovery action 2;
+                                            over S("statement approval") ‖ U
+```
+
+- The statement digest is `H(S("statement digest") ‖ U)`, and the record name is `s_` + Base32(digest).
+- The envelope digest is `H(S("envelope digest") ‖ envelope)`. `recipient` is the recipient's admission. Thirty-two zero bytes mean the admission this statement creates: the founder in Found, the new member in Add.
+- Display names are cleaned with `DeviceDisplayName.clean` and encoded as `var(name)`, at most 256 bytes. Departed-version entries are `writerAdmission[32] | itemID[16] | versionDigest[32]`, sorted and unique. Recovery keys are `p256[33]` (compressed SEC1) `| mlkem[1184]`, always followed by `anchor[32]` as the body's last field.
+
+| Type | Body | Envelopes | Signatures |
+|---|---|---|---|
+| 1 Found | `founderCard[8570] \| headID[16] \| var(name)` | one, to the founder, holding epoch 1 | message + approval |
+| 2 Add | `memberCard[8570] \| headID[16] \| enrollmentTag[32] \| enrollerHeadCounter[8] \| var(name)` | one, to the new member, holding every epoch in use | message + approval |
+| 3 Remove | `target[32] \| exposure[1] \| newEpoch[4] \| count[4] \| departed entries \| recoveryAction[1]`, then recovery keys and anchor if action 2 | one per remaining member, ascending by admission | message, plus approval when action 2 |
+| 4 Leave | `reason[1] \| finalHeadCounter[8] \| finalHeadDigest[32]`; reason 1 Leave Sync, 2 join cancelled, 3 local erase, 4 identity reset | none | message + approval |
+| 5 Rotate | `count[1] \| leaveDigest[32]*count \| newEpoch[4] \| count[4] \| departed entries \| recoveryAction[1]` (0 or 1) | one per current member | message |
+| 6 Recovery | `action[1] \| newEpoch[4]`, then recovery keys and anchor for actions 1 and 2; action 1 set, 2 replace, 3 remove; `newEpoch` 0 for action 1 | none for action 1; one per member for 2 and 3 | message + approval |
+
+`exposure` is 1 for "lost or out of control" and 2 for "replaced or reset" ([decision Q2](https://github.com/sudoHG/AskKey/issues/434#maintainer-decisions)). `recoveryAction` is 0 for none, 1 to clear and 2 to replace. `finalHeadCounter` and `finalHeadDigest` name the head the leaver saved just before its Leave; both are zero if it never wrote one.
+
+**The chain rule.** A statement is valid only if its predecessor is valid, its position is the predecessor's plus one, its library ID matches, its signatures verify under the signer's card, and its signer is a current member of the set the chain produces up to its predecessor (ADR 0017 → Membership). Members are known by admission, which resolves to the card in their Found or Add. In addition:
+
+- **Found**: position 0, signer zeros, and the founder's card signs. A position-0 statement other than the Found this Mac's chain starts from is ignored, not a fork.
+- **Add**: the set has fewer than 8 members, no Leave is pending, the new card's device ID is no current member's, its `headID` was assigned by no earlier admission, and its `enrollmentTag` equals the record's plaintext tag. `enrollerHeadCounter` is the counter of the head the signer writes next.
+- **Remove**: the target is a current member other than the signer.
+- **Leave**: it removes its signer at once and is pending until a Rotate lists it.
+- **Pending Leaves** (amendment A1). While a Leave is pending, the only valid statements are another Leave and a Rotate that lists exactly the pending Leaves. Each member that applies a Leave appends that Rotate once it has *processed* every version the leaver's final head names (applied it, or found it dominated, conflicting, a collision, newer or set aside), or 10 minutes after an applied complete fetch if the head or a version it names is still missing or unprocessed; the tip lets one succeed. A Rotate with an empty list is valid when no Leave is pending; a branch choice uses one.
+- **Departed entries** in a Remove or Rotate list the versions written by each departing admission that the signer applied and that were eligible just before the departure. The Rotate that lists a Leave also lists every version the final head names that its signer verified as eligible, whether applied, kept as a conflict side or held as a collision (Correction C4). An entry is 80 bytes, so a body holds about 104,000; if more would be listed, the signer keeps the longest prefix of the sorted list that fits the 8 MiB body, and a version left out counts as one no Rotate lists, or, for a Remove, as not eligible.
+- **New epochs**: the epoch is the previous maximum + 1 for Remove, Rotate and Recovery actions 2 and 3. Their member envelopes go to exactly the member set after the statement, one each, holding the new epoch key and every epoch in use. *In use* means the newest epoch and every epoch that wraps a current item or a current member's head as the issuer last fetched them; departed heads do not count (ADR 0017 → Retiring an epoch).
+- **Recovery key state.** Recovery action 1 or 2 or Remove action 2 sets a key; Remove or Rotate action 1 or Recovery action 3 clears it. Recovery action 1 is valid only when no key is set; Recovery actions 2 and 3, and Remove or Rotate actions 1 and 2, only when one is.
+- **Recovery envelopes**: a Recovery with action 1 or 2, a Remove or a Rotate after which a key is set must issue one; otherwise `recoveryEnvelope` is zero.
+- **The key's setter**, the signer of the statement that set the current key: its Remove, and the Rotate that lists its Leave, must use recovery action 1; every other Rotate uses 0.
+- Two statements with the same predecessor are a **fork**.
+
+**Tip.** A `SyncMember` record named `tip` with `epoch` 0, sealed under the membership record key over `01 ‖ position[4] ‖ statementDigest[32]`. It is unsigned, a serialization point and a hint; a tip naming no known statement is ignored (Correction C5).
+
+**Appending.** The appender stores the exact signed bytes locally, then saves the tip under the change tag it last fetched (a new tip has none) with the statement and any recovery envelope, as one atomic batch that is never split, retrying until it succeeds or finds the tip moved. A tip already naming its statement means success. If the tip moved, it fetches, follows the chain, and appends again only if its statement is not on the chain and its change still applies. A retry resends the stored bytes and signs nothing. Appending again signs a replacement on the new predecessor, with every derived field recomputed (position, predecessor, `createdAt`, epochs, departed entries, envelopes, head counter) and nothing the person chose changed (type, target, reason, exposure, recovery action and keys, the new member's card). For an approval-signed statement, the flow's grant ([Where the gates apply](#9-where-the-gates-apply)) covers such replacements until the flow ends: its sheet closes, the management session ends or the App quits, or, for a cancelled join's Leave, the deadline passes ([Enrollment](#enrollment-pairing)). A changed choice, or a replacement after the flow ends, needs fresh system authentication.
+
+**Record contents.** A statement record has `body` (or `bodyAsset`) = the sealed statement, and `envelopes` = `u8(count) ‖ var(envelope) * count` in the statement's order; an Add record also has `enrollmentTag`. A recovery envelope record's `body` is the envelope bytes, not sealed, so that a restore without member keys can open it. The tip has `body` only. A Mac keeps every field of each verified statement record in `sync_chain` for repair, and loads keys only from `sync_envelopes`.
+
+### Admissions, epochs and eligibility
+
+- An admission is current from its Found or Add until the Remove that names it or its own Leave. Its **epoch range** runs from the newest epoch at its admission to the newest epoch before it ended, or while current to the newest. Ranges come from the chain alone, so every Mac computes the same ones.
+- A version is **eligible** if its writer's admission resolves, its `firstEpoch` lies in that admission's range and does not exceed the record's wrap epoch, and one of these holds:
+  - the admission is current;
+  - its digest is in the departed entries of the Remove that ended the admission, or of the Rotate that lists its Leave;
+  - the admission ended with a Leave, and the head that Leave names (exact head ID, admission, counter and digest) lists this version's vector and digest (amendments A2, A3). Because the Rotate lists every such version its signer verified as eligible, this rule serves only members before that Rotate, versions the Rotate did not list (missing or unprocessed at the timeout, or left out for size), and a Leave no Rotate follows (the last member's, for a restore); it applies to each Leave of a run separately, and a Leave with counter 0 names no head. A Mac that cannot open the final head, such as one that joined after its epoch retired, holds any of the leaver's versions that no Rotate lists.
+- A leaver's version that its final head does not name stays staged until the Rotate decides it, and is held if no member is left to append one. Every other version from an ended admission is **held** ([Holds](#5-conflicts-collisions-and-holds)). Exclusions are final: a version held at one departure never becomes eligible through a later statement or head.
+- **Exposure.** A departed Mac whose range ended at epoch `L` could read every version whose `firstEpoch` is at most `L`, including those written before it joined, which its Add envelope opened; since a wrap epoch is never below `firstEpoch`, this covers every wrap it could open. A replacement counts only if first written above `L` (Correction C2).
+
+### Envelopes
+
+ADR 0015's hybrid sealing (`MessageCodec.parameters` and `MessageCodec.seal` in `Messages/SealedMessage.swift`), with sync labels and the library ID as scope:
+
+```text
+envelopeHeader = 01 | purpose[1] | recipient[16] | transcript[32]                    50 bytes
+context        = envelopeHeader || libraryID || H(P || M || E)                        98 bytes
+info           = S("envelope HPKE") || context
+pskID          = S("envelope psk id") || context
+psk            = K(Z, empty, S("envelope ML-KEM psk") || context, 32)
+envelope       = 01 | E[1088] | hpkeEncapsulatedKey[65] | ciphertextWithTag
+plaintext      = 01 | position[4] | predecessor[32] | membershipKey[32]
+               | count[1] | (epoch[4] | epochKey[32]) * count                          ascending, 1–255
+```
+
+- Purpose 1 is a member Mac, 2 the recovery key, 3 local. `recipient` is the recipient's device ID, or the recovery recipient ID. `transcript` is `T` for an Add envelope, this Mac's admission for purpose 3, and zeros otherwise.
+- `P` and `M` are the recipient's compressed P-256 agreement key and raw ML-KEM-768 key. `E` is the ML-KEM ciphertext and `Z` its shared secret.
+- The sender is a single-shot `HPKE.Sender` with `.P256_SHA256_AES_GCM_256` in PSK mode and empty AAD, as ADR 0015 seals messages; opening uses `DeviceIdentity.decapsulate` and `openHPKE`, or the recovery software keys.
+- `position` and `predecessor` are those of the statement that lists the envelope's digest. They are inside the sealed plaintext, so Apple never sees them, and a joining Mac or a restore can open the envelope before it can read that statement. The opener uses the keys only to read and verify that statement, and rejects the envelope unless the statement verifies, lists its digest, and has the same position and predecessor.
+- **Purpose 3** re-seals the keys a Mac keeps when it retires an epoch, with the `position` and `predecessor` of its newest statement then. It is never uploaded, and is accepted only from `sync_envelopes` and only if that statement is in `sync_chain`.
+
+### Recovery key
+
+- **Format**: ADR 0012's recovery key, unchanged (`BackupRecoveryKey`: 128 random bits and a CRC-12, 28 Crockford Base32 symbols), generated in memory by the Vault (T14a) and never stored. A typo is reported before any network or crypto work.
+- **Derivation** from the 16-byte secret `s` and the library ID:
+  - P-256: for `c` = 0…255, `d = K(s, libraryID, S("recovery P-256") ‖ u8(c), 32)`. The first `d` that `P256.KeyAgreement.PrivateKey(rawRepresentation:)` accepts is the key; failing all 256 cannot happen in practice.
+  - ML-KEM-768: `seed = K(s, libraryID, S("recovery ML-KEM-768"), 64)`, passed to `MLKEM768.PrivateKey(seedRepresentation:publicKey: nil)`. `SoftwareDeviceIdentity` already uses a 64-byte seed in CI.
+  - Recovery recipient ID: the first 16 bytes of `H(S("recovery recipient") ‖ p256[33] ‖ mlkem[1184])`.
+  - Anchor key: `K(s, libraryID, S("recovery anchor key"), 32)`.
+  - Anchor: `MAC(anchorKey, S("recovery anchor") ‖ libraryID ‖ foundDigest ‖ prefix)`, where `prefix` is the setting statement's bytes from its format byte up to the anchor field. The prefix holds the type, position, predecessor, signer, body length and, for a Remove, the target and departed entries, so an anchor fits only the transition the person authorized (Correction C1). Envelopes and pairs come after the anchor, so nothing is circular.
+  - The anchor binds the transition and its signer, not the envelopes; a sibling that signer signs gives it no more than ADR 0017 accepts, and a restore that sees both shows both.
+- The keys are software keys, held in memory only while creating the key or restoring. The library ID in the derivation keeps one secret's public keys distinct across libraries.
+
+### Enrollment pairing
+
+ADR 0015's pairing, with a Mac responder, a sync link and transcript, and a second code (ADR 0017 → Joining a Mac, steps 1–6).
+
+- **Link.** The prefix `https://askkey.sudohg.com/pair#` plus unpadded Base64url of 122 bytes:
+
+  ```text
+  link = 02 | sessionID[16] | qrSecret[32] | qrExpiry[8] | memberID[16] | H(L("QR card") || memberCard)[32]
+       | 01 (purpose: sync enrollment) | libraryID[16]
+  ```
+
+  The text is 194 characters, under ADR 0015's 200-byte cap (QR version 10-M). The first 105 bytes are ADR 0015's payload, so card publication (kind 15, purpose 1) and the commitment check are reused. The iPhone parser requires 171 characters and refuses this link; the sync parser requires 194 and purpose 1. The prefix stays on `/pair`, whose CSP admits no outside script and which strips the fragment at once (`site/404.html` loads a third-party script). `pair.html` checks the fragment's length first and tells a sync link to paste it on the other Mac; its comment says so too.
+- **Session.** A separate `SyncEnrollmentSession` runs ADR 0015's kinds 1, 2, 9, 4 and 5 with their payloads, PSK salt, lifetimes, late fetch, withdrawal and 10-minute session, reusing `PairingCode`, card publication, the payload codecs and the public `PairingDerivation`; a preparatory change moves only `PairingSession`'s private derivations into a shared internal file. The request carries the joiner's card and display name, the challenge the member's. `DeviceMessenger+Inbox.swift` routes pairing kinds to an active sync session too, and `MessageKind.canBeReceived(on:)` accepts kind 2 on a Mac only while it is a sync responder.
+- **Transcript.** `T = H(S("enrollment transcript") ‖ link ‖ joinerCard ‖ commitment ‖ memberCard ‖ nonce ‖ joinerSecret)`, with ADR 0015's commitment `H(L("pairing commitment") ‖ sessionID ‖ joinerSecret)`. The library ID is bound through the link.
+- **Codes.** Code 1, shown on the joining Mac after its reveal and typed on the member: `K(qrSecret, T, S("joiner code"), 4)` read as `u32` modulo 1,000,000. Code 2, shown on the member once code 1 matched and the member authenticated, typed on the joining Mac: the same with `S("member code")`. Entry follows ADR 0013 (white space removed, six ASCII digits, constant-time compare, the session ends on the third wrong entry). Codes appear only on these screens, never in notifications, logs, accessibility values or test identifiers.
+- **Joiner confirmation.** After code 2 matches and system authentication succeeds, the joining Mac sends kind 3 in ADR 0015's layout through a new sync payload type with role 3 (sync joiner), with an approval pair over `S("enrollment confirmation") ‖ libraryID ‖ joinerID[16] ‖ T`. The member's confirmation is the Add.
+- **Tag.** `enrollmentTag = H(S("enrollment tag") ‖ T)`, the Add record's plaintext `enrollmentTag`, lets the joining Mac find its Add before it holds any library key. Apple cannot compute `T`, because the QR secret never reaches CloudKit.
+- **After kind 3** (amendments A6, A7). No kind 4 follows kind 3: its PSK comes from the QR secret, which ends with the session (ADR 0015). Each side then keeps one durable **enrollment state** sealed in `sync_state`, written before it submits or appends anything, and deleted only at that state's end. Both sides compute the same **deadline**: the link's `qrExpiry` plus 24 hours. The member starts no Add in the deadline's last hour. At the deadline a state ends only once a complete scan of the zone shows whether the Add is there; a Mac that cannot scan keeps its state, but no grant signs after the deadline. Every state holds the library ID, both cards, both display names, `T` and the bound user record name, plus:
+
+  | State | Side | Also holds | Ends |
+  |---|---|---|---|
+  | appending | member | the verified confirmation | the Add confirmed. Cancel or the deadline: once a complete fetch shows whether the Add is on the chain, Remove is offered if it is |
+  | awaiting Add | joining Mac | the sealed kind 3 record, resubmitted after a relaunch until the session's original expiry and never signed again | its Add found, even after the deadline → pending merge. Cancel → cancelled. The deadline, with no Add found → deleted |
+  | cancelled | joining Mac | the grant for one Leave (reason 2) that the authenticated Cancel recorded | its Add found before the deadline → that Leave appended and its envelopes deleted; found after it → Cancel is offered again, with fresh system authentication, and otherwise a member removes this Mac. The deadline, with no Add found → deleted |
+  | pending merge | joining Mac | the plan's digests once ready; no deadline (ADR 0017 → step 8) | Merge commits, and `T` stays while it is a member, to reopen its Add envelope. Cancel takes fresh system authentication, a grant independent of the old deadline, and appends a Leave (reason 2) |
+
+  In the run that verifies kind 3, the member's consent authentication covers Found and Add; after a relaunch, resuming needs the management session and fresh system authentication.
+- **Platform.** Both cards must have platform 1 (Mac). Neither Mac adds a paired-device entry.
+
+### CloudKit layout
+
+*Provisional until T1.*
+
+- One zone per library, `library_<ID>`, in the private database. A Mac creates its sync engine only once it is a member: after Found is saved, or at merge commit (ADR 0017 → Layout).
+- `CloudKit/schema.ckdb` gains three record types. No custom field is indexed, because zone fetches and fetches by name need no index (#281 failure 4); `___recordID` stays `QUERYABLE`, as in the existing types.
+
+```text
+RECORD TYPE SyncHead (
+    "___createTime" TIMESTAMP, "___createdBy" REFERENCE, "___etag" STRING,
+    "___modTime" TIMESTAMP, "___modifiedBy" REFERENCE, "___recordID" REFERENCE QUERYABLE,
+    body BYTES, bodyAsset ASSET, epoch INT64, formatVersion INT64,
+    GRANT WRITE TO "_creator", GRANT CREATE TO "_icloud", GRANT READ TO "_world"
+);
+RECORD TYPE SyncItem   ( the same fields and grants as SyncHead );
+RECORD TYPE SyncMember ( the same fields and grants, plus enrollmentTag BYTES, envelopes BYTES );
+```
+
+- **Subscriptions.** A Mac has none until it is a member; the joining Mac and a restore poll. In engine mode there is one database subscription, ID `askkey_sync`: the engine's own if P5 shows it saves one in manual mode under `Configuration.subscriptionID`, otherwise (P14) a `CKDatabaseSubscription` the App saves once and repairs as ADR 0013's inbox subscriptions are, passing the same ID to the engine. In fallback mode there is one `CKRecordZoneSubscription` per library zone, ID `library_<ID>`, content-available only, without desired keys, created once and repaired the same way (P15).
+- **Pushes** are hints only (#281); `DeviceServicesBackend.isPushHint` stays for inbox pushes. A sync hint (a `CKDatabaseNotification` with the sync subscription ID, or a zone notification for the bound zone) triggers at most one coalesced sync fetch per 10 seconds. The database subscription also fires for inbox writes, as the ADR accepts.
+- **Production order.** Record types cannot be deleted from Production, which accepts a subscription only after it exists in Development (#290, #303). The iPhone app cannot create the sync subscription and the Mac has no development-signed build, so if P5 or P15 shows the Development step is needed, T11 adds a development-signed Local build option for it alone. T18 imports the schema into Development, creates the subscription there, then deploys to Production. A task that needs another field or record type after T18 stops and asks.
+
+### Transport seam
+
+The seam, in `AskKeyDevices`, is firm; the modes below it, CKSyncEngine with automatic sync off or a hand-rolled fallback (decision 11), are *provisional until T1*, and nothing above the seam depends on the choice:
+
+- `SyncTransport`: `fetch(zone:permit:sink:)` pages changes into the sink and reports whether the fetch was complete; `send(_ batch: SyncOutboundBatch, permit:)` returns a per-record `SyncSendOutcome` (`saved(systemFields)`, `deleted`, `changedOnServer(SyncFetchedRecord)`, `failed(SyncTransportError)`); `fetchRecords(named:zone:permit:)`; `scanZone(zone:permit:sink:)`, a plain full read; `createZone`, `deleteZone`, `libraryZones(permit:)`; `cancelAll()`.
+- `SyncInboundSink`, the coordinator over the Vault: `stage(_ page:)` commits one page of records and deletions, with its transport state if any, in one transaction; `saveTransportState(_:)` commits an engine state alone.
+- `SyncFetchedRecord`: type, name, `formatVersion`, `epoch`, body bytes (asset already read), `envelopes`, `enrollmentTag`, and opaque system fields.
+- `SyncOutboundBatch`: records to save, each with the system fields to save against; record names to delete (superseded recovery envelopes only, in their own batch); and `atomic`, true only for a statement batch: the tip, the statement and any recovery envelope, with any body over 900,000 bytes already in an asset. Neither mode splits an atomic batch; a size refusal fails the append, which is shown.
+- **Permits.** `SyncPermit` wraps ADR 0015's `DeviceSendPermit` with the library ID and the bound iCloud user record name; `SyncAccountPermit` omits the library, for `libraryZones` and a restore's scan before a library is chosen. Every sink call, apply transaction and "mark sent" checks the permit under the gate lock, and a stale completion is dropped (ADR 0017 → Delivery).
+- **Without an engine.** `createZone`, `scanZone`, `fetchRecords`, `libraryZones` and statement batches work before an engine exists, through plain operations under the permit check: the founder's Found, the joining Mac's wait and cancel Leave, and a restore. `InMemorySyncTransport` implements the same contract.
+- **Complete fetch.** Every page up to the server's current state is staged and the last transport state committed. In engine mode: `fetchChanges()` returned without error; no event reported an error or a deletion for the library zone; if any page for the zone arrived, a `didFetchRecordZoneChanges` event for it followed without error; and every `stateUpdate` delivered before the call returned is committed. A fetch with no changes is complete without a zone event (P16 confirms both cases). In fallback mode: the zone's fetch ended with `moreComing` false and no error, and its token is committed. An expired change token restarts from no token, reading the full inventory, keeping all verified local state, and reporting incomplete until that read ends.
+- **Applied.** A complete fetch is *applied* once Receiving has processed every record it staged (applied, ignored, held, set aside, or kept staged by rule). Until a complete fetch since launch or the last restart has been applied, and while a later fetch has staged records not yet processed, a Mac does nothing that relies on the local inventory, a record's absence or being current: no missing-version notice, repair, epoch retirement, content send, automatic purge, Leave-head timeout or freeze for unreachable evidence. Restrictions still apply. Elsewhere, *after a complete fetch* means after an applied one.
+
+**Engine mode** (`CKSyncEngineSyncTransport`):
+
+- One engine per (account, library), with `automaticallySync = false`, the subscription ID above, and `nextFetchChangesOptions` returning `scope: .zoneIDs([libraryZone])`. Fetches and sends carry an operation group at `.userInitiated` with 30 s request and 600 s resource timeouts, enough for a 32 MiB asset at about 1 Mbit/s.
+- `fetchedRecordZoneChanges` → `stage`; `stateUpdate` → `saveTransportState`, which arrives after the pages it covers.
+- **Dropped events.** If the transport drops any event (a stale permit, a failed stage), it discards that engine and builds a new one from the last committed state. A late callback from a discarded engine or an earlier gate generation, which Apple allows, is dropped and has no durable effect (P11, P12).
+- **Untracked changes.** The engine's pending list is unused. The transport sets `state.hasPendingUntrackedChanges` while `sync_outbound` is non-empty; `nextRecordZoneChangeBatch` returns nil except in a send cycle the coordinator started with the gate open, when it returns the queue's head: a statement batch alone through `RecordZoneChangeBatch(recordsToSave:recordIDsToDelete:atomicByZone: true)`, or items and heads through `RecordZoneChangeBatch(pendingChanges:recordProvider:)`.
+- `sentRecordZoneChanges` → outcomes; `accountChange` → stop and recheck; a zone deletion → the zone-lost state. `sync_outbound` is offered again after sign-in.
+- On gate close the transport calls `cancelOperations()`. Engine traffic is exempt from the permit check at `CKDatabase.add` (ADR 0017 → Amendments → ADR 0015); plain operations keep it.
+
+**Fallback mode** (`CloudKitSyncTransport`) changes only the transport and the zone subscription:
+
+- `CKFetchRecordZoneChangesOperation`, committing the change token with each page; `changeTokenExpired` restarts as above, as the inbox does.
+- `CKModifyRecordsOperation` with `.ifServerRecordUnchanged`: atomic statement batches as above; other batches at most 200 records and 1 MB of `body` bytes, halved on `limitExceeded`. CloudKit's per-request byte limit is not verified.
+- `CKFetchRecordsOperation` for named fetches. Every operation passes the permit check, with 30 s request and 600 s resource timeouts; the inbox keeps its 60 s.
+
+In both modes, a `serverRecordChanged` result on an item or head stages the server's record and runs [Receiving](#3-receiving). Our record is retried only if its version still dominates, or if it carries the same digest under a newer wrap epoch (a rewrap). If the server's record is held or set aside, our send waits and is shown with it until the person decides ([Holds](#5-conflicts-collisions-and-holds)).
+
+### Local storage
+
+**Migration `askkey-0004-sync`** runs for every library (ADR 0017 → Amendments → ADR 0001). It creates tables only, with no backfill:
+
+```sql
+CREATE TABLE "sync_state"     ("key" TEXT PRIMARY KEY, "sealed" BLOB NOT NULL);
+CREATE TABLE "sync_records"   ("item_id" BLOB PRIMARY KEY, "kind" INTEGER NOT NULL, "credential_id" TEXT UNIQUE, "sealed" BLOB NOT NULL);
+CREATE TABLE "sync_inbound"   ("sequence" INTEGER PRIMARY KEY AUTOINCREMENT, "record_name" TEXT NOT NULL, "sealed" BLOB NOT NULL);
+CREATE TABLE "sync_held"      ("item_id" BLOB NOT NULL, "digest" BLOB NOT NULL, "reason" INTEGER NOT NULL, "sealed" BLOB NOT NULL, PRIMARY KEY ("item_id", "digest"));
+CREATE TABLE "sync_outbound"  ("sequence" INTEGER PRIMARY KEY AUTOINCREMENT, "record_name" TEXT NOT NULL, "sealed" BLOB NOT NULL);
+CREATE TABLE "sync_chain"     ("digest" BLOB PRIMARY KEY, "position" INTEGER NOT NULL, "predecessor" BLOB NOT NULL, "sealed" BLOB NOT NULL);
+CREATE TABLE "sync_envelopes" ("envelope_digest" BLOB PRIMARY KEY, "sealed" BLOB NOT NULL);
+CREATE TABLE "sync_heads"     ("member" BLOB PRIMARY KEY, "sealed" BLOB NOT NULL);
+CREATE TABLE "sync_recycle"   ("credential_id" TEXT PRIMARY KEY, "recycled_at" TEXT NOT NULL, "sealed" BLOB NOT NULL);
+CREATE TABLE "sync_events"    ("sequence" INTEGER PRIMARY KEY AUTOINCREMENT, "sealed" BLOB NOT NULL);
+CREATE TABLE "sync_exposures" ("entry_id" BLOB PRIMARY KEY, "sealed" BLOB NOT NULL);
+CREATE TABLE "sync_set_aside" ("record_name" TEXT PRIMARY KEY, "sealed" BLOB NOT NULL);
+```
+
+| Table | Holds (inside `sealed`) |
+|---|---|
+| `sync_state` | the binding (library ID, bound user record name, own admission and head ID, state, chosen branch digest, freeze reason); the enrollment state; the transport state; the counter's database copy; the last sync and complete fetch; a pending plan's digests; the current recovery envelope's bytes; a pending recovery-key marker (a statement digest only) |
+| `sync_records` | per item: the applied version (signed bytes, digest, vector, `firstEpoch`); the wrap epoch and system fields; the synced permission; the base permission, restriction reasons and any Hide intent ([Permissions](#permissions)); the fallback version; the deletion marker; the last repair time. Branches are rows of kind 3, marked closed by a resolution or cleanup. The mapping is kept after this Mac leaves |
+| `sync_inbound` | staged records not yet processed, and a leaver's versions until its final head or Rotate decides them |
+| `sync_held` | held arrivals (collisions, ended admissions, newer formats), with the decision and covering version once made |
+| `sync_outbound` | every send: per item at most one built version awaiting confirmation and one pending intent with its content revision; statement batches; rewraps; repairs; resolution and disposition plans |
+| `sync_chain` | every verified statement with every field of its record, rejected branches included |
+| `sync_envelopes` | this Mac's own envelopes: those issued to it, and its purpose 3 re-seals |
+| `sync_heads` | the last counter and summary per member, and each departed member's final head |
+| `sync_recycle` | the local clock of each active recycle episode (decision 8) |
+| `sync_events` | applied remote changes: at most 256, kept 90 days, like access records |
+| `sync_exposures` | Credentials to Change entries and their state |
+| `sync_set_aside` | records that did not open or verify, and whether the person chose Ignore |
+
+- Every `sealed` value is AES-GCM combined under the local table key, with `AAD = S("local row") ‖ table name ‖ 0x00 ‖ var(each plaintext column, in declared order)`. Text is UTF-8, integers `u64`, blobs raw, and NULL is `var` of nothing preceded by a 0 byte (1 for present). This seals credential material and authenticates every row (ADR 0017 → Amendments → ADR 0001); a row that fails to open is refused. Each payload starts with its version. `AUTOINCREMENT` tables insert an explicit `sequence`, the current maximum plus one, inside the writing transaction, so the AAD can include it.
+- `sync_recycle.recycled_at` and `sync_records.credential_id` are plaintext for queries, and show no more than the `credentials` table does. A query that selects by one opens each selected row before acting on it.
+- **Credential rows and the name index are unchanged**; a row's `permission` follows [Permissions](#permissions).
+- **Recycle clock.** A remote recycle or tombstone of a credential not in the bin writes `recycled_at` = now. An apply to a credential already in the bin never moves its clock: if it has no clock row, the apply first writes one with the row's current `deleted_at`. Any restore, local or remote, deletes the clock row in the same transaction. The deletion marker lives in `sync_records`, not here.
+- **Purge.** `purgeRecycledCredentials` selects rows with `deleted_at IS NOT NULL` and `coalesce(sync_recycle.recycled_at, deleted_at)` on or before the cutoff, opens each `sync_recycle` candidate first, and returns the purged IDs so their tombstones can be queued. On a member, each automatic purge (the workspace load's and `purgeExpiredRecycledCredentials`) first fetches, as a send does, and runs only once that fetch is complete and applied.
+- **Keychain.** Two new `DeviceKeychainAccount` cases under the App service, with the pinned App-only ACL and the account-bound `DeviceKeyBlobAuthentication` (`Vault+Devices.swift`): `sync-writer-mark` = `01 ‖ deviceID[16] ‖ mark[8]`, the writer counter's high-water mark; and `sync-allow-remote` = `01 ‖ libraryID[16] ‖ flag[1]`, Use Allow from other Macs. A missing, unauthenticated or other-library value reads as off, and Devices says so. Every new binding (founding, merge, Start Over, a restore's founding) writes it, on unless the person turned it off in that authenticated flow. A Keychain value is written before the SQLite commit that relies on it, so a failure leaves the stricter state.
+- **Schema states.** 0004 runs after 0003 is complete, in one transaction. `hasComponentMetadataColumn` comes from 0003's completion, not from "current" (`VaultStore.swift`), and a 0004 database error is no component-metadata issue (`VaultStoreComponentMetadata.swift`). A failed 0004 leaves the library at 0003, opening, writing and purging as today with agent access unpaused, and sync shows a storage message until a later launch succeeds. Nothing reads a sync table unless the schema is current.
+- **Downgrade.** `CurrentLibrarySchema.opening` gains the new current state (0001–0004), and `expectedSchema` the sync tables. A build without 0004 already refuses the unknown history with ADR 0001's message, which a frozen copy of the 0003-era check proves. No release is cut from `main` until T18 passes (Q3).
+- **No-key discard** (`VaultBootstrap`, ADR 0001): an empty first-creation library at 0004 is discardable as at 0003 unless a sync table has a row.
+- **Erase and reset.** Local erase deletes the database, with every sync table, and both keychain items. Identity reset deletes the envelopes, the engine state and both keychain items (`deleteDeviceItems` covers every `DeviceKeychainAccount`), and keeps credentials and the item mapping. Each first tries a Leave ([Removal](#6-removal-leaving-erase-and-reset)).
+
+### Permissions
+
+- **Base and reasons.** For every credential bound to an item, `sync_records` keeps the **base** permission, this Mac's under decision 2, and a set of **restriction reasons**, each with its cap:
+  - `freeze`: Ask every time, on every bound row while frozen, when Use Allow from other Macs is on;
+  - `withdrawn`: Hidden, while a held version this Mac had applied is undecided;
+  - `conflict`: the permission the conflicting version carries, while that conflict is open;
+  - `collision`: the permission the held arrival carries, while that collision is open.
+
+  The row's `permission` is the strictest of the base and every cap (Hidden, then Ask every time, then Allow), recomputed in the transaction that adds or removes a reason or changes the base, through the background gate, with revalidation when it lowers. Nothing is ever restored by comparing values. Every existing reader of the row fails closed unchanged, and losing the sync row leaves the restriction in the row.
+- **Under a reason.** A dominating version that applies, or whose restriction applies alone while a freeze holds its content, sets or lowers the base. A conflicting version's restriction is a `conflict` reason instead, because its resolution decides; its recycle and shorter expiry go into the row until the resolution sets both, never into a pending intent's revision. A local permission change sets the base, so during a freeze an Allow takes effect at the thaw and a Hide at once. While a hold, conflict or collision is open, the credential takes only its choices and Hide; during a local-only conflict it also takes edits to this Mac's revision, which keep the original base and the `conflict` reason ([Conflicts](#5-conflicts-collisions-and-holds)).
+- **Explicit Hide.** A local Hide also records a **Hide intent**, apart from the base, the reasons and any selected content, and the row stays Hidden while it is outstanding. It is published at once, while a conflict or collision is open as a restriction-only version of this Mac's side (its branch, or the original), leaving the conflict open; a send that meets a held record waits with the hold. Until the intent is fulfilled or the person unhides here, every resolution, Keep, Keep the Other's or Discard this Mac publishes carries Hidden, a toggle leaves the row Hidden, and a remote version that applies without Hidden gets Hidden published over it. It is fulfilled once a confirmed version carrying Hidden is the item's current version with no conflict, hold or collision open.
+- **What applies and what is published:**
+
+| Event | Use Allow from other Macs on | Off |
+|---|---|---|
+| A remote version applies; Keep; Keep the Other's | base = its permission | base = Hidden if it is Hidden, otherwise Ask every time |
+| Local create | publishes the chosen permission | publishes Hidden if chosen, otherwise Ask every time |
+| Local Hide · unhide | publishes the new permission | publishes Hidden · Ask every time |
+| Local Allow ↔ Ask every time | publishes it | publishes nothing |
+| Local content edit; Keep This Mac's | publishes the base | publishes the intent's outbound permission, else the synced permission it replaces |
+| Merge link | base and published: the stricter of the two | base: Hidden if either is, otherwise this Mac's own; published: the stricter |
+| Restore | Ask every time, Hidden kept | the same |
+
+  A local change sets the base to the chosen permission in either mode. Keep and Keep the Other's publish that version's content unchanged. Turning the setting on sets each base to its applied version's synced permission. Turning it off leaves the base unchanged, except that while frozen every Allow base first becomes Ask every time, so the Mac keeps its current permissions (ADR 0017 → Use Allow from other Macs).
+- **Allow needs authentication.** On a member Mac, creating a credential always needs the management session; the empty-library exception in `performCredentialCreation` stays only on a Mac in no library, whose upload a later founding or merge authorizes.
+- **Version-bound writes**, with or without sync. Every management write naming a credential (editor save, inspector permission, group assignment, recycle, restore, delete) passes the row authentication tag its view loaded; `performCredentialMutation` compares it inside the gate and throws `credentialChanged`, as agent writes do with `expectedUpdatedAt`, so a stale editor never writes an old permission back.
+
+### State machines
+
+#### 1. Founding and adding a Mac (member)
+
+| State | Entered by | Leaves to |
+|---|---|---|
+| link shown | Add a Mac to Sync… in the management session. Uses the library ID, or draws one if this Mac founds. Creates identity, inbox and subscriptions if needed. Publishes the card (kind 15, purpose 1) | request frozen; cancelled |
+| request frozen | the first verified request (ADR 0015 step 4). The member sends the challenge | reveal verified |
+| reveal verified | a reveal matching the commitment | code 1 entry |
+| code 1 accepted | code 1 matches | consent |
+| consent | one sentence that the named Mac will read every credential and removal can't take that back. **Add** → fresh system authentication (kept for this session only) | showing code 2 |
+| showing code 2 | the authentication succeeded | appending, on the joiner's verified kind 3 |
+| appending | persists the enrollment state. **A founder** writes `sync-allow-remote`, creates the zone, appends Found through plain operations, creates its engine, and uploads its credentials, groups and head under epoch 1, showing progress. Rechecks the limit and that no Leave is pending; appends the Add with `enrollerHeadCounter`; saves its head at that counter. Resuming after a relaunch needs fresh system authentication | added; the limit message |
+| added | the Add batch is confirmed | done; a founder is offered a recovery key |
+
+Before kind 3, cancel, expiry, the third wrong code, management lock, an account change or the gate closing ends the session, appends nothing and sends a cancellation (ADR 0013 step 6); an open sheet keeps the management session alive. After kind 3, Cancel or the deadline ends the appending state ([Enrollment](#enrollment-pairing)), and no Add follows. A founder that cancels after Found keeps a one-member library. Once the Add is saved, ending the session undoes nothing: the joiner leaves, or a member removes it.
+
+#### 2. Joining and the merge plan (joining Mac)
+
+| State | Entered by | Leaves to |
+|---|---|---|
+| link entry | Join a Synced Library… in Devices or on the first-run page, in the management session (which the first-run page opens with system authentication), on a Mac in no library. **Continue** creates identity, inbox and subscriptions if needed | pairing |
+| pairing | ADR 0015's responder steps, then the reveal sent | codes |
+| codes | code 1 shown; the code 2 field enabled | authenticating, when code 2 matches |
+| authenticating | fresh system authentication; the approval-signed kind 3, submitted once the awaiting-Add state is persisted. Before this, no approval-key signature exists | waiting for library |
+| waiting for library | scans the bound zone with plain operations until an Add with its `enrollmentTag` appears, or the deadline passes and a complete scan finds none. Persisted across launches | planning; cancel |
+| planning | opens the Add envelope; follows the chain from Found, taking at each fork before its Add the branch that leads to its Add, as if chosen ([Freeze](#7-freeze-and-branch-choice)), and after its Add every verified successor present, requiring its admission current and no fork; checks that the Add's signer card equals the paired member's card byte for byte and that the Add lists this envelope's digest; verifies every item and the member's head with counter ≥ `enrollerHeadCounter`, and waits until every version that head lists is present. Writes nothing | plan ready; "changes from <Mac> haven't arrived" after 10 minutes |
+| plan ready | the plan below, persisted as digests across launches | committing; cancel |
+| committing | **Merge** → fresh system authentication → fetch; follow the chain to the tip again (the same branches before its Add, admission current, no fork after it); recheck the remote inventory digest and the tip; write `sync-allow-remote`. Then one SQLite transaction under the exclusive change recomputes the local inventory digest (both digests as defined for a restore) and writes the library's credentials, the mapping, base permissions and this Mac's queued versions. Any changed digest asks again. The engine starts | member |
+
+**Plan rules** (ADR 0017 step 7):
+
+- A local credential whose name is free is added as a new item.
+- One identical to a library credential by ADR 0012's rule is linked to it. A difference in permission, recycle state or expiry is listed, and the stricter permission and recycle state and the earlier expiry apply ([Permissions](#permissions)), published after commit. A group difference is listed and the library's group applies.
+- A different credential under a taken name, recycled credentials included, is renamed `<name> (<this Mac's name>)`, then `<name> (<this Mac's name> 2)` and so on, shortened to fit like ADR 0012's candidates.
+- A recycled credential is uploaded as recycled and keeps its local recycle time.
+- A former member uses its kept mapping only to find credentials whose item now holds a tombstone, and re-adds each as recycled, under a new item.
+- Credentials with a denied mapping, or over the writer's cap, are listed and stay local.
+- **Use Allow from other Macs** starts on and can be turned off here.
+
+**Cancel**, with system authentication: before kind 3 it sends a pairing cancellation. After kind 3 it follows the [enrollment states](#enrollment-pairing): before the Add is found it records the grant for one Leave and keeps scanning until the deadline; once the Add is found it deletes any plan and appends the Leave (reason 2) at once. Either way it deletes its envelopes, or, if the Leave fails, says a member must remove it. The local library stays exactly as it was.
+
+#### 3. Receiving
+
+Per fetch:
+
+1. **Stage** each page (records, deletions, transport state) in one transaction, under the permit check.
+2. **Chain first.** Open every new statement, check its binding, verify it under the chain rule, store it with every field of its record, and detect forks; read the tip. A Remove, or the Rotate that lists a Leave, adds the `withdrawn` reason to every credential whose applied version the departing admission wrote and that is not eligible.
+3. **Heads.** Open; check the binding; verify; ignore stale counters; compare chain positions and digests ([Freeze](#7-freeze-and-branch-choice)); note newer epochs. A departed member's head counts only as its final head; one naming a rejected branch counts as not updated.
+4. **Items**, each staged record in turn:
+   1. Open; a record that does not open stays staged until the chain is current, then is set aside.
+   2. Check the binding and the library ID; resolve the writer's admission; verify the pair under its card; check `firstEpoch` against the writer's range and the wrap epoch; validate the content, unless its format is newer. Any failure sets the record aside.
+   3. Classify. Two cases come before the covered check: a cleanup tombstone is classified against its own branch record only, and an arrival with the digest of this Mac's applied version of the record goes to the wrapping rule in step 4. Otherwise an arrival is *covered* (dominated by this Mac's newest eligible version of the record or, for a branch, of its origin, or equal to it with the same digest; ignored whatever its writer, so never held); eligible; staged (a leaver's version its final head does not name, until the Rotate); held (an ended admission's version that is not eligible); or newer. Only eligible versions go on, and a same-digest arrival only to the wrapping rule.
+   4. Compare vectors with this Mac's newest version of the record, or, for a branch, of its `originID`; a cleanup tombstone only with its own branch record ([Resolution plans](#5-conflicts-collisions-and-holds)). An arrival with the applied version's digest under a newer wrap epoch only refreshes the wrapping fields; under the same one it is ignored; under an older one it is ignored and queued for repair.
+5. **Names.** Before inserting any row, decide name ownership for the fetch's eligible arrivals against the name index, which covers recycled credentials. An arrival whose name another credential here holds is held as a collision; among arrivals sharing a free name, the lower record name in ASCII order wins. Renames that form a cycle apply in one transaction through a temporary index value.
+6. **Apply**, one version per transaction under the background gate:
+   1. **Restrictions** of a version, other than a cleanup tombstone, that dominates or conflicts with this Mac's apply at once ([Permissions](#permissions)): hide, recycle, a synced Allow turned into Ask every time, a shorter expiry; also on this Mac's row when the arrival is held as a collision, and a branch's on its origin's credential.
+   2. **The version rule.** An applied version goes through `performCredentialMutation` with the background gate. The same transaction sets the base by the permission table, updates `sync_records`, keeping the replaced version as the fallback if it came from another admission, and appends to `sync_events`. A branch creates no credential; it is shown as a conflict on its origin.
+   3. **Revalidate** as a local change does: cancel pending requests (`brokerRequests` and `approvalRequests`), remove timed allowances, stop prepared runs before the final launch check, revoke delivered files, and fire the catalog-change notification.
+7. **After the fetch**: retry held arrivals whose name became free, and build branches from the revisions of pending intents found in conflict. After a complete fetch, also start each head's 10-minute missing timer and each pending Leave's final-head timer, and schedule repairs.
+
+**Background gate.** `AgentAccessGate` gains a background exclusive change. An agent operation that starts during one waits up to 10 seconds instead of failing with `agent_access_paused` (ADR 0017 → Amendments → ADR 0002), then fails with `request_rejected` as `beginSpawnAuthorization(waitForExclusiveChange:)` does. Each covers one version, rename cycle or change of reasons.
+
+**Tombstones and recycling.** A remote tombstone or recycle moves the credential into this Mac's Recycle Bin and starts its local clock ([Local storage](#local-storage)), keeping the deletion marker even when no copy is left; the copy is purged 30 days after that clock. Any purge of a credential whose item is not yet a tombstone publishes one, or the recycled content would return on every later join or restore. Restoring a credential whose item holds a tombstone creates a new item.
+
+**Groups.** A group from another Mac enters the stored group list, shown to agents only once it has a visible member; an item flag, set only for groups created here, lets an empty group appear in the catalog and agent organization. Same-named groups collapse. `present` false removes the group from the stored list only; credentials keep their group until their own versions change it.
+
+#### 4. Sending, counters, heads and repair
+
+- **Before every send**, have a complete fetch since launch and follow the chain. Send only under the newest epoch, with no Leave pending (its Rotate goes first), when not frozen for content, and when no verified statement or head shows a position or epoch beyond this Mac's.
+- **Local changes.** On a member, every Vault change path updates the item's intent in the transaction that writes the change: creation; `performCredentialMutation`'s callers (edits, permission, metadata, group assignment, recycling, imported-bundle replacement); Recycle Bin restore, permanent delete and both purges; group create and delete, a delete also updating every credential it ungroups; the agent commits of text writes, file writes and organization; and backup import. The sync apply path passes none, so nothing sync writes echoes back. Intents are captured, not diffed from `sync_records`, so a purge cannot lose its item ID and a restriction reason is never mistaken for a local Hide.
+- **Intents.** Each item has at most one pending intent: the item ID (new for a new credential or group), the credential ID, the base version (digest and vector), the **content revision** (the credential or group object as of the latest local content change, expiry included, or none), the outbound permission (by the permission table, at the change), the recycle state, and create or delete. A later change keeps the base, replaces the revision if content changed, and replaces the permission and recycle state; a delete overrides the rest, and an unbuilt create and delete cancel out. Incoming restrictions change the row, never the revision. Building, after a complete fetch and under the newest epoch, takes the content from the revision (or the base version), assigns the counter, signs, stores the built version and clears the intent in one transaction; a later change starts a new intent on it.
+- **Restriction-only versions.** A frozen Mac, and a credential over the writer's cap, publish a restriction as this Mac's applied version with only permission, recycle state or expiry changed, never queued content. The intent stays, its base moved to the restriction-only version once that is confirmed.
+- **Counters.** No counter is assigned in a process before one fetch completes. The process's first counter is above the keychain mark, the database copy and this Mac's highest entry in any fetched vector or head; each later one adds 1. The mark is the highest reserved counter: before using a counter `n` above it, the Mac writes `mark = n + 1023`, one Keychain write per 1,024 counters. A whole-Mac rollback shows at the first fetch; an unsent write lost to a database-only restore is gone.
+- **Sealing** is under the newest epoch's content key, with `firstEpoch` = that epoch for a new version. A leaver saves its final head ([Heads](#heads-synchead)) once its sends are confirmed, and names it in the Leave.
+- **Repair**, only after a complete fetch: a record missing, dominated by a version this Mac holds, or holding its digest under an older wrap than recorded gets this Mac's version again, at most once per record per hour, never a held one and never over a held or set-aside record. Statements and the current recovery envelope are saved again from `sync_chain` and `sync_state`. An ignored set-aside record is repaired like a missing one.
+- **Rewraps.** After a rotation, the rotating Mac rewraps every item's stored signed bytes under the new epoch, inner bytes unchanged; other members rewrap only eligible versions they hold that the rotator's head lacks. A rewrap is retried after a `changedOnServer` with the same digest under an older epoch, until the record's wrap epoch reaches the target.
+- **Retiring an epoch.** When every current member's head shows a newer epoch and, after a complete fetch, no current item or current member's head is wrapped under the old one (departed heads do not count), the Mac seals the keys it keeps into a purpose 3 envelope and deletes the old local envelope. CloudKit copies stay.
+- **Schedule.** Fetch at launch, wake, screen unlock, management window open, a sync hint, before each send, and every 5 minutes, one at a time, honoring CloudKit's retry-after. Local changes are sent at once. Devices shows the last successful sync and the queued sends.
+- **Account, quota and zone loss.** A signed-out or different account stops sync and keeps the library. A quota error stops uploads and is shown. If the zone is gone, members stop; **Start Over…** (management session, fresh system authentication) founds a new library from this Mac's credentials, and the others join again.
+
+#### 5. Conflicts, collisions and holds
+
+- **Concurrent edits.** The Mac holding its own conflicting version re-signs it as a branch: a new kind 3 item whose `originID` is the original, with the same vector. A pending intent is built once the fetch is applied, from its revision with a fresh counter on its original base ([Unsent changes](#items-syncitem)), as the branch, in one transaction. Every member then shows the conflict. A revision over the writer's cap builds no branch: the conflict is **local-only**, shown here alone with the arrival's restrictions as a `conflict` reason, until an edit makes it fit (the branch is then built from it), Keep the Other's, or Keep This Mac's, which keeps an oversized change on the arrival's base (decision Q1). **Keep This Mac's**, **Keep the Other's** and **Keep Both** need the management session and fresh system authentication. The resolution is saved on the original, with the pointwise maximum vector plus a fresh entry and `resolves` naming the original's current digest and the branch's. Values are masked; revealing one uses the existing reveal authentication.
+- **Resolution plans.** A resolution is persisted in `sync_outbound` as a plan with fixed item IDs, credential IDs and version digests, so a retry after a crash repeats it exactly. Keep Both first saves the other version as a new item named `<name> (from <Mac>)`, numbered against the name index as at merge. Then the resolution is saved, and once CloudKit confirms every earlier save, the branch's **cleanup tombstone**: its `resolves` names the same two digests as the resolution, and its vector dominates the branch version. A Mac closes a branch when it holds a resolution naming the branch's digest or an eligible cleanup tombstone on the branch record, so a Mac that skipped the resolution still converges. A cleanup is matched against its branch record before any origin comparison and closes the branch whatever the arrival order: the `conflict` reason goes, later branch versions are ignored, and it deletes no credential, applies no restriction and opens no conflict. A tombstone on an original item is a deletion.
+- **Automatic resolutions**, saved instead of a branch: identical content keeps its own, with a dominating vector; a difference only in permission takes the stricter; groups take `present` true.
+- **Delete versus edit.** **Keep the Edit** creates a new item from the edit; **Accept the Deletion** applies the tombstone.
+- **Name collisions.** This Mac keeps its own credential and holds the arrival out of the library and catalog; the person renames one, keeps both under different names, or keeps one.
+- **Holds** (amendments A4, A5). A version from an ended admission that is not eligible is held, shown as changes from the removed Mac. Keep and Discard need system authentication, and each is written with its plan in one transaction that marks the `sync_held` row decided: the same digest arriving again is ignored, and once confirmed the covering version dominates the held one everywhere. A **covering vector** is the pointwise maximum of the held and reused versions' vectors, plus a fresh entry. Only Keep re-signs withdrawn content. **Covered holds:** any eligible version this Mac accepts that dominates a held one closes that hold as decided, whatever the arrival order, for credentials, groups and branches alike, removing `withdrawn` and releasing sends waiting on it. Two Macs deciding one hold concurrently publish concurrent covering versions, which meet as an ordinary conflict.
+
+| Held | While open | Keep | Discard |
+|---|---|---|---|
+| Credential | `withdrawn` reason if this Mac had applied it | validate again; publish its content as this Mac's version, with a covering vector | publish this Mac's newest eligible version of the item, its waiting send if any, with a covering vector; with none, a tombstone with a covering vector |
+| Group | no prompt | — | automatic: this Mac's newest eligible version, or `present` false, with a covering vector |
+| Branch | its restrictions never apply | resolve as Keep the Other's | resolve as Keep This Mac's |
+
+  A send that meets a held record waits, shown with the hold; with a waiting send, Keep turns the waiting change into a branch. A send that meets a set-aside record waits until **Ignore…**, after system authentication, saves it over that record.
+
+#### 6. Removal, leaving, erase and reset
+
+- **Remove** (management session, fresh system authentication). The person answers lost-or-not, carried as `exposure`. The screen lists the Macs the target added, each with Remove, and whether it set the recovery key. The Remove lists the target's eligible versions this Mac applied, rotates, and seals envelopes for the remaining members. A key the target set is cleared and a new one offered; otherwise the person chooses Keep, Clear or Replace, and Replace follows [Create](#8-recovery-key-rotation-and-restore) with the approval pair and anchor in the Remove. The screen then shows which members have switched epochs, from their heads.
+- **Leave Sync** (management session, fresh system authentication) sends what is queued, saves this Mac's final head, then appends a Leave (reason 1) naming it. Every other member processes the versions that head names, appends the Rotate listing those it verified as eligible ([Departed entries](#membership-statements)), and adds an entry that asks the lost-or-not question locally. If this Mac is the last member, no Rotate follows, and a key it set stays set for a restore (amendment A3).
+- **The removed Mac** stops syncing on applying its removal, shows who removed it with **Erase Local Data…**, and keeps the library and the mapping (decision 10).
+- **Local erase and identity reset** each try a Leave (reason 3 or 4) before any service stops: save the final head, sign with the approval keys under that flow's system authentication (erase's own; reset asks for it in the management session), submit, and wait at most 10 seconds. Then they proceed regardless: erase quiesces and deletes the library; reset retires its inbox and services and deletes its identity, envelopes and engine state, keeping credentials and the mapping. An identity that cannot sign, a cancelled authentication or a restart in between skips the Leave, and recovering an interrupted erase or reset never attempts one. A reset says that another member must remove the old admission and that returning needs a new pairing.
+- **Credentials to Change.** For each departed admission whose range ended at `L`: every component of each credential whose current or held version has `firstEpoch` ≤ `L`, plus the departed Mac's own versions; with exposure 2, one row that expands. An entry shows "replacement saved" once a version first written above `L` changes that value, clears only when marked revoked, and forces nothing.
+- **Delete Synced Library from iCloud** (separate confirmation, fresh system authentication) deletes the zone. Every Mac keeps its library.
+- **Last member.** Before a Mac becomes the only member, and when founding, the App says that without a recovery key a backup file is the only way back (decision 9).
+
+#### 7. Freeze and branch choice
+
+- **Triggers:** a fork; a head whose `chainDigest` differs from this Mac's digest at that position, even a head that is behind; evidence of a position or epoch beyond this Mac's that a complete fetch cannot reach, which shows "This Mac may have been removed, or changes are being held back". A departed member's head, a head on a rejected branch and a record that does not open or verify never freeze the Mac.
+- **While frozen:** other content is held in both directions; verified restrictions and Removes on the followed branch still apply; with Use Allow from other Macs on, every bound row gets the `freeze` reason ([Permissions](#permissions)); the Mac can still send Remove, Rotate and restriction-only versions. The freeze lifts by itself when the evidence later fits the chain, removing the `freeze` reasons. A fork needs the person.
+- **Choosing** (management session, fresh system authentication): the chooser shows each branch's members, signers and recovery-key changes. The Mac stores the chosen digest, then ignores later statements on the rejected branch and statements signed by Macs the chosen branch removed. A member of the chosen branch appends a Rotate with an empty list before any content is sent. A Mac that joins later takes its Add's ancestry as its choice at every earlier fork ([Joining](#2-joining-and-the-merge-plan-joining-mac)).
+
+#### 8. Recovery key, rotation and restore
+
+- **Create** (offered after founding, and in Settings; management session, fresh system authentication). The Vault generates the key in memory (T14a). The App builds the Recovery (action 1, approval pair, anchor) and its envelope, writes a pending marker holding only the statement digest, and appends. Once the tip names it, the App shows the key once, with Copy, and has the person re-enter its last group, as for a backup export, clearing the marker. A failed append sets nothing and drops the key; if the App stops before the person confirms, the marker stays and Devices offers **Replace…**. Ask Key never stores the key or offers iCloud Keychain. **Skip** is allowed.
+- **Replace or remove**: a Recovery with action 2 or 3, which rotates; a replacement follows Create. Members then delete the recovery envelope records sealed to the old key, in their own batch, the only records a member deletes, and keep the current envelope's bytes, saving them again when missing.
+- **Restore from iCloud…**, in Devices or on the first-run page, on a Mac in no library with macOS 26, a Secure Enclave and the same Apple Account, in the management session (the first-run page opens it with system authentication); identity is created if needed:
+  1. Parse the key; a typo is reported first.
+  2. List the `library_` zones under an account permit. For each, derive the keys, open `r_` records, read the chain, and offer zones where a Recovery or replacing Remove carries these public keys and a valid anchor and no later statement clears or replaces them; a zone whose key was later replaced or removed is listed as such only if a surviving envelope sealed to this key lets the restore verify that; otherwise the result is the generic "doesn't open". If two anchored statements share a position, the chooser shows both. Show members and last activity, and point to joining from a member if one remains.
+  3. Follow the chosen chain from Found through the anchor, then as a member would, offering any second child after the anchor. Verify every version (Receiving steps 1–4) under the eligibility rules, final Leave heads included, and compare with the newest heads.
+  4. Preview what will be replaced, what is missing, and open conflicts, which restore as Keep Both. The preview is bound to a digest of the local inventory (every credential row's ID and authentication tag, and the stored group list) and a digest of the verified remote inventory (record name and version digest per record, and the tip).
+  5. **Restore** → fresh system authentication.
+  6. Fetch again and check the bound account, that the chosen chain has no new statement, and that the remote inventory digest is unchanged. Turn read authentication on. Close agent access, then in one SQLite transaction under the exclusive change: recompute the local inventory digest, delete every credential row, sync row and the stored group list, and insert the verified library under new credential IDs, Keep Both names numbered against the same index. Any changed digest asks for a new preview. Access records and agent write receipts stay. Agent service opens only on the committed result, with credentials at Ask every time, Hidden kept, and pending requests, timed allowances and delivered files revoked (ADR 0004 as amended).
+  7. Found a new library from the result, with a new ID and fresh keys, offer a new recovery key, and offer to delete the old zone.
+
+  The restore never joins the old library; the preview offers **Export Backup…** first.
+
+#### 9. Where the gates apply
+
+| Action | Management session | Fresh system authentication | Signature |
+|---|---|---|---|
+| Add a Mac (member) | yes | after code 1, and to resume after a relaunch | approval: Found, Add |
+| Join (joining Mac) | yes | after code 2 | approval: kind 3 |
+| Merge commit; resolve, keep, discard or ignore | yes | yes | message: versions |
+| Cancel a join after kind 3 | yes | yes | approval: one Leave; a grant recorded before the Add is found signs until the deadline |
+| Remove · Leave Sync | yes | yes | message, approval when replacing the key · approval |
+| Local erase · identity reset | as today | erase's own · asked for | approval: Leave |
+| Recovery key; Restore or Start Over | yes | yes · at commit | approval: Recovery · the new Found |
+| Choose a branch | yes | yes | message: Rotate |
+| Turn on Use Allow from other Macs; Delete Synced Library from iCloud | yes | yes (Delete after a separate confirmation) | none |
+| Turn it off; mark revoked; create a credential on a member | yes | no | none |
+| A remote change applying | no | no | the access gate's background exclusive change |
+
+Sync adds no Broker operation, and the protocol version does not change. A remote change never creates an approval or an allowance, never lifts a pause and never changes the policy (ADR 0017 → Approvals and the Broker). Sync approval signatures use their own authorization path (T9b), not phone pairing's.
+
+### Mappings that change how a process starts
+
+Decided ([Q4](https://github.com/sudoHG/AskKey/issues/434#maintainer-decisions)) and specified in #432 (T4), product-wide with or without sync. `CredentialFieldValidation.environmentVariable` does not change, so such a library opens, migrates and backfills as before. Sync adds two uses: content validation refuses a denied mapping, and the merge plan lists such credentials as not synced. The library notice is #432's: "Change the mapping %@ to use this credential." / "修改映射 %@ 后才能使用这条凭证。"
+
+### Mac App and copy
+
+The Devices section gains a Sync group, and the first-run page gains **Join a Synced Library…** and **Restore from iCloud…** beside Restore from Backup. Approval cards do not change. Every string goes in `Localizable.xcstrings` (请旨 is the product's Chinese name; existing terms are reused: 允许, 每次询问, 隐藏, 回收站, 恢复密钥).
+
+**Devices → Sync**
+
+| Key | English | 简体中文 |
+|---|---|---|
+| section | Sync | 同步 |
+| intro | Keep the same credentials on your Macs. Each needs macOS 26 and the same Apple Account. | 让你的几台 Mac 使用同一套凭证。每台都需要 macOS 26，并登录同一个 Apple 账户。 |
+| buttons (also on the first-run page, without Add) | Add a Mac to Sync… · Join a Synced Library… · Restore from iCloud… | 添加 Mac 同步… · 加入同步凭证库… · 从 iCloud 恢复… |
+| status | Synced %@ · %lld changes waiting to send | 已同步 %@ · %lld 项更改待发送 |
+| member row | %1$@ · added by %2$@ on %3$@ · This Mac · Not updated yet | %1$@ · 由 %2$@ 于 %3$@ 添加 · 本机 · 尚未更新 |
+| toggle | Use Allow from other Macs | 采用其他 Mac 上的“允许” |
+| toggle note | A synced Allow lets a program an agent chooses use the credential without asking. | 同步来的“允许”会让 Agent 选择的程序无需询问即可使用该凭证。 |
+| toggle unreadable | This setting couldn't be read, so it's off. | 无法读取此设置，已按关闭处理。 |
+| auth: toggle on | use Allow from other Macs | 采用其他 Mac 上的“允许” |
+| recovery row | Recovery Key · Not set · Set by %@ · Not in iCloud yet · Create… · Replace… · Remove… | 恢复密钥 · 未设置 · 由 %@ 设置 · 尚未存入 iCloud · 创建… · 更换… · 移除… |
+| recovery unsaved | The recovery key wasn't saved. · Replace… | 恢复密钥未保存。· 更换… |
+| actions | Remove… · Leave Sync… · Delete Synced Library from iCloud… | 移除… · 退出同步… · 从 iCloud 删除同步凭证库… |
+| notices | %@ joined sync. · %@ changed the recovery key. · Changes from %@ haven't arrived. · %lld changes need a newer Ask Key. · This library needs a newer Ask Key. · This Mac was restored from an older copy and has caught up. · This Mac's identity was reset. Remove its old entry on another Mac. · Dismiss | %@ 已加入同步。· %@ 更改了恢复密钥。· %@ 的更改尚未到达。· 有 %lld 项更改需要更新版本的请旨。· 此凭证库需要更新版本的请旨。· 本机曾从较旧的副本恢复，现已追上。· 本机身份已重置，请在另一台 Mac 上移除它的旧条目。· 知道了 |
+| set aside | %lld records couldn't be opened and may have been tampered with. · Ignore… | 有 %lld 条记录无法打开，可能被篡改。· 忽略… |
+| stopped | iCloud storage is full. Changes are waiting. · This Mac uses a different Apple Account, so sync stopped. · The synced library is gone from iCloud. · Start Over… · Sync is unavailable: the library couldn't be updated. | iCloud 储存空间已满，更改暂未发送。· 这台 Mac 换了 Apple 账户，同步已停止。· 同步凭证库已不在 iCloud 中。· 重新开始… · 同步不可用：凭证库未能更新。 |
+| not synced | Not synced: change the mapping %@. · Not synced: too large. | 未同步：请修改映射 %@。· 未同步：内容太大。 |
+| no recovery key | Without a recovery key, a backup file is the only way back if every Mac is lost. | 没有恢复密钥时，所有 Mac 都丢失后只能用备份文件恢复。 |
+
+**Add a Mac (member) and Join (joining Mac)**
+
+| Key | English | 简体中文 |
+|---|---|---|
+| add title | Add a Mac to Sync | 添加 Mac 同步 |
+| link | On the other Mac, choose Join a Synced Library… and paste this link. · Copy Link | 在另一台 Mac 上选择“加入同步凭证库…”，然后粘贴此链接。· 拷贝链接 |
+| waiting | Waiting for the other Mac | 正在等待另一台 Mac |
+| code entry | Enter the code shown on “%@”. | 输入“%@”上显示的代码。 |
+| code shown | Enter this code on “%@”. | 在“%@”上输入此代码。 |
+| consent | “%@” will be able to read every credential. Removing it later can't take that back. · Add | “%@”将能读取全部凭证，之后移除也无法收回。· 添加 |
+| auth: add | add a Mac to sync | 添加一台 Mac 同步 |
+| uploading | Uploading %1$lld of %2$lld… | 正在上传 %1$lld/%2$lld… |
+| done | “%@” was added. Finish on that Mac. | 已添加“%@”，请在那台 Mac 上完成。 |
+| limit | Sync already has 8 Macs. | 同步已有 8 台 Mac。 |
+| join title | Join a Synced Library | 加入同步凭证库 |
+| paste | Paste the link from the other Mac, or scan its QR code. · Scan QR Code… · This isn't a sync link. | 粘贴另一台 Mac 上的链接，或扫描它的二维码。· 扫描二维码… · 这不是同步链接。 |
+| camera use (Info.plist) | Ask Key uses the camera only to scan a sync QR code. | 请旨仅用相机扫描同步二维码。 |
+| then | Then enter the code it shows. | 然后输入它显示的代码。 |
+| auth: join | join a synced library | 加入同步凭证库 |
+| fetching | Getting the library… | 正在获取凭证库… |
+| web page (`site/pair.html`) | Paste this link into Ask Key on your other Mac. | 请在另一台 Mac 的请旨中粘贴此链接。 |
+
+**Merge plan**
+
+| Key | English | 简体中文 |
+|---|---|---|
+| title | Review the Merge | 确认合并 |
+| counts | %lld credentials will be added to this Mac. · %lld from this Mac will join the library. · %lld are already the same. | 本机将新增 %lld 份凭证。· 本机的 %lld 份凭证将加入凭证库。· %lld 份内容相同。 |
+| lists | Renamed · Different settings; the stricter one applies · Not synced | 改名 · 设置不同，采用更严格的 · 不同步 |
+| toggle | Use Allow from other Macs, with the note from Devices → Sync | 采用其他 Mac 上的“允许”，附“设备 → 同步”中的说明 |
+| buttons | Merge · Cancel | 合并 · 取消 |
+| auth: merge | merge this Mac's credentials | 合并本机凭证 |
+| changed | Something changed. Review the merge again. | 内容有变化，请重新确认合并。 |
+| leave failed | Couldn't leave. Remove this Mac from another Mac. | 未能退出。请在另一台 Mac 上移除本机。 |
+
+**Conflicts, held versions, Credentials to Change**
+
+| Key | English | 简体中文 |
+|---|---|---|
+| list | Conflicts | 冲突 |
+| edit/edit | Changed here and on %@ · Keep This Mac's · Keep the Other's · Keep Both | 本机和 %@ 都改过 · 保留本机的 · 保留对方的 · 都保留 |
+| both name | %1$@ (from %2$@) | %1$@（来自 %2$@） |
+| delete/edit | Deleted on %@, changed here · Keep the Edit · Accept the Deletion | %@ 已删除，本机改过 · 保留修改 · 接受删除 |
+| collision | Two credentials are named “%@” · Rename… | 有两份凭证都叫“%@” · 重命名… |
+| held | Changes from removed Mac %@ · Keep · Discard | 已移除的 %@ 所做的更改 · 保留 · 丢弃 |
+| held first | Keep or discard the changes from %@ first. | 请先保留或丢弃 %@ 的更改。 |
+| auth: resolve | resolve a sync conflict | 处理同步冲突 |
+| changes title | Credentials to Change | 需要更换的凭证 |
+| changes line | %@ could read these. Change them at their services. | %@ 能读取这些凭证，请到对应服务更换。 |
+| changes row | Replacement saved · Mark as Revoked · %1$lld credentials %2$@ could read | 已保存新值 · 标记为已作废 · %2$@ 能读取的 %1$lld 份凭证 |
+| recycle note | Deleted on %@ | 已在 %@ 上删除 |
+
+**Freeze, removal, leave**
+
+| Key | English | 简体中文 |
+|---|---|---|
+| banner | Sync is paused: the Mac list split. · Choose… | 同步已暂停：Mac 列表出现分叉。· 选择… |
+| withheld | This Mac may have been removed, or changes are being held back. | 本机可能已被移除，或有更改被扣留。 |
+| chooser (also the restore's) | Choose the Right List · Pick the list that matches your Macs. · Signed by %@ · Recovery key changed by %@ · Use This List | 选择正确的列表 · 选择与你实际拥有的 Mac 一致的列表。· 由 %@ 签署 · %@ 更改了恢复密钥 · 采用此列表 |
+| auth: choose | choose the Mac list | 选择 Mac 列表 |
+| remove title | Remove “%@”? | 移除“%@”？ |
+| lost question | Is this Mac lost or out of your control? · Yes · No, It Was Replaced or Reset | 这台 Mac 丢失了，或已不在你掌控中吗？· 是 · 否，已更换或重置 |
+| remove line | It keeps what it received. Its listed changes stay in effect. | 它会保留已收到的内容，已列出的更改继续有效。 |
+| added by | Added by “%@”: | 由“%@”添加： |
+| key setter | It set the recovery key. Removing it clears the key. | 恢复密钥是它设置的，移除后会清除该密钥。 |
+| key choice | Recovery key: Keep · Clear · Replace | 恢复密钥：保留 · 清除 · 更换 |
+| switched | Switched to the new key: %@ | 已换用新密钥：%@ |
+| auth: remove | remove a Mac from sync | 将一台 Mac 移出同步 |
+| removed | “%@” removed this Mac from sync. · Erase Local Data… | “%@”已将本机移出同步。· 抹除本地数据… |
+| left | “%@” left sync. Is it lost or out of your control? | “%@”已退出同步。它丢失了，或已不在你掌控中吗？ |
+| leave | This Mac keeps its credentials and stops syncing. · Leave | 本机保留凭证，停止同步。· 退出 |
+| auth: leave | leave sync | 退出同步 |
+| delete library | Delete the synced library from iCloud? Every Mac keeps its own credentials. · Delete | 从 iCloud 删除同步凭证库？每台 Mac 都会保留自己的凭证。· 删除 |
+| auth: delete | delete the synced library from iCloud | 从 iCloud 删除同步凭证库 |
+
+**Recovery key and restore**
+
+| Key | English | 简体中文 |
+|---|---|---|
+| title | Save Your Recovery Key (existing) | 保存恢复密钥 |
+| line | This key and your iCloud data can open the library. Keep the key outside your Apple Account. | 凭这个密钥和你的 iCloud 数据就能打开凭证库。请把密钥存放在 Apple 账户之外。 |
+| skip | Skip | 跳过 |
+| auth | create a recovery key · replace the recovery key · remove the recovery key | 创建恢复密钥 · 更换恢复密钥 · 移除恢复密钥 |
+| restore title | Restore from iCloud | 从 iCloud 恢复 |
+| library row | %1$lld Macs · last active %2$@ | %1$lld 台 Mac · 最近活动 %2$@ |
+| key replaced | This recovery key was replaced or removed on %@. | 这个恢复密钥已于 %@ 被更换或移除。 |
+| hint | If one of these Macs is still yours, add this Mac from it instead. | 如果其中有 Mac 仍在你手边，请改为从它添加本机。 |
+| none | This recovery key doesn't open any synced library. | 这个恢复密钥打不开任何同步凭证库。 |
+| preview | This replaces the %lld credentials on this Mac. · %lld changes are missing. · %lld conflicts will be kept as separate credentials. · Export Backup… · Restore | 这会替换本机现有的 %lld 份凭证。· 缺少 %lld 项更改。· %lld 处冲突将各自保留为单独的凭证。· 导出备份… · 恢复 |
+| auth: restore | replace this Mac's credentials with the synced library | 用同步凭证库替换本机凭证 |
+| after | Restored. Delete the old library from iCloud? | 已恢复。要从 iCloud 删除旧凭证库吗？ |
+
+The recovery-key entry, typo and "doesn't open" strings reuse the backup import strings, and a stale editor the existing `credentialChanged` copy. What an old recovery key still opens goes in `SECURITY.md` (T17), not on screen. The glossary gains Synced library, Member, Recovery key (sync), Use Allow from other Macs and Credentials to Change.
+
+### Code layout
+
+Protocol and seam in `AskKeyDevices/Sync`, the policy in `AskKeyBroker`, storage and Vault rules in `AskKeyVault/Sync` (the merge planner reuses `BackupImportPlanner`'s helpers), and `SyncCoordinator`, mirroring `DeviceCoordinator`, with the views in `AskKeyAppKit`, created behind `CloudKitGate` and the macOS 26 check. Module edges do not change. `Vault.swift` (599 lines), `Vault+Devices.swift` (520), `DeviceMessenger.swift` (572) and `TextRuntime.swift` (585) get only one-line hooks; `PairingSession.swift` (549) only loses its private derivations (T5).
+
+## Testing Decisions
+
+- A good test drives public interfaces with real cryptography and temporary libraries, and checks what each Mac's catalog, reveal, Recycle Bin, members list and Broker show, never private helpers or SQL. Every rule above has a test; a review must find these.
+- **Seam 1: `AskKeyDevices`.** Vectors, strict parsing and newer formats (an item's format byte after its length prefix, and a `contentFormat` above 1 with each kind and count); every invalid kind and `resolves` combination among formats 0 and 1; unsorted lists, including IDs whose raw-byte and Base32 orders differ, and an absent vector entry; a sealed body over its limit, refused before opening; a head over its limit, with a bad vector, another epoch or a branch ID missing from its version list; each pair half corrupted, removed or swapped, and a high `s`; an item or head under another's name; a departed signer in any delivery order; Remove of a Remove's signer; the 8-member limit per branch; a pending Leave; recovery actions against the key state; a reused head ID; a second Found; two consecutive Leaves, a final head with another digest, and an earlier exclusion a later head lists; a Mac that joined after an epoch retired; wrong envelopes; an anchor copied into a sibling; a substituted link, the third wrong code, and each link refused by the other parser.
+- **Seam 2: `Vault`**, two libraries with different vault keys: restriction reasons in every order (freeze, conflicting Ask, thaw; withdrawal and freeze both ways; a covering version before or after the held one); a Hide intent through Keep the Other's, toggles and a remote replacement; turning the setting off while frozen; a stale editor; creation on a member; the reducer across a restart (a Hide, unhide and notes edit with the setting off; a restriction-only send with queued content); remote recycle, restore, then a local or remote recycle; a failed 0004; downgrade; a recycled name holder and a rename cycle; an intent from every change path and none from an apply; an offline expiry change meeting a shorter remote one; an oversized local-only conflict, edited until it fits; Keep Both interrupted after each step; Keep and Discard for each held kind, replayed; the restore swap with an injected failure and with a change after the preview.
+- **Seam 3: `SyncCoordinator`**, two to four simulated Macs (software identities, temporary vaults, a manual clock) on `InMemorySyncTransport`: restarts during founding and after kind 3 on each side; a cancel before and after the Add is found; an offline edit meeting a concurrent version; a cleanup tombstone after a skipped resolution and a later edit of the original; removal racing removal; a missing final head, and one naming a version that never arrives or cannot apply; a last-member restore; a recovery key interrupted before it is shown, or replaced before a restore; retirement with a Mac removed for good; expired tokens, withheld records and ignored change tags; a stale completion; erase and reset with an identity that cannot sign; a restore staged while a purge is due; a covered version arriving under a newer wrap epoch; a tip that moves under an approval-signed append; a join after a resolved fork; a cancelled join that finds its Add only after the deadline; a Leave whose final head names a conflicting and a colliding version, read later by a Mac that joined after its epoch retired; departed entries over the body limit.
+- **Seam 4: CloudKit mapping without network**: record ↔ fields, the asset threshold, `schema.ckdb` parity, unsplit atomic batches, and the fallback subscription through `FakeCloudKitService`. Tests cannot construct `CKSyncEngine` events, so the adapter stays thin and its rebuild and complete-fetch rules are small types tested alone.
+- **Seam 5: App view models and UI**: every state in [Mac App and copy](#mac-app-and-copy) and its gates. CI captures English and Simplified Chinese (`ScreenshotE2ETests.swift`) and runs one required click flow for Add a Mac to Sync on T15a's runtime. Tests with Chinese strings join the allowlist in `scripts/check_hygiene.py`.
+- **Real Macs only** (T1, T18): the Secure Enclave, CloudKit, CKSyncEngine, push, cost and timing. Prior art: #284, #287, `DeviceHarness.swift`, `FakeCloudKitService.swift`, `E2EDeviceScenario.swift`.
+
+**Vectors.** T2, T3a and T5 each commit the rows the table below assigns them to `Tests/AskKeyDevicesTests/Vectors/sync.json`, in the style of `hybrid.json`, with an independent generator beside it, `sync_vectors.py`, that derives every deterministic value with the Python 3 standard library; CI does not run it. Fixed blobs are made as `hybrid.json`'s were (`PairingVectorTests.swift`): OpenSSL 3.5 or later makes the ML-KEM encapsulation and ML-DSA halves, and Python the ECDSA halves, the DHKEM and PSK key schedule and the AES-GCM sealing. T2 commits one signed item of each kind, one cleanup tombstone and one head, the credential item and the head also sealed as records with a fixed nonce; T3a one signed statement of each type, a Leave with a final head among them, and the hybrid envelope; T5 the signed confirmation. The Swift tests open and verify them and check that their ECDSA halves are low-`s`. Rows use library `ID("library")`, member `ID("M")` and joiner `ID("J")` unless stated. The values come from a standard-library implementation that reproduces ADR 0015's vectors (transcript `9d39…0f07`, code `540 778`), as the generator must.
+
+| Derivation and inputs | Expected | Task |
+|---|---|---|
+| `S("content key")` | `41736b4b65792073796e6320636f6e74656e74206b657920763100` | T2 |
+| SHA-256 of the 122-byte link: session `ID("session")`, QR secret bytes 0…31, expiry 1,800,000,300, member card 8,570 × M | `5697161ba49e3d1e1348b7053e736573ef593ae21866898144f2f40adb6ea8d3` (text 194 characters) | T5 |
+| Joiner commitment, secret bytes 31…0 (ADR 0015's, unchanged) | `7eb7193393b2f11b366471db88f2aaf5061a4d3d2c35fee937bdda0dba7bd5d2` | T5 |
+| Transcript `T`: joiner card 8,570 × J, nonce 32 × N | `e333af19f1a1b61e3fa7e13341fd84c11c5557694d3d45d800c4442c341994be` | T5 |
+| Code 1 (joining Mac shows) · code 2 (member shows) | `383 668` · `205 159` | T5 |
+| Enrollment tag | `8c10db99044112da0c75212274fa2433d131ce094f64763eed2830e494e2eb96` | T5 |
+| SHA-256 of the joiner confirmation bytes (103) | `a6c419c2393b4d7fcd2a95e5d76ee91881717192fc299e09570a680616d67bfd` | T5 |
+| Content key, epoch 1, epoch key 32 × E | `47d60916defd043f7b488221e22fe8f1199cb3e372d31a5152ce842395306bd9` | T2 |
+| Membership record key, membership key 32 × K | `72179fdefb39e92f82bb3b72a66c782500413ddcadbb5c09567daca2cfb48b1b` | T2 |
+| SHA-256 of the 74-byte AAD: `SyncItem`, `i_jiz6vtk7uzpswlriohgrgeugwu` (= `ID("item")`), format 1, epoch 1 | `55dfee8417293354c34704b40a1f3fbc0e8b94ac6fe1271d6d2b3f16969abe50` | T2 |
+| SHA-256 of envelope `info`: Add envelope (purpose 1) to `ID("J")`, transcript `T`, `P` 33 × A, `M` 1,184 × K, `E` 1,088 × E (header 50 bytes, context 98) | `3d445bb9885c8d1a39a8aa112a62f422227d38d5d0ef5b0f4e58229238c53600` | T3a |
+| Envelope PSK for that context, `Z` 32 × Z | `cf9cc2884bc1d56cc714f46c0a3c4f88a27d14741eb0f089b1000e593e085914` | T3a |
+| Recovery P-256 candidate `c` = 0, secret bytes 0…15 (a valid scalar) | `decb4f50d3521239b5583f80991b58d964fe842cab2494e1901be876f485f9d6` | T3a |
+| Recovery ML-KEM-768 seed | `b73765b46af800234410845256de1bb58e7540d87fc13425827445e80f1488b6d48e05ca92f713452285d5b294e44aa32013ad3b8b98ea6dbd62199c446c5f82` | T3a |
+| Recovery anchor key | `d3f258b26354f381ac80597cfa0f43b391dee6553a9cf11df921470dcd43d18b` | T3a |
+| Recovery recipient ID for keys 33 × A and 1,184 × K | `28c9d61de7183193af8bb2dabaf6380b` | T3a |
+| Anchor for a Recovery statement, action 1: position 5, predecessor SHA-256(`pred`), signer SHA-256(`signer`), created 1,800,000,000, `newEpoch` 0, keys 33 × A and 1,184 × K (prefix 1,320 bytes); Found digest SHA-256(`found`) | `15d94bd2f544af0663b5b976c77543048bc5d73d095617fa40b2b03101d2e7d0` | T3a |
+| That statement's digest, over `U` of 1,385 bytes: the prefix, the anchor, no envelopes, recovery envelope digest SHA-256(`recovery envelope`) | `c9fbd1052e0a2a106e0d31b501f93f6bd97e41f18556a85fea63e6fc094cf225` | T3a |
+| SHA-256 of its message preimage `S("statement") ‖ U` · of its approval preimage `S("statement approval") ‖ U` | `bbdbf83b7e954dad6ddf637c3b6ee74940c722239ecb715cd950401329382fa0` · `6d21f8e5f97d60d94e728c523bc52e2e150c4211fc4b3c4ead801c92c779029c` | T3a |
+| Local table key, vault key 32 × V | `02b8b3cf34f12ea0e5b422f933fc4761894fb50ca0f843b58f90f587f2889745` | T2 |
+| Zone for `ID("library")` | `library_w4mpcnkpojdtclwkbbwzuask7y` | T2 |
+| Padding of inner lengths 1 · 4,092 · 4,093 · 524,284 · 524,285 | 4,096 · 4,096 · 8,192 · 524,288 (`body`) · 1,048,576 (asset) | T2 |
+
+The generator also fixes the recovery public keys for that secret (T3a), and the preimage hashes and digests of every fixed blob, the head digest included, each owned by the task that commits that blob.
+
