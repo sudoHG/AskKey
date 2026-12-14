@@ -6,7 +6,7 @@ P-256 ECDSA with RFC 6979 nonces and low s, RFC 9180 DHKEM(P-256) with the PSK k
 AES-256-GCM. OpenSSL 3.5 or later makes the ML-DSA-65 halves (deterministic signing), the ML-DSA-65
 and ML-KEM-768 public keys from fixed seeds, and the ML-KEM-768 encapsulation from fixed entropy, as
 for hybrid.json. The script refuses to write anything if any row differs from the spec's table, then
-writes the rows the table assigns to T2 and T3a with their fixtures. CI does not run it.
+writes the rows the table assigns to T2, T3a and T5 with their fixtures. CI does not run it.
 
     OPENSSL=<path to openssl 3.5+> python3 sync_vectors.py   # rewrites sync.json beside it
 """
@@ -331,11 +331,13 @@ EXPECTED = {
                  (524285, 1048576, "asset")]],
 }
 
-# The rows the table assigns to T2 and T3a. T5 writes its own when it adds its code.
+# The rows the table assigns to T2, T3a and T5.
 T2_ROWS = ("contentKeyLabel", "contentKey", "membershipRecordKey", "itemAADHash", "localTableKey", "zone", "padding")
 T3A_ROWS = ("envelopeInfoHash", "envelopePSK", "recoveryP256Candidate", "recoveryMLKEMSeed", "recoveryAnchorKey",
             "recoveryRecipientID", "recoveryAnchor", "recoveryStatementDigest", "recoveryMessagePreimageHash",
             "recoveryApprovalPreimageHash")
+T5_ROWS = ("linkHash", "linkTextLength", "joinerCommitment", "transcript", "joinerCode", "memberCode", "enrollmentTag",
+           "confirmationHash")
 LIBRARY = ID("library")
 
 
@@ -478,6 +480,7 @@ def fixtures():
         "sealedItem": {"name": item_name, "epoch": 1, "body": b64(sealed_item)},
         "sealedHead": {"name": head_name, "epoch": 1, "body": b64(sealed_head)},
         **statement_fixtures(signer, head[1]),
+        "confirmation": confirmation(signer),
     }
 
 
@@ -555,6 +558,15 @@ def statement_fixtures(signer, head_digest):
             "recoveryKey": {"secret": bytes(range(16)).hex(), "publicKeys": b64(keys)}}
 
 
+def confirmation(signer):
+    """T5: the joining Mac's kind 3 payload, role 3, with `signer` as the joining Mac and the table's transcript."""
+    transcript = bytes.fromhex(EXPECTED["transcript"])
+    preimage = S("enrollment confirmation") + LIBRARY + signer.device_id + transcript
+    payload = b"\3" + signer.device_id + transcript + signer.pair(preimage, approval=True)
+    assert (len(preimage), len(payload)) == (103, 3422)
+    return {"bytes": b64(payload), "preimageHash": H(preimage).hex()}
+
+
 def main():
     self_test()
     check_adr_0015()
@@ -564,7 +576,7 @@ def main():
         print(f"row {name}: spec {expected}, computed {actual}", file=sys.stderr)
     if wrong:
         sys.exit(1)
-    document = {"rows": {name: computed[name] for name in T2_ROWS + T3A_ROWS}, **fixtures()}
+    document = {"rows": {name: computed[name] for name in T2_ROWS + T3A_ROWS + T5_ROWS}, **fixtures()}
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sync.json")
     with open(path, "w") as handle:
         json.dump(document, handle, indent=1, sort_keys=True)

@@ -34,7 +34,7 @@ enum PairingOutcome {
 /// approval key sign its confirmation; once accepted, the session takes no
 /// further entry. A wrong code counts as an attempt, and the third ends the
 /// session. The responder confirms without typing.
-struct PairingSession {
+struct PairingSession: PairingSessionDerivations {
     static let qrLifetime: TimeInterval = 5 * 60
     /// A session ends 5 minutes after the QR expiry, so at most 10 minutes.
     static let sessionExtension: TimeInterval = 5 * 60
@@ -51,7 +51,7 @@ struct PairingSession {
     let role: PairingRole
     let qr: PairingQRPayload
     let expiry: Date
-    private let identity: any DeviceIdentity
+    let identity: any DeviceIdentity
     let ownCard: DeviceCard
     private let ownDisplayName: String
 
@@ -523,27 +523,5 @@ struct PairingSession {
             sealed = nil
         }
         return sealed.map { [.send($0.envelope)] } ?? []
-    }
-
-    /// Cards whose keys equal this device's own or another entry's are refused.
-    private func conflicts(_ card: DeviceCard, list: PairedDeviceList) -> Bool {
-        !card.compressedPublicKeys.isDisjoint(with: identity.compressedPublicKeys)
-            || list.devices.contains { $0.deviceID != card.deviceID && !$0.pinnedKeys.isDisjoint(with: card.compressedPublicKeys) }
-    }
-
-    /// Seals a session message that expires with the session, and never
-    /// lives longer than a pairing message may. Nil once the session expired.
-    private func seal(_ kind: MessageKind, _ payload: Data, to card: DeviceCard,
-                      now: Date) throws -> MessageCodec.Sealed? {
-        let sentAt = UnixTime.seconds(now)
-        let expiresAt = min(UnixTime.seconds(expiry), sentAt + Int64(MessageKind.pairingLifetime))
-        guard expiresAt > sentAt else { return nil }
-        return try MessageCodec.seal(kind: kind, payload: payload, identity: identity, to: card,
-                                     scope: qr.sessionID.rawValue, preSharedKey: qr.preSharedKey,
-                                     sentAt: sentAt, expiresAt: expiresAt)
-    }
-
-    private static func refusal(_ error: Error) -> DeviceMessageRefusal {
-        error as? DeviceMessageRefusal ?? .malformed
     }
 }

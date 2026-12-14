@@ -78,10 +78,12 @@ public actor DeviceMessenger {
     var changingPeers: [DeviceID: Int] = [:]
     var pairingAttempt: UUID?
     private(set) var sessionSendPermit: DeviceSendPermit?
-    private let journalPublication: (@Sendable (String, Bool, DeviceSendPermit) async throws -> Void)?
+    let journalPublication: (@Sendable (String, Bool, DeviceSendPermit) async throws -> Void)?
     var ownPublications: [String: (envelope: DeviceEnvelope, epoch: UInt64)] = [:]
     private var publishing = Set<String>()
     var session: PairingSession?
+    /// The sync enrollment pairing, beside any phone pairing (`DeviceMessenger+SyncEnrollment.swift`).
+    var syncEnrollment: SyncEnrollmentSlot?
     var expiredPhase: PairingPhase?
     var recoveredUndoRecords: (epoch: UInt64, names: Set<String>)?
     /// Changes whenever `session` is replaced, so work that awaited can tell.
@@ -358,7 +360,7 @@ public actor DeviceMessenger {
     func cleanPublications() async {
         let live = session.flatMap { $0.role == .initiator && !$0.added && $0.endReason == nil && $0.qr.qrExpiry > clock.now()
             ? $0.qr.sessionID.description : nil }
-        var obsolete = ownPublications.keys.filter { $0 != live && !publishing.contains($0) }
+        var obsolete = ownPublications.keys.filter { $0 != live && $0 != liveSyncPublication && !publishing.contains($0) }
         guard !obsolete.isEmpty, let epoch = try? upgradeAccess.token() else { return }
         do {
             let permit = DeviceSendPermit(access: upgradeAccess, epoch: epoch)
