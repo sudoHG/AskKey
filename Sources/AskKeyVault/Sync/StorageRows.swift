@@ -24,7 +24,8 @@ package struct SyncStoredRow: Equatable, Sendable {
 /// open, or whose columns changed, is refused.
 package struct SyncTables {
     package static let payloadVersion: UInt8 = 1
-    /// Applied remote changes kept, like access records.
+    /// Applied remote changes kept, like access records. The 90-day age limit
+    /// needs the event payload's time and belongs to the task that defines it.
     package static let eventCapacity = 256
 
     let db: Database
@@ -50,6 +51,13 @@ package struct SyncTables {
             VALUES (\(Array(repeating: "?", count: names.count + 1).joined(separator: ", ")))
             ON CONFLICT (\(keys)) DO UPDATE SET \(updates.joined(separator: ", "))
             """, arguments: StatementArguments(columns + [sealed.databaseValue]))
+        // Every event write keeps the newest rows only, whichever API wrote it.
+        if table == .events {
+            try db.execute(sql: """
+                DELETE FROM "sync_events" WHERE "sequence" NOT IN
+                    (SELECT "sequence" FROM "sync_events" ORDER BY "sequence" DESC LIMIT ?)
+                """, arguments: [Self.eventCapacity])
+        }
     }
 
     /// Appends to an `AUTOINCREMENT` table with an explicit sequence, the
@@ -61,12 +69,6 @@ package struct SyncTables {
             SELECT coalesce(max("sequence"), 0) + 1 FROM \(table.rawValue.quotedDatabaseIdentifier)
             """) ?? 1
         try save(table, [sequence] + values, payload: payload)
-        if table == .events {
-            try db.execute(sql: """
-                DELETE FROM "sync_events" WHERE "sequence" NOT IN
-                    (SELECT "sequence" FROM "sync_events" ORDER BY "sequence" DESC LIMIT ?)
-                """, arguments: [Self.eventCapacity])
-        }
         return sequence
     }
 
@@ -167,23 +169,23 @@ extension VaultStore {
     /// The sync tables in their own read transaction; throws
     /// `SyncStorageError.unavailable` unless the schema is current.
     package func readSyncTables<T>(_ body: (SyncTables) throws -> T) throws -> T {
-        let key = try syncTablesKey()
-        return try db.read { try body(SyncTables($0, vaultKey: key)) }
+        let key = try requireCredentialAuthenticationKey()
+        return try db.read { try body(requireSyncTables($0, key: key)) }
     }
 
     package func writeSyncTables<T>(_ body: (SyncTables) throws -> T) throws -> T {
-        let key = try syncTablesKey()
-        return try db.write { try body(SyncTables($0, vaultKey: key)) }
+        let key = try requireCredentialAuthenticationKey()
+        return try db.write { try body(requireSyncTables($0, key: key)) }
     }
 
     /// The sync tables inside a caller's transaction, or nil before 0004,
     /// so a credential write and its sync rows commit together.
     func syncTables(in db: Database) throws -> SyncTables? {
-        hasSyncTables ? SyncTables(db, vaultKey: try requireCredentialAuthenticationKey()) : nil
+        try syncTablesExist(db) ? SyncTables(db, vaultKey: try requireCredentialAuthenticationKey()) : nil
     }
 
-    private func syncTablesKey() throws -> SymmetricKey {
-        guard hasSyncTables else { throw SyncStorageError.unavailable }
-        return try requireCredentialAuthenticationKey()
+    private func requireSyncTables(_ db: Database, key: SymmetricKey) throws -> SyncTables {
+        guard try syncTablesExist(db) else { throw SyncStorageError.unavailable }
+        return SyncTables(db, vaultKey: key)
     }
 }

@@ -11,8 +11,10 @@ package final class VaultStore {
     private var credentialAuthenticationKey: SymmetricKey?
     var componentMetadataIssue: ComponentMetadataUpgradeError?
     var hasComponentMetadataColumn = true
-    /// True only at `askkey-0004-sync`; nothing reads a sync table otherwise.
-    var hasSyncTables = false
+    /// What this opening has confirmed about `askkey-0004-sync`.
+    var syncSchema = SyncSchemaState.unconfirmed
+    /// 0004 is attempted at most once per opening; adoption keeps the outcome.
+    var syncStoragePrepared = false
 
     func bindCredentialAuthenticationKey(_ key: SymmetricKey?) {
         authenticationLock.lock()
@@ -138,7 +140,7 @@ package final class VaultStore {
         // The column comes from 0003's completion, not from being current.
         let final = try db.read(CurrentLibrarySchema.opening)
         hasComponentMetadataColumn = final.hasComponentMetadata
-        hasSyncTables = final == .current
+        syncSchema = final == .current ? .current : .beforeSync
     }
 
     init(readOnlyPath path: String) throws {

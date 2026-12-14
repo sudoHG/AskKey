@@ -257,11 +257,63 @@ final class SyncStorageTests: XCTestCase {
         var changed = allow
         changed[changed.count - tag - 1] ^= 1
         library.keys.deviceItems[.syncAllowRemote] = changed
-        XCTAssertFalse(try vault.syncAllowRemote(libraryID: libraryID).isOn)
+        XCTAssertEqual(try vault.syncAllowRemote(libraryID: libraryID), .refused)
         library.keys.deviceItems[.syncWriterMark] = allow
         XCTAssertThrowsError(try vault.syncWriterMark()) {
             XCTAssertEqual($0 as? SyncStorageError, .keychainValueRefused)
         }
+        XCTAssertThrowsError(try vault.saveSyncWriterMark(mark), "a refused mark is never overwritten")
+        XCTAssertEqual(library.keys.deviceItems[.syncWriterMark], allow)
+    }
+
+    func testAnInterruptedWriterMarkReplacementKeepsAtLeastTheCommittedMark() throws {
+        enum Interrupt: Error { case powerLoss }
+        let device = try XCTUnwrap(DeviceID(rawValue: itemID))
+        var boundary = 1
+        while true {
+            let library = try makeLibrary()
+            try library.vault.saveSyncWriterMark(.init(deviceID: device, mark: 1_024))
+            var mutations = 0
+            let stopAt = boundary
+            library.keys.afterDeviceMutation = { _ in
+                mutations += 1
+                if mutations == stopAt { throw Interrupt.powerLoss }
+            }
+            let finished = (try? library.vault.saveSyncWriterMark(.init(deviceID: device, mark: 2_048))) != nil
+            library.keys.afterDeviceMutation = nil
+            library.vault.lock()
+            try library.reopen()
+            let mark = try XCTUnwrap(library.vault.syncWriterMark(), "boundary \(boundary)").mark
+            XCTAssertTrue(mark == 2_048 || (mark == 1_024 && !finished), "boundary \(boundary): \(mark)")
+            XCTAssertNil(library.keys.deviceItems[.writeIntent], "boundary \(boundary)")
+            if finished { break }
+            boundary += 1
+        }
+        XCTAssertGreaterThan(boundary, 2, "the replacement was interrupted between its delete and add")
+    }
+
+    func testTheWriterMarkNeverGoesDownForTheSameDevice() throws {
+        let vault = try makeLibrary().vault
+        let device = try XCTUnwrap(DeviceID(rawValue: itemID))
+        let other = try XCTUnwrap(DeviceID(rawValue: Data(repeating: 0x55, count: 16)))
+        try vault.saveSyncWriterMark(.init(deviceID: device, mark: 2_048))
+        XCTAssertThrowsError(try vault.saveSyncWriterMark(.init(deviceID: device, mark: 2_047))) {
+            XCTAssertEqual($0 as? SyncStorageError, .writerMarkRegression)
+        }
+        try vault.saveSyncWriterMark(.init(deviceID: device, mark: 2_048))
+        XCTAssertEqual(try vault.syncWriterMark(), SyncWriterMark(deviceID: device, mark: 2_048))
+        try vault.saveSyncWriterMark(.init(deviceID: other, mark: 1))
+        XCTAssertEqual(try vault.syncWriterMark(), SyncWriterMark(deviceID: other, mark: 1), "another identity's mark replaces it")
+    }
+
+    func testDirectEventSavesAlsoKeepTheNewest256() throws {
+        let store = try makeLibrary().store
+        try store.writeSyncTables { tables in
+            for sequence in 1...257 { try tables.save(.events, [sequence], payload: Data("synthetic-\(sequence)".utf8)) }
+        }
+        let events = try store.readSyncTables { try $0.rows(.events) }
+        XCTAssertEqual(events.count, SyncTables.eventCapacity)
+        XCTAssertEqual(events.first?.columns, [2.databaseValue])
     }
 
     private func assertRefused(_ store: VaultStore, _ table: SyncTable, _ message: String,

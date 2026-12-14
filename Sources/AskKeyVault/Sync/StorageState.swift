@@ -104,13 +104,17 @@ extension Vault {
     /// the library still opens at 0003 and sync shows a storage message
     /// until a later launch completes it.
     package var isSyncStorageAvailable: Bool {
-        get throws { try store.hasSyncTables }
+        get throws {
+            let store = try store
+            return try store.db.read(store.syncTablesExist)
+        }
     }
 
     /// Deletes the sync rows an identity reset ends; a resumed reset repeats it.
+    /// Skipped only for a library confirmed to be before 0004.
     func deleteSyncIdentityState() throws {
         let store = try store
-        guard store.hasSyncTables else { return }
-        try store.writeSyncTables { try $0.deleteIdentityState() }
+        guard store.syncSchema != .beforeSync else { return }
+        _ = try store.db.write { try store.syncTables(in: $0)?.deleteIdentityState() }
     }
 }

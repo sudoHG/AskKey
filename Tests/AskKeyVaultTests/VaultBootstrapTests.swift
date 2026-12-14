@@ -490,7 +490,8 @@ final class MemoryAppKeyStore: AppKeyStore {
     }
     func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount, onPublication: () -> Void) throws {
         if let deviceItemFailure { throw deviceItemFailure }
-        if account == .pairedDevices || account == .identityV2, deviceItems.removeValue(forKey: account) != nil {
+        // Like the Keychain store, a replacement deletes the old item before adding the new one.
+        if [.pairedDevices, .identityV2, .syncWriterMark].contains(account), deviceItems.removeValue(forKey: account) != nil {
             try afterDeviceMutation?(account)
         }
         deviceItems[account] = data
