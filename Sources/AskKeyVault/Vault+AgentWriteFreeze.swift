@@ -58,6 +58,10 @@ extension Vault {
         case let .createBundle(name, inputs, instructions, group):
             credentialID = UUID().uuidString
             let components = try CredentialBundleValidator.validatedComponents(inputs.map { try componentInput($0, files: files) })
+            // An agent may not set a mapping to a denied name (ADR 0017).
+            guard DeliveryEnvironmentPolicy.firstDenied(components.map(\.delivery)) == nil else {
+                throw BrokerApprovalError.invalidRequest
+            }
             proposed = components
             if let group {
                 (groupAssignment, createsGroup) = try resolvedAgentGroup(group, key: key)
@@ -84,6 +88,9 @@ extension Vault {
                 }
             }
             proposed = componentChanges.compactMap { if case .upsert(let input) = $0 { return input }; return nil }
+            guard DeliveryEnvironmentPolicy.firstDenied(proposed.map(\.delivery), keeping: before.map(\.delivery)) == nil else {
+                throw BrokerApprovalError.invalidRequest
+            }
             after = try FrozenAgentComponentChange.applying(componentChanges, to: before,
                 name: { $0.name }, replacement: { proposedComponentSummary($0, key: key) })
             try validateComponentSummary(after)

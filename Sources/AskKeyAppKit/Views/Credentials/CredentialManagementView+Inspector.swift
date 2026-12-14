@@ -43,6 +43,10 @@ extension CredentialManagementView {
                         }
                     }
 
+                    if let mapping = credential.deniedDeliveryMapping {
+                        inlineWarning(appLocalizedFormat("Change the mapping %@ to use this credential.", mapping))
+                    }
+
                     if deletingCredential?.id == credential.id {
                         inlineWarning(appLocalized("Deleted credentials remain recoverable in the Recycle Bin for 30 days. Permanent deletion is available only there."))
                     }

@@ -34,9 +34,10 @@ enum BackupImportCopy {
     }
 }
 
-/// What an import would do: counts, every final renamed name, the backup's
-/// credentials whose identical copy is in this Recycle Bin, and skipped
-/// recycled credentials.
+/// What an import would do: counts, every final renamed name, each added
+/// credential with a mapping to change before use, the backup's credentials
+/// whose identical copy is in this Recycle Bin, and skipped recycled
+/// credentials.
 struct BackupImportPreviewContent: View {
     let plan: BackupImportPlan
 
@@ -63,12 +64,20 @@ struct BackupImportPreviewContent: View {
     }
 
     private var lists: [BackupNameList] {
-        [
-            BackupNameList(
-                id: "renamed",
-                title: appLocalized("Renamed, because a different credential already has the name:"),
-                names: plan.renamed.map(\.name)
-            ),
+        let renamed = BackupNameList(
+            id: "renamed",
+            title: appLocalized("Renamed, because a different credential already has the name:"),
+            names: plan.renamed.map(\.name)
+        )
+        // Imported unchanged; agents cannot use them until the mapping changes.
+        let deniedMappings = plan.additions.compactMap { addition in
+            addition.deniedMapping.map {
+                BackupNameList(id: "denied-mapping-\(addition.name)",
+                               title: appLocalizedFormat("Change the mapping %@ to use this credential.", $0),
+                               names: [addition.name])
+            }
+        }
+        return ([renamed] + deniedMappings + [
             BackupNameList(
                 id: "recycle-bin",
                 title: appLocalized("Already in your Recycle Bin. Restore them there instead of importing a copy:"),
@@ -80,7 +89,7 @@ struct BackupImportPreviewContent: View {
                 names: plan.skippedRecycled
             ),
             BackupNameList(id: "groups", title: appLocalized("New groups:"), names: plan.createdGroups),
-        ].filter { !$0.names.isEmpty }
+        ]).filter { !$0.names.isEmpty }
     }
 
     private func countRow(_ title: String, _ value: String, isEmpty: Bool) -> some View {

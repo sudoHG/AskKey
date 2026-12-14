@@ -1,4 +1,5 @@
 import Foundation
+import AskKeyBroker
 import AskKeyVault
 
 enum UserFacingCopy {
@@ -16,6 +17,9 @@ enum UserFacingCopy {
             case .storage:
                 return localized("Ask Key could not store component metadata. Check available disk space and storage access, then reopen Ask Key to retry. Do not delete credentials to fix this storage failure. Credential management remains available; Agent access stays off until the upgrade completes.")
             }
+        }
+        if let denied = error as? DeliveryEnvironmentPolicy.DeniedMapping {
+            return format("Change the mapping %@ to use this credential.", denied.name)
         }
         if let failure = error as? AgentAccessPolicySaveFailure {
             return failure.messageKeys.map(localized).joined(separator: "\n")

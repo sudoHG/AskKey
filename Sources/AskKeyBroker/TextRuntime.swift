@@ -367,6 +367,7 @@ public final class BrokerTextRuntime: @unchecked Sendable {
               Set(credentials.map(\.environmentVariable)).count == credentials.count else {
             throw BrokerTextRuntimeError.invalidCredentialMapping
         }
+        try DeliveryEnvironmentPolicy.checkDelivery(credentials.map(\.environmentVariable))
 
         var environment = BrokerTextRunRequest.filteredInheritedEnvironment(request.inheritedEnvironment)
         for credential in credentials { environment[credential.environmentVariable] = credential.value }

@@ -86,6 +86,7 @@ extension Vault {
         let executableBasename = Self.runtimeExecutableBasename(executable)
         var records: [CredentialRecord] = []
         var boundMetadata: [String: CredentialComponentMetadata] = [:]
+        var asking: [(record: CredentialRecord, trustedName: String, expiresAt: Date?)] = []
         var consumptions: [BrokerApprovalConsumption] = []
         var pending: [BrokerApprovalTicket] = []
 
@@ -120,9 +121,17 @@ extension Vault {
                 throw VaultError.credentialUnavailable
             }
             records.append(record)
-            let metadata = try? CredentialComponentMetadata.read(from: record, using: key)
-            boundMetadata[record.id] = metadata
-            guard permission == .ask else { continue }
+            boundMetadata[record.id] = try? CredentialComponentMetadata.read(from: record, using: key)
+            if permission == .ask { asking.append((record, trustedName, expiresAt)) }
+        }
+        // A denied mapping anywhere in the request refuses all of it before
+        // any approval is submitted or any timed allowance is used (ADR 0017).
+        try DeliveryEnvironmentPolicy.checkDelivery(boundMetadata.values.flatMap {
+            $0.components.compactMap(\.delivery.environmentVariable)
+        })
+        for (record, trustedName, expiresAt) in asking {
+            try cancellation.check()
+            let metadata = boundMetadata[record.id]
             let binding = try RuntimeReadApprovalBinding(request: request, executable: executable,
                                                          credentialID: record.id, metadata: metadata)
             let approvalRequest = BrokerApprovalOperationRequest(
