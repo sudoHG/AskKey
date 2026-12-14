@@ -524,10 +524,12 @@ def envelope(recipient, purpose, recipient_id, transcript, position, predecessor
 
 
 def statement_fixtures(signer, head_digest):
-    """A valid chain of one statement of each type, signed by the signer: Found; Add of the joiner with
-    its hybrid envelope (epoch 1 key 32 x E, transcript T); Recovery action 1 with the keys and anchor
-    of secret bytes 0...15; Remove of the joiner; a Rotate with an empty list; and the signer's Leave
-    as the last member, naming the T2 head as its final head."""
+    """One statement of each type, signed by the signer, each valid under the chain rule after the one
+    before: Found; Add of the joiner with its hybrid envelope (epoch 1 key 32 x E, transcript T);
+    Recovery action 1 with the keys and anchor of secret bytes 0...15; Remove of the joiner; a Rotate
+    with an empty list; and the signer's Leave as the last member. The Leave names T2's independent
+    head (counter 5) only to fill its final-head fields: that head's admission, epoch and chain digest
+    are not this chain's, so it does not serve the final-head eligibility rule."""
     joiner = Signer((10, 11, 12), (b"j" * 32, b"k" * 64, b"l" * 32), 1_800_000_000)
     zero, made = b"\0" * 32, {}
     made["found"], found = statement(signer, 1, 0, zero, zero, signer.card + ID("head") + var(b"Studio Mac"),

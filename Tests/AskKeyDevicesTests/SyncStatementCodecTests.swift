@@ -154,7 +154,7 @@ final class SyncStatementCodecTests: XCTestCase {
         variant("an iPhone card", raw.found) { $0.body = Raw.member(phone) }
         variant("a forged card", raw.add) { $0.body[8_000] ^= 1 }
         variant("a trailing body byte", raw.leave) { $0.body += [0] }
-        variant("a body over 8 MiB", raw.leave) { $0.bodyCount = UInt32(SyncStatement.maximumBodyCount + 1) }
+        variant("a body length past the bytes", raw.leave) { $0.bodyCount = UInt32($0.body.count + 1) }
         variant("Found without its approval pair", raw.found) { $0.pairs = 1 }
         variant("Rotate with an approval pair", raw.rotate) { $0.pairs = 2 }
         variant("a trailing byte", raw.remove) { $0.trailing = Data([0]) }
@@ -166,6 +166,38 @@ final class SyncStatementCodecTests: XCTestCase {
             XCTAssertThrowsError(try SyncStatement(bytes: raw.bytes), name) { XCTAssertEqual($0 as? SyncRecordError, .malformed, name) }
         }
         T.assertRefused(try SyncStatement(bytes: Data(count: SyncSealing.maximumSealedCount(for: .member) - SyncSealing.overhead + 1)))
+    }
+
+    func testTheBodyLimitIsEightMiBOfCompleteBody() async throws {
+        let raw = try Raw.presets()
+        // A Remove body is 42 bytes plus 80 per departed entry: 104,857 entries fit in 8 MiB, 104,858 do not.
+        let entries = (0..<UInt32(104_858)).map {
+            T.digest("target").rawValue + Data(count: 12) + T.be($0) + T.digest("version").rawValue
+        }
+        var fits = raw.remove
+        fits.body = Raw.remove(departed: Array(entries.dropLast()))
+        var over = raw.remove
+        over.body = Raw.remove(departed: entries)
+        XCTAssertEqual(fits.body.count, SyncStatement.maximumBodyCount - 6)
+        XCTAssertEqual(over.body.count, SyncStatement.maximumBodyCount + 74)
+        // Both bodies are complete and both statements fit the sealed record's limit, so only the body limit differs.
+        XCTAssertLessThanOrEqual(over.bytes.count, SyncSealing.maximumSealedCount(for: .member) - SyncSealing.overhead)
+        XCTAssertEqual(try SyncStatement(bytes: fits.bytes).body.departed.count, 104_857)
+        T.assertRefused(try SyncStatement(bytes: over.bytes))
+        // The writer refuses the larger body before signing: a signing attempt would throw the identity's error.
+        let (identity, _) = try T.signer()
+        identity.messageSigningError = .unusable
+        let departed = (0..<UInt32(104_858)).map {
+            SyncStatement.DepartedVersion(writerAdmission: T.digest("target"), itemID: SyncID(rawValue: Data(count: 12) + T.be($0))!,
+                                          versionDigest: T.digest("version"))
+        }
+        do {
+            _ = try await T.statement(.remove(target: T.digest("target"), exposure: .lostOrOutOfControl, newEpoch: 2,
+                                              departed: departed, recoveryKey: .keep), by: identity)
+            XCTFail("an oversized body was signed")
+        } catch {
+            XCTAssertEqual(error as? SyncRecordError, .malformed)
+        }
     }
 
     func testEachPairVerifiesUnderItsOwnKeysAndLabel() async throws {

@@ -159,7 +159,7 @@ final class SyncEnvelopeTests: XCTestCase {
         T.assertRefused(try rotate.envelopes(fromField: Data([2]) + T.be(UInt32(SyncEnvelope.maximumByteCount + 1))))
     }
 
-    func testEnvelopesCarryOneTo255EpochsAndTheirPosition() throws {
+    func testEnvelopesCarryOneTo255EpochsAndTheirPosition() async throws {
         let (identity, card) = try T.signer()
         let key = SymmetricKey(data: Data(count: 32))
         for epochs in [[:], [0: key], Dictionary(uniqueKeysWithValues: (1...256).map { (UInt32($0), key) })] as [[UInt32: SymmetricKey]] {
@@ -172,6 +172,10 @@ final class SyncEnvelopeTests: XCTestCase {
         XCTAssertEqual(envelope.bytes.count, SyncEnvelope.maximumByteCount)
         let opened = try envelope.open(identity: identity, purpose: .member, transcript: nil, libraryID: T.library)
         XCTAssertEqual(opened.position, 9)
+        // Each of the 255 epochs comes back with its own key.
+        let rotate = try await T.statement(.rotate(leaves: [], newEpoch: 255, departed: [], recoveryKey: .keep), by: identity,
+                                           position: 9, envelopes: [.init(recipient: T.digest("signer"), digest: envelope.digest)])
+        Self.assertSameKeys(try opened.accept(rotate, signerCard: card), most)
         for (position, predecessor) in [(UInt32(0), T.digest("pred")), (1, SyncDigest.zero)] {
             T.assertRefused(try SyncEnvelope.seal(most, position: position, predecessor: predecessor, libraryID: T.library,
                                                   to: .member(card, transcript: nil)))
