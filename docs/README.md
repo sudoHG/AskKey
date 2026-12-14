@@ -11,6 +11,7 @@ See the [changelog](../CHANGELOG.md) for release changes and known limitations.
 - [testing.md](testing.md): local checks, the Swift and Automation suites, and the desktop flows that run in CI.
 - [glossary.md](glossary.md): domain terms with their Chinese UI labels.
 - [features.md](features.md): the feature inventory recording what was kept or removed during normalization.
+- [specs/credential-sync.md](specs/credential-sync.md): the implementation specification for credential sync between Macs (ADR 0017): encodings, layouts, storage, state machines and copy.
 
 ## Architecture decisions
 
