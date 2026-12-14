@@ -1,6 +1,7 @@
 import XCTest
 import CryptoKit
 import AskKeyBroker
+import AskKeyDevices
 @testable import AskKeyVault
 
 final class LocalVaultLifecycleTests: XCTestCase {
@@ -332,6 +333,23 @@ final class LocalVaultLifecycleTests: XCTestCase {
         XCTAssertThrowsError(try store.load())
         XCTAssertThrowsError(try store.clear())
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testEraseDeletesTheSyncTablesWithTheLibraryAndBothSyncKeychainValues() throws {
+        let library = try AgentAccessPolicyLibrary()
+        defer { try? library.close() }
+        try library.vault.beginManagementSession(using: .allow)
+        try library.store.writeSyncTables { try $0.setState(.binding, Data("synthetic-binding".utf8)) }
+        try library.vault.saveSyncAllowRemote(true, libraryID: .random())
+        try library.vault.saveSyncWriterMark(.init(deviceID: try XCTUnwrap(DeviceID(rawValue: Data(count: 16))), mark: 1))
+        XCTAssertNotNil(library.keys.deviceItems[.syncWriterMark])
+
+        try library.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: library.paths.directory.path))
+        XCTAssertNil(library.keys.deviceItems[.syncWriterMark])
+        XCTAssertNil(library.keys.deviceItems[.syncAllowRemote])
+        XCTAssertNil(library.keys.appKey)
     }
 
     func testVaultQuiescingCancelsRequestsAndCleansDeliveriesBeforeBackupAndKeySteps() throws {

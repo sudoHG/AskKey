@@ -322,12 +322,14 @@ enum VaultBootstrap {
     /// identifiers. Any extra row or other schema disqualifies it.
     /// Empty 0003 contents may additionally contain only the structurally
     /// well-formed completion marker; its lost key cannot authenticate it.
+    /// At 0004 the same holds unless a sync table has, or had, a row.
     static func requireUnfinishedFirstCreation(_ db: Database) throws {
         let target: String
         switch try CurrentLibrarySchema.opening(db) {
         case .baseline: target = CurrentLibrarySchema.baselineIdentifier
         case .preMetadata: target = CurrentLibrarySchema.dropLegacyTablesIdentifier
-        case .current: target = CurrentLibrarySchema.componentMetadataIdentifier
+        case .componentMetadata: target = CurrentLibrarySchema.componentMetadataIdentifier
+        case .current: target = CurrentLibrarySchema.syncIdentifier
         case .legacyV15: throw VaultBootstrapError.missingKey
         }
         let expected = try DatabaseQueue()
@@ -348,9 +350,12 @@ enum VaultBootstrap {
         let config: [String: DatabaseValue]
 
         init(_ db: Database) throws {
+            // sqlite_sequence counts too: a sync row that was written and
+            // deleted again leaves its AUTOINCREMENT high-water mark there.
             let tables = try String.fetchAll(db, sql: """
                 SELECT name FROM sqlite_master
-                WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name != 'grdb_migrations'
+                WHERE type = 'table' AND (name NOT GLOB 'sqlite_*' OR name = 'sqlite_sequence')
+                  AND name != 'grdb_migrations'
                 ORDER BY name
                 """)
             var counts: [String: Int] = [:]

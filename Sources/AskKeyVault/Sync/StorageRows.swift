@@ -1,0 +1,189 @@
+import AskKeyDevices
+import CryptoKit
+import Foundation
+import GRDB
+
+/// A sync table row: its plaintext columns in declared order and its opened payload.
+package struct SyncStoredRow: Equatable, Sendable {
+    package var columns: [DatabaseValue]
+    package var payload: Data
+
+    package init(columns: [DatabaseValue], payload: Data) {
+        self.columns = columns
+        self.payload = payload
+    }
+}
+
+/// Sealed sync table rows inside one SQLite transaction (credential-sync spec → Local storage).
+/// Every `sealed` value is AES-GCM combined under the local table key
+/// `K(vaultKey, empty, S("local table key"), 32)`, its plaintext the payload version
+/// then the payload, with `AAD = S("local row") ‖ table ‖ 0x00` and, for each plaintext
+/// column in declared order, a presence byte (0 for NULL) and `var` of its value:
+/// text as UTF-8, integers as `u64`, blobs raw, NULL as nothing. Each payload is
+/// authenticated together with the row's plaintext columns, so a row that fails to
+/// open, or whose columns changed, is refused.
+package struct SyncTables {
+    package static let payloadVersion: UInt8 = 1
+    /// Applied remote changes kept, like access records.
+    package static let eventCapacity = 256
+
+    let db: Database
+    private let key: SymmetricKey
+
+    init(_ db: Database, vaultKey: SymmetricKey) {
+        self.db = db
+        key = SyncKeys.localTableKey(vaultKey: vaultKey)
+    }
+
+    // MARK: Rows
+
+    /// Inserts or replaces the row with these key columns. Other unique
+    /// constraints (`sync_records.credential_id`) still refuse a conflict.
+    package func save(_ table: SyncTable, _ values: [DatabaseValueConvertible?], payload: Data) throws {
+        let columns = try checked(table, values.map { $0?.databaseValue ?? .null })
+        let names = table.columns.map(\.name.quotedDatabaseIdentifier)
+        let keys = names.prefix(table.keyColumnCount).joined(separator: ", ")
+        let updates = (names.dropFirst(table.keyColumnCount) + ["\"sealed\""]).map { "\($0) = excluded.\($0)" }
+        let sealed = try seal(table, columns, payload)
+        try db.execute(sql: """
+            INSERT INTO \(table.rawValue.quotedDatabaseIdentifier) (\((names + ["\"sealed\""]).joined(separator: ", ")))
+            VALUES (\(Array(repeating: "?", count: names.count + 1).joined(separator: ", ")))
+            ON CONFLICT (\(keys)) DO UPDATE SET \(updates.joined(separator: ", "))
+            """, arguments: StatementArguments(columns + [sealed.databaseValue]))
+    }
+
+    /// Appends to an `AUTOINCREMENT` table with an explicit sequence, the
+    /// current maximum plus one, and returns it.
+    @discardableResult
+    package func append(_ table: SyncTable, _ values: [DatabaseValueConvertible?] = [], payload: Data) throws -> Int64 {
+        precondition(table.isSequenced, "only sync_inbound, sync_outbound and sync_events append")
+        let sequence = try Int64.fetchOne(db, sql: """
+            SELECT coalesce(max("sequence"), 0) + 1 FROM \(table.rawValue.quotedDatabaseIdentifier)
+            """) ?? 1
+        try save(table, [sequence] + values, payload: payload)
+        if table == .events {
+            try db.execute(sql: """
+                DELETE FROM "sync_events" WHERE "sequence" NOT IN
+                    (SELECT "sequence" FROM "sync_events" ORDER BY "sequence" DESC LIMIT ?)
+                """, arguments: [Self.eventCapacity])
+        }
+        return sequence
+    }
+
+    /// The rows whose named plaintext columns equal the given values, in key
+    /// order; every selected row is opened before it is returned.
+    package func rows(_ table: SyncTable, where filter: [String: DatabaseValueConvertible?] = [:]) throws -> [SyncStoredRow] {
+        let names = table.columns.map(\.name)
+        let (condition, arguments) = try self.condition(table, filter)
+        let keys = names.prefix(table.keyColumnCount).map(\.quotedDatabaseIdentifier).joined(separator: ", ")
+        return try Row.fetchAll(db, sql: """
+            SELECT \((names + ["sealed"]).map(\.quotedDatabaseIdentifier).joined(separator: ", "))
+            FROM \(table.rawValue.quotedDatabaseIdentifier)\(condition) ORDER BY \(keys)
+            """, arguments: arguments).map { row in
+            let columns = names.map { row[$0] as DatabaseValue }
+            guard case .blob(let sealed) = (row["sealed"] as DatabaseValue).storage else {
+                throw SyncStorageError.rowRefused(table: table.rawValue)
+            }
+            return SyncStoredRow(columns: columns, payload: try open(table, try checked(table, columns), sealed))
+        }
+    }
+
+    package func row(_ table: SyncTable, where filter: [String: DatabaseValueConvertible?]) throws -> SyncStoredRow? {
+        let found = try rows(table, where: filter)
+        guard found.count <= 1 else { throw SyncStorageError.rowRefused(table: table.rawValue) }
+        return found.first
+    }
+
+    /// Deletes the matching rows without opening them; returns how many.
+    @discardableResult
+    package func delete(_ table: SyncTable, where filter: [String: DatabaseValueConvertible?] = [:]) throws -> Int {
+        let (condition, arguments) = try self.condition(table, filter)
+        try db.execute(sql: "DELETE FROM \(table.rawValue.quotedDatabaseIdentifier)\(condition)", arguments: arguments)
+        return db.changesCount
+    }
+
+    // MARK: Sealing
+
+    private func condition(_ table: SyncTable, _ filter: [String: DatabaseValueConvertible?]) throws
+        -> (String, StatementArguments) {
+        let known = Set(table.columns.map(\.name))
+        precondition(filter.keys.allSatisfy(known.contains), "filter on a plaintext column of \(table.rawValue)")
+        let terms = filter.keys.sorted()
+        guard !terms.isEmpty else { return ("", []) }
+        let sql = terms.map { "\($0.quotedDatabaseIdentifier) IS ?" }.joined(separator: " AND ")
+        return (" WHERE " + sql, StatementArguments(terms.map { filter[$0]??.databaseValue ?? .null }))
+    }
+
+    private func checked(_ table: SyncTable, _ columns: [DatabaseValue]) throws -> [DatabaseValue] {
+        guard columns.count == table.columns.count else { throw SyncStorageError.rowRefused(table: table.rawValue) }
+        for (value, column) in zip(columns, table.columns) {
+            switch (value.storage, column.type) {
+            case (.null, _) where column.nullable, (.string, .text), (.int64, .integer), (.blob, .blob): continue
+            default: throw SyncStorageError.rowRefused(table: table.rawValue)
+            }
+        }
+        return columns
+    }
+
+    private func seal(_ table: SyncTable, _ columns: [DatabaseValue], _ payload: Data) throws -> Data {
+        let plaintext = Data([Self.payloadVersion]) + payload
+        let box = try AES.GCM.seal(plaintext, using: key, authenticating: Self.aad(table, columns))
+        guard let combined = box.combined else { throw SyncStorageError.rowRefused(table: table.rawValue) }
+        return combined
+    }
+
+    private func open(_ table: SyncTable, _ columns: [DatabaseValue], _ sealed: Data) throws -> Data {
+        guard let box = try? AES.GCM.SealedBox(combined: sealed),
+              let plaintext = try? AES.GCM.open(box, using: key, authenticating: Self.aad(table, columns)),
+              plaintext.first == Self.payloadVersion else {
+            throw SyncStorageError.rowRefused(table: table.rawValue)
+        }
+        return Data(plaintext.dropFirst())
+    }
+
+    static func aad(_ table: SyncTable, _ columns: [DatabaseValue]) -> Data {
+        var aad = SyncLabel.v1("local row") + Data(table.rawValue.utf8) + Data([0])
+        for value in columns {
+            let bytes: Data?
+            switch value.storage {
+            case .null: bytes = nil
+            case .int64(let integer): bytes = bigEndian(UInt64(bitPattern: integer))
+            case .string(let text): bytes = Data(text.utf8)
+            case .blob(let blob): bytes = blob
+            case .double: bytes = nil // `checked` refuses a real before any AAD is built
+            }
+            aad.append(bytes == nil ? 0 : 1)
+            aad += bigEndian(UInt32(bytes?.count ?? 0)) + (bytes ?? Data())
+        }
+        return aad
+    }
+
+    private static func bigEndian<T: FixedWidthInteger>(_ value: T) -> Data {
+        withUnsafeBytes(of: value.bigEndian) { Data($0) }
+    }
+}
+
+extension VaultStore {
+    /// The sync tables in their own read transaction; throws
+    /// `SyncStorageError.unavailable` unless the schema is current.
+    package func readSyncTables<T>(_ body: (SyncTables) throws -> T) throws -> T {
+        let key = try syncTablesKey()
+        return try db.read { try body(SyncTables($0, vaultKey: key)) }
+    }
+
+    package func writeSyncTables<T>(_ body: (SyncTables) throws -> T) throws -> T {
+        let key = try syncTablesKey()
+        return try db.write { try body(SyncTables($0, vaultKey: key)) }
+    }
+
+    /// The sync tables inside a caller's transaction, or nil before 0004,
+    /// so a credential write and its sync rows commit together.
+    func syncTables(in db: Database) throws -> SyncTables? {
+        hasSyncTables ? SyncTables(db, vaultKey: try requireCredentialAuthenticationKey()) : nil
+    }
+
+    private func syncTablesKey() throws -> SymmetricKey {
+        guard hasSyncTables else { throw SyncStorageError.unavailable }
+        return try requireCredentialAuthenticationKey()
+    }
+}

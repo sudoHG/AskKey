@@ -30,11 +30,12 @@ extension Vault {
         try performRecycledCredentialMutation(id: id) { try store.deleteRecycledCredential(id: id) }
     }
 
+    /// Returns the purged credential IDs.
     @discardableResult
     public func purgeRecycledTextCredentials(
         olderThan now: Date,
         using authenticator: ManagementAuthenticator
-    ) throws -> Int {
+    ) throws -> [String] {
         try requireManagementSession()
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         _ = try requireKey()
@@ -42,12 +43,13 @@ extension Vault {
         let removed = try store.purgeRecycledCredentials(
             deletedOnOrBefore: sharedDateFormatter.string(from: cutoff)
         )
-        if removed > 0 { notifySnapshotRelevantChange() }
+        if !removed.isEmpty { notifySnapshotRelevantChange() }
         return removed
     }
 
+    /// Returns the purged credential IDs.
     @discardableResult
-    public func purgeExpiredRecycledCredentials() throws -> Int {
+    public func purgeExpiredRecycledCredentials() throws -> [String] {
         let wasPaused = try agentAccessGate.beginExclusiveChange()
         var changed = false
         defer { finishCredentialChange(wasPaused: wasPaused, snapshotChanged: changed) }
@@ -55,7 +57,7 @@ extension Vault {
         let removed = try store.purgeRecycledCredentials(
             deletedOnOrBefore: sharedDateFormatter.string(from: cutoff)
         )
-        changed = removed > 0
+        changed = !removed.isEmpty
         return removed
     }
 

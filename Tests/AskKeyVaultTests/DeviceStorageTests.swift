@@ -557,7 +557,8 @@ final class DeviceStorageTests: XCTestCase {
     func testDeviceItemConflictsNameTheirItemAndTheManualRecovery() {
         XCTAssertEqual(Set(DeviceKeychainAccount.allCases.map(\.rawValue)),
                        ["device-message-key", "device-agreement-key", "device-approval-key", "paired-devices",
-                        "device-identity-v2", "device-state-write-v2", "device-reset-v2"])
+                        "device-identity-v2", "device-state-write-v2", "device-reset-v2", "sync-writer-mark",
+                        "sync-allow-remote"])
         for account in DeviceKeychainAccount.allCases {
             let message = account.itemKind.conflictMessage
             XCTAssertEqual(AppKeyStoreError.conflictingItem(account.itemKind).errorDescription, message)

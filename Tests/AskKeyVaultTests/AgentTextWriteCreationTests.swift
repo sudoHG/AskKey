@@ -139,7 +139,7 @@ final class AgentTextWriteCreationTests: AgentTextWriteTestSupport {
 
         XCTAssertTrue(try harness.vault.listTextCredentials().isEmpty)
         XCTAssertEqual(try harness.vault.listRecycledTextCredentials().map(\.id), [existing.id])
-        XCTAssertEqual(try harness.vault.purgeRecycledTextCredentials(olderThan: start.addingTimeInterval(30 * 24 * 60 * 60 - 1), using: .allow), 0)
+        XCTAssertEqual(try harness.vault.purgeRecycledTextCredentials(olderThan: start.addingTimeInterval(30 * 24 * 60 * 60 - 1), using: .allow), [])
         XCTAssertThrowsError(
             try harness.vault.purgeRecycledTextCredentials(
                 olderThan: start.addingTimeInterval(30 * 24 * 60 * 60),

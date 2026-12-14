@@ -7,8 +7,11 @@ extension Vault {
         deviceState.endEpoch()
     }
 
+    /// Also the resumed reset's path: the device items, both sync Keychain
+    /// values among them, then this Mac's sync envelopes and engine state.
     func finishDeviceReset(keys: AppKeyStore, pendingInbox: DeviceID?) throws {
         try deleteDeviceItems(from: keys)
+        try deleteSyncIdentityState()
         try removeDeviceInboxStateFile()
         if pendingInbox == nil { try keys.deleteDeviceItem(.resetIntent) }
     }
