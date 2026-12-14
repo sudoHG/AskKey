@@ -51,10 +51,10 @@ final class SyncEnrollmentVectorTests: XCTestCase {
         let transcript = SyncEnrollmentDerivation.transcript(link: link.bytes, joinerCard: Data(repeating: 74, count: 8_570),
                                                              commitment: commitment, memberCard: Data(repeating: 77, count: 8_570),
                                                              nonce: Data(repeating: 78, count: 32), joinerSecret: joinerSecret)
-        XCTAssertEqual(transcript.hex, rows.transcript)
+        XCTAssertEqual(transcript.rawValue.hex, rows.transcript)
         XCTAssertEqual(SyncEnrollmentDerivation.joinerCode(qrSecret: Data(0...31), transcript: transcript).formatted, rows.joinerCode)
         XCTAssertEqual(SyncEnrollmentDerivation.memberCode(qrSecret: Data(0...31), transcript: transcript).formatted, rows.memberCode)
-        XCTAssertEqual(SyncEnrollmentDerivation.enrollmentTag(transcript: transcript).hex, rows.enrollmentTag)
+        XCTAssertEqual(SyncEnrollmentDerivation.enrollmentTag(transcript: transcript).rawValue.hex, rows.enrollmentTag)
         let preimage = SyncEnrollmentDerivation.confirmationBytes(libraryID: T.library, joinerID: T.device("J"), transcript: transcript)
         XCTAssertEqual(preimage.count, 103)
         XCTAssertEqual(Data(SHA256.hash(data: preimage)).hex, rows.confirmationHash)
@@ -65,7 +65,7 @@ final class SyncEnrollmentVectorTests: XCTestCase {
         guard #available(macOS 26, *) else { throw XCTSkip("Hybrid signatures require macOS 26") }
         let file = try load()
         let card = try DeviceCard(bytes: file.signer.card)
-        let transcript = T.bytes(hex: file.rows.transcript)
+        let transcript = try XCTUnwrap(SyncDigest(rawValue: T.bytes(hex: file.rows.transcript)))
         let confirmation = try SyncEnrollmentConfirmation(decoding: file.confirmation.bytes)
         XCTAssertEqual(confirmation.bytes, file.confirmation.bytes)
         XCTAssertEqual(confirmation.bytes.count, SyncEnrollmentConfirmation.byteCount)
@@ -89,7 +89,7 @@ final class SyncEnrollmentVectorTests: XCTestCase {
 
         // Another library or transcript, or the same pair with a high `s`, does not verify.
         XCTAssertFalse(confirmation.isValid(libraryID: T.id("other library"), transcript: transcript, joinerCard: card))
-        XCTAssertFalse(confirmation.isValid(libraryID: T.library, transcript: Data(SHA256.hash(data: transcript)), joinerCard: card))
+        XCTAssertFalse(confirmation.isValid(libraryID: T.library, transcript: T.digest("other transcript"), joinerCard: card))
         let high = SyncEnrollmentConfirmation(joinerID: card.deviceID, transcript: transcript, signature: Self.negatingS(confirmation.signature))
         XCTAssertTrue(HybridSignature.verify(high.signature, data: preimage, curve: card.approvalPublicKey, lattice: card.latticeKeys?.approval),
                       "n − s still verifies under ECDSA")

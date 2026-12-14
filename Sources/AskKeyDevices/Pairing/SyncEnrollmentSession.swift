@@ -49,7 +49,7 @@ struct SyncEnrollmentSession: PairingSessionDerivations {
     private var challengeDigest: Data?
 
     private(set) var peer: PairingSession.Peer?
-    private(set) var transcript: Data?
+    private(set) var transcript: SyncDigest?
     private(set) var joinerCode: PairingCode?
     private(set) var memberCode: PairingCode?
     /// Wrong entries of the code this side checks: code 1 on the member, code 2 on the joining Mac.
@@ -435,7 +435,7 @@ struct SyncEnrollmentSession: PairingSessionDerivations {
         memberCode = SyncEnrollmentDerivation.memberCode(qrSecret: link.pairing.secret, transcript: hash)
     }
 
-    private func makeResult(peer: PairingSession.Peer, transcript: Data, confirmation: SyncEnrollmentConfirmation,
+    private func makeResult(peer: PairingSession.Peer, transcript: SyncDigest, confirmation: SyncEnrollmentConfirmation,
                             sealed: DeviceEnvelope?) -> SyncEnrollmentResult {
         let own = (card: ownCard, name: ownDisplayName), other = (card: peer.card, name: peer.displayName)
         let (member, joiner) = role == .member ? (own, other) : (other, own)

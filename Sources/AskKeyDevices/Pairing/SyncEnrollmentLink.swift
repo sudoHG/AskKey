@@ -66,41 +66,37 @@ public enum SyncEnrollmentDerivation {
     /// `T = H(S("enrollment transcript") ‖ link ‖ joinerCard ‖ commitment ‖ memberCard ‖ nonce ‖ joinerSecret)`,
     /// in ADR 0015's order with the joining Mac as responder. The library ID is bound through the link.
     public static func transcript(link: Data, joinerCard: Data, commitment: Data, memberCard: Data, nonce: Data,
-                                  joinerSecret: Data) -> Data {
-        var hash = SHA256()
-        for part in [SyncLabel.v1("enrollment transcript"), link, joinerCard, commitment, memberCard, nonce, joinerSecret] {
-            hash.update(data: part)
-        }
-        return Data(hash.finalize())
+                                  joinerSecret: Data) -> SyncDigest {
+        SyncLabel.hash(SyncLabel.v1("enrollment transcript"), link, joinerCard, commitment, memberCard, nonce, joinerSecret)
     }
 
     /// Code 1, shown on the joining Mac after its reveal and typed on the member.
-    public static func joinerCode(qrSecret: Data, transcript: Data) -> PairingCode {
+    public static func joinerCode(qrSecret: Data, transcript: SyncDigest) -> PairingCode {
         code(qrSecret: qrSecret, transcript: transcript, label: "joiner code")
     }
 
     /// Code 2, shown on the member once code 1 matched and the member authenticated, and typed
     /// on the joining Mac.
-    public static func memberCode(qrSecret: Data, transcript: Data) -> PairingCode {
+    public static func memberCode(qrSecret: Data, transcript: SyncDigest) -> PairingCode {
         code(qrSecret: qrSecret, transcript: transcript, label: "member code")
     }
 
     /// `H(S("enrollment tag") ‖ T)`, the Add record's plaintext `enrollmentTag`.
-    public static func enrollmentTag(transcript: Data) -> Data {
-        Data(SHA256.hash(data: SyncLabel.v1("enrollment tag") + transcript))
+    public static func enrollmentTag(transcript: SyncDigest) -> SyncDigest {
+        SyncLabel.hash(SyncLabel.v1("enrollment tag"), transcript.rawValue)
     }
 
     /// The 103 bytes the joining Mac's approval pair covers:
     /// `S("enrollment confirmation") ‖ libraryID ‖ joinerID ‖ T`.
-    public static func confirmationBytes(libraryID: SyncID, joinerID: DeviceID, transcript: Data) -> Data {
-        SyncLabel.v1("enrollment confirmation") + libraryID.rawValue + joinerID.rawValue + transcript
+    public static func confirmationBytes(libraryID: SyncID, joinerID: DeviceID, transcript: SyncDigest) -> Data {
+        SyncLabel.v1("enrollment confirmation") + libraryID.rawValue + joinerID.rawValue + transcript.rawValue
     }
 
     public static func deadline(qrExpiry: Date) -> Date { qrExpiry.addingTimeInterval(deadlineExtension) }
 
     /// `K(qrSecret, T, S(label), 4)` read as a big-endian `u32` modulo 1,000,000.
-    private static func code(qrSecret: Data, transcript: Data, label: String) -> PairingCode {
-        let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: qrSecret), salt: transcript,
+    private static func code(qrSecret: Data, transcript: SyncDigest, label: String) -> PairingCode {
+        let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: qrSecret), salt: transcript.rawValue,
                                          info: SyncLabel.v1(label), outputByteCount: 4)
         let value = key.withUnsafeBytes { $0.reduce(UInt32(0)) { $0 << 8 | UInt32($1) } }
         return PairingCode(value: value % 1_000_000)
