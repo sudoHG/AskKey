@@ -15,6 +15,7 @@ extension Vault {
             key: key,
             existing: nil
         )
+        try checkDeliveryMappings(prepared, replacing: nil, key: key)
         try store.insertCredential(prepared)
         return try managedCredential(from: prepared, key: key, includeSecrets: false)
         }
@@ -33,6 +34,7 @@ extension Vault {
                 throw VaultError.credentialNotFound(id)
             }
             let prepared = try preparedBundleRecord(from: input, id: id, key: key, existing: existing)
+            try checkDeliveryMappings(prepared, replacing: existing, key: key)
             try store.updateCredential(prepared)
             return prepared
         }
@@ -53,9 +55,10 @@ extension Vault {
         let key = try requireKey()
         let imported = try CredentialBundleValidator.validatedComponents(components)
         let prepared = try performCredentialMutation(id: id) {
-            guard var existing = try store.fetchCredential(id: id) else {
+            guard let stored = try store.fetchCredential(id: id) else {
                 throw VaultError.credentialNotFound(id)
             }
+            var existing = stored
             // Deliveries come from the authenticated metadata the owner was
             // shown. The outgoing material is never validated against current
             // import limits, so historical credentials stay replaceable.
@@ -75,6 +78,7 @@ extension Vault {
             existing.byteSize = nil
             existing.contentDigest = nil
             existing.updatedAt = sharedDateFormatter.string(from: currentDate)
+            try checkDeliveryMappings(existing, replacing: stored, key: key)
             try store.updateCredential(existing)
             return existing
         }

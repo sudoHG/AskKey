@@ -1,4 +1,5 @@
 import Foundation
+import AskKeyBroker
 
 public enum BackupImportError: Error, Equatable, Sendable {
     /// The library changed since the plan was made, or a recycled credential
@@ -18,6 +19,16 @@ public struct BackupImportAddition: Equatable, Sendable {
     public let name: String
     /// A recycled backup credential is added to the Recycle Bin.
     public let isRecycled: Bool
+    /// A delivery mapping agents cannot use until it is changed (ADR 0017).
+    /// The import keeps it unchanged.
+    public let deniedMapping: String?
+
+    init(backupName: String, name: String, isRecycled: Bool, deniedMapping: String? = nil) {
+        self.backupName = backupName
+        self.name = name
+        self.isRecycled = isRecycled
+        self.deniedMapping = deniedMapping
+    }
 
     public var isRenamed: Bool { name != backupName }
 }
@@ -64,7 +75,8 @@ public struct BackupImportPlan: Sendable, CustomStringConvertible, CustomDebugSt
     init(backupCreatedAt: Date, outcome: BackupImportPlanner.Outcome, libraryDigest: Data) {
         self.backupCreatedAt = backupCreatedAt
         additions = outcome.credentials.map {
-            .init(backupName: $0.source.name, name: $0.name, isRecycled: $0.source.deletedAt != nil)
+            .init(backupName: $0.source.name, name: $0.name, isRecycled: $0.source.deletedAt != nil,
+                  deniedMapping: DeliveryEnvironmentPolicy.firstDenied($0.source.components.map(\.delivery)))
         }
         skippedIdentical = outcome.skippedIdentical
         skippedInRecycleBin = outcome.skippedInRecycleBin

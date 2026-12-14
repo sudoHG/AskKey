@@ -17,13 +17,14 @@ enum FrozenEditorCopy {
     static var addFileAction: String { appLocalized("Add File Key") }
     static var customAddActions: [String] { [addTextAction, addFileAction] }
     static var contentHiddenLabel: String { appLocalized("Content hidden") }
+    static var keepInAppLabel: String { appLocalized("Keep in App Only") }
 
     /// The environment variable (or temporary-file variable) a component is delivered as.
     static func deliveryLabel(for component: CredentialComponentDraft) -> String {
         switch component.delivery {
         case nil: return component.name
         case .some(.environmentVariable(let name)), .some(.temporaryFile(let name)): return name
-        case .some(.none): return appLocalized("Keep in App Only")
+        case .some(.none): return keepInAppLabel
         }
     }
 

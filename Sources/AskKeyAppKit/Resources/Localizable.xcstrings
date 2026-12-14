@@ -1,6 +1,14 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Change the mapping %@ to use this credential.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Change the mapping %@ to use this credential." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "修改映射 %@ 后才能使用这条凭证。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Change the mapping %@ to use this credential.!!]" } }
+      }
+    },
     "Antigravity": {
       "extractionState": "manual",
       "localizations": {

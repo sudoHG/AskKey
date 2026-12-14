@@ -73,6 +73,26 @@ final class AgentSamplePromptTests: AskKeyAppTestCase {
         XCTAssertEqual(sample(credentials), "API 2")
     }
 
+    func testCredentialsWithAMappingDeliveryRefusesAreNotSuggested() {
+        let credentials = [
+            credential(name: "Alpha", deliveries: [.environmentVariable("NODE_OPTIONS")]),
+            credential(name: "Alpha Mixed", deliveries: [.environmentVariable("SYNTHETIC_TOKEN"), .temporaryFile("BASH_ENV")]),
+            credential(name: "Alpha Single", deliveries: [], kind: .text, mapping: "PATH"),
+            credential(name: "Beta"),
+            credential(name: "Gamma"),
+        ]
+        XCTAssertEqual(sample(credentials), "Beta")
+    }
+
+    func testLibraryWhereEveryMappingIsRefusedHasNoSample() {
+        XCTAssertNil(sample([
+            credential(name: "Alpha", deliveries: [.environmentVariable("NODE_OPTIONS")]),
+            credential(name: "Beta", deliveries: [.none, .temporaryFile("dyld_insert_libraries")]),
+            credential(name: "Gamma", deliveries: [], kind: .file, mapping: "GIT_CONFIG_GLOBAL"),
+            credential(name: "Delta", deliveries: [.environmentVariable("SYNTHETIC_TOKEN"), .environmentVariable("PAGER")]),
+        ]))
+    }
+
     private func sample(_ credentials: [ManagedTextCredential]) -> String? {
         AgentOnboardingCopy.sampleCredentialName(in: credentials, now: now)
     }

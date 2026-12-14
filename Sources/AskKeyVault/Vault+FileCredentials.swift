@@ -226,6 +226,7 @@ extension Vault {
         return try performCredentialCreation(using: authenticator) {
         let key = try requireKey()
         let prepared = try preparedFileRecord(from: input, id: UUID().uuidString, key: key, existing: nil)
+        try checkDeliveryMappings(prepared, replacing: nil, key: key)
         try store.insertCredential(prepared)
         return try managedCredential(from: prepared, key: key, includeSecrets: false)
         }
@@ -244,6 +245,7 @@ extension Vault {
                 throw VaultError.credentialNotFound(id)
             }
             let prepared = try preparedFileRecord(from: input, id: existing.id, key: key, existing: existing)
+            try checkDeliveryMappings(prepared, replacing: existing, key: key)
             try store.updateCredential(prepared)
             return prepared
         }
