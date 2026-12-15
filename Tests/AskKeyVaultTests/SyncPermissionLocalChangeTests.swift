@@ -103,8 +103,10 @@ final class SyncPermissionLocalChangeTests: SyncPermissionTestCase {
                                arguments: [ids[4]])
             }
 
-            XCTAssertEqual(Set(try purge()), Set([ids[0], ids[1], ids[3]]), "round \(round)")
-            XCTAssertEqual(Set(try vault.listRecycledTextCredentials().map(\.id)), Set([ids[2], ids[4]]), "round \(round)")
+            // T8a: a local-only conflict refuses a permanent deletion too, a purge's included.
+            XCTAssertEqual(Set(try purge()), Set([ids[0], ids[1]]), "round \(round)")
+            XCTAssertEqual(Set(try vault.listRecycledTextCredentials().map(\.id)), Set([ids[2], ids[3], ids[4]]),
+                           "round \(round)")
             try store.readSyncTables { tables in
                 XCTAssertNotNil(try tables.recycleClock(credentialID: ids[2]), "a skipped credential keeps its clock")
                 XCTAssertNotNil(try tables.recycleClock(credentialID: ids[4]))

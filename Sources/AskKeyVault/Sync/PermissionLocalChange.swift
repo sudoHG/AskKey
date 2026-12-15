@@ -26,8 +26,8 @@ extension VaultStore {
     ///   during a freeze does not turn an Allow base into the Ask every time the row shows.
     /// - While a hold, a published conflict or a collision is open, only a Hide, a
     ///   permission choice of Hidden, is taken; every other change throws `refusal`.
-    ///   During a local-only conflict, edits to this Mac's revision are taken and keep
-    ///   the reason.
+    ///   During a local-only conflict, edits to this Mac's revision and a Hide are taken
+    ///   and keep the reason; another permission choice, a recycle or a restore throws.
     /// - The proposed row gets the effective permission, so it never holds a base that a
     ///   stricter reason caps.
     /// - On a member, the change updates the item's intent (`captureSyncChange`), with Use
@@ -45,6 +45,11 @@ extension VaultStore {
         }
         let isChoice = write == .permissionChoice
         if state.localChangeLimit == .choicesAndHide, !(isChoice && chosen == .hidden) { throw refusal }
+        if state.localChangeLimit == .localOnlyConflict {
+            let lifecycle: Bool = current.deletedAt != proposed.deletedAt
+            let otherChoice: Bool = (isChoice || proposed.permission != current.permission) && chosen != .hidden
+            if lifecycle || otherChoice { throw refusal }
+        }
         let choice = isChoice || proposed.permission != current.permission ? chosen : nil
         if choice != nil { state.choose(chosen) }
         proposed.permission = state.effective.rawValue
@@ -52,29 +57,35 @@ extension VaultStore {
         try tables.save(record)
         try captureSyncChange(tables, current: current, proposed: proposed, before: before, after: state,
                               choice: choice, capture: capture)
+        // The revision keeps the person's expiry; the row keeps every open conflict's shorter one (Astra R2-3).
+        if state.localChangeLimit == .localOnlyConflict, let original = try tables.itemRecord(credentialID: current.id) {
+            let mine = SyncRowLimits(deletedAt: proposed.deletedAt, expiresAt: proposed.expiresAt)
+            proposed.expiresAt = try tables.foldingOpenDecisions(of: original, into: mine, now: Date()).expiresAt
+        }
     }
 
-    /// A permanent deletion is refused while a hold, a published conflict or a collision
-    /// is open, as every change other than Hide is.
+    /// A permanent deletion is refused while a hold, a conflict, local-only included, or a
+    /// collision is open, as every change other than Hide is.
     func requireLocalSyncRemoval(_ db: Database, credentialID: String,
                                  refusal: VaultError = .credentialSyncDecisionPending) throws {
         guard try allowsLocalSyncRemoval(db, credentialID: credentialID) else { throw refusal }
     }
 
-    /// Whether a hold, a published conflict or a collision is open on the credential, so a
-    /// local change other than Hide would be refused. A bound row that does not open counts.
+    /// Whether a hold, a conflict or a collision is open on the credential, so a permanent
+    /// deletion, and every local change other than Hide unless the only open conflicts are
+    /// local-only, would be refused. A bound row that does not open counts.
     func isSyncDecisionPending(_ db: Database, credentialID: String) throws -> Bool {
         try !allowsLocalSyncRemoval(db, credentialID: credentialID)
     }
 
     /// Whether a permanent deletion, the person's or a purge's, may remove the credential:
-    /// not while a hold, a published conflict or a collision is open. A bound row that
-    /// does not open counts as undecided.
+    /// not while a hold, a conflict, local-only included, or a collision is open. A bound
+    /// row that does not open counts as undecided.
     func allowsLocalSyncRemoval(_ db: Database, credentialID: String) throws -> Bool {
         guard let tables = try syncTables(in: db) else { return true }
         do {
             guard let record = try tables.boundRecord(credentialID: credentialID) else { return true }
-            return try record.permission().localChangeLimit != .choicesAndHide
+            return try record.permission().localChangeLimit == .none
         } catch SyncStorageError.rowRefused {
             return false
         }

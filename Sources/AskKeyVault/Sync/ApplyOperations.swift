@@ -26,13 +26,16 @@ extension Vault {
         let plan = try syncNamePlan(arrivals, context: context)
         for position in plan.lost { arrivals[position]?.lostName = true }
         var outcomes = [SyncApplyOutcome](repeating: .setAside, count: items.count)
+        var reoffer: [SyncInboundItem] = []
         for step in plan.steps(count: items.count) {
             switch step {
             case .one(let position):
                 guard let arrival = arrivals[position] else { continue }
-                outcomes[position] = try applySyncStep(context: context) { store, db, environment in
+                let applied = try applySyncStep(context: context) { store, db, environment in
                     try store.applySyncArrival(db, arrival, environment: environment)
-                }.outcomes[0]
+                }
+                outcomes[position] = applied.outcomes[0]
+                reoffer += applied.reoffer
             case .cycle(let positions):
                 for (position, outcome) in zip(positions, try applySyncRenameCycle(positions.compactMap { arrivals[$0] },
                                                                                    context: context)) {
@@ -40,6 +43,9 @@ extension Vault {
                 }
             }
         }
+        // An original whose own branch a cleanup closed meets its conflicting versions again, so one that
+        // now dominates this Mac's side applies; they were processed before, so only their effect counts.
+        if !reoffer.isEmpty { _ = try applySyncItems(reoffer, context: context) }
         return outcomes
     }
 

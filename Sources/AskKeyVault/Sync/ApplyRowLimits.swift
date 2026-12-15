@@ -34,6 +34,34 @@ struct SyncRowLimits: Equatable {
     }
 }
 
+extension SyncTables {
+    /// `base` with the restrictions of every open conflicting version, open branch and open collision of the
+    /// original `record` folded in: what the row carries while those decisions are open.
+    func foldingOpenDecisions(of record: SyncItemRecord, into base: SyncRowLimits, now: Date) throws -> SyncRowLimits {
+        var limits = base
+        var open: [SyncStoredVersion] = record.payload.conflicts ?? []
+        open += try openBranches(of: record).compactMap(\.payload.applied)
+        open += try collisions(on: record.itemID)
+        for stored in open {
+            guard let content = try? SyncItemContent(try stored.version()) else {
+                throw SyncStorageError.rowRefused(table: SyncTable.records.rawValue)
+            }
+            limits = try limits.folding(content.limits(now: now))
+        }
+        return limits
+    }
+
+    /// The open branches of the original `record`. A branch this Mac built no longer counts once it stopped
+    /// standing for this Mac's side (Fable R1-11): a version that took it in applied, and only its cleanup,
+    /// which other Macs need, is still to come.
+    func openBranches(of record: SyncItemRecord) throws -> [SyncItemRecord] {
+        try branchRecords(origin: record.itemID).filter { branch in
+            guard branch.payload.closed != true else { return false }
+            return branch.payload.createdHere != true || branch.itemID.rawValue == record.payload.ownBranch
+        }
+    }
+}
+
 extension SyncItemContent {
     /// What a version does to the row: a credential version its recycle state and expiry, a
     /// tombstone a recycle now.
@@ -60,13 +88,7 @@ extension SyncApplyTransaction {
     /// `base` with the restrictions of every open conflicting version, open branch and open
     /// collision of the original `record` folded in.
     func foldingOpenConflicts(of record: SyncItemRecord, into base: SyncRowLimits) throws -> SyncRowLimits {
-        var limits = base
-        let branches = try tables.branchRecords(origin: record.itemID).filter { $0.payload.closed != true }
-        let open = (record.payload.conflicts ?? []) + branches.compactMap(\.payload.applied)
-        for stored in try open + tables.collisions(on: record.itemID) {
-            limits = try limits.folding(try storedContent(stored).limits(now: environment.now))
-        }
-        return limits
+        try tables.foldingOpenDecisions(of: record, into: base, now: environment.now)
     }
 
     /// Recomputes the row of the original's credential once a conflict on it was replaced or

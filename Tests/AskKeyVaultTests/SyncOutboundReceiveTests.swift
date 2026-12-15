@@ -27,8 +27,9 @@ final class SyncOutboundReceiveTests: SyncOutboundTestCase {
         let built = try XCTUnwrap(try build(library, macs).first { $0.itemID == otherRemote.version.itemID })
         XCTAssertEqual(try receive(library, macs, arrival(built)), [.confirmed], "its own version, fetched")
         XCTAssertEqual(try record(library, built.itemID)?.payload.applied?.bytes, built.bytes)
-        let after = try macs.item("B", built.itemID, ["B": 2, "Here": 1], content: Macs.credential(
-            "SYNTHETIC-BUILT", value: "synthetic-after"))
+        // The conflict on the first item built its branch in the same pass, with a counter of its own.
+        let after = try macs.item("B", built.itemID, ["B": 2, "Here": built.vector.counter(for: try here(macs))],
+                                  content: Macs.credential("SYNTHETIC-BUILT", value: "synthetic-after"))
         XCTAssertEqual(try receive(library, macs, after), [.applied], "a version built on it applies")
         XCTAssertEqual(try value(library, otherID), "synthetic-after")
     }
@@ -154,13 +155,21 @@ final class SyncOutboundReceiveTests: SyncOutboundTestCase {
         XCTAssertEqual(try receive(library, macs, try group(macs, "B", pending, ["B": 1], "SYNTHETIC-OTHER")), [.conflict])
 
         try library.vault.createCredentialGroup("SYNTHETIC-BUILT", using: .allow)
-        let built = try XCTUnwrap(try build(library, macs).first, "the conflicting group waits for its resolution")
+        let versions = try build(library, macs)
+        // T8a: the conflicting group takes its automatic resolution, `present` true over both sides.
+        let resolved = try XCTUnwrap(versions.first { $0.itemID == pending })
+        XCTAssertEqual(try groupObject(resolved.content).name, "SYNTHETIC-PENDING")
+        XCTAssertEqual(try groupObject(resolved.content).present, true)
+        XCTAssertNil(try record(library, pending)?.payload.conflicts)
+        let built = try XCTUnwrap(versions.first { $0.itemID != pending })
         XCTAssertEqual(try groupObject(built.content).name, "SYNTHETIC-BUILT")
         XCTAssertEqual(try receive(library, macs, try group(macs, "B", built.itemID, ["B": 1], "SYNTHETIC-THEIRS")),
                        [.conflict])
-        XCTAssertEqual(try receive(library, macs, try group(macs, "B", built.itemID, ["B": 1, "Here": 1], "SYNTHETIC-BUILT")),
-                       [.applied])
-        XCTAssertEqual(try library.vault.syncBuiltVersions(), [], "the applied version retired the built one")
+        let mine = built.vector.counter(for: try here(macs))
+        XCTAssertEqual(try receive(library, macs, try group(macs, "B", built.itemID, ["B": 1, "Here": mine],
+                                                            "SYNTHETIC-BUILT")), [.applied])
+        XCTAssertEqual(try library.vault.syncBuiltVersions().map(\.bytes), [resolved.bytes],
+                       "the applied version retired the built one")
     }
 
     /// Astra R1-4: a version in a newer content format, held unapplied, stops every build of its item
@@ -198,8 +207,8 @@ final class SyncOutboundReceiveTests: SyncOutboundTestCase {
     }
 
     /// Fable R1-2 and R1-7: an open hold, collision or local decision builds only a restriction; a
-    /// conflict on the original builds none, since that restriction belongs on this Mac's branch.
-    func testOpenDecisionsBuildRestrictionsOnlyAndAConflictOnTheOriginalBuildsNone() async throws {
+    /// conflict on the original builds this Mac's branch instead (T8a), which carries the Hide.
+    func testOpenDecisionsBuildRestrictionsOnlyAndAConflictOnTheOriginalBuildsABranch() async throws {
         let (library, macs) = try await makeMember()
         let (collided, first) = try remoteCredential(library, macs, "SYNTHETIC-COLLIDED")
         let (conflicted, second) = try remoteCredential(library, macs, "SYNTHETIC-CONFLICTED")
@@ -215,10 +224,15 @@ final class SyncOutboundReceiveTests: SyncOutboundTestCase {
         for id in [first, second] { try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow) }
 
         let built = try build(library, macs)
-        XCTAssertEqual(built.map(\.itemID), [collided.version.itemID])
+        XCTAssertEqual(built.first?.itemID, collided.version.itemID)
         let restriction = try object(built.first?.content)
         XCTAssertEqual(restriction.permission, .hidden)
         XCTAssertEqual(restriction.components.first?.value, .text("synthetic-value"), "never the queued content")
-        XCTAssertEqual(try intents(library).count, 2, "both intents stay for their decisions")
+        let branch = try XCTUnwrap(built.last)
+        XCTAssertEqual(branch.kind, .branch)
+        XCTAssertEqual(branch.originID, conflicted.version.itemID)
+        XCTAssertEqual(try object(branch.content).components.first?.value, .text("synthetic-queued"))
+        XCTAssertEqual(try object(branch.content).permission, .hidden)
+        XCTAssertEqual(try intents(library).count, 1, "the collided intent stays for its decision")
     }
 }

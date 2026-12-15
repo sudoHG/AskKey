@@ -78,9 +78,16 @@ extension SyncTables {
         try rows(.records, where: ["kind": Int64(kind.rawValue)]).map(Self.itemRecord)
     }
 
-    /// The branch rows whose applied version names `origin`.
+    /// The branch rows whose applied version, or for a branch built here and not yet confirmed whose built
+    /// version, names `origin`.
     func branchRecords(origin: SyncID) throws -> [SyncItemRecord] {
-        try itemRecords(kind: .branch).filter { try $0.payload.applied?.version().originID == origin }
+        try itemRecords(kind: .branch).filter { try branchOrigin($0) == origin }
+    }
+
+    /// The original a branch record belongs to.
+    func branchOrigin(_ record: SyncItemRecord) throws -> SyncID? {
+        if let applied = try record.payload.applied?.version() { return applied.originID }
+        return try builtVersion(record.itemID)?.value.version().originID
     }
 
     func save(_ record: SyncItemRecord) throws {

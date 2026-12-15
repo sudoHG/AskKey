@@ -126,7 +126,7 @@ struct BackupImportPlanner {
             let lastNumber = library.count + assigned.count + 1
             var resolved = false
             for number in 0...lastNumber {
-                let name = number == 0 ? credential.name : try candidate(for: credential.name, suffix: renameSuffix(number))
+                let name = number == 0 ? credential.name : try Self.candidate(for: credential.name, suffix: renameSuffix(number))
                 if let existing = try library.credential(named: name) {
                     guard existing.content == content else { continue }
                     let match = BackupImportMatch(backupName: credential.name, name: existing.name)
@@ -189,7 +189,7 @@ struct BackupImportPlanner {
 
     /// `<name> <suffix>`, with the name shortened so the candidate stays within
     /// the credential name limits.
-    private func candidate(for name: String, suffix rawSuffix: String) throws -> String {
+    static func candidate(for name: String, suffix rawSuffix: String) throws -> String {
         let suffix = rawSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !suffix.isEmpty else { throw BackupImportError.invalidRenameSuffix }
         func fits(_ candidate: String) -> Bool {

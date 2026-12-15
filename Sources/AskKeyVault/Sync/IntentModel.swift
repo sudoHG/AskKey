@@ -28,8 +28,14 @@ package struct SyncVersionReference: Codable, Equatable, Sendable {
     package let entries: [Entry]
 
     init(_ version: SyncItemVersion) {
-        digest = version.digest.rawValue
-        entries = version.vector.entries.map { Entry(device: $0.device.rawValue, counter: $0.counter) }
+        self.init(digest: version.digest, vector: version.vector)
+    }
+
+    /// A base no single version has, such as the pointwise maximum a resolution builds on, named by the
+    /// digest of the version it most recently took in.
+    init(digest: SyncDigest, vector: SyncVersionVector) {
+        self.digest = digest.rawValue
+        entries = vector.entries.map { Entry(device: $0.device.rawValue, counter: $0.counter) }
     }
 
     package func vector() throws -> SyncVersionVector {
@@ -75,6 +81,9 @@ package struct SyncIntent: Codable, Equatable, Sendable {
     package var permission: CredentialPermission?
     /// The local recycle time this Mac publishes; nil when not recycled.
     package var recycledAt: String?
+    /// A resolution's two version digests in ascending byte order (credential-sync spec → Conflicts →
+    /// Resolution plans): its base is the pointwise maximum of both sides. Nil for any other intent.
+    package var resolves: [Data]?
 
     package var item: SyncID {
         get throws {

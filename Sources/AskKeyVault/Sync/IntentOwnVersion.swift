@@ -45,12 +45,37 @@ extension SyncTables {
     }
 
     /// The newer of the item's version built here awaiting confirmation and its applied version: what a
-    /// new intent's base is.
+    /// new intent's base is. While this Mac's side of a conflict on the original lives on a branch it built,
+    /// that branch's newest version stands for it (credential-sync spec → Conflicts).
     func ownVersion(_ record: SyncItemRecord) throws -> SyncItemVersion? {
-        let applied = try record.payload.applied?.version()
-        guard let built = try builtVersion(record.itemID)?.value.version() else { return applied }
+        if let branch = try ownBranchVersion(record) { return branch }
+        return try newestOwn(record.itemID, applied: record.payload.applied)
+    }
+
+    /// The newest version of the branch this Mac built for its side of the conflict open on `record`.
+    func ownBranchVersion(_ record: SyncItemRecord) throws -> SyncItemVersion? {
+        guard let raw = record.payload.ownBranch else { return nil }
+        guard let id = SyncID(rawValue: raw) else { throw SyncStorageError.rowRefused(table: SyncTable.records.rawValue) }
+        return try newestOwn(id, applied: try itemRecord(id)?.payload.applied)
+    }
+
+    /// The newer of an item's built version awaiting confirmation and its applied version.
+    func newestOwn(_ itemID: SyncID, applied stored: SyncStoredVersion?) throws -> SyncItemVersion? {
+        let applied = try stored?.version()
+        guard let built = try builtVersion(itemID)?.value.version() else { return applied }
         guard let applied, applied.vector.compare(built.vector) == .dominates else { return built }
         return applied
+    }
+
+    /// This Mac's own content for a credential item, a deletion as nil: what a pending intent publishes, as a
+    /// build would take it (its revision or base content, with its permission and recycle state), else its newest
+    /// version's content (Fable R1-2, Astra R1-9).
+    func ownContent(_ record: SyncItemRecord) throws -> BackupSnapshot.Credential? {
+        if let intent = try pendingIntent(record.itemID)?.value {
+            guard intent.action != .delete, let encoded = try encodedContent(intent, record: record) else { return nil }
+            return try SyncObjectCoding.storedCredential(encoded)
+        }
+        return try ownCredentialObject(record)
     }
 
     /// The credential object of this Mac's own content for the item: its pending revision, else its
@@ -73,9 +98,13 @@ extension SyncTables {
             let expiry = try ownCredentialObject(record)?.expiresAt
             return SyncRowLimits(deletedAt: intent.recycledAt, expiresAt: expiry.map { sharedDateFormatter.string(from: $0) })
         }
-        guard let built = try builtVersion(record.itemID)?.value.version(),
-              try ownVersion(record)?.digest == built.digest,
-              case .credential(let credential)? = try? SyncItemContent(built) else { return nil }
+        // A version this Mac built: awaiting confirmation, or the branch carrying its side of a conflict.
+        var own = try ownBranchVersion(record)
+        if own == nil, let built = try builtVersion(record.itemID)?.value.version(),
+           try ownVersion(record)?.digest == built.digest {
+            own = built
+        }
+        guard let own, case .credential(let credential)? = try? SyncItemContent(own) else { return nil }
         return SyncRowLimits(deletedAt: credential.deletedAt.map { sharedDateFormatter.string(from: $0) },
                              expiresAt: credential.expiresAt.map { sharedDateFormatter.string(from: $0) })
     }

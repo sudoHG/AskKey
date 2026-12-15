@@ -16,19 +16,49 @@ extension VaultStore {
         let version = try built.value.version()
         try tables.deleteOutbound(sequence: built.sequence)
         guard var record = try tables.itemRecord(itemID) else { return true }
+        let item = SyncInboundItem(version: version, wrapEpoch: wrapEpoch, systemFields: systemFields)
+        if built.value.restrictionOnly, try standInForLocalOnlyConflict(db, tables, &record, item) { return true }
         if let applied = try record.payload.applied?.version(), version.vector.compare(applied.vector) != .dominates {
             return true
         }
-        try record.apply(SyncInboundItem(version: version, wrapEpoch: wrapEpoch, systemFields: systemFields))
+        try record.apply(item)
         try tables.save(record)
         if built.value.restrictionOnly, var intent = try tables.pendingIntent(itemID)?.value {
-            intent.base = SyncVersionReference(version)
+            // A pending resolution keeps the pointwise maximum it was chosen on (Astra R1-6).
+            if intent.resolves != nil, let base = try intent.base?.vector() {
+                intent.base = SyncVersionReference(digest: version.digest, vector: try base.merged(with: version.vector))
+            } else {
+                intent.base = SyncVersionReference(version)
+            }
             try tables.saveIntent(intent)
         }
         if let id = record.credentialID, case .credential(let content)? = try? SyncItemContent(version) {
             _ = try updateSyncPermission(db, credentialID: id) { state in
                 state.synced = content.permission
                 state.fulfillHideIntent(confirmedCurrent: content.permission)
+            }
+        }
+        return true
+    }
+}
+
+extension VaultStore {
+    /// A confirmed Hide published over a local-only conflict's other side stands in for that side: it replaces
+    /// the conflicting version and its reason's source, and the original's applied version and the intent's base
+    /// stay as they were. False when the version is no such Hide.
+    private func standInForLocalOnlyConflict(_ db: Database, _ tables: SyncTables, _ record: inout SyncItemRecord,
+                                             _ item: SyncInboundItem) throws -> Bool {
+        guard let other = try tables.localOnlySide(record), item.version.vector.compare(other.vector) == .dominates,
+              var conflicts = record.payload.conflicts,
+              let index = try conflicts.firstIndex(where: { try $0.version().digest == other.digest }),
+              case .credential(let content)? = try? SyncItemContent(item.version) else { return false }
+        conflicts[index] = SyncStoredVersion(item)
+        record.payload.conflicts = conflicts
+        try tables.save(record)
+        if let id = record.credentialID {
+            _ = try updateSyncPermission(db, credentialID: id) { state in
+                state.remove(.conflict, source: other.digest.rawValue)
+                state.add(.conflict(source: item.version.digest.rawValue, cap: content.permission, isLocalOnly: true))
             }
         }
         return true
