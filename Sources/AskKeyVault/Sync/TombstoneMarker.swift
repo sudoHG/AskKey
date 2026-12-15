@@ -13,11 +13,15 @@ import GRDB
 /// behave exactly as before.
 extension VaultStore {
     /// Sets the deletion marker of the item bound to each credential deleted for good in the
-    /// caller's transaction, keeping the mapping and the rest of the record.
+    /// caller's transaction, keeping the mapping and the rest of the record. On a member the
+    /// purge's tombstone is captured as a delete intent; an item never published, whose unbuilt
+    /// create the delete cancels, leaves nothing to mark.
     func markSyncDeletions(_ db: Database, credentialIDs: [String]) throws {
         guard let tables = try syncTables(in: db) else { return }
         for id in credentialIDs {
-            guard var record = try tables.itemRecord(credentialID: id), record.payload.deleted != true else { continue }
+            guard var record = try tables.itemRecord(credentialID: id) else { continue }
+            if try captureSyncDeletion(tables, record) { continue }
+            guard record.payload.deleted != true else { continue }
             record.payload.deleted = true
             try tables.save(record)
         }
@@ -26,11 +30,11 @@ extension VaultStore {
     /// A restore of a credential whose item holds a tombstone, in the restore's transaction:
     /// the credential moves to a new item, as a credential created here, and the old item keeps
     /// its tombstone and deletion marker without it. The new binding keeps the base, a `freeze`
-    /// reason and a Hide intent; it publishes what a local create of that base publishes with
-    /// Use Allow from other Macs off, the stricter mode, until the setting is applied again. A
+    /// reason and a Hide intent, and publishes its create by the permission table with Use Allow
+    /// from other Macs as `capture` read it; on a member its create intent is recorded. A
     /// conflict still open on the deleted item, even a local-only one, refuses the restore.
     /// `proposed` takes the new binding's effective permission.
-    func restoreSyncItem(_ db: Database, proposed: inout CredentialRecord) throws {
+    func restoreSyncItem(_ db: Database, proposed: inout CredentialRecord, capture: SyncCapture = .unread) throws {
         guard let tables = try syncTables(in: db),
               var deleted = try tables.itemRecord(credentialID: proposed.id),
               try deleted.payload.holdsTombstone() else { return }
@@ -38,15 +42,17 @@ extension VaultStore {
             throw SyncStorageError.rowRefused(table: SyncTable.records.rawValue)
         }
         if old.hasOpenDecision { throw VaultError.credentialSyncDecisionPending }
-        let created = SyncPermissionTable.initial(.local, own: old.base, allowRemote: false)
-        let state = SyncPermissionState(base: created.base, synced: created.synced,
+        let created = SyncPermissionTable.initial(.local, own: old.base, allowRemote: capture.allowRemote)
+        let state = SyncPermissionState(base: created.base, synced: old.publishing(created.synced),
                                         reasons: old.contains(.freeze) ? [.freeze] : [], hasHideIntent: old.hasHideIntent)
         deleted.credentialID = nil
         deleted.payload.permission = nil
         try tables.save(deleted)
-        try tables.save(SyncItemRecord(itemID: .random(), kind: .credential, credentialID: proposed.id,
+        let itemID = SyncID.random()
+        try tables.save(SyncItemRecord(itemID: itemID, kind: .credential, credentialID: proposed.id,
                                        payload: SyncRecordPayload(permission: state)))
         proposed.permission = state.effective.rawValue
+        if try tables.isBound() { try recordSyncCreate(tables, itemID: itemID, row: proposed, publishing: state.synced) }
     }
 }
 
@@ -59,10 +65,12 @@ extension SyncRecordPayload {
 
 extension SyncTables {
     /// The credential items whose credential this Mac deleted for good while their current
-    /// version is no tombstone: each owes one, which the sending path publishes.
+    /// version is no tombstone: each owes one, which its delete intent builds. An item never
+    /// published, with no applied version and none built here, owes nothing.
     package func tombstonesOwed() throws -> [SyncID] {
         try itemRecords(kind: .credential).filter { record in
             try record.payload.deleted == true && !record.payload.holdsTombstone()
+                && (record.payload.applied != nil || builtVersion(record.itemID) != nil)
         }.map(\.itemID)
     }
 }

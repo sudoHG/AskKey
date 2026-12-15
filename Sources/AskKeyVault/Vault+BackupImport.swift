@@ -54,7 +54,7 @@ extension Vault {
         var changed = false
         defer { finishCredentialChange(wasPaused: wasPaused, snapshotChanged: changed) }
         try store.commitBackupImport(records, storedGroups: plan.storedGroups,
-                                     libraryDigest: plan.libraryDigest, key: key)
+                                     libraryDigest: plan.libraryDigest, key: key, capture: syncCapture())
         changed = !records.isEmpty || !plan.storedGroups.isEmpty
         return BackupImportResult(additions: plan.additions, createdGroups: plan.createdGroups)
     }

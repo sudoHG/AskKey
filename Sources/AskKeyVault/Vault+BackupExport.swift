@@ -55,7 +55,7 @@ extension Vault {
         // One authenticated read of every record, recycled ones included, and
         // the stored groups.
         let library = try store.agentOrganizationSnapshot(key: key)
-        let credentials = try library.records.map { try backupCredential(from: $0, key: key) }
+        let credentials = try library.records.map { try $0.snapshotCredential(key: key) }
             .sorted { CredentialName.normalized($0.name) < CredentialName.normalized($1.name) }
         let groups = Set(library.storedGroups).union(credentials.compactMap(\.groupName))
         let snapshot = BackupSnapshot(
@@ -71,25 +71,5 @@ extension Vault {
             throw BackupFileError.invalidContents(issue)
         }
         return snapshot
-    }
-
-    private func backupCredential(from record: CredentialRecord, key: SymmetricKey) throws -> BackupSnapshot.Credential {
-        guard let payloadKind = CredentialPayloadKind(rawValue: record.payloadKind),
-              let permission = CredentialPermission(rawValue: record.permission) else {
-            throw VaultError.databaseError("Credential has an unknown payload kind or permission.")
-        }
-        return .init(
-            name: try VaultCrypto.decrypt(record.encryptedDisplayName, using: key),
-            payloadKind: payloadKind,
-            components: try credentialComponents(from: record, key: key),
-            usageInstructions: try VaultCrypto.decrypt(record.encryptedUsageInstructions, using: key),
-            privateNotes: try VaultCrypto.decrypt(record.encryptedPrivateNotes, using: key),
-            groupName: try record.encryptedGroupName.map { try VaultCrypto.decrypt($0, using: key) },
-            permission: permission,
-            expiresAt: try record.expiresAt.map(parseExpiry),
-            createdAt: try parseExpiry(record.createdAt),
-            updatedAt: try parseExpiry(record.updatedAt),
-            deletedAt: try record.deletedAt.map(parseExpiry)
-        )
     }
 }

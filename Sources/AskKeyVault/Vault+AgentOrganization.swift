@@ -74,7 +74,7 @@ extension Vault {
                 result = try approvalRequests.consumeApproved(requestID: requestID, capability: capability,
                     operationRequest: frozen.approvalRequest) {
                     try store.commitAgentOrganization(frozen, requestID: requestID, capabilityDigest: capabilityDigest,
-                        key: requireKey(), clock: { currentDate })
+                        key: requireKey(), clock: { currentDate }, capture: syncCapture())
                 }
             } catch VaultError.credentialSyncDecisionPending {
                 // A sync decision opened after approval: this organization ends alone.

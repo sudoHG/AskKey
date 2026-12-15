@@ -19,7 +19,7 @@ extension Vault {
             }
             existing.encryptedGroupName = try group.map { try VaultCrypto.encrypt($0, using: key) }
             existing.updatedAt = sharedDateFormatter.string(from: currentDate)
-            try store.updateCredential(existing)
+            try store.updateCredential(existing, capture: syncCapture())
         }
     }
 
@@ -50,7 +50,7 @@ extension Vault {
         var changed = false
         defer { finishCredentialChange(wasPaused: wasPaused, snapshotChanged: changed) }
         _ = try store.editCredentialGroup(name, key: key, deleting: false,
-            updatedAt: sharedDateFormatter.string(from: currentDate))
+            updatedAt: sharedDateFormatter.string(from: currentDate), capture: syncCapture())
         changed = true
     }
 
@@ -67,7 +67,7 @@ extension Vault {
         var changed = false
         defer { finishCredentialChange(wasPaused: wasPaused, snapshotChanged: changed) }
         let matchingIDs = try store.editCredentialGroup(name, key: key, deleting: true,
-            updatedAt: sharedDateFormatter.string(from: currentDate))
+            updatedAt: sharedDateFormatter.string(from: currentDate), capture: syncCapture())
         for id in matchingIDs {
             brokerRequests.cancelPending(credentialID: id)
             approvalRequests.cancelPending(credentialID: id)

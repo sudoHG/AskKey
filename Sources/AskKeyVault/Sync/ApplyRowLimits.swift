@@ -70,12 +70,16 @@ extension SyncApplyTransaction {
     }
 
     /// Recomputes the row of the original's credential once a conflict on it was replaced or
-    /// closed. The base is the applied version's limits; with no applied credential version
-    /// the row's own values stand for it, so recomputing never loosens them.
+    /// closed. The base is this Mac's own version's limits: a pending intent's recycle state and
+    /// expiry, or a version built here, so a credential this Mac recycled and has not sent yet
+    /// stays recycled; else the applied version's. With no applied credential version the row's
+    /// own values stand for it, so recomputing never loosens them.
     mutating func recomputeLimits(_ id: String, original record: SyncItemRecord) throws {
         guard let current = try currentRow(id) else { return }
         var base = SyncRowLimits(deletedAt: current.deletedAt, expiresAt: current.expiresAt)
-        if let applied = record.payload.applied {
+        if let own = try tables.ownLimits(record) {
+            base = own
+        } else if let applied = record.payload.applied {
             let content = try storedContent(applied)
             if case .credential = content { base = content.limits(now: environment.now) }
         }

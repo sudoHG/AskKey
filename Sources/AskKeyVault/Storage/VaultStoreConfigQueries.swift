@@ -31,16 +31,20 @@ extension VaultStore {
         }
     }
 
+    /// On a member, a created group gets an item created here and a deleted one publishes its
+    /// removal, with an intent for every credential it ungroups, in the same transaction.
     func editCredentialGroup(
         _ name: String,
         key: SymmetricKey,
         deleting: Bool,
-        updatedAt: String
+        updatedAt: String,
+        capture: SyncCapture = .unread
     ) throws -> [String] {
         try db.write { db in
             var groups = Set(try CredentialGroupsConfig.read(db, vaultKey: key))
             if deleting { groups.remove(name) } else { groups.insert(name) }
             try CredentialGroupsConfig.write(groups, db, vaultKey: key)
+            try deleting ? captureSyncGroupRemoval(db, name: name) : captureSyncGroupCreation(db, name: name)
             var clearedIDs: [String] = []
             if deleting {
                 for fetched in try CredentialRecord.fetchAll(db) {
@@ -50,7 +54,7 @@ extension VaultStore {
                     var record = current
                     record.encryptedGroupName = nil
                     record.updatedAt = updatedAt
-                    try applyLocalSyncChange(db, current: current, proposed: &record)
+                    try applyLocalSyncChange(db, current: current, proposed: &record, capture: capture)
                     try credentialForPersistence(record).update(db)
                     clearedIDs.append(record.id)
                 }

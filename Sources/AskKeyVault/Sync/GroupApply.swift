@@ -15,38 +15,33 @@ extension SyncApplyTransaction {
         // Other content waits while frozen, and a group has no restriction to apply alone.
         if environment.frozen { return .restricted }
         var record = record ?? SyncItemRecord(itemID: version.itemID, kind: .group)
-        let before = try record.groupNames()
+        let before = try tables.groupNames(record)
         let outcome: SyncApplyOutcome
-        if let newest = try record.payload.applied?.version() {
-            switch SyncVersionVector.arrival(version.vector, digest: version.digest, against: newest.vector,
-                                             digest: newest.digest) {
-            case .ignore: return .ignored
-            case .apply:
-                let open = try (record.payload.conflicts ?? []).filter {
-                    let conflicting = try $0.version()
-                    return !version.resolves.contains(conflicting.digest)
-                        && version.vector.compare(conflicting.vector) != .dominates
-                }
-                record.payload.conflicts = open.isEmpty ? nil : open
-                try record.apply(item)
-                outcome = .applied
-            case .conflict:
-                let known = try (record.payload.conflicts ?? []).map { try $0.version() }
-                if known.contains(where: { $0.vector.compare(version.vector) == .dominates || $0.digest == version.digest }) {
-                    return .ignored
-                }
-                let open = try (record.payload.conflicts ?? []).filter {
-                    version.vector.compare(try $0.version().vector) != .dominates
-                }
-                record.payload.conflicts = open + [SyncStoredVersion(item)]
-                outcome = .conflict
+        // Compared with this Mac's newest version, sent or not: a pending change here is never replaced.
+        switch try tables.ownNewest(record).arrival(version, ownDevice: environment.ownDevice) {
+        case .ignore: return .ignored
+        case .apply:
+            let open = try (record.payload.conflicts ?? []).filter {
+                let conflicting = try $0.version()
+                return !version.resolves.contains(conflicting.digest)
+                    && version.vector.compare(conflicting.vector) != .dominates
             }
-        } else {
+            record.payload.conflicts = open.isEmpty ? nil : open
             try record.apply(item)
             outcome = .applied
+        case .conflict:
+            let known = try (record.payload.conflicts ?? []).map { try $0.version() }
+            if known.contains(where: { $0.vector.compare(version.vector) == .dominates || $0.digest == version.digest }) {
+                return .ignored
+            }
+            let open = try (record.payload.conflicts ?? []).filter {
+                version.vector.compare(try $0.version().vector) != .dominates
+            }
+            record.payload.conflicts = open + [SyncStoredVersion(item)]
+            outcome = .conflict
         }
         try tables.save(record)
-        try updateStoredGroups(removing: before, adding: try record.groupNames(), of: record.itemID)
+        try updateStoredGroups(removing: before, adding: try tables.groupNames(record), of: record.itemID)
         return outcome
     }
 
@@ -61,7 +56,7 @@ extension SyncApplyTransaction {
         let kept = Set(after.map(CredentialName.normalized))
         var others = Set<String>()
         for record in try tables.itemRecords(kind: .group) where record.itemID != itemID {
-            others.formUnion(try record.groupNames().map(CredentialName.normalized))
+            others.formUnion(try tables.groupNames(record).map(CredentialName.normalized))
         }
         for name in before.map(CredentialName.normalized) where !kept.contains(name) && !others.contains(name) {
             names.removeAll { CredentialName.normalized($0) == name }
@@ -95,19 +90,5 @@ extension SyncApplyTransaction {
             if CredentialName.normalized(group) == normalized { return group }
         }
         return nil
-    }
-}
-
-extension SyncItemRecord {
-    /// The names a group item gives the stored group list: its applied version's while present,
-    /// and each open conflicting version's while present.
-    func groupNames() throws -> [String] {
-        guard kind == .group else { return [] }
-        return try ([payload.applied].compactMap { $0 } + (payload.conflicts ?? [])).compactMap { stored in
-            guard case .group(let name, let present)? = try? SyncItemContent(try stored.version()) else {
-                throw SyncStorageError.rowRefused(table: SyncTable.records.rawValue)
-            }
-            return present ? name : nil
-        }
     }
 }

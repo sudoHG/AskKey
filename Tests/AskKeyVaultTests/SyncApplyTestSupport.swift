@@ -34,8 +34,10 @@ final class SyncApplyMacs {
         }
     }
 
-    func context(frozen: Bool = false, excluded: Set<SyncDigest> = []) throws -> SyncApplyContext {
-        SyncApplyContext(eligibility: SyncEligibility(state: try state, excluded: excluded), frozen: frozen)
+    /// `here` names the software Mac this library is, when it is a member.
+    func context(frozen: Bool = false, excluded: Set<SyncDigest> = [], here: String? = nil) throws -> SyncApplyContext {
+        SyncApplyContext(eligibility: SyncEligibility(state: try state, excluded: excluded), frozen: frozen,
+                         ownDevice: try here.map { try identity($0).deviceID })
     }
 
     /// Founds the library as `founder`, who then adds each of `others`.

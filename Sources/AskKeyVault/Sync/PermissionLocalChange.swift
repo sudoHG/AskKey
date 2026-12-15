@@ -30,21 +30,28 @@ extension VaultStore {
     ///   the reason.
     /// - The proposed row gets the effective permission, so it never holds a base that a
     ///   stricter reason caps.
+    /// - On a member, the change updates the item's intent (`captureSyncChange`), with Use
+    ///   Allow from other Macs as `capture` read it before the transaction.
     func applyLocalSyncChange(_ db: Database, current: CredentialRecord, proposed: inout CredentialRecord,
                               write: SyncLocalWrite = .save,
-                              refusal: VaultError = .credentialSyncDecisionPending) throws {
+                              refusal: VaultError = .credentialSyncDecisionPending,
+                              capture: SyncCapture = .unread) throws {
         guard let tables = try syncTables(in: db),
               var record = try tables.boundRecord(credentialID: current.id) else { return }
         var state = try record.permission()
+        let before = state
         guard let chosen = CredentialPermission(rawValue: proposed.permission) else {
             throw VaultError.databaseError("Credential has an unknown permission.")
         }
         let isChoice = write == .permissionChoice
         if state.localChangeLimit == .choicesAndHide, !(isChoice && chosen == .hidden) { throw refusal }
-        if isChoice || proposed.permission != current.permission { state.choose(chosen) }
+        let choice = isChoice || proposed.permission != current.permission ? chosen : nil
+        if choice != nil { state.choose(chosen) }
         proposed.permission = state.effective.rawValue
         record.payload.permission = state
         try tables.save(record)
+        try captureSyncChange(tables, current: current, proposed: proposed, before: before, after: state,
+                              choice: choice, capture: capture)
     }
 
     /// A permanent deletion is refused while a hold, a published conflict or a collision

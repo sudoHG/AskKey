@@ -26,7 +26,8 @@ extension VaultStore {
         resultDigest: String? = nil,
         expectedFileDigest: Data? = nil,
         credentialGroupsKey: SymmetricKey? = nil,
-        rebuildComponents: ((CredentialRecord) throws -> CredentialRecord)? = nil
+        rebuildComponents: ((CredentialRecord) throws -> CredentialRecord)? = nil,
+        capture: SyncCapture = .unread
     ) throws -> AgentTextWriteResult {
         try db.write { db in
             let committedAt = clock()
@@ -59,7 +60,8 @@ extension VaultStore {
             let credentialID: String
             let operation: BrokerApprovalOperation
             switch frozen.mutation {
-            case let .create(record):
+            case var .create(record):
+                try captureSyncCreation(db, &record, capture: capture)
                 try credentialForPersistence(record).insert(db)
                 credentialID = record.id
                 operation = .create
@@ -77,7 +79,8 @@ extension VaultStore {
                 try requireAgentWriteCredentialUnexpired(current, at: committedAt)
                 guard frozen.componentChanges.isEmpty || rebuildComponents != nil else { throw BrokerApprovalError.invalidRequest }
                 var prepared = try rebuildComponents?(current) ?? record
-                try applyLocalSyncChange(db, current: current, proposed: &prepared, refusal: .credentialSyncDecisionPending)
+                try applyLocalSyncChange(db, current: current, proposed: &prepared, refusal: .credentialSyncDecisionPending,
+                                         capture: capture)
                 try credentialForPersistence(prepared).update(db)
                 credentialID = record.id
                 operation = .modify
@@ -92,7 +95,8 @@ extension VaultStore {
                 try requireAgentWriteCredentialUnexpired(current, at: committedAt)
                 var recycled = current
                 recycled.deletedAt = deletedAt
-                try applyLocalSyncChange(db, current: current, proposed: &recycled, refusal: .credentialSyncDecisionPending)
+                try applyLocalSyncChange(db, current: current, proposed: &recycled, refusal: .credentialSyncDecisionPending,
+                                         capture: capture)
                 try credentialForPersistence(recycled).update(db)
                 credentialID = id
                 operation = .delete
@@ -134,6 +138,8 @@ extension VaultStore {
             guard matching == name else { throw VaultError.credentialChanged }
         } else if !creationApproved {
             throw VaultError.credentialChanged
+        } else {
+            try captureSyncGroupCreation(db, name: name)
         }
         if !stored.contains(name) { try CredentialGroupsConfig.write(stored + [name], db, vaultKey: key) }
     }

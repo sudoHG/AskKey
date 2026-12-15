@@ -209,7 +209,8 @@ extension Vault {
             approvalRequest: approval, credentialExpiresAt: nil, mutation: mutation)
         do {
             _ = try store.commitAgentTextWrite(write, requestID: requestID, capabilityDigest: capabilityDigest,
-                clock: { currentDate }, resultDigest: frozen.digest, expectedFileDigest: expectedFileDigest)
+                clock: { currentDate }, resultDigest: frozen.digest, expectedFileDigest: expectedFileDigest,
+                capture: syncCapture())
         } catch VaultError.credentialSyncDecisionPending {
             // A sync decision opened after approval: this write ends alone.
             _ = try? approvalRequests.cancel(requestID: requestID, capability: capability, operationRequest: approval)
@@ -234,8 +235,8 @@ extension Vault {
         let key = try requireKey()
         let prepared = try preparedFileRecord(from: input, id: UUID().uuidString, key: key, existing: nil)
         try checkDeliveryMappings(prepared, replacing: nil, key: key)
-        let tag = try store.insertCredential(prepared)
-        return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
+        let (stored, tag) = try store.insertCredentialReturningRow(prepared, capture: syncCapture())
+        return try managedCredential(from: stored, key: key, includeSecrets: false, rowTag: tag)
         }
     }
 
@@ -255,7 +256,7 @@ extension Vault {
             let prepared = try preparedFileRecord(from: input, id: existing.id, key: key, existing: existing)
             try checkDeliveryMappings(prepared, replacing: existing, key: key)
             return try store.updateCredentialReturningRow(prepared,
-                write: try editorWrite(prepared, replacing: existing, key: key))
+                write: try editorWrite(prepared, replacing: existing, key: key), capture: syncCapture())
         }
         return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
     }

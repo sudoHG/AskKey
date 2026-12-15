@@ -16,8 +16,8 @@ extension Vault {
             existing: nil
         )
         try checkDeliveryMappings(prepared, replacing: nil, key: key)
-        let tag = try store.insertCredential(prepared)
-        return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
+        let (stored, tag) = try store.insertCredentialReturningRow(prepared, capture: syncCapture())
+        return try managedCredential(from: stored, key: key, includeSecrets: false, rowTag: tag)
         }
     }
 
@@ -37,7 +37,7 @@ extension Vault {
             let prepared = try preparedBundleRecord(from: input, id: id, key: key, existing: existing)
             try checkDeliveryMappings(prepared, replacing: existing, key: key)
             return try store.updateCredentialReturningRow(prepared,
-                write: try editorWrite(prepared, replacing: existing, key: key))
+                write: try editorWrite(prepared, replacing: existing, key: key), capture: syncCapture())
         }
         return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
     }
@@ -81,7 +81,7 @@ extension Vault {
             existing.contentDigest = nil
             existing.updatedAt = sharedDateFormatter.string(from: currentDate)
             try checkDeliveryMappings(existing, replacing: stored, key: key)
-            return try store.updateCredentialReturningRow(existing)
+            return try store.updateCredentialReturningRow(existing, capture: syncCapture())
         }
         return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
     }

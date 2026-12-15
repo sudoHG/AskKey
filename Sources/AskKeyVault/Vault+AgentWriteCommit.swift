@@ -88,7 +88,8 @@ extension Vault {
                     credentialGroupsKey: try requireKey(),
                     rebuildComponents: frozen.componentChanges.isEmpty ? nil : { current in
                         try self.rebuildAgentWriteComponents(frozen, current: current, key: self.requireKey())
-                    }
+                    },
+                    capture: syncCapture()
                 )
             }
             agentTextWrites.remove(operationID: request.operationID)

@@ -97,17 +97,18 @@ package struct SyncPermissionChange: Equatable, Sendable {
 extension VaultStore {
     /// Changes the permission state of the credential bound to an item and, in the
     /// caller's transaction, sets its row's permission to the state's effective one.
-    /// Nil when no item is bound to the credential, its row is gone (a mapping kept
-    /// after a permanent deletion), or the library is before 0004.
+    /// Nil when no item is bound to the credential, its row is gone, or the library is
+    /// before 0004. A mapping kept after a permanent deletion keeps the change, its
+    /// reasons and holds included, for the decisions still open on its item.
     func updateSyncPermission(_ db: Database, credentialID: String,
                               _ change: (inout SyncPermissionState) throws -> Void) throws -> SyncPermissionChange? {
         guard let tables = try syncTables(in: db),
-              var record = try tables.boundRecord(credentialID: credentialID),
-              try CredentialRecord.exists(db, key: credentialID) else { return nil }
+              var record = try tables.boundRecord(credentialID: credentialID) else { return nil }
         var state = try record.permission()
         try change(&state)
         record.payload.permission = state
         try tables.save(record)
+        guard try CredentialRecord.exists(db, key: credentialID) else { return nil }
         return try storeEffectivePermission(db, credentialID: credentialID, state: state)
     }
 
@@ -125,7 +126,7 @@ extension VaultStore {
     func bindSyncPermission(_ db: Database, credentialID: String, itemID: SyncID,
                             binding: SyncPermissionTable.Binding, allowRemote: Bool) throws -> SyncPermissionChange {
         guard let tables = try syncTables(in: db) else { throw SyncStorageError.unavailable }
-        let own = try storedPermission(db, credentialID: credentialID).permission
+        let (row, own) = try storedPermission(db, credentialID: credentialID)
         let existing = try tables.boundRecord(credentialID: credentialID)
         let refused = SyncStorageError.rowRefused(table: SyncTable.records.rawValue)
         if let existing, existing.itemID != itemID { throw refused }
@@ -135,6 +136,8 @@ extension VaultStore {
         let state = SyncPermissionTable.initial(binding, own: own, allowRemote: allowRemote)
         record.payload.permission = state
         try tables.save(record)
+        // A credential this Mac brings is published as a local create of the row's permission.
+        if existing == nil, binding == .local { try recordSyncCreate(tables, itemID: itemID, row: row, publishing: state.synced) }
         return try storeEffectivePermission(db, credentialID: credentialID, state: state)
     }
 
