@@ -451,7 +451,8 @@ final class SyncChainTests: XCTestCase {
         let addD = macs.statements[3]
         let removeB = try await macs.append(removal(macs.admission("B"), 2), by: "A", to: ["A", "C", "D"])
         let removeA = try await macs.append(removal(macs.admission("A"), 2), by: "B", after: addD, to: ["B", "C", "D"])
-        // On the chosen branch C and D rotate side by side; A then removes D, and C leaves.
+        // On the chosen branch C and D rotate side by side, a fork no one chose; along C's side A
+        // removes D, and C leaves.
         let byC = try await macs.append(rotation(3), by: "C", after: removeB, to: ["A", "C", "D"])
         let byD = try await macs.append(rotation(3), by: "D", after: removeB, to: ["A", "C", "D"])
         let removeD = try await macs.append(removal(macs.admission("D"), 4), by: "A", after: byC, to: ["A", "C"])
@@ -460,13 +461,46 @@ final class SyncChainTests: XCTestCase {
         let olderByC = try await macs.append(rotation(2), by: "C", after: addC, to: ["A", "B", "C"])
         let chain = try macs.chain(chosen: [removeB.digest], following: leaveC.digest)
         XCTAssertEqual(chain.tip, leaveC)
-        XCTAssertEqual(chain.ignored, [removeA.digest, byD.digest])
-        XCTAssertEqual(chain.forks, [.init(predecessor: addC.digest, children: [addD.digest, olderByC.digest].sorted(),
-                                           followed: addD.digest, isChosen: false)])
+        // B's Remove is on the chosen branch; D's lies below the unchosen fork at removeB, so it
+        // cannot hide that fork.
+        XCTAssertEqual(chain.ignored, [removeA.digest])
+        XCTAssertEqual(chain.forks, [
+            .init(predecessor: addC.digest, children: [addD.digest, olderByC.digest].sorted(), followed: addD.digest, isChosen: false),
+            .init(predecessor: removeB.digest, children: [byC.digest, byD.digest].sorted(), followed: byC.digest, isChosen: false),
+        ])
         XCTAssertTrue(chain.hasOpenFork)
-        XCTAssertEqual(chain.branch(of: byD.digest), .rejected)
+        XCTAssertEqual(chain.branch(of: byD.digest), .competing)
         XCTAssertEqual(chain.branch(of: olderByC.digest), .competing)
         XCTAssertEqual(chain.state.members.map(\.digest), [macs.found.digest])
+    }
+
+    func testARemoveBelowAnUnchosenForkNeverHidesIt() async throws {
+        // A departed Mac hides the real Remove of itself, so this Mac followed its counter-Remove;
+        // an unrelated choice earlier on the chain must not let that counter-Remove discard the
+        // real one when it is saved again.
+        let macs = SyncTestMacs()
+        try await macs.found("A")
+        let addB = try await macs.append(macs.add("B"), by: "A")
+        let addC = try await macs.append(macs.add("C"), by: "A")
+        let addD = try await macs.append(macs.add("D"), by: "A")
+        let earlier = try await macs.append(rotation(2), by: "A", after: addB, to: ["A", "B"])
+        let real = try await macs.append(removal(macs.admission("B"), 2), by: "C", after: addD, to: ["A", "C", "D"])
+        let hostile = try await macs.append(removal(macs.admission("C"), 2), by: "B", after: addD, to: ["A", "B", "D"])
+        let open = SyncChain.Fork(predecessor: addD.digest, children: [real.digest, hostile.digest].sorted(),
+                                  followed: hostile.digest, isChosen: false)
+        let chain = try macs.chain(chosen: [addC.digest], following: hostile.digest)
+        XCTAssertEqual(chain.tip, hostile)
+        XCTAssertEqual(chain.ignored, [])
+        XCTAssertEqual(chain.forks, [
+            .init(predecessor: addB.digest, children: [addC.digest, earlier.digest].sorted(), followed: addC.digest, isChosen: true),
+            open,
+        ])
+        XCTAssertEqual(chain.forks.filter { !$0.isChosen }, [open])
+        XCTAssertTrue(chain.hasOpenFork)
+        XCTAssertEqual(chain.branch(of: real.digest), .competing)
+        // The same without the earlier choice.
+        XCTAssertEqual(try macs.chain(following: hostile.digest).forks.filter { !$0.isChosen }.map(\.predecessor),
+                       [addB.digest, addD.digest])
     }
 
     func testTheMemberLimitAppliesToEachBranch() async throws {

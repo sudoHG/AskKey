@@ -51,7 +51,9 @@ public struct SyncChain: Sendable {
     /// follows it, or statements whose predecessor has not arrived.
     public let unlinked: Set<SyncDigest>
     /// Valid statements at a fork on the path that a choice discards: those signed by an
-    /// admission that a Remove on the path after a chosen fork ended (Freeze and branch choice).
+    /// admission that a Remove on the chosen branch ended (Freeze and branch choice). A Remove
+    /// counts only while the path runs through a chosen branch: after a fork with a chosen child
+    /// and before any later fork left with more than one competing child unchosen.
     public let ignored: Set<SyncDigest>
     private let links: [SyncDigest: Link]
     /// Each valid statement's valid children, ascending.
@@ -183,10 +185,12 @@ public struct SyncChain: Sendable {
 
     /// Follows the path from Found. At a fork it takes the chosen child, else the preferred one
     /// (on the ancestry of a chosen statement or of this Mac's last followed one), else stops.
-    /// After a choice, a fork's other children signed by an admission that a Remove on the path
-    /// after a chosen fork ended are ignored. The path is followed again, keeping every child it
-    /// already took, until that set of admissions stops growing; the path only lengthens, so this
-    /// ends.
+    /// A fork's other children signed by an admission that a Remove on the chosen branch ended
+    /// are ignored. Removes are collected only while the path runs through a chosen branch: from
+    /// a fork with a chosen child until a later fork with no choice and more than one competing
+    /// child, so a Remove below a fork the person never chose cannot hide that fork. The path is
+    /// followed again, keeping every child it already took, until the collected admissions stop
+    /// growing; they only grow, so this ends.
     private static func follow(from root: SyncDigest, links: [SyncDigest: Link], children: [SyncDigest: [SyncDigest]],
                                chosen: Set<SyncDigest>, preferred: Set<SyncDigest>)
         -> ([SyncStatement], [Fork], Set<SyncDigest>) {
@@ -196,13 +200,13 @@ public struct SyncChain: Sendable {
             var path = [links[root]!.statement]
             var forks = [Fork]()
             var ignored = Set<SyncDigest>()
-            var firstChoice: UInt32?
+            var targets = Set<SyncDigest>()
+            var onChosenBranch = false
             var current = root
             while let candidates = children[current], !candidates.isEmpty {
                 var next = candidates.count == 1 ? candidates[0] : nil
                 if candidates.count > 1 {
                     let choice = candidates.first { chosen.contains($0) }
-                    if choice != nil, firstChoice == nil { firstChoice = links[current]!.statement.position }
                     let kept = choice ?? candidates.first { preferred.contains($0) }
                     let competing = candidates.filter {
                         $0 == kept || chosen.contains($0) || !removed.contains(links[$0]!.statement.signer)
@@ -211,14 +215,19 @@ public struct SyncChain: Sendable {
                     if competing.count > 1 {
                         forks.append(Fork(predecessor: current, children: competing, followed: kept, isChosen: choice != nil))
                     }
+                    if choice != nil {
+                        onChosenBranch = true
+                    } else if competing.count > 1 {
+                        onChosenBranch = false
+                    }
                     next = kept ?? (competing.count == 1 ? competing[0] : nil)
                 }
                 guard let next else { break }
-                path.append(links[next]!.statement)
+                let statement = links[next]!.statement
+                if onChosenBranch, let target = statement.removalTarget { targets.insert(target) }
+                path.append(statement)
                 current = next
             }
-            guard let firstChoice else { return (path, forks, ignored) }
-            let targets = Set(path.filter { $0.position > firstChoice }.compactMap(\.removalTarget))
             if targets.isSubset(of: removed) { return (path, forks, ignored) }
             removed.formUnion(targets)
             preferred.formUnion(path.map(\.digest))
