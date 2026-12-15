@@ -11,8 +11,8 @@ extension Vault {
         let key = try requireKey()
         let prepared = try preparedRecord(from: input, id: UUID().uuidString, key: key, existing: nil)
         try checkDeliveryMappings(prepared, replacing: nil, key: key)
-        let tag = try store.insertCredential(prepared)
-        return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
+        let (stored, tag) = try store.insertCredentialReturningRow(prepared, capture: syncCapture())
+        return try managedCredential(from: stored, key: key, includeSecrets: false, rowTag: tag)
         }
     }
 
@@ -31,7 +31,7 @@ extension Vault {
             }
             existing.permission = permission.rawValue
             existing.updatedAt = sharedDateFormatter.string(from: currentDate)
-            try store.updateCredential(existing, write: .permissionChoice)
+            try store.updateCredential(existing, write: .permissionChoice, capture: syncCapture())
         }
     }
 
@@ -71,7 +71,8 @@ extension Vault {
             existing.permission = permission.rawValue
             existing.expiresAt = expiresAt.map { sharedDateFormatter.string(from: $0) }
             existing.updatedAt = sharedDateFormatter.string(from: currentDate)
-            try store.updateCredential(existing, write: try editorWrite(existing, replacing: stored, key: key))
+            try store.updateCredential(existing, write: try editorWrite(existing, replacing: stored, key: key),
+                                       capture: syncCapture())
         }
     }
 
@@ -125,7 +126,7 @@ extension Vault {
             let prepared = try preparedRecord(from: input, id: existing.id, key: key, existing: existing)
             try checkDeliveryMappings(prepared, replacing: existing, key: key)
             return try store.updateCredentialReturningRow(prepared,
-                write: try editorWrite(prepared, replacing: existing, key: key))
+                write: try editorWrite(prepared, replacing: existing, key: key), capture: syncCapture())
         }
         return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
     }
@@ -139,7 +140,8 @@ extension Vault {
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         _ = try requireKey()
         try performCredentialMutation(id: id, gate: .management, expectedTag: expectedTag) {
-            try store.recycleCredential(id: id, deletedAt: sharedDateFormatter.string(from: currentDate))
+            try store.recycleCredential(id: id, deletedAt: sharedDateFormatter.string(from: currentDate),
+                                        capture: syncCapture())
         }
     }
 }

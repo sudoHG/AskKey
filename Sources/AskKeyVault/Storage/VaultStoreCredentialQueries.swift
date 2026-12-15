@@ -5,31 +5,45 @@ import AskKeyBroker
 extension VaultStore {
     /// Returns the stored row's tag.
     @discardableResult
-    func insertCredential(_ record: CredentialRecord) throws -> CredentialRowTag {
+    func insertCredential(_ record: CredentialRecord, capture: SyncCapture = .unread) throws -> CredentialRowTag {
+        try insertCredentialReturningRow(record, capture: capture).tag
+    }
+
+    /// On a member the credential is bound to a new item and its create intent
+    /// recorded in the same transaction, so the returned row, with its tag, is
+    /// what was stored.
+    func insertCredentialReturningRow(_ record: CredentialRecord, capture: SyncCapture = .unread) throws
+        -> (record: CredentialRecord, tag: CredentialRowTag) {
         try db.write { db in
+            var record = record
+            try captureSyncCreation(db, &record, capture: capture)
             let sealed = try credentialForPersistence(record)
             try sealed.insert(db)
-            return CredentialRowTag(sealed)
+            return (record, CredentialRowTag(sealed))
         }
     }
 
     /// Returns the stored row's tag.
     @discardableResult
-    func updateCredential(_ record: CredentialRecord, write: SyncLocalWrite = .save) throws -> CredentialRowTag {
-        try updateCredentialReturningRow(record, write: write).tag
+    func updateCredential(_ record: CredentialRecord, write: SyncLocalWrite = .save,
+                          capture: SyncCapture = .unread) throws -> CredentialRowTag {
+        try updateCredentialReturningRow(record, write: write, capture: capture).tag
     }
 
     /// A local change: a credential bound to a sync item stores its effective
     /// permission, so the returned row is what was stored, with its tag. `write`
-    /// says whether the person chose the permission (`SyncLocalWrite`).
-    func updateCredentialReturningRow(_ record: CredentialRecord, write: SyncLocalWrite = .save) throws
+    /// says whether the person chose the permission (`SyncLocalWrite`); `capture`
+    /// is the setting its intent publishes by.
+    func updateCredentialReturningRow(_ record: CredentialRecord, write: SyncLocalWrite = .save,
+                                      capture: SyncCapture = .unread) throws
         -> (record: CredentialRecord, tag: CredentialRowTag) {
         try db.write { db in
             guard let current = try CredentialRecord.fetchOne(db, key: record.id) else {
                 throw VaultError.credentialNotFound(record.id)
             }
             var record = record
-            try applyLocalSyncChange(db, current: try authenticatedCredential(current), proposed: &record, write: write)
+            try applyLocalSyncChange(db, current: try authenticatedCredential(current), proposed: &record, write: write,
+                                     capture: capture)
             let sealed = try credentialForPersistence(record)
             try sealed.update(db)
             return (record, CredentialRowTag(sealed))
@@ -80,7 +94,7 @@ extension VaultStore {
         }
     }
 
-    func recycleCredential(id: String, deletedAt: String) throws {
+    func recycleCredential(id: String, deletedAt: String, capture: SyncCapture = .unread) throws {
         try db.write { db in
             guard let fetched = try CredentialRecord.fetchOne(db, key: id) else {
                 throw VaultError.credentialNotFound(id)
@@ -89,12 +103,12 @@ extension VaultStore {
             guard current.deletedAt == nil else { throw VaultError.credentialNotFound(id) }
             var record = current
             record.deletedAt = deletedAt
-            try applyLocalSyncChange(db, current: current, proposed: &record)
+            try applyLocalSyncChange(db, current: current, proposed: &record, capture: capture)
             try credentialForPersistence(record).update(db)
         }
     }
 
-    func restoreCredential(id: String) throws {
+    func restoreCredential(id: String, capture: SyncCapture = .unread) throws {
         try db.write { db in
             guard let fetched = try CredentialRecord.fetchOne(db, key: id) else {
                 throw VaultError.credentialNotFound(id)
@@ -103,8 +117,8 @@ extension VaultStore {
             guard current.deletedAt != nil else { throw VaultError.credentialNotFound(id) }
             var record = current
             record.deletedAt = nil
-            try applyLocalSyncChange(db, current: current, proposed: &record)
-            try restoreSyncItem(db, proposed: &record)
+            try applyLocalSyncChange(db, current: current, proposed: &record, capture: capture)
+            try restoreSyncItem(db, proposed: &record, capture: capture)
             try credentialForPersistence(record).update(db)
             try deleteRecycleClocks(db, credentialIDs: [id])
         }

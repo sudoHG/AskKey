@@ -15,7 +15,7 @@ extension VaultStore {
         var remote = Set<String>()
         var local = Set<String>()
         for record in try tables.itemRecords(kind: .group) {
-            let names = try record.groupNames().map(CredentialName.normalized)
+            let names = try tables.groupNames(record).map(CredentialName.normalized)
             if record.payload.createdHere == true { local.formUnion(names) } else { remote.formUnion(names) }
         }
         return remote.subtracting(local)

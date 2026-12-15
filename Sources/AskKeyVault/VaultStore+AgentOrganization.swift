@@ -19,7 +19,7 @@ extension VaultStore {
 
     func commitAgentOrganization(_ frozen: FrozenAgentOrganization, requestID: String,
                                  capabilityDigest: String, key: SymmetricKey,
-                                 clock: () -> Date) throws -> AgentTextWriteResult {
+                                 clock: () -> Date, capture: SyncCapture = .unread) throws -> AgentTextWriteResult {
         try db.write { db in
             let snapshot = try agentOrganizationSnapshot(key: key, db: db)
             let names = Set(frozen.groups.map(\.normalizedName))
@@ -54,10 +54,12 @@ extension VaultStore {
             for record in frozen.after {
                 guard let current = records[record.id] else { throw VaultError.credentialChanged }
                 var record = record
-                try applyLocalSyncChange(db, current: current, proposed: &record, refusal: .credentialSyncDecisionPending)
+                try applyLocalSyncChange(db, current: current, proposed: &record, refusal: .credentialSyncDecisionPending,
+                                         capture: capture)
                 try credentialForPersistence(record).update(db)
             }
             if groups != Set(snapshot.storedGroups) { try CredentialGroupsConfig.write(groups, db, vaultKey: key) }
+            try captureSyncOrganization(db, frozen)
             try AgentWriteOperationRecord(operationId: frozen.request.operationID, payloadDigest: frozen.digest,
                 credentialId: "", operation: BrokerApprovalOperation.organize.rawValue,
                 committedAt: sharedDateFormatter.string(from: committedAt), requestId: requestID,

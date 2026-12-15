@@ -33,6 +33,9 @@ package enum SyncApplyOutcome: Equatable, Sendable {
     case conflict
     /// A cleanup tombstone closed its branch.
     case closedBranch
+    /// This Mac's own version awaiting confirmation, fetched: CloudKit holds it, so it is the applied
+    /// version now.
+    case confirmed
     /// A branch whose original record this Mac does not hold yet.
     case awaitingOrigin
     /// Name ownership held it as a collision: another credential here holds its name, or a
@@ -41,14 +44,19 @@ package enum SyncApplyOutcome: Equatable, Sendable {
     case collision
 }
 
-/// The chain view an apply runs against, and whether the Mac is frozen.
+/// The chain view an apply runs against, whether the Mac is frozen, and this Mac's device ID, which a
+/// pending intent counts above every counter for (credential-sync spec → Items → Unsent changes).
 package struct SyncApplyContext: Sendable {
     package let eligibility: SyncEligibility
     package let frozen: Bool
+    /// Nil only before this Mac knows its own admission: an arrival above a pending intent's base
+    /// anywhere is then a conflict.
+    package let ownDevice: DeviceID?
 
-    package init(eligibility: SyncEligibility, frozen: Bool = false) {
+    package init(eligibility: SyncEligibility, frozen: Bool = false, ownDevice: DeviceID?) {
         self.eligibility = eligibility
         self.frozen = frozen
+        self.ownDevice = ownDevice
     }
 }
 
@@ -70,6 +78,7 @@ struct SyncApplyEnvironment {
     let allowRemote: Bool
     let frozen: Bool
     let now: Date
+    let ownDevice: DeviceID?
 }
 
 struct SyncApplyStep {
@@ -98,6 +107,7 @@ enum SyncApplyRoute {
     case done(SyncApplyOutcome)
     case cleanup(SyncItemRecord?)
     case wrapping(SyncItemRecord)
+    case confirm(SyncItemRecord)
     case hold(SyncHeldReason, on: SyncItemRecord?)
     case group(SyncItemRecord?)
     case branch(SyncItemRecord?, origin: SyncItemRecord?)
@@ -158,6 +168,7 @@ struct SyncApplyTransaction {
         case .done(let done): outcome = done
         case .cleanup(let record): outcome = try cleanup(record)
         case .wrapping(let record): outcome = try wrapping(record)
+        case .confirm(let record): outcome = try confirm(record)
         case .hold(let reason, let target): outcome = try hold(reason, on: target)
         case .group(let record): outcome = try group(record)
         case .branch(let record, let origin): outcome = try branch(record, origin: origin)
@@ -167,6 +178,7 @@ struct SyncApplyTransaction {
         if closed, let record = try tables.itemRecord(version.itemID), let id = record.credentialID {
             try recomputeLimits(id, original: record)
         }
+        if outcome == .applied { try retireSupersededBuilt() }
         return outcome
     }
 
@@ -178,6 +190,9 @@ struct SyncApplyTransaction {
         if let record, record.kind != version.kind { return .done(.setAside) }
         if version.meaning == .cleanup { return .cleanup(record) }
         if let record, try record.payload.applied?.version().digest == version.digest { return .wrapping(record) }
+        if let record, try tables.builtVersion(record.itemID)?.value.version().digest == version.digest {
+            return .confirm(record)
+        }
         if version.kind == .branch, record?.payload.closed == true { return .done(.ignored) }
         let origin = try version.originID.flatMap { try tables.itemRecord($0) }
         if let origin, origin.kind != .credential { return .done(.setAside) }
@@ -197,12 +212,18 @@ struct SyncApplyTransaction {
         case .group: return .group(record)
         case .branch: return .branch(record, origin: origin)
         case .credential:
-            guard let record, let newest = try record.payload.applied?.version() else { return .dominate(record) }
-            switch SyncVersionVector.arrival(version.vector, digest: version.digest, against: newest.vector,
-                                             digest: newest.digest) {
+            guard let record else { return .dominate(nil) }
+            // This Mac's newest version, sent or not: a pending intent is never replaced unseen.
+            switch try tables.ownNewest(record).arrival(version, ownDevice: environment.ownDevice) {
             case .ignore: return .done(.ignored)
-            case .apply: return .dominate(record)
             case .conflict: return .conflict(record)
+            case .apply:
+                // A mapping kept after this Mac deleted its credential for good: a dominating version
+                // never recreates the row or clears the deletion marker, and stays staged. A tombstone
+                // recreates nothing, so it applies.
+                if version.contentFormat != SyncItemVersion.tombstoneFormat, let id = record.credentialID,
+                   try !CredentialRecord.exists(db, key: id) { return .done(.staged) }
+                return .dominate(record)
             }
         }
     }
@@ -222,8 +243,13 @@ struct SyncApplyTransaction {
     }
 
     /// Dominated by this Mac's newest eligible version of the record, or equal to it with the
-    /// same digest: ignored whatever its writer, so never held.
+    /// same digest: ignored whatever its writer, so never held. This Mac's own pending intent and
+    /// the version it built count, as its own newest versions.
     private func isCovered(by record: SyncItemRecord?) throws -> Bool {
+        if let record {
+            let own = try tables.ownNewest(record)
+            if case .pending = own, own.arrival(version, ownDevice: environment.ownDevice) == .ignore { return true }
+        }
         guard let newest = try newestEligible(record) else { return false }
         switch version.vector.compare(newest.vector) {
         case .dominated: return true
@@ -232,8 +258,14 @@ struct SyncApplyTransaction {
         }
     }
 
-    /// The applied version if it is eligible, else the fallback if that is.
+    /// The version this Mac built if it is eligible, else the applied version if it is, else the
+    /// fallback if that is.
     private func newestEligible(_ record: SyncItemRecord?) throws -> SyncItemVersion? {
+        if let record, let built = try tables.builtVersion(record.itemID)?.value,
+           case .eligible = environment.eligibility.verdict(for: try built.version(), wrapEpoch: built.epoch),
+           try tables.ownVersion(record)?.digest == built.version().digest {
+            return try built.version()
+        }
         for stored in [record?.payload.applied, record?.payload.fallback].compactMap({ $0 }) {
             let candidate = try stored.version()
             if case .eligible = environment.eligibility.verdict(for: candidate, wrapEpoch: stored.wrapEpoch) {

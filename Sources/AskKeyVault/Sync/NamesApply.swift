@@ -12,7 +12,7 @@ extension Vault {
     func syncNamePlan(_ arrivals: [SyncPreparedArrival?], context: SyncApplyContext) throws -> SyncNamePlan {
         let store = try store
         let environment = SyncApplyEnvironment(eligibility: context.eligibility, allowRemote: false,
-                                               frozen: context.frozen, now: currentDate)
+                                               frozen: context.frozen, now: currentDate, ownDevice: context.ownDevice)
         let claims = try store.db.read { db in try store.syncNameClaims(db, arrivals, environment: environment) }
         return SyncNamePlan(claims: claims)
     }

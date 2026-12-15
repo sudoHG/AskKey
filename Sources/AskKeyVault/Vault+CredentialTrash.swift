@@ -18,7 +18,9 @@ extension Vault {
         try requireManagementSession()
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         _ = try requireKey()
-        try performRecycledCredentialMutation(id: id, expectedTag: expectedTag) { try store.restoreCredential(id: id) }
+        try performRecycledCredentialMutation(id: id, expectedTag: expectedTag) {
+            try store.restoreCredential(id: id, capture: syncCapture())
+        }
     }
 
     public func permanentlyDeleteRecycledTextCredential(

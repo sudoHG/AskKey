@@ -92,36 +92,7 @@ extension Vault {
     /// Converts legacy single-material records into the same whole-credential
     /// representation used by bundles, without exposing their values to Broker.
     func credentialComponents(from record: CredentialRecord, key: SymmetricKey) throws -> [CredentialComponentInput] {
-        let components: [CredentialComponentInput]
-        switch CredentialPayloadKind(rawValue: record.payloadKind) {
-        case .bundle:
-            components = try JSONDecoder().decode([CredentialComponentInput].self,
-                from: VaultCrypto.decryptData(record.encryptedPayload, using: key))
-        case .text:
-            let variable = try record.encryptedEnvironmentVariable.map { try VaultCrypto.decrypt($0, using: key) }
-            components = [.init(name: legacyComponentName(mapping: variable, fallback: "VALUE"),
-                value: .text(try VaultCrypto.decrypt(record.encryptedPayload, using: key)),
-                delivery: variable.map { .environmentVariable($0) } ?? .none)]
-        case .file:
-            let bytes = try VaultCrypto.decryptData(record.encryptedPayload, using: key)
-            guard let digest = record.contentDigest, Data(SHA256.hash(data: bytes)) == digest,
-                  let filename = record.encryptedOriginalFilename else {
-                throw VaultError.invalidFileCredential(.digestMismatch)
-            }
-            let variable = try record.encryptedEnvironmentVariable.map { try VaultCrypto.decrypt($0, using: key) }
-            components = [.init(name: legacyComponentName(mapping: variable, fallback: "FILE"),
-                value: .file(filename: try VaultCrypto.decrypt(filename, using: key), bytes: bytes),
-                delivery: variable.map { .temporaryFile($0) } ?? .none)]
-        case nil:
-            throw VaultError.databaseError("Credential has an unknown payload kind.")
-        }
-        return try CredentialBundleValidator.validatedComponents(components)
-    }
-
-    private func legacyComponentName(mapping: String?, fallback: String) -> String {
-        // A delivery mapping has its own byte limit; it is not necessarily a valid display name.
-        guard let mapping, let name = try? CredentialName.displayName(from: mapping) else { return fallback }
-        return name
+        try record.storedComponents(key: key)
     }
 
     /// `rowTag` is the stored row's when `record` is the unsealed copy a write persisted.

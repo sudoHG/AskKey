@@ -38,7 +38,7 @@ enum SyncItemContent: Equatable {
     /// The credential object with exactly its keys, validated by `BackupSnapshot.Credential
     /// .validate` with its group-list check replaced by a group-name check, plus the mapping
     /// policy: a component mapped to a denied environment name is refused.
-    private static func credential(_ content: Data) throws -> BackupSnapshot.Credential {
+    static func credential(_ content: Data) throws -> BackupSnapshot.Credential {
         guard let credential = try? JSONDecoder().decode(CodedCredential.self, from: content).credential else {
             throw SyncContentError.invalid
         }
@@ -57,7 +57,7 @@ enum SyncItemContent: Equatable {
         return credential
     }
 
-    private static func group(_ content: Data) throws -> SyncItemContent {
+    static func group(_ content: Data) throws -> SyncItemContent {
         guard let group = try? JSONDecoder().decode(CodedGroup.self, from: content),
               (try? CredentialName.displayName(from: group.name)) == group.name else {
             throw SyncContentError.invalid

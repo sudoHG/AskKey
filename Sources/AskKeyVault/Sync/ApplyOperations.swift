@@ -90,7 +90,7 @@ extension Vault {
         }
         let allowRemote = (try? syncAllowRemote(libraryID: context.eligibility.state.libraryID)) == .on
         let environment = SyncApplyEnvironment(eligibility: context.eligibility, allowRemote: allowRemote,
-                                               frozen: context.frozen, now: currentDate)
+                                               frozen: context.frozen, now: currentDate, ownDevice: context.ownDevice)
         let step = try store.db.write { db in try body(store, db, environment) }
         changed = step.changed
         groupsChanged = step.groupsChanged
