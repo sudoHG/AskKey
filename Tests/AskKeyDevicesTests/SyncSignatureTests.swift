@@ -110,8 +110,30 @@ final class SyncSignatureTests: XCTestCase {
         XCTAssertEqual(SyncSignature.normalized(pair).subdata(in: 32..<64), half)
     }
 
+    /// Every ECDSA half arrives with a high `s`, so `make` must replace it in both the message pair and
+    /// the approval pair, and the statement still verifies (#450).
+    func testStatementsReplaceAHighSInBothPairs() async throws {
+        let (base, card) = try T.signer()
+        let identity = HighSIdentity(base: base)
+        let approval = try await identity.signWithApprovalKey(Data("data".utf8), reason: "sign")
+        XCTAssertFalse(SyncSignature.hasLowS(try identity.signWithMessageKey(Data("data".utf8))))
+        XCTAssertFalse(SyncSignature.hasLowS(approval))
+        // Found and Leave carry both pairs, Rotate only the message pair.
+        let bodies: [SyncStatement.Body] = [.found(T.member(card)), .leave(.leaveSync, finalHead: nil),
+                                            .rotate(leaves: [], newEpoch: 2, departed: [], recoveryKey: .keep)]
+        for body in bodies {
+            let statement = try await T.statement(body, by: identity)
+            let pairs = statement.bytes.dropFirst(statement.signedBytes.count)
+            XCTAssertEqual(pairs.count, HybridSignature.byteCount * (body.requiresApproval ? 2 : 1), "\(body.kind)")
+            for offset in stride(from: 0, to: pairs.count, by: HybridSignature.byteCount) {
+                XCTAssertTrue(SyncSignature.hasLowS(Data(pairs.dropFirst(offset).prefix(HybridSignature.byteCount))), "\(body.kind)")
+            }
+            XCTAssertTrue(statement.hasValidSignatures(from: card), "\(body.kind)")
+        }
+    }
+
     /// `s` replaced by `n − s`, computed here byte by byte.
-    private static func negatingS(_ pair: Data) -> Data {
+    fileprivate static func negatingS(_ pair: Data) -> Data {
         let order = T.bytes(hex: "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
         var s = [UInt8](pair.dropFirst(32).prefix(32))
         var borrow = 0
@@ -121,5 +143,30 @@ final class SyncSignatureTests: XCTestCase {
             borrow = difference < 0 ? 1 : 0
         }
         return Data(pair.prefix(32)) + s + pair.dropFirst(64)
+    }
+}
+
+/// A Mac whose ECDSA halves always have a high `s`, so a sync signer must replace every one.
+private struct HighSIdentity: DeviceIdentity {
+    let base: any DeviceIdentity
+
+    var messagePublicKey: P256.Signing.PublicKey { base.messagePublicKey }
+    var agreementPublicKey: P256.KeyAgreement.PublicKey { base.agreementPublicKey }
+    var approvalPublicKey: P256.Signing.PublicKey { base.approvalPublicKey }
+    var latticeKeys: DeviceLatticeKeys? { base.latticeKeys }
+    var frozenCard: DeviceCard? { base.frozenCard }
+
+    func signWithMessageKey(_ data: Data) throws -> Data { Self.high(try base.signWithMessageKey(data)) }
+
+    func signWithApprovalKey(_ data: Data, reason: String) async throws -> Data {
+        Self.high(try await base.signWithApprovalKey(data, reason: reason))
+    }
+
+    func openHPKE(_ ciphertext: Data, encapsulatedKey: Data, info: Data, preSharedKey: HPKEPreSharedKey?) throws -> Data {
+        try base.openHPKE(ciphertext, encapsulatedKey: encapsulatedKey, info: info, preSharedKey: preSharedKey)
+    }
+
+    private static func high(_ pair: Data) -> Data {
+        SyncSignature.hasLowS(pair) ? SyncSignatureTests.negatingS(pair) : pair
     }
 }

@@ -289,9 +289,13 @@ final class SyncVectorTests: XCTestCase {
         T.assertRefused(try envelope.open(identity: joiner, purpose: .member, transcript: nil, libraryID: T.library), .doesNotOpen)
     }
 
+    /// `U` does not depend on who signs, so a random Mac rebuilds every fixture's bytes and its fresh
+    /// pairs verify under its own card. Fresh pairs are not checked under the generator's card: its
+    /// approval scalar is 9, and CryptoKit on macOS 26 refuses some valid ECDSA signatures under the
+    /// public key 9·G (#450). The generator's own pairs verify in `testIndependentStatementsFormAChainAndVerify`.
     func testSwiftWritersRebuildTheStatements() async throws {
         let file = try load()
-        let (identity, card) = try softwareIdentity(file.signer)
+        let (identity, card) = try T.signer()
         let fixtures = try Self.chain.map { try SyncStatement(bytes: XCTUnwrap(file.statements[$0]).bytes) }
         let recovery = try T.recoveryKey()
         for fixture in fixtures {
@@ -302,7 +306,13 @@ final class SyncVectorTests: XCTestCase {
                 identity: identity, approvalReason: "sign")
             XCTAssertEqual(statement.signedBytes, fixture.signedBytes, "\(fixture.kind)")
             XCTAssertEqual(statement.digest, fixture.digest)
-            XCTAssertTrue(statement.hasValidSignatures(from: card))
+            let pairs = statement.bytes.dropFirst(statement.signedBytes.count)
+            XCTAssertEqual(pairs.count, HybridSignature.byteCount * (fixture.body.requiresApproval ? 2 : 1), "\(fixture.kind)")
+            for offset in stride(from: 0, to: pairs.count, by: HybridSignature.byteCount) {
+                XCTAssertTrue(SyncSignature.hasLowS(Data(pairs.dropFirst(offset).prefix(HybridSignature.byteCount))), "\(fixture.kind)")
+            }
+            // A Found verifies only under the card it carries, which is the generator's.
+            XCTAssertEqual(statement.hasValidSignatures(from: card), fixture.kind != .found, "\(fixture.kind)")
         }
     }
 }
