@@ -1,4 +1,5 @@
 import AskKeyDevices
+import CryptoKit
 import Foundation
 import GRDB
 
@@ -35,8 +36,13 @@ package struct SyncConflict: Equatable, Sendable {
     package let isLocalOnly: Bool
     /// The Mac whose version meets this Mac's.
     package let otherWriter: DeviceID
-    /// False until a build carries this Mac's unsent side onto a branch (or finds it local-only).
+    /// False until a build carries this Mac's unsent side onto a branch (or finds it local-only), while an
+    /// earlier resolution of the same original is unsent, and for an arrived branch while a conflict on the
+    /// original is open, which is decided first.
     package let isReady: Bool
+    /// What the person decides on: both displayed sides and this Mac's unsent change, if any. A choice passes it
+    /// back, and is refused if it changed (Astra R1-7).
+    package let token: Data
 
     package var choices: [SyncResolutionChoice] {
         switch kind {
@@ -63,12 +69,14 @@ struct SyncConflictSides: Equatable {
     /// The two digests a published resolution names; nil when no other Mac holds this Mac's side.
     let resolves: [SyncDigest]?
     let isLocalOnly: Bool
-    let isReady: Bool
+    var isReady: Bool
+    var token = Data()
 
     var conflict: SyncConflict {
         let kind: SyncConflict.Kind = theirs == nil ? .deletedThere : mine == nil ? .deletedHere : .edit
         return SyncConflict(itemID: record.itemID, credentialID: record.credentialID, source: source, kind: kind,
-                            isLocalOnly: isLocalOnly, otherWriter: otherVersion.writerDevice, isReady: isReady)
+                            isLocalOnly: isLocalOnly, otherWriter: otherVersion.writerDevice, isReady: isReady,
+                            token: token)
     }
 
     /// The pointwise maximum of both sides: a resolution's base, which its build raises by a fresh entry.
@@ -80,6 +88,7 @@ struct SyncConflictSides: Equatable {
         lhs.record.itemID == rhs.record.itemID && lhs.source == rhs.source && lhs.otherVersion == rhs.otherVersion
             && lhs.mine == rhs.mine && lhs.mineVector == rhs.mineVector && lhs.branch == rhs.branch
             && lhs.resolves == rhs.resolves && lhs.isLocalOnly == rhs.isLocalOnly && lhs.isReady == rhs.isReady
+            && lhs.token == rhs.token
     }
 }
 
@@ -103,11 +112,28 @@ extension SyncTables {
         return try conflictSides(record, source: source)
     }
 
+    /// The sides with their decision token and final readiness.
+    func conflictSides(_ record: SyncItemRecord, source: Data) throws -> SyncConflictSides? {
+        guard var sides = try bareSides(record, source: source) else { return nil }
+        let pending = try pendingIntent(record.itemID)?.value
+        if pending?.resolves != nil { sides.isReady = false }
+        if sides.branch != nil, sides.resolves != nil, record.payload.ownBranch != sides.branch?.rawValue,
+           !(record.payload.conflicts ?? []).isEmpty {
+            sides.isReady = false
+        }
+        var hasher = SHA256()
+        hasher.update(data: sides.otherVersion.digest.rawValue)
+        hasher.update(data: try ownVersion(record)?.digest.rawValue ?? Data(count: SyncDigest.byteCount))
+        if let pending { hasher.update(data: try SyncOutboundPayload(intent: pending).encoded()) }
+        sides.token = Data(hasher.finalize())
+        return sides
+    }
+
     /// The sides of the conflict `source` names on the original `record`: an open branch that arrived, whose
     /// other side is this Mac's version of the original; or a conflicting version on the original, whose other
     /// side is this Mac's branch, its local-only revision, its unsent side (not ready until a build), or the
     /// version it applied.
-    func conflictSides(_ record: SyncItemRecord, source: Data) throws -> SyncConflictSides? {
+    private func bareSides(_ record: SyncItemRecord, source: Data) throws -> SyncConflictSides? {
         let mine = try ownContent(record)
         if let branchID = SyncID(rawValue: source), let branch = try itemRecord(branchID), branch.kind == .branch,
            branch.payload.closed != true, branch.payload.createdHere != true, try branchOrigin(branch) == record.itemID,

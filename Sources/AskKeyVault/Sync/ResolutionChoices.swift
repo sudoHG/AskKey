@@ -5,8 +5,10 @@ import GRDB
 
 /// Why a resolution was refused before anything was written.
 package enum SyncResolutionError: Error, Equatable, Sendable {
-    /// No such conflict or collision is open, or it changed since it was read.
+    /// No such conflict or collision is open.
     case notOpen
+    /// The conflict changed since it was shown: a side, or this Mac's unsent change. Show it again.
+    case changed
     /// This Mac's side is unsent: the next build, after a complete fetch, carries it onto a branch first.
     case notReady
     /// The conflict does not offer this choice.
@@ -34,9 +36,10 @@ struct SyncResolutionRows {
 extension Vault {
     /// Resolves the conflict `source` names on the original item. `renameSuffix` gives Keep Both's suffix for a
     /// candidate number, as backup import takes it: for 1 "(from <Mac>)", then the numbered ones.
-    package func resolveSyncConflict(itemID: SyncID, source: Data, choice: SyncResolutionChoice,
+    package func resolveSyncConflict(_ conflict: SyncConflict, choice: SyncResolutionChoice,
                                      renameSuffix: (Int) -> String,
                                      using authenticator: ManagementAuthenticator) throws {
+        let itemID = conflict.itemID, source = conflict.source
         try requireManagementSession()
         try authorizeManagement(authenticator, reason: SyncResolutionCopy.resolveReason)
         let key = try requireKey()
@@ -44,11 +47,14 @@ extension Vault {
         guard let sides = try store.readSyncTables({ try $0.conflictSides(itemID: itemID, source: source) }) else {
             throw SyncResolutionError.notOpen
         }
+        guard sides.token == conflict.token else { throw SyncResolutionError.changed }
         guard sides.isReady else { throw SyncResolutionError.notReady }
         guard sides.conflict.choices.contains(choice) else { throw SyncResolutionError.choiceNotOffered }
         var rows = SyncResolutionRows(allowRemote: syncCapture().allowRemote, now: currentDate)
         if var theirs = sides.theirs, choice == .keepTheOthers || choice == .keepBoth || choice == .keepTheEdit {
-            if choice == .keepBoth {
+            // Keep Both's copy, and Keep the Edit's new item when a credential here holds its name (the
+            // original's recycled copy on a Mac that applied the deletion, Astra R1-11), take a free name.
+            if try choice == .keepBoth || (choice == .keepTheEdit && isSyncNameTaken(theirs.name, key: key)) {
                 theirs.name = try freeSyncName(for: theirs.name, renameSuffix: renameSuffix, key: key)
                 rows.otherName = theirs.name
             }
@@ -56,12 +62,20 @@ extension Vault {
         }
         try withSyncBackgroundChange(gate: .management) { store in
             try store.writeSyncTables { tables in
-                guard try tables.conflictSides(itemID: itemID, source: source) == sides else {
+                guard let current = try tables.conflictSides(itemID: itemID, source: source) else {
                     throw SyncResolutionError.notOpen
                 }
+                guard current == sides else { throw SyncResolutionError.changed }
                 return ((), try store.resolveSyncConflict(tables, sides, choice: choice, rows: rows))
             }
         }
+    }
+
+    /// Whether a credential here, recycled ones included, holds the name.
+    func isSyncNameTaken(_ name: String, key: SymmetricKey) throws -> Bool {
+        let store = try store
+        let index = CredentialIndex.hash(normalizedName: CredentialName.normalized(name), vaultKey: key)
+        return try store.db.read { try CredentialRecord.filter(Column("name_index") == index).fetchCount($0) > 0 }
     }
 
     /// The first `<name> <suffix>` no credential here holds, recycled ones included, numbered as backup import

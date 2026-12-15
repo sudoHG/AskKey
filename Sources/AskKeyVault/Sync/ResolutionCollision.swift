@@ -119,7 +119,11 @@ extension VaultStore {
             changed.append(id)
         }
         guard let arriving, var row = rows.other else {
-            // Discard: this Mac's newest version of the item, its waiting send if any, else a tombstone.
+            // Discard: this Mac's newest version of the item, its waiting send if any, else a tombstone. The row
+            // takes back the kept version's recycle state and expiry, with what stays open (Astra R1-2, Fable R1-9).
+            if let id, let own = try tables.ownContent(record) {
+                try writeLimits(tables, id, of: own, original: record, now: rows.now)
+            }
             if var intent = pending {
                 intent.base = base
                 try tables.saveIntent(intent)
@@ -144,7 +148,11 @@ extension VaultStore {
         var state = record.payload.permission
             ?? SyncPermissionTable.initial(.arrival(remote: arriving.permission), own: arriving.permission,
                                            allowRemote: rows.allowRemote)
-        if id == nil { state.applyVersion(permission: arriving.permission, allowRemote: rows.allowRemote) }
+        if id == nil {
+            state.applyVersion(permission: arriving.permission, allowRemote: rows.allowRemote)
+            // A row created while frozen takes the freeze, read before it is bound (Fable R1-8).
+            if try tables.boundRowsAreFrozen() { state.add(.freeze) }
+        }
         let previous = try id.flatMap { try CredentialRecord.fetchOne(tables.db, key: $0).map(authenticatedCredential) }
         row.id = id ?? UUID().uuidString
         row.permission = state.effective.rawValue

@@ -57,6 +57,11 @@ extension VaultStore {
         try tables.save(record)
         try captureSyncChange(tables, current: current, proposed: proposed, before: before, after: state,
                               choice: choice, capture: capture)
+        // The revision keeps the person's expiry; the row keeps every open conflict's shorter one (Astra R2-3).
+        if state.localChangeLimit == .localOnlyConflict, let original = try tables.itemRecord(credentialID: current.id) {
+            let mine = SyncRowLimits(deletedAt: proposed.deletedAt, expiresAt: proposed.expiresAt)
+            proposed.expiresAt = try tables.foldingOpenDecisions(of: original, into: mine, now: Date()).expiresAt
+        }
     }
 
     /// A permanent deletion is refused while a hold, a conflict, local-only included, or a

@@ -30,6 +30,8 @@ extension SyncTables {
         // A freeze holds content and lifts nothing, so neither a cleanup nor a branch is built while it holds.
         guard !frozen else { return nil }
         if let cleanup = try cleanupPlan(record) { return cleanup }
+        // Keep Both's order holds before a conflict can consume the resolution (Astra R2-2).
+        if let intent = try pendingIntent(record.itemID)?.value, try waitsForNewItem(record, intent: intent) { return nil }
         guard record.kind != .branch, let conflicts = record.payload.conflicts, !conflicts.isEmpty,
               try !hasOpenOwnBranch(record), let side = try ownUnsentSide(record) else { return nil }
         let others = try conflicts.map { try $0.version() }
@@ -213,7 +215,7 @@ extension VaultStore {
 
     /// The update a credential bound here with no known version publishes: its whole content on no base, with
     /// the permission its binding publishes.
-    private func recordSyncUnknownUpdate(_ tables: SyncTables, record: SyncItemRecord, row: CredentialRecord) throws {
+    func recordSyncUnknownUpdate(_ tables: SyncTables, record: SyncItemRecord, row: CredentialRecord) throws {
         let state = try tables.boundRecord(credentialID: row.id)?.permission()
         let object = try row.snapshotCredential(key: try requireCredentialAuthenticationKey(), validating: false)
         let change = SyncIntentChange.update(revision: try SyncObjectCoding.encode(object),

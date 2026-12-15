@@ -12,7 +12,18 @@ extension SyncTables {
     /// credential item, so its intent builds only a restriction and waits for the decision.
     func hasOpenDecision(_ record: SyncItemRecord) throws -> Bool {
         if record.payload.permission?.hasOpenDecision == true || !(record.payload.conflicts ?? []).isEmpty { return true }
-        if try branchRecords(origin: record.itemID).contains(where: { $0.payload.closed != true }) { return true }
+        if try !openBranches(of: record).isEmpty { return true }
+        return try !collisions(on: record.itemID).isEmpty || !undecidedHolds(on: record.itemID).isEmpty
+    }
+
+    /// What a resolution waits for: a hold, a collision or a conflict on the original. Other open branches do not
+    /// stop it; the resolution leaves them open.
+    func blocksResolution(_ record: SyncItemRecord) throws -> Bool {
+        if !(record.payload.conflicts ?? []).isEmpty { return true }
+        if let state = record.payload.permission,
+           !state.holds.isEmpty || state.reasons.contains(where: { $0.kind == .withdrawn || $0.kind == .collision }) {
+            return true
+        }
         return try !collisions(on: record.itemID).isEmpty || !undecidedHolds(on: record.itemID).isEmpty
     }
 
@@ -44,9 +55,26 @@ extension SyncTables {
     /// or the original"). Nil when the item was never published, nothing tightens, or a conflict is open on
     /// the original with no branch of this Mac's: CloudKit holds the other side there, which a version built
     /// on the applied one could never replace. A version that carries all a restriction-only intent asks
-    /// clears it, so nothing stays queued over a decision.
+    /// clears it, so nothing stays queued over a decision. A pending resolution is never restricted: its
+    /// original's applied version is no longer this Mac's side (Fable R1-3).
+    ///
+    /// While only local-only conflicts are open, a Hide is published at once over the other side (the planner's
+    /// decision on #462): a restriction-only version of the conflicting version, its content unchanged but
+    /// Hidden, on its vector plus a fresh entry. Its confirmation stands in for that conflicting version
+    /// (`OutboundConfirm.swift`), and the intent keeps its base, so both choices still work.
     func restriction(_ record: SyncItemRecord, intent: SyncIntent?, hidden: Bool = false,
                      now: Date) throws -> SyncBuildPlan? {
+        guard intent?.resolves == nil else { return nil }
+        if let other = try localOnlySide(record) {
+            guard hidden || record.payload.permission?.hasHideIntent == true,
+                  case .credential(var object)? = try? SyncItemContent(other), object.permission != .hidden else {
+                return nil
+            }
+            object.permission = .hidden
+            return SyncBuildPlan(itemID: record.itemID, kind: .credential, base: other.vector,
+                                 contentFormat: SyncItemVersion.contentFormat, content: try SyncObjectCoding.encode(object),
+                                 restrictionOnly: true, clears: nil)
+        }
         guard let side = try restrictionSide(record), case .credential(var object)? = try? SyncItemContent(side) else {
             return nil
         }
@@ -96,10 +124,23 @@ extension SyncTables {
         return applied
     }
 
+    /// The other side of the conflicts open on the original when each is local-only: the newest conflicting
+    /// version, which CloudKit holds. Nil otherwise.
+    func localOnlySide(_ record: SyncItemRecord) throws -> SyncItemVersion? {
+        guard let conflicts = record.payload.conflicts, let last = conflicts.last,
+              let reasons = record.payload.permission?.reasons else { return nil }
+        for stored in conflicts {
+            let source = try stored.version().digest.rawValue
+            guard reasons.contains(where: { $0.names(.conflict, source: source) && $0.isLocalOnly }) else { return nil }
+        }
+        return try last.version()
+    }
+
     /// An outstanding Hide intent over an applied version that is not Hidden, with no intent of its own.
     func hiddenRepublish(_ record: SyncItemRecord, now: Date) throws -> SyncBuildPlan? {
-        guard record.kind == .credential, let state = record.payload.permission, state.hasHideIntent,
-              let side = try restrictionSide(record),
+        guard record.kind == .credential, let state = record.payload.permission, state.hasHideIntent else { return nil }
+        if try localOnlySide(record) != nil { return try restriction(record, intent: nil, hidden: true, now: now) }
+        guard let side = try restrictionSide(record),
               case .credential(let object)? = try? SyncItemContent(side),
               state.needsHiddenPublished(over: object.permission) else { return nil }
         return try restriction(record, intent: nil, hidden: true, now: now)

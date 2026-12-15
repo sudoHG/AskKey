@@ -190,7 +190,11 @@ extension SyncTables {
         }
         // Only a delete builds for a credential deleted here for good.
         if intent.action != .delete, try record.payload.deleted == true || !rowExists(record) { return nil }
-        if !frozen, try !hasOpenDecision(record) {
+        // A resolution builds while other branches of its original stay open, each decided by its own
+        // resolution on top of it (Fable R1-7, Astra R1-5); a hold, a collision or a conflict on the original
+        // still waits.
+        let waits = try intent.resolves == nil ? hasOpenDecision(record) : blocksResolution(record)
+        if !frozen, !waits {
             if intent.action == .delete {
                 return SyncBuildPlan(itemID: itemID, kind: .credential, base: base,
                                      contentFormat: SyncItemVersion.tombstoneFormat, content: Data(), restrictionOnly: false,

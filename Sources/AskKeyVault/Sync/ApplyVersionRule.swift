@@ -135,7 +135,9 @@ extension SyncApplyTransaction {
         var open: [SyncStoredVersion] = []
         for stored in record.payload.conflicts ?? [] {
             let conflicting = try stored.version()
-            if version.resolves.contains(conflicting.digest) || version.vector.compare(conflicting.vector) == .dominates {
+            // The conflicting version itself applying, offered again once this Mac's side gave way, closes it too.
+            let decided: Bool = conflicting.digest == version.digest || version.resolves.contains(conflicting.digest)
+            if decided || version.vector.compare(conflicting.vector) == .dominates {
                 lifted.append(conflicting.digest.rawValue)
             } else {
                 open.append(stored)

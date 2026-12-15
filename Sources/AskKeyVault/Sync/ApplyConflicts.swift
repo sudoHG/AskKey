@@ -17,9 +17,17 @@ extension SyncApplyTransaction {
         var record = record
         let known = try (record.payload.conflicts ?? []).map { (stored: $0, version: try $0.version()) }
         if known.contains(where: { $0.version.vector.compare(version.vector) == .dominates }) { return .ignored }
+        // A credential bound here with no known version records its own content as an update on no base before
+        // the arrival's restrictions reach its row, so its side never carries them (Astra R1-8).
+        if let id = record.credentialID, record.payload.applied == nil, try tables.isBound(),
+           try tables.builtVersion(record.itemID) == nil, try tables.pendingIntent(record.itemID) == nil,
+           let row = try currentRow(id) {
+            try store.recordSyncUnknownUpdate(tables, record: record, row: row)
+        }
         let superseded = Set(known.filter { $0.version.digest != version.digest
             && version.vector.compare($0.version.vector) == .dominates }.map(\.version.digest))
-        let withheld = environment.frozen && !superseded.isEmpty
+        // A freeze lifts nothing: a resolution that would close a branch it names waits for the thaw (Fable R1-4).
+        let withheld = try environment.frozen && (!superseded.isEmpty || namesOpenBranch(record))
         let lifted = withheld ? [] : superseded.map(\.rawValue)
         let previous = known.first { $0.version.digest == version.digest }?.stored
         var open = known.filter { withheld || !superseded.contains($0.version.digest) }.map(\.stored)
@@ -94,7 +102,7 @@ extension SyncApplyTransaction {
             }
         }
         if let held = try alreadyHeld() { return held }
-        let origin = try version.originID.flatMap { try tables.itemRecord($0) }
+        var origin = try version.originID.flatMap { try tables.itemRecord($0) }
         switch arrival.verdict {
         case .setAside: return .setAside
         case .staged: return .staged
@@ -103,9 +111,14 @@ extension SyncApplyTransaction {
         }
         if environment.frozen { return .restricted }
         var branch = record ?? SyncItemRecord(itemID: version.itemID, kind: .branch)
+        let last = try record.flatMap { try tables.newestOwn($0.itemID, applied: $0.payload.applied) }
         try branch.apply(item)
         branch.payload.closed = true
         try tables.save(branch)
+        if var mine = origin, mine.payload.ownBranch == version.itemID.rawValue {
+            try releaseClosedOwnBranch(&mine, last: last)
+            origin = mine
+        }
         if let origin, let id = origin.credentialID {
             let source = version.itemID.rawValue
             try updatePermission(id) { $0.remove(.conflict, source: source) }

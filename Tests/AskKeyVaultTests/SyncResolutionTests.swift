@@ -290,7 +290,7 @@ final class SyncResolutionTests: SyncConflictTestCase {
         XCTAssertEqual(try receive(library, macs, try XCTUnwrap(held[renamed])), [.ignored], "decided once")
     }
 
-    private func restart(_ library: SyncPermissionLibrary) throws {
+    func restart(_ library: SyncPermissionLibrary) throws {
         try library.library.reopen()
         try library.vault.beginManagementSession(using: .allow)
     }

@@ -67,10 +67,14 @@ extension SyncTables {
         return applied
     }
 
-    /// This Mac's own content for a credential item, a deletion as nil: a pending delete, else its pending
-    /// revision, else its newest version's content.
+    /// This Mac's own content for a credential item, a deletion as nil: what a pending intent publishes, as a
+    /// build would take it (its revision or base content, with its permission and recycle state), else its newest
+    /// version's content (Fable R1-2, Astra R1-9).
     func ownContent(_ record: SyncItemRecord) throws -> BackupSnapshot.Credential? {
-        if let intent = try pendingIntent(record.itemID)?.value, intent.action == .delete { return nil }
+        if let intent = try pendingIntent(record.itemID)?.value {
+            guard intent.action != .delete, let encoded = try encodedContent(intent, record: record) else { return nil }
+            return try SyncObjectCoding.storedCredential(encoded)
+        }
         return try ownCredentialObject(record)
     }
 

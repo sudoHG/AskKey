@@ -9,6 +9,11 @@ import GRDB
 /// Edit the new item's create. The plan then orders the rest: the resolution builds once the new item is
 /// confirmed, and the branch's cleanup tombstone, naming the same two digests with a vector that dominates the
 /// branch version, once CloudKit confirmed every earlier save. T10b sends what is built.
+///
+/// An original keeps one plan per decided branch, so deciding a second branch loses no obligation of the first.
+/// The cleanup needs positive evidence (Astra R1-4, R2-2): the original's applied version, which CloudKit holds,
+/// covers both sides the plan decided, whether it is the resolution itself or a later version built on it, even
+/// one that a conflict turned the resolution into.
 package struct SyncResolutionPlan: Codable, Equatable, Sendable {
     package let originID: Data
     /// The branch the cleanup tombstone closes; nil when no branch carried either side.
@@ -17,6 +22,9 @@ package struct SyncResolutionPlan: Codable, Equatable, Sendable {
     package let resolves: [Data]
     /// The new item Keep Both or Keep the Edit saves before the resolution.
     package let newItemID: Data?
+    /// The pointwise maximum of both sides, which the resolution's vector raises by a fresh entry. A plan stored
+    /// before this field reads as having none and never builds its cleanup.
+    package let base: SyncVersionReference?
 
     var origin: SyncID {
         get throws {
@@ -29,6 +37,13 @@ package struct SyncResolutionPlan: Codable, Equatable, Sendable {
         try raw.map {
             guard let id = SyncID(rawValue: $0) else { throw SyncStorageError.rowRefused(table: SyncTable.outbound.rawValue) }
             return id
+        }
+    }
+
+    func digests() throws -> [SyncDigest] {
+        try resolves.map {
+            guard let digest = SyncDigest(rawValue: $0) else { throw SyncStorageError.rowRefused(table: SyncTable.outbound.rawValue) }
+            return digest
         }
     }
 }
@@ -49,57 +64,68 @@ extension SyncTables {
         try outboundRows().compactMap { row in row.value.plan.map { SyncQueued(sequence: row.sequence, value: $0) } }
     }
 
-    func resolutionPlan(_ origin: SyncID) throws -> SyncQueued<SyncResolutionPlan>? {
-        try outbound(origin).compactMap { row in row.value.plan.map { SyncQueued(sequence: row.sequence, value: $0) } }.first
+    /// The original's plans, in queue order.
+    func resolutionPlans(_ origin: SyncID) throws -> [SyncQueued<SyncResolutionPlan>] {
+        try outbound(origin).compactMap { row in row.value.plan.map { SyncQueued(sequence: row.sequence, value: $0) } }
     }
 
-    /// Queues the plan, replacing an earlier one for the same original.
+    /// Queues the plan, replacing an earlier one that decided the same branch or names the same digests.
     func saveResolutionPlan(_ plan: SyncResolutionPlan) throws {
         let origin = try plan.origin
-        if let existing = try resolutionPlan(origin) { try deleteOutbound(sequence: existing.sequence) }
+        for existing in try resolutionPlans(origin) where existing.value.resolves == plan.resolves
+            || (plan.branchID != nil && existing.value.branchID == plan.branchID) {
+            try deleteOutbound(sequence: existing.sequence)
+        }
         try append(.outbound, [SyncRecordName.item(origin).text], payload: SyncOutboundPayload(plan: plan).encoded())
     }
 
-    /// Whether the original's resolution waits for the plan's new item to be confirmed. A new item whose create
-    /// a deletion cancelled is gone, and no longer holds the resolution back.
+    /// Whether the original's resolution waits for its plan's new item to be confirmed. A new item whose create a
+    /// deletion cancelled is gone, and no longer holds the resolution back.
     func waitsForNewItem(_ record: SyncItemRecord, intent: SyncIntent) throws -> Bool {
-        guard intent.resolves != nil, let plan = try resolutionPlan(record.itemID)?.value,
-              let newItem = try plan.id(plan.newItemID), let created = try itemRecord(newItem) else { return false }
-        return created.payload.applied == nil
-    }
-
-    /// The plan's cleanup tombstone, once every earlier save is confirmed: the original's resolution (or a
-    /// version that superseded it) and the new item, if any, are confirmed, and the branch's own version is not
-    /// awaiting confirmation. Its vector is the pointwise maximum of the branch version and the original's,
-    /// plus a fresh entry; building it ends the plan.
-    func cleanupPlan(_ record: SyncItemRecord) throws -> SyncBuildPlan? {
-        guard let queued = try resolutionPlan(record.itemID), let branchID = try queued.value.id(queued.value.branchID),
-              try !resolutionWaits(record, plan: queued.value) else { return nil }
-        guard let branch = try itemRecord(branchID), try builtVersion(branchID) == nil,
-              let current = try branch.payload.applied?.version(), current.meaning != .cleanup,
-              let original = try record.payload.applied?.version() else { return nil }
-        let resolves = try queued.value.resolves.map {
-            guard let digest = SyncDigest(rawValue: $0) else { throw SyncStorageError.rowRefused(table: SyncTable.outbound.rawValue) }
-            return digest
+        guard let resolves = intent.resolves else { return false }
+        for plan in try resolutionPlans(record.itemID) where plan.value.resolves == resolves {
+            if try !newItemConfirmed(plan.value) { return true }
         }
-        return SyncBuildPlan(itemID: branchID, kind: .branch, base: try current.vector.merged(with: original.vector),
-                             contentFormat: SyncItemVersion.tombstoneFormat, content: Data(), restrictionOnly: false,
-                             clears: queued.sequence, originID: record.itemID, resolves: resolves)
+        return false
     }
 
-    /// Whether the original's resolution, or the new item before it, is still unsent or unconfirmed.
-    private func resolutionWaits(_ record: SyncItemRecord, plan: SyncResolutionPlan) throws -> Bool {
+    /// The first cleanup tombstone due among the original's plans: the original's applied version covers both
+    /// sides the plan decided, its new item is confirmed, and the branch's own version is not awaiting
+    /// confirmation. Its vector is the pointwise maximum of the branch version and the original's, plus a fresh
+    /// entry; building it ends the plan.
+    func cleanupPlan(_ record: SyncItemRecord) throws -> SyncBuildPlan? {
+        for queued in try resolutionPlans(record.itemID) {
+            let plan = queued.value
+            guard let branchID = try plan.id(plan.branchID), try isConfirmed(plan, on: record),
+                  try newItemConfirmed(plan), let branch = try itemRecord(branchID), try builtVersion(branchID) == nil,
+                  let current = try branch.payload.applied?.version(), current.meaning != .cleanup,
+                  let original = try record.payload.applied?.version() else { continue }
+            return SyncBuildPlan(itemID: branchID, kind: .branch, base: try current.vector.merged(with: original.vector),
+                                 contentFormat: SyncItemVersion.tombstoneFormat, content: Data(), restrictionOnly: false,
+                                 clears: queued.sequence, originID: record.itemID, resolves: try plan.digests())
+        }
+        return nil
+    }
+
+    /// Whether CloudKit holds a version of the original that covers both sides the plan decided: its applied
+    /// version equals or dominates the plan's base, and no resolution of the plan is still unsent.
+    private func isConfirmed(_ plan: SyncResolutionPlan, on record: SyncItemRecord) throws -> Bool {
+        guard let base = try plan.base?.vector(), let applied = try record.payload.applied?.version() else { return false }
         let pending: [Data]? = try pendingIntent(record.itemID)?.value.resolves
-        if pending == plan.resolves { return true }
-        if try builtVersion(record.itemID) != nil { return true }
-        guard let newItem = try plan.id(plan.newItemID), let created = try itemRecord(newItem) else { return false }
-        return created.payload.applied == nil
+        if pending == plan.resolves { return false }
+        let order = applied.vector.compare(base)
+        return order == .dominates || order == .equal
+    }
+
+    private func newItemConfirmed(_ plan: SyncResolutionPlan) throws -> Bool {
+        guard let newItem = try plan.id(plan.newItemID), let created = try itemRecord(newItem) else { return true }
+        return created.payload.applied != nil
     }
 }
 
 extension VaultStore {
     /// Ends the plans with nothing left to do: the original is gone, the resolution of a plan without a branch
-    /// is built, or another Mac's cleanup already closed the branch.
+    /// is built or consumed, or another Mac's cleanup already closed the branch.
     func finishResolutionPlans(_ tables: SyncTables) throws {
         for queued in try tables.resolutionPlans() {
             let plan = queued.value

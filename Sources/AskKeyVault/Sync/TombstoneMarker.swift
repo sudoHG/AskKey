@@ -37,7 +37,7 @@ extension VaultStore {
     func restoreSyncItem(_ db: Database, proposed: inout CredentialRecord, capture: SyncCapture = .unread) throws {
         guard let tables = try syncTables(in: db),
               var deleted = try tables.itemRecord(credentialID: proposed.id),
-              try deleted.payload.holdsTombstone() else { return }
+              try deleted.payload.holdsTombstone() || tables.ownsUnsentDeletion(deleted) else { return }
         guard let old = deleted.payload.permission else {
             throw SyncStorageError.rowRefused(table: SyncTable.records.rawValue)
         }
@@ -64,6 +64,14 @@ extension SyncRecordPayload {
 }
 
 extension SyncTables {
+    /// Whether this Mac's own deletion of the item is still unsent: a pending delete, such as Accept the
+    /// Deletion's resolution, or a tombstone built and awaiting confirmation (Astra R1-3, Fable R1-5). A restore
+    /// then moves to a new item, as it does once the tombstone is current, and the deletion stays.
+    func ownsUnsentDeletion(_ record: SyncItemRecord) throws -> Bool {
+        if try pendingIntent(record.itemID)?.value.action == .delete { return true }
+        return try builtVersion(record.itemID)?.value.version().contentFormat == SyncItemVersion.tombstoneFormat
+    }
+
     /// The credential items whose credential this Mac deleted for good while their current
     /// version is no tombstone: each owes one, which its delete intent builds. An item created here
     /// and never published, whose create the delete cancelled, owes nothing.

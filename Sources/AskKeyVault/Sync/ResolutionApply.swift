@@ -74,7 +74,7 @@ extension VaultStore {
         switch (choice, published) {
         case (.keepThisMacs, true), (.keepBoth, true):
             try resolve(mineOut, credentialID: id)
-            if let id, let mine = sides.mine { try writeLimits(tables, id, of: mine, now: rows.now) }
+            if let id, let mine = sides.mine { try writeLimits(tables, id, of: mine, original: record, now: rows.now) }
             if choice == .keepBoth {
                 newItem = try insertSyncCopy(tables, rows: rows, theirs: theirsOut, hidden: state?.hasHideIntent == true)
                 if let copy = try newItem.flatMap({ try tables.itemRecord($0)?.credentialID }) { changed.append(copy) }
@@ -84,7 +84,7 @@ extension VaultStore {
                 intent.base = base
                 try tables.saveIntent(intent)
             }
-            if let id, let mine = sides.mine { try writeLimits(tables, id, of: mine, now: rows.now) }
+            if let id, let mine = sides.mine { try writeLimits(tables, id, of: mine, original: record, now: rows.now) }
         case (.keepTheOthers, _):
             if published { try resolve(theirsOut, credentialID: id) } else { try dropOwnChange() }
             if let id, let state, var row = rows.other {
@@ -95,6 +95,11 @@ extension VaultStore {
                 let previous = try CredentialRecord.fetchOne(tables.db, key: id).map(authenticatedCredential)
                 row.id = id
                 row.permission = state.effective.rawValue
+                // Every decision still open on the original keeps its recycle and shorter expiry (Astra R2-1).
+                let limits = try tables.foldingOpenDecisions(
+                    of: record, into: SyncRowLimits(deletedAt: row.deletedAt, expiresAt: row.expiresAt), now: rows.now)
+                row.deletedAt = limits.deletedAt
+                row.expiresAt = limits.expiresAt
                 try recycleClock(tables, &row, previous: previous, now: rows.now)
                 try credentialForPersistence(row).update(tables.db)
             }
@@ -113,7 +118,7 @@ extension VaultStore {
                                                 hasHideIntent: state.hasHideIntent)
                 try tables.save(SyncItemRecord(itemID: item, kind: .credential, credentialID: id,
                                                payload: SyncRecordPayload(permission: moved)))
-                try writeLimits(tables, id, of: sides.mine ?? mine, now: rows.now)
+                try writeLimits(tables, id, of: sides.mine ?? mine, original: nil, now: rows.now)
                 if let row = try CredentialRecord.fetchOne(tables.db, key: id).map(authenticatedCredential) {
                     try recordSyncCreate(tables, itemID: item, row: row, publishing: mine.permission)
                 }
@@ -139,7 +144,7 @@ extension VaultStore {
         if published, sides.branch != nil || newItem != nil, let resolves {
             try tables.saveResolutionPlan(SyncResolutionPlan(originID: record.itemID.rawValue,
                                                              branchID: sides.branch?.rawValue, resolves: resolves,
-                                                             newItemID: newItem?.rawValue))
+                                                             newItemID: newItem?.rawValue, base: base))
         }
         return changed
     }
@@ -158,6 +163,8 @@ extension VaultStore {
         var state = SyncPermissionState(base: SyncPermissionTable.appliedBase(theirs.permission, allowRemote: rows.allowRemote),
                                         synced: theirs.permission)
         if hidden { state.choose(.hidden) }
+        // A row a choice creates while frozen takes the freeze, read before it is bound (Fable R1-8).
+        if try tables.boundRowsAreFrozen() { state.add(.freeze) }
         row.permission = state.effective.rawValue
         try recycleClock(tables, &row, previous: nil, now: rows.now)
         try credentialForPersistence(row).insert(tables.db)
@@ -167,12 +174,17 @@ extension VaultStore {
         return item
     }
 
-    /// The row takes this side's recycle state and expiry, with the local recycle clock.
-    private func writeLimits(_ tables: SyncTables, _ id: String, of side: BackupSnapshot.Credential, now: Date) throws {
+    /// The row takes this side's recycle state and expiry, with every decision still open on `original` folded
+    /// in (Astra R2-1), and the local recycle clock.
+    func writeLimits(_ tables: SyncTables, _ id: String, of side: BackupSnapshot.Credential, original: SyncItemRecord?,
+                     now: Date) throws {
         guard let current = try CredentialRecord.fetchOne(tables.db, key: id).map(authenticatedCredential) else { return }
         var row = current
-        row.deletedAt = side.deletedAt.map { sharedDateFormatter.string(from: $0) }
-        row.expiresAt = side.expiresAt.map { sharedDateFormatter.string(from: $0) }
+        var limits = SyncRowLimits(deletedAt: side.deletedAt.map { sharedDateFormatter.string(from: $0) },
+                                   expiresAt: side.expiresAt.map { sharedDateFormatter.string(from: $0) })
+        if let original { limits = try tables.foldingOpenDecisions(of: original, into: limits, now: now) }
+        row.deletedAt = limits.deletedAt
+        row.expiresAt = limits.expiresAt
         try recycleClock(tables, &row, previous: current, now: now)
         guard row.deletedAt != current.deletedAt || row.expiresAt != current.expiresAt else { return }
         try credentialForPersistence(row).update(tables.db)

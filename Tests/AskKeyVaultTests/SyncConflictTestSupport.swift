@@ -42,7 +42,7 @@ class SyncConflictTestCase: SyncOutboundTestCase {
 
     func resolve(_ library: SyncPermissionLibrary, _ conflict: SyncConflict, _ choice: SyncResolutionChoice,
                  using authenticator: ManagementAuthenticator = .allow) throws {
-        try library.vault.resolveSyncConflict(itemID: conflict.itemID, source: conflict.source, choice: choice,
+        try library.vault.resolveSyncConflict(conflict, choice: choice,
                                               renameSuffix: { $0 == 1 ? "(from B)" : "(from B \($0))" },
                                               using: authenticator)
     }
@@ -51,6 +51,44 @@ class SyncConflictTestCase: SyncOutboundTestCase {
     func allowsRemoval(_ library: SyncPermissionLibrary, _ id: String) throws -> Bool {
         let store = try library.store
         return try store.db.read { try store.allowsLocalSyncRemoval($0, credentialID: id) }
+    }
+
+    /// The version's vector is exactly the pointwise maximum of `vectors` with this Mac's entry raised: every
+    /// other Mac's counter as the maximum has it, and one fresh counter of this Mac's (Fable R1-12).
+    func assertFresh(_ version: SyncItemVersion, over vectors: [SyncVersionVector], _ macs: Macs,
+                     file: StaticString = #filePath, line: UInt = #line) throws {
+        let first = try XCTUnwrap(vectors.first, file: file, line: line)
+        let merged = try vectors.dropFirst().reduce(first) { try $0.merged(with: $1) }
+        let me = try here(macs)
+        XCTAssertEqual(Set(version.vector.entries.filter { $0.device != me }), Set(merged.entries.filter { $0.device != me }),
+                       "every other Mac's counter is the maximum's", file: file, line: line)
+        XCTAssertGreaterThan(version.vector.counter(for: me), merged.counter(for: me), "one fresh entry", file: file, line: line)
+    }
+
+    /// `conflictOnTheOriginal`, then this Mac's branch built and confirmed.
+    func ownBranchConflict(_ library: SyncPermissionLibrary, _ macs: Macs, _ name: String) throws
+        -> (remote: SyncInboundItem, other: SyncInboundItem, branch: SyncItemVersion, id: String) {
+        let (remote, other, id) = try conflictOnTheOriginal(library, macs, name)
+        let branch = try XCTUnwrap(try send(library, macs).first { $0.kind == .branch })
+        return (remote, other, branch, id)
+    }
+
+    /// B's resolution of this Mac's branch, taking `value`, and its cleanup tombstone, with exact vectors.
+    func resolverVersions(_ macs: Macs, remote: SyncInboundItem, other: SyncInboundItem, branch: SyncItemVersion,
+                          value: String) throws -> (resolution: SyncInboundItem, cleanup: SyncInboundItem) {
+        let item = remote.version.itemID, name = try object(remote.version.content).name
+        let here = branch.vector.counter(for: try self.here(macs))
+        let resolves = [other.version.digest, branch.digest]
+        return (try macs.item("B", item, ["B": 3, "Here": here], resolves: resolves,
+                              content: Macs.credential(name, value: value)),
+                try macs.item("B", branch.itemID, ["B": 4, "Here": here], kind: .branch, origin: item,
+                              resolves: resolves, content: nil))
+    }
+
+    /// The open conflict whose source is `source`, as the person would see it now.
+    func conflict(_ library: SyncPermissionLibrary, source: Data, file: StaticString = #filePath,
+                  line: UInt = #line) throws -> SyncConflict {
+        try XCTUnwrap(try library.vault.syncConflicts().first { $0.source == source }, file: file, line: line)
     }
 
     /// Builds, then confirms everything built, as a send whose saves all succeed.
