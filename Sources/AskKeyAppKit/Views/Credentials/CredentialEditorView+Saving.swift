@@ -8,6 +8,7 @@ extension CredentialEditorView {
         if let credential, !didLoadSecrets {
             if vault.updateCredentialMetadata(
                 id: credential.id,
+                expectedTag: loadedRowTag,
                 name: name,
                 usageInstructions: usageInstructions,
                 groupName: groupName,
@@ -24,23 +25,26 @@ extension CredentialEditorView {
                 return
             }
             if let existingImportCredential {
-                switch importConflictChoice {
+                switch importSelection.decision(previewing: existingImportCredential) {
                 case .skip:
                     close()
-                case .replace:
+                case .replace(let target):
                     Task {
                         if await vault.replaceImportedBundleCredential(
-                            id: existingImportCredential.id,
+                            id: target.id,
+                            expectedTag: target.rowTag,
                             components: input.components
                         ) {
                             close()
                         }
                     }
+                case .decideAgain:
+                    break
                 }
                 return
             }
             if let credential {
-                guard vault.updateBundleCredential(id: credential.id, input) else { return }
+                guard vault.updateBundleCredential(id: credential.id, expectedTag: loadedRowTag, input) else { return }
             } else {
                 guard vault.addBundleCredential(input) else { return }
             }
@@ -56,7 +60,7 @@ extension CredentialEditorView {
                 expiresAt: parsedExpiryDate
             )
             if let credential {
-                vault.updateFileCredential(id: credential.id, input)
+                vault.updateFileCredential(id: credential.id, expectedTag: loadedRowTag, input)
             } else {
                 vault.addFileCredential(input)
             }
@@ -72,7 +76,7 @@ extension CredentialEditorView {
                 expiresAt: parsedExpiryDate
             )
             if let credential {
-                vault.updateTextCredential(id: credential.id, input)
+                vault.updateTextCredential(id: credential.id, expectedTag: loadedRowTag, input)
             } else {
                 vault.addTextCredential(input)
             }

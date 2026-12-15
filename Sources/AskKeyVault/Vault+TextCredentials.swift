@@ -11,20 +11,21 @@ extension Vault {
         let key = try requireKey()
         let prepared = try preparedRecord(from: input, id: UUID().uuidString, key: key, existing: nil)
         try checkDeliveryMappings(prepared, replacing: nil, key: key)
-        try store.insertCredential(prepared)
-        return try managedCredential(from: prepared, key: key, includeSecrets: false)
+        let tag = try store.insertCredential(prepared)
+        return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
         }
     }
 
     public func updateCredentialPermission(
         id: String,
+        expectedTag: CredentialRowTag,
         permission: CredentialPermission,
         using authenticator: ManagementAuthenticator
     ) throws {
         try requireManagementSession()
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         _ = try requireKey()
-        try performCredentialMutation(id: id) {
+        try performCredentialMutation(id: id, gate: .management, expectedTag: expectedTag) {
             guard var existing = try store.fetchCredential(id: id) else {
                 throw VaultError.credentialNotFound(id)
             }
@@ -36,6 +37,7 @@ extension Vault {
 
     public func updateCredentialMetadata(
         id: String,
+        expectedTag: CredentialRowTag,
         name: String,
         usageInstructions: String,
         groupName: String?,
@@ -53,7 +55,7 @@ extension Vault {
         )
         try CredentialFieldValidation.usageInstructions(usageInstructions)
         let group = try CredentialName.optionalDisplayName(groupName)
-        try performCredentialMutation(id: id) {
+        try performCredentialMutation(id: id, gate: .management, expectedTag: expectedTag) {
             guard var existing = try store.fetchCredential(id: id) else {
                 throw VaultError.credentialNotFound(id)
             }
@@ -108,46 +110,34 @@ extension Vault {
 
     public func updateTextCredential(
         id: String,
+        expectedTag: CredentialRowTag,
         _ input: TextCredentialInput,
         using authenticator: ManagementAuthenticator
     ) throws -> ManagedTextCredential {
         try requireManagementSession()
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         let key = try requireKey()
-        let prepared = try performCredentialMutation(id: id) {
+        let (prepared, tag) = try performCredentialMutation(id: id, gate: .management, expectedTag: expectedTag) {
             guard let existing = try store.fetchCredential(id: id) else {
                 throw VaultError.credentialNotFound(id)
             }
             let prepared = try preparedRecord(from: input, id: existing.id, key: key, existing: existing)
             try checkDeliveryMappings(prepared, replacing: existing, key: key)
-            try store.updateCredential(prepared)
-            return prepared
+            return (prepared, try store.updateCredential(prepared))
         }
-        return try managedCredential(from: prepared, key: key, includeSecrets: false)
+        return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
     }
 
     public func deleteTextCredential(
         id: String,
+        expectedTag: CredentialRowTag,
         using authenticator: ManagementAuthenticator
     ) throws {
         try requireManagementSession()
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         _ = try requireKey()
-        try performCredentialMutation(id: id) {
+        try performCredentialMutation(id: id, gate: .management, expectedTag: expectedTag) {
             try store.recycleCredential(id: id, deletedAt: sharedDateFormatter.string(from: currentDate))
         }
-    }
-
-    func performCredentialMutation<T>(id: String, _ mutation: () throws -> T) throws -> T {
-        let deliveryManager = try fileDeliveryManager.get()
-        let wasPaused = try agentAccessGate.beginExclusiveChange()
-        var changed = false
-        defer { finishCredentialChange(wasPaused: wasPaused, snapshotChanged: changed) }
-        let result = try mutation()
-        brokerRequests.cancelPending(credentialID: id)
-        approvalRequests.cancelPending(credentialID: id)
-        deliveryManager.revoke(credentialID: id)
-        changed = true
-        return result
     }
 }

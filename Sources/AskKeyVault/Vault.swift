@@ -336,8 +336,7 @@ public final class Vault {
             agentAccessGate.endExclusiveChange(paused: wasPaused,
                                               retryPolicyRead: (try? savedAgentAccessPolicyState().readUnavailable) == true)
         }
-        guard try store.fetchAllCredentials().isEmpty,
-              try store.fetchRecycledCredentials().isEmpty else {
+        guard try mayCreateWithoutManagementSession() else {
             throw VaultError.managementAuthenticationRequired
         }
     }
@@ -350,7 +349,7 @@ public final class Vault {
         let wasPaused = try agentAccessGate.beginExclusiveChange()
         var changed = false
         defer { finishCredentialChange(wasPaused: wasPaused, snapshotChanged: changed) }
-        let isFirst = try store.fetchAllCredentials().isEmpty && store.fetchRecycledCredentials().isEmpty
+        let isFirst = try mayCreateWithoutManagementSession()
         if !isFirst {
             try requireManagementSession()
             try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)

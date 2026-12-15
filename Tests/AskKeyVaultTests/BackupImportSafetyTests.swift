@@ -177,6 +177,27 @@ final class BackupImportSafetyTests: BackupImportTestCase {
         XCTAssertEqual(try plan(export, into: target.vault).skippedRecycled, ["Synthetic Recycled Token"])
     }
 
+    /// On a Mac in a synced library, an empty library takes no first-run
+    /// allowance at commit either, so a session that expired after planning
+    /// stops the import (credential-sync spec → Permissions).
+    func testAnEmptyMemberLibraryNeedsTheSessionAtCommit() throws {
+        let target = try makeLibrary()
+        try target.store.writeSyncTables { try $0.setState(.binding, Data("synthetic-binding".utf8)) }
+        assertManagementRequired(try plan(export, into: target.vault))
+        try target.vault.beginManagementSession(using: .allow)
+        let plan = try plan(export, into: target.vault)
+
+        target.vault.endManagementSession()
+        let prompts = BackupPromptRecorder()
+        assertManagementRequired(try target.vault.commitBackupImport(plan, using: prompts.authenticator(result: true)))
+        XCTAssertEqual(prompts.reasons, [])
+        XCTAssertEqual(try target.vault.storedCredentialCount(), 0)
+
+        try target.vault.beginManagementSession(using: .allow)
+        XCTAssertEqual(try target.vault.commitBackupImport(plan, using: prompts.authenticator(result: true))
+            .additions.count, 6)
+    }
+
     func testCommitWithoutASessionOrWithCancelledAuthenticationChangesNothing() throws {
         let target = try makeTarget()
         let before = try BackupImportLibraryView(target.vault)

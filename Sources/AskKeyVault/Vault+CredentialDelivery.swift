@@ -13,6 +13,16 @@ extension Vault {
     ) throws -> [BrokerCatalogItem] {
         try beginAgentOperation()
         defer { agentAccessGate.endAgentOperation() }
+        return try brokerCredentialCatalogHoldingOperation(now: now, cancellation: cancellation)
+    }
+
+    /// The catalog read for a caller that already holds an agent operation. It
+    /// never enters the gate again, so a background change waiting for that
+    /// operation cannot hold it.
+    func brokerCredentialCatalogHoldingOperation(
+        now: Date,
+        cancellation: BrokerCancellation? = nil
+    ) throws -> [BrokerCatalogItem] {
         let key = try requireKey()
         try cancellation?.check()
         let catalogStore = try store

@@ -124,10 +124,12 @@ extension Vault {
         return name
     }
 
+    /// `rowTag` is the stored row's when `record` is the unsealed copy a write persisted.
     func managedCredential(
         from record: CredentialRecord,
         key: SymmetricKey,
-        includeSecrets: Bool
+        includeSecrets: Bool,
+        rowTag: CredentialRowTag? = nil
     ) throws -> ManagedTextCredential {
         let permission = CredentialPermission(rawValue: record.permission) ?? .ask
         let payloadKind = CredentialPayloadKind(rawValue: record.payloadKind) ?? .text
@@ -205,7 +207,8 @@ extension Vault {
             fileBytes: fileBytes,
             components: components,
             deletedAt: try record.deletedAt.map { try parseExpiry($0) },
-            componentDetailsAvailable: includeSecrets || metadata != nil
+            componentDetailsAvailable: includeSecrets || metadata != nil,
+            rowTag: rowTag ?? CredentialRowTag(record)
         )
     }
 

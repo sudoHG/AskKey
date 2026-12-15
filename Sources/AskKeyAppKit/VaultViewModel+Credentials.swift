@@ -79,6 +79,12 @@ extension VaultViewModel {
             let snapshot = try loadCredentialWorkspaceImpl()
             credentials = snapshot.credentials
             recycledCredentials = snapshot.recycled
+            // A cached reveal stays only while the row it was read from is current.
+            if let revealed = revealedCredential, !(snapshot.credentials + snapshot.recycled).contains(where: {
+                $0.id == revealed.id && $0.rowTag == revealed.rowTag
+            }) {
+                revealedCredential = nil
+            }
             onboardingCredentialCount = try storedCredentialCountImpl()
             storedCredentialGroups = snapshot.groups
             if snapshot.accessRecordWriteFailure {
@@ -118,10 +124,10 @@ extension VaultViewModel {
         renewSession()
         renewManagementSession()
         do {
-            try credentialMutations.updateCredentialGroup(credential.id, groupName)
+            try credentialMutations.updateCredentialGroup(credential.id, credential.rowTag, groupName)
             reloadCredentials()
         } catch {
-            presentError(error)
+            presentCredentialWriteError(error)
         }
     }
 
@@ -132,16 +138,17 @@ extension VaultViewModel {
         renewSession()
         renewManagementSession()
         do {
-            try credentialMutations.updateCredentialPermission(credential.id, permission)
+            try credentialMutations.updateCredentialPermission(credential.id, credential.rowTag, permission)
             reloadCredentials()
         } catch {
-            presentError(error)
+            presentCredentialWriteError(error)
         }
     }
 
     @discardableResult
     func updateCredentialMetadata(
         id: String,
+        expectedTag: CredentialRowTag,
         name: String,
         usageInstructions: String,
         groupName: String?,
@@ -153,6 +160,7 @@ extension VaultViewModel {
         do {
             try credentialMutations.updateCredentialMetadata(
                 id,
+                expectedTag,
                 name,
                 usageInstructions,
                 groupName,
@@ -162,7 +170,7 @@ extension VaultViewModel {
             reloadCredentials()
             return true
         } catch {
-            presentError(error)
+            presentCredentialWriteError(error)
             return false
         }
     }
@@ -171,10 +179,10 @@ extension VaultViewModel {
         renewSession()
         renewManagementSession()
         do {
-            try credentialMutations.restoreRecycled(credential.id)
+            try credentialMutations.restoreRecycled(credential.id, credential.rowTag)
             reloadCredentials()
         } catch {
-            presentError(error)
+            presentCredentialWriteError(error)
         }
     }
 
@@ -185,10 +193,10 @@ extension VaultViewModel {
             reason: ManagementAuthenticationAction.permanentlyDelete.reasonKey
         ) else { return }
         do {
-            try credentialMutations.permanentlyDeleteRecycled(credential.id, authenticator)
+            try credentialMutations.permanentlyDeleteRecycled(credential.id, credential.rowTag, authenticator)
             reloadCredentials()
         } catch {
-            presentError(error)
+            presentCredentialWriteError(error)
         }
     }
 
@@ -283,22 +291,23 @@ extension VaultViewModel {
     }
 
     @discardableResult
-    func updateBundleCredential(id: String, _ input: BundleCredentialInput) -> Bool {
+    func updateBundleCredential(id: String, expectedTag: CredentialRowTag, _ input: BundleCredentialInput) -> Bool {
         renewSession()
         renewManagementSession()
         do {
-            try credentialMutations.updateBundle(id, input)
+            try credentialMutations.updateBundle(id, expectedTag, input)
             revealedCredential = nil
             reloadCredentials()
             return true
         } catch {
-            presentError(error)
+            presentCredentialWriteError(error)
             return false
         }
     }
 
     func replaceImportedBundleCredential(
         id: String,
+        expectedTag: CredentialRowTag,
         components: [CredentialComponentInput]
     ) async -> Bool {
         renewSession()
@@ -307,25 +316,25 @@ extension VaultViewModel {
             reason: ManagementAuthenticationAction.replaceImportedCredential.reasonKey
         ) else { return false }
         do {
-            try credentialMutations.replaceImportedBundle(id, components, authenticator)
+            try credentialMutations.replaceImportedBundle(id, expectedTag, components, authenticator)
             revealedCredential = nil
             reloadCredentials()
             return true
         } catch {
-            presentError(error)
+            presentCredentialWriteError(error)
             return false
         }
     }
 
-    func updateTextCredential(id: String, _ input: TextCredentialInput) {
+    func updateTextCredential(id: String, expectedTag: CredentialRowTag, _ input: TextCredentialInput) {
         renewSession()
         renewManagementSession()
         do {
-            try credentialMutations.updateText(id, input)
+            try credentialMutations.updateText(id, expectedTag, input)
             revealedCredential = nil
             reloadCredentials()
         } catch {
-            presentError(error)
+            presentCredentialWriteError(error)
         }
     }
 
@@ -343,15 +352,15 @@ extension VaultViewModel {
         }
     }
 
-    func updateFileCredential(id: String, _ input: FileCredentialInput) {
+    func updateFileCredential(id: String, expectedTag: CredentialRowTag, _ input: FileCredentialInput) {
         renewSession()
         renewManagementSession()
         do {
-            try credentialMutations.updateFile(id, input)
+            try credentialMutations.updateFile(id, expectedTag, input)
             revealedCredential = nil
             reloadCredentials()
         } catch {
-            presentError(error)
+            presentCredentialWriteError(error)
         }
     }
 
@@ -359,14 +368,24 @@ extension VaultViewModel {
         renewSession()
         renewManagementSession()
         do {
-            try credentialMutations.deleteText(credential.id)
+            try credentialMutations.deleteText(credential.id, credential.rowTag)
             if revealedCredential?.id == credential.id {
                 revealedCredential = nil
             }
             reloadCredentials()
         } catch {
-            presentError(error)
+            presentCredentialWriteError(error)
         }
+    }
+
+    /// A write against a row that changed since its view loaded it saves
+    /// nothing; the workspace reloads so the views show the current version,
+    /// and no previously revealed value stays on screen.
+    func presentCredentialWriteError(_ error: Error) {
+        guard case VaultError.credentialChanged = error else { return presentError(error) }
+        revealedCredential = nil
+        reloadCredentials()
+        errorMessage = UserFacingCopy.managementCredentialChanged
     }
 
     func revealTextCredential(_ credential: ManagedTextCredential) async -> ManagedTextCredential? {

@@ -66,9 +66,10 @@ final class DeliveryEnvironmentPolicyImportTests: AskKeyAppTestCase {
             .init(name: "A", value: .text("synthetic-old-a"), delivery: .environmentVariable("PATH")),
             .init(name: "API_TOKEN", value: .text("synthetic-old-token")),
         ]), id: UUID().uuidString, key: try vault.requireKey(), existing: nil)
-        try vault.store.insertCredential(record)
+        let tag = try vault.store.insertCredential(record)
         let replaced = try vault.replaceImportedBundleCredential(
-            id: record.id, components: FrozenFileImportMapping.components(fromEnv: pairs), using: .allow)
+            id: record.id, expectedTag: tag, components: FrozenFileImportMapping.components(fromEnv: pairs),
+            using: .allow)
         XCTAssertEqual(replaced.components.map(\.name), ["ENV", "PATH", "API_TOKEN", "NODE_OPTIONS"])
         XCTAssertEqual(replaced.components.map(\.delivery),
                        [.environmentVariable("ENV"), .none, .environmentVariable("API_TOKEN"), .none])

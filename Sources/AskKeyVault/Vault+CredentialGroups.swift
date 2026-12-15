@@ -5,6 +5,7 @@ import AskKeyBroker
 extension Vault {
     public func updateCredentialGroup(
         id: String,
+        expectedTag: CredentialRowTag,
         groupName: String?,
         using authenticator: ManagementAuthenticator
     ) throws {
@@ -12,7 +13,7 @@ extension Vault {
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         let key = try requireKey()
         let group = try CredentialName.optionalDisplayName(groupName)
-        try performCredentialMutation(id: id) {
+        try performCredentialMutation(id: id, gate: .management, expectedTag: expectedTag) {
             guard var existing = try store.fetchCredential(id: id) else {
                 throw VaultError.credentialNotFound(id)
             }

@@ -39,7 +39,7 @@ final class ExpiryReminderAsyncBoundaryTests: AskKeyAppTestCase {
         let controller = makeController(vault: fixture.vault, defaults: defaults, port: port)
 
         controller.reconcile()
-        try fixture.vault.deleteTextCredential(id: created.id, using: .allow)
+        try fixture.vault.deleteTextCredential(id: created.id, expectedTag: created.rowTag, using: .allow)
         controller.reconcile()
         XCTAssertEqual(port.statusCompletions.count, 2)
 
@@ -66,7 +66,7 @@ final class ExpiryReminderAsyncBoundaryTests: AskKeyAppTestCase {
         await yieldMain()
         XCTAssertEqual(port.authCompletions.count, 1)
 
-        try fixture.vault.deleteTextCredential(id: created.id, using: .allow)
+        try fixture.vault.deleteTextCredential(id: created.id, expectedTag: created.rowTag, using: .allow)
         controller.reconcile()
         port.statusCompletions[1](.notDetermined)
         await yieldMain()
@@ -93,6 +93,7 @@ final class ExpiryReminderAsyncBoundaryTests: AskKeyAppTestCase {
         let later = now.addingTimeInterval(20 * 24 * 60 * 60)
         try fixture.vault.updateCredentialMetadata(
             id: created.id,
+            expectedTag: created.rowTag,
             name: "Auth Reschedule",
             usageInstructions: "",
             groupName: nil,
@@ -166,7 +167,7 @@ final class ExpiryReminderAsyncBoundaryTests: AskKeyAppTestCase {
         await yieldMain()
         XCTAssertEqual(port.addCompletions.count, 1)
 
-        try fixture.vault.deleteTextCredential(id: created.id, using: .allow)
+        try fixture.vault.deleteTextCredential(id: created.id, expectedTag: created.rowTag, using: .allow)
         controller.reconcile()
         port.statusCompletions[1](.authorized)
         await yieldMain()
@@ -193,6 +194,7 @@ final class ExpiryReminderAsyncBoundaryTests: AskKeyAppTestCase {
 
         try fixture.vault.updateCredentialMetadata(
             id: created.id,
+            expectedTag: created.rowTag,
             name: "In Flight Reschedule",
             usageInstructions: "",
             groupName: nil,

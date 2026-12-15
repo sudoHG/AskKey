@@ -3,6 +3,12 @@ import AskKeyBroker
 import AskKeyVault
 
 enum UserFacingCopy {
+    /// A management write refused as `credentialChanged`: the row changed after
+    /// its view loaded it. Agents keep the request-oriented message.
+    static var managementCredentialChanged: String {
+        localized("This credential was changed elsewhere and has been reloaded. Make your edit again.")
+    }
+
     static func message(for error: Error) -> String {
         if let issue = error as? ComponentMetadataUpgradeError {
             let names = issue.credentialNames.map { String(reflecting: $0) }.joined(separator: ", ")

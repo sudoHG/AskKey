@@ -255,7 +255,7 @@ private final class MemoryCredentialBox {
                 self.record("deleteGroup:\(name)")
                 self.groups.removeAll { $0 == name }
             },
-            updateCredentialGroup: { [unowned self] id, groupName in
+            updateCredentialGroup: { [unowned self] id, _, groupName in
                 self.record("updateGroup:\(id)")
                 self.update(id) { credential in
                     ManagedTextCredential(
@@ -278,14 +278,14 @@ private final class MemoryCredentialBox {
                     )
                 }
             },
-            updateCredentialPermission: { [unowned self] _, _ in
+            updateCredentialPermission: { [unowned self] _, _, _ in
                 self.record("updatePermission")
             },
-            updateCredentialMetadata: { [unowned self] _, _, _, _, _, _ in
+            updateCredentialMetadata: { [unowned self] _, _, _, _, _, _, _ in
                 self.record("updateMetadata")
             },
-            restoreRecycled: { [unowned self] _ in self.record("restore") },
-            permanentlyDeleteRecycled: { [unowned self] _, _ in self.record("permanentDelete") },
+            restoreRecycled: { [unowned self] _, _ in self.record("restore") },
+            permanentlyDeleteRecycled: { [unowned self] _, _, _ in self.record("permanentDelete") },
             createText: { [unowned self] input in
                 self.record("createText:\(input.name)")
                 self.credentials.append(
@@ -309,12 +309,12 @@ private final class MemoryCredentialBox {
                 )
             },
             createBundle: { [unowned self] _ in self.record("createBundle") },
-            updateBundle: { [unowned self] _, _ in self.record("updateBundle") },
-            replaceImportedBundle: { [unowned self] _, _, _ in self.record("replaceImported") },
-            updateText: { [unowned self] _, _ in self.record("updateText") },
+            updateBundle: { [unowned self] _, _, _ in self.record("updateBundle") },
+            replaceImportedBundle: { [unowned self] _, _, _, _ in self.record("replaceImported") },
+            updateText: { [unowned self] _, _, _ in self.record("updateText") },
             createFile: { [unowned self] _ in self.record("createFile") },
-            updateFile: { [unowned self] _, _ in self.record("updateFile") },
-            deleteText: { [unowned self] id in
+            updateFile: { [unowned self] _, _, _ in self.record("updateFile") },
+            deleteText: { [unowned self] id, _ in
                 self.record("deleteText:\(id)")
                 self.credentials.removeAll { $0.id == id }
             },

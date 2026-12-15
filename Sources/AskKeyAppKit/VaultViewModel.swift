@@ -407,6 +407,11 @@ package final class VaultViewModel {
             showsLockedWorkbench = false
             renewSession()
             return true
+        } catch VaultError.managementAuthenticationRequired {
+            // An empty library on a Mac in a synced library takes no first-run
+            // allowance; open the management session instead.
+            unlock()
+            return false
         } catch {
             presentError(error)
             return false

@@ -227,29 +227,29 @@ extension Vault {
         let key = try requireKey()
         let prepared = try preparedFileRecord(from: input, id: UUID().uuidString, key: key, existing: nil)
         try checkDeliveryMappings(prepared, replacing: nil, key: key)
-        try store.insertCredential(prepared)
-        return try managedCredential(from: prepared, key: key, includeSecrets: false)
+        let tag = try store.insertCredential(prepared)
+        return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
         }
     }
 
     public func updateFileCredential(
         id: String,
+        expectedTag: CredentialRowTag,
         _ input: FileCredentialInput,
         using authenticator: ManagementAuthenticator
     ) throws -> ManagedTextCredential {
         try requireManagementSession()
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         let key = try requireKey()
-        let prepared = try performCredentialMutation(id: id) {
+        let (prepared, tag) = try performCredentialMutation(id: id, gate: .management, expectedTag: expectedTag) {
             guard let existing = try store.fetchCredential(id: id) else {
                 throw VaultError.credentialNotFound(id)
             }
             let prepared = try preparedFileRecord(from: input, id: existing.id, key: key, existing: existing)
             try checkDeliveryMappings(prepared, replacing: existing, key: key)
-            try store.updateCredential(prepared)
-            return prepared
+            return (prepared, try store.updateCredential(prepared))
         }
-        return try managedCredential(from: prepared, key: key, includeSecrets: false)
+        return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
     }
 
     private func preparedFileRecord(

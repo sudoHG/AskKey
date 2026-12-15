@@ -39,7 +39,8 @@ final class HistoricalEditorMappingTests: AskKeyAppTestCase {
         let invalid = fixture.input(components: original.components.map {
             CredentialComponentInput(name: $0.name, value: $0.value!, delivery: $0.delivery, masked: $0.masked)
         })
-        XCTAssertThrowsError(try vault.updateBundleCredential(id: fixture.id, invalid, using: .allow))
+        XCTAssertThrowsError(try vault.updateBundleCredential(id: fixture.id, expectedTag: original.rowTag, invalid,
+                                                             using: .allow))
         XCTAssertEqual(try vault.revealTextCredential(id: fixture.id, using: .allow), original)
 
         let fieldValue = try XCTUnwrap(drafts[0].delivery?.environmentVariable)
@@ -47,7 +48,8 @@ final class HistoricalEditorMappingTests: AskKeyAppTestCase {
         XCTAssertNil(CredentialEditorComponentValidation.deliveryError(drafts[0]))
         XCTAssertTrue(CredentialEditorComponentValidation.canSave(drafts))
         let inputs = try XCTUnwrap(CredentialEditorComponentValidation.inputs(drafts))
-        _ = try vault.updateBundleCredential(id: fixture.id, fixture.input(components: inputs), using: .allow)
+        _ = try vault.updateBundleCredential(id: fixture.id, expectedTag: original.rowTag,
+                                            fixture.input(components: inputs), using: .allow)
         let saved = try vault.revealTextCredential(id: fixture.id, using: .allow)
         XCTAssertEqual(saved.components[0].value, original.components[0].value)
         XCTAssertEqual(saved.components[0].delivery, .environmentVariable("FOO"))

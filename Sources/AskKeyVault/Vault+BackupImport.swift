@@ -20,8 +20,8 @@ extension Vault {
         let snapshot = try BackupFile.open(fileBytes, recoveryKey: try BackupRecoveryKey(parsing: recoveryKey))
         let key = try requireKey()
         let library = try store.agentOrganizationSnapshot(key: key)
-        // The first-run allowance covers only the empty library it was checked on.
-        if !library.records.isEmpty { try requireManagementSession() }
+        // The first-run allowance covers only the empty, unbound library it was checked on.
+        if try !mayCreateWithoutManagementSession() { try requireManagementSession() }
         let planner = BackupImportPlanner(library: try backupImportLibrary(library, key: key), now: currentDate)
         return BackupImportPlan(backupCreatedAt: snapshot.createdAt,
                                 outcome: try planner.plan(snapshot, renameSuffix: renameSuffix),
@@ -46,7 +46,7 @@ extension Vault {
               !plan.credentials.contains(where: { planned in
                   planned.source.deletedAt.map { BackupImportPlanner.retentionEnded(deletedAt: $0, at: checkedAt) } ?? false
               }) else { throw BackupImportError.libraryChanged }
-        if !library.records.isEmpty { try requireManagementSession() }
+        if try !mayCreateWithoutManagementSession() { try requireManagementSession() }
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.importBackupReason)
         let now = currentDate
         let records = try plan.credentials.map { try importedRecord($0, key: key, now: now) }

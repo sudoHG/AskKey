@@ -137,6 +137,8 @@ public struct ManagedTextCredential: Equatable, Sendable, Identifiable {
     public let deletedAt: Date?
     /// False when an unrevealed row has no usable component metadata.
     public let componentDetailsAvailable: Bool
+    /// The row this projection was read from; management writes pass it back.
+    public let rowTag: CredentialRowTag
 
     public init(
         id: String,
@@ -155,7 +157,8 @@ public struct ManagedTextCredential: Equatable, Sendable, Identifiable {
         fileBytes: Data?,
         components: [ManagedCredentialComponent],
         deletedAt: Date? = nil,
-        componentDetailsAvailable: Bool = true
+        componentDetailsAvailable: Bool = true,
+        rowTag: CredentialRowTag = .unloaded
     ) {
         self.id = id
         self.name = name
@@ -174,6 +177,7 @@ public struct ManagedTextCredential: Equatable, Sendable, Identifiable {
         self.components = componentDetailsAvailable ? components : []
         self.deletedAt = deletedAt
         self.componentDetailsAvailable = componentDetailsAvailable
+        self.rowTag = rowTag
     }
 
     public var isUngrouped: Bool { groupName == nil }

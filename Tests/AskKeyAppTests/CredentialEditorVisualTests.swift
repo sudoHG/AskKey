@@ -263,7 +263,8 @@ final class CredentialEditorVisualTests: WorkspaceVisualContractTestSupport {
         let existing = try XCTUnwrap(vault.listTextCredentials().first)
         XCTAssertNil(existing.privateNotes)
         let imported = [CredentialComponentInput(name: "API_KEY", value: .text("new"))]
-        _ = try vault.replaceImportedBundleCredential(id: existing.id, components: imported, using: .allow)
+        _ = try vault.replaceImportedBundleCredential(id: existing.id, expectedTag: existing.rowTag, components: imported,
+                                                    using: .allow)
         let result = try vault.revealTextCredential(id: original.id, using: .allow)
         XCTAssertEqual(result.privateNotes, "Private owner note")
         XCTAssertEqual(result.name, original.name)

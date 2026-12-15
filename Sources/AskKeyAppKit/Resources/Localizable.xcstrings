@@ -18037,6 +18037,22 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "系统验证已取消，可以再次确认。" } },
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!System authentication was cancelled; you can confirm again.!!]" } }
       }
+    },
+    "The credential changed after this request was created. Submit a new request.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The credential changed after this request was created. Submit a new request." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "凭证在此请求创建后发生了变化，请重新提交请求。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The credential changed after this request was created. Submit a new request.!!]" } }
+      }
+    },
+    "This credential was changed elsewhere and has been reloaded. Make your edit again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This credential was changed elsewhere and has been reloaded. Make your edit again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这条凭证刚在别处被修改，已重新载入，请再改一次。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This credential was changed elsewhere and has been reloaded. Make your edit again.!!]" } }
+      }
     }
   },
   "version": "1.0"
