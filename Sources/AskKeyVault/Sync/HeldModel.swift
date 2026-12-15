@@ -1,0 +1,146 @@
+import AskKeyDevices
+import Foundation
+import GRDB
+
+/// What decided a held arrival (credential-sync spec → Local storage: `sync_held` keeps "the decision and
+/// covering version once made"; Holds).
+package enum SyncHeldDecision: UInt8, Codable, Sendable {
+    /// Its content is published as this Mac's version with a covering vector: a hold's Keep, or a collision kept
+    /// under a name of its own.
+    case keep = 1
+    /// This Mac's newest eligible version of the item, its waiting send if any, or a tombstone, is published with
+    /// a covering vector instead: a hold's Discard, a group's automatic one, or a collision's.
+    case discard = 2
+    /// An eligible version this Mac accepted dominates it.
+    case covered = 3
+}
+
+/// What a send of a version built here waits on, after it met that record on the server (credential-sync spec
+/// → Transport seam: "If the server's record is held or set aside, our send waits and is shown with it until
+/// the person decides").
+package enum SyncSendWait: Codable, Equatable, Sendable {
+    /// A held version of the item, by digest: it waits until the hold is decided or covered.
+    case held(digest: Data)
+    /// A set-aside record, by name: it waits until the person chooses Ignore….
+    case setAside(recordName: String)
+}
+
+/// The waiting change a Keep turned into a branch (credential-sync spec → Holds: "with a waiting send, Keep
+/// turns the waiting change into a branch"), queued under the branch's record name. The branch is built once
+/// the kept version is, so it takes the higher counter and stays concurrent with it.
+package struct SyncHeldPlan: Codable, Equatable, Sendable {
+    package let originID: Data
+    package let branchID: Data
+    /// This Mac's waiting change, with its content made explicit: a revision, or a deletion.
+    package let waiting: SyncIntent
+}
+
+/// A `sync_held` row: its reason and the held arrival.
+struct SyncHeldRow {
+    let reason: SyncHeldReason
+    var arrival: SyncHeldArrival
+
+    var version: SyncItemVersion { get throws { try arrival.version.version() } }
+
+    var item: SyncInboundItem {
+        get throws {
+            SyncInboundItem(version: try version, wrapEpoch: arrival.version.wrapEpoch,
+                            systemFields: arrival.version.systemFields)
+        }
+    }
+}
+
+extension SyncTables {
+    /// Every held row, or those held for `reason`, in key order.
+    func heldRows(reason: SyncHeldReason? = nil) throws -> [SyncHeldRow] {
+        let filter: [String: DatabaseValueConvertible?] = reason.map { ["reason": $0.rawValue] } ?? [:]
+        return try rows(.held, where: filter).map(Self.heldRow)
+    }
+
+    func heldRow(itemID: SyncID, digest: SyncDigest) throws -> SyncHeldRow? {
+        try row(.held, where: ["item_id": itemID.rawValue, "digest": digest.rawValue]).map(Self.heldRow)
+    }
+
+    func saveHeld(_ row: SyncHeldRow) throws {
+        let version = try row.version
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        try save(.held, [version.itemID.rawValue, version.digest.rawValue, row.reason.rawValue],
+                 payload: try encoder.encode(row.arrival))
+    }
+
+    /// Marks a held arrival decided, with what decided it and the base its covering version builds on: the same
+    /// digest arriving again is ignored.
+    func decideHeld(itemID: SyncID, digest: SyncDigest, decision: SyncHeldDecision,
+                    covering: SyncVersionReference? = nil) throws {
+        guard var row = try heldRow(itemID: itemID, digest: digest) else { return }
+        row.arrival.decided = true
+        row.arrival.decision = decision
+        row.arrival.covering = covering
+        try saveHeld(row)
+    }
+
+    /// A held arrival offered again under a newer wrap epoch takes its wrap epoch and system fields, and under
+    /// the same one any system fields it carries, as the wrapping rule refreshes an applied version (#457 Fable
+    /// R1-6); under an older one nothing changes. Its decision stays.
+    func refreshHeldWrapping(_ item: SyncInboundItem) throws {
+        guard var row = try heldRow(itemID: item.version.itemID, digest: item.version.digest) else { return }
+        let stored = row.arrival.version
+        let newer = item.wrapEpoch > stored.wrapEpoch
+        let fields = item.wrapEpoch == stored.wrapEpoch && item.systemFields != nil && item.systemFields != stored.systemFields
+        guard newer || fields else { return }
+        row.arrival.version = SyncStoredVersion(item)
+        try saveHeld(row)
+    }
+
+    /// Whether this version is held from an ended admission, decided or not: it is not eligible here, and only
+    /// Keep re-signs its content.
+    func isHeldFromEndedAdmission(_ version: SyncItemVersion) throws -> Bool {
+        try heldRow(itemID: version.itemID, digest: version.digest)?.reason == .endedAdmission
+    }
+
+    /// The undecided holds from ended admissions on the item itself, not on its branches.
+    func undecidedHeld(on itemID: SyncID) throws -> [SyncHeldRow] {
+        try rows(.held, where: ["item_id": itemID.rawValue, "reason": SyncHeldReason.endedAdmission.rawValue])
+            .map(Self.heldRow).filter { !$0.arrival.decided }
+    }
+
+    /// A covering vector's base (credential-sync spec → Holds): the pointwise maximum of the held versions and
+    /// every version this Mac has of the record, its newest, a version it built and its pending intent's base.
+    /// The build adds the fresh entry, so the covering version dominates each of them.
+    func coveringBase(_ held: [SyncItemVersion], record: SyncItemRecord) throws -> SyncVersionReference {
+        guard let first = held.first else { throw SyncStorageError.rowRefused(table: SyncTable.held.rawValue) }
+        var vector = first.vector
+        for other in held.dropFirst() { vector = try vector.merged(with: other.vector) }
+        if let own = try ownVersion(record) { vector = try vector.merged(with: own.vector) }
+        if let built = try builtVersion(record.itemID)?.value.version() { vector = try vector.merged(with: built.vector) }
+        if let base = try pendingIntent(record.itemID)?.value.base?.vector() { vector = try vector.merged(with: base) }
+        return SyncVersionReference(digest: first.digest, vector: vector)
+    }
+
+    /// The Keep plan queued under the branch's record name.
+    func heldPlan(branchID: SyncID) throws -> SyncQueued<SyncHeldPlan>? {
+        try outbound(branchID).compactMap { row in row.value.held.map { SyncQueued(sequence: row.sequence, value: $0) } }
+            .first
+    }
+
+    /// Every Keep plan, in queue order.
+    func heldPlans() throws -> [SyncQueued<SyncHeldPlan>] {
+        try outboundRows().compactMap { row in row.value.held.map { SyncQueued(sequence: row.sequence, value: $0) } }
+    }
+
+    func saveHeldPlan(_ plan: SyncHeldPlan) throws {
+        guard let branch = SyncID(rawValue: plan.branchID) else {
+            throw SyncStorageError.rowRefused(table: SyncTable.outbound.rawValue)
+        }
+        try append(.outbound, [SyncRecordName.item(branch).text], payload: SyncOutboundPayload(held: plan).encoded())
+    }
+
+    private static func heldRow(_ row: SyncStoredRow) throws -> SyncHeldRow {
+        guard case .int64(let raw) = row.columns[2].storage, let reason = SyncHeldReason(rawValue: raw),
+              let held = try? PropertyListDecoder().decode(SyncHeldArrival.self, from: row.payload) else {
+            throw SyncStorageError.rowRefused(table: SyncTable.held.rawValue)
+        }
+        return SyncHeldRow(reason: reason, arrival: held)
+    }
+}

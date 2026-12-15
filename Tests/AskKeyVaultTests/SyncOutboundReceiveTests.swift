@@ -192,8 +192,9 @@ final class SyncOutboundReceiveTests: SyncOutboundTestCase {
         XCTAssertEqual(try intents(library).count, 2, "both intents stay")
     }
 
-    /// Astra R2-3: a group build waits on an undecided hold from an ended admission.
-    func testAGroupBuildWaitsOnAHoldFromARemovedMac() async throws {
+    /// Astra R2-3, decided in T8b: a group's pending intent no longer waits on an undecided hold from an ended
+    /// admission; it is the waiting send of the group's automatic Discard, built with a covering vector.
+    func testAGroupHoldFromARemovedMacIsDiscardedWithItsWaitingSend() async throws {
         let (library, macs) = try await makeMember()
         let team = Macs.id("team")
         try receive(library, macs, try group(macs, "B", team, ["B": 1], "SYNTHETIC-TEAM"))
@@ -202,8 +203,13 @@ final class SyncOutboundReceiveTests: SyncOutboundTestCase {
         let late = try group(macs, "B", team, ["B": 2], "SYNTHETIC-RENAMED")
         try await macs.remove("B", by: "A")
         XCTAssertEqual(try receive(library, macs, late), [.held])
-        XCTAssertEqual(try build(library, macs), [])
-        XCTAssertEqual(try intents(library).count, 1)
+        let built = try build(library, macs)
+        XCTAssertEqual(built.count, 1)
+        XCTAssertEqual(try groupObject(built.first?.content).name, "SYNTHETIC-TEAM")
+        XCTAssertEqual(try groupObject(built.first?.content).present, false)
+        XCTAssertEqual(built.first?.vector.compare(late.version.vector), .dominates, "a covering vector")
+        XCTAssertEqual(try intents(library).count, 0)
+        XCTAssertEqual(try receive(library, macs, late), [.ignored], "decided once")
     }
 
     /// Fable R1-2 and R1-7: an open hold, collision or local decision builds only a restriction; a

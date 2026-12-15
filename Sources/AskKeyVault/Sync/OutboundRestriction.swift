@@ -28,8 +28,8 @@ extension SyncTables {
     }
 
     /// Whether an undecided hold stops every build for the item, its intent kept: a version of the
-    /// item, or of a branch of it, in a newer content format, held unapplied, for any kind; and for a
-    /// group, a version from an ended admission too, whose covering version T8b builds.
+    /// item, or of a branch of it, in a newer content format, held unapplied, for any kind. A group's
+    /// hold from an ended admission builds its automatic Discard instead (`HeldBuild.swift`).
     func holdStopsBuilds(_ record: SyncItemRecord) throws -> Bool {
         for row in try rows(.held) {
             guard case .int64(let raw) = row.columns[2].storage, let reason = SyncHeldReason(rawValue: raw),
@@ -37,11 +37,7 @@ extension SyncTables {
                 throw SyncStorageError.rowRefused(table: SyncTable.held.rawValue)
             }
             guard !held.decided else { continue }
-            switch reason {
-            case .collision: continue
-            case .endedAdmission: guard record.kind == .group else { continue }
-            case .newerFormat: break
-            }
+            guard reason == .newerFormat else { continue }
             let version = try held.version.version()
             if version.itemID == record.itemID || version.originID == record.itemID { return true }
         }
@@ -121,6 +117,8 @@ extension SyncTables {
         }
         guard (record.payload.conflicts ?? []).isEmpty, let applied = try record.payload.applied?.version(),
               applied.kind == .credential else { return nil }
+        // Only Keep re-signs withdrawn content (credential-sync spec → Holds).
+        guard try !isHeldFromEndedAdmission(applied) else { return nil }
         return applied
     }
 

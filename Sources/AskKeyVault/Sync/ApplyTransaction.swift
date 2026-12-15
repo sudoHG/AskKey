@@ -153,6 +153,7 @@ struct SyncApplyTransaction {
     /// that processes it otherwise first closes it, and one that waits keeps it held, as a
     /// freeze does whatever the route.
     mutating func run() throws -> SyncApplyOutcome {
+        try refreshHeldWrapping()
         if environment.frozen, try isOpenCollision() { return .collision }
         var route = try self.route()
         var closed = false
@@ -184,6 +185,7 @@ struct SyncApplyTransaction {
             try recomputeLimits(id, original: record)
         }
         if outcome == .applied { try retireSupersededBuilt() }
+        try settleHolds(after: outcome)
         return outcome
     }
 
@@ -291,7 +293,8 @@ struct SyncApplyTransaction {
         if held.arrival.decided { return .ignored }
         switch held.reason {
         case .collision: return nil
-        case .newerFormat: return .newer
+        // Once this reader understands the format, the version goes on as any arrival (#455 Fable R2-2).
+        case .newerFormat: return version.meaning == .newerContent ? .newer : nil
         case .endedAdmission: return .held
         }
     }

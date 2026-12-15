@@ -137,13 +137,15 @@ extension SyncTables {
         let mine = try ownContent(record)
         if let branchID = SyncID(rawValue: source), let branch = try itemRecord(branchID), branch.kind == .branch,
            branch.payload.closed != true, branch.payload.createdHere != true, try branchOrigin(branch) == record.itemID,
-           let stored = branch.payload.applied {
+           let stored = try branch.payload.applied ?? keptBranchVersion(branchID) {
             let other = try stored.version()
             let own = try ownVersion(record)
+            // A withdrawn version is not this Mac's side until its hold is decided ("held first").
+            let ready: Bool = try own.map { try !isHeldFromEndedAdmission($0) } ?? false
             return SyncConflictSides(record: record, source: source, other: stored, otherVersion: other,
                                      theirs: try Self.credential(other), mine: mine, mineVector: own?.vector,
                                      branch: branchID, resolves: own.map { [$0.digest, other.digest] },
-                                     isLocalOnly: false, isReady: own != nil)
+                                     isLocalOnly: false, isReady: ready)
         }
         guard let stored = try record.payload.conflicts?.first(where: { try $0.version().digest.rawValue == source })
         else { return nil }
@@ -167,7 +169,15 @@ extension SyncTables {
         guard try builtVersion(record.itemID) == nil, let applied = try record.payload.applied?.version() else {
             return sides(nil, resolves: nil, ready: false)
         }
-        return sides(applied.vector, resolves: [other.digest, applied.digest])
+        return sides(applied.vector, resolves: [other.digest, applied.digest],
+                     ready: try !isHeldFromEndedAdmission(applied))
+    }
+
+    /// The branch a Keep turned this Mac's waiting change into, built here and awaiting confirmation: it is shown
+    /// as the other side, as a branch that arrived is (`HeldBuild.swift`).
+    private func keptBranchVersion(_ branchID: SyncID) throws -> SyncStoredVersion? {
+        guard let built = try builtVersion(branchID)?.value else { return nil }
+        return SyncStoredVersion(SyncInboundItem(version: try built.version(), wrapEpoch: built.epoch))
     }
 
     /// A version's credential object; nil for a tombstone.

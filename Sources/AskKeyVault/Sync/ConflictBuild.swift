@@ -12,6 +12,8 @@ enum SyncBuildEffect: Equatable {
     /// An automatic resolution: every conflict it dominates closes, and a credential's base takes the stricter
     /// permission it publishes.
     case automatic(stricter: CredentialPermission?)
+    /// A version a hold decides (`HeldBuild.swift`).
+    case held(SyncHeldBuildEffect)
 
     var changesReasons: Bool { self != .none }
 }
@@ -34,6 +36,8 @@ extension SyncTables {
         if let intent = try pendingIntent(record.itemID)?.value, try waitsForNewItem(record, intent: intent) { return nil }
         guard record.kind != .branch, let conflicts = record.payload.conflicts, !conflicts.isEmpty,
               try !hasOpenOwnBranch(record), let side = try ownUnsentSide(record) else { return nil }
+        // This Mac's side waits on an undecided hold of the item, whose decision comes first.
+        guard try undecidedHolds(on: record.itemID).isEmpty else { return nil }
         let others = try conflicts.map { try $0.version() }
         var merged = side.base
         for other in others { merged = try merged?.merged(with: other.vector) ?? other.vector }
@@ -180,6 +184,8 @@ extension VaultStore {
                 if let stricter { state.base = .strictest(state.base, [stricter]) }
             }
             return change?.changed == true ? [id] : []
+        case .held(let effect):
+            return try applyHeldBuildEffect(tables, plan, effect)
         }
     }
 

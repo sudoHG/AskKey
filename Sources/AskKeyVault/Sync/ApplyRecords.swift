@@ -125,10 +125,14 @@ package enum SyncHeldReason: Int64, Sendable {
 }
 
 /// A held arrival and whether the person decided it. Once decided, the same digest arriving
-/// again is ignored.
+/// again is ignored. A row stored before decisions were recorded reads as having none.
 package struct SyncHeldArrival: Codable, Equatable, Sendable {
-    package let version: SyncStoredVersion
+    package var version: SyncStoredVersion
     package var decided: Bool
+    /// What decided it (`HeldModel.swift`).
+    package var decision: SyncHeldDecision?
+    /// The base its covering version builds on, once decided by Keep or Discard.
+    package var covering: SyncVersionReference?
 
     package init(version: SyncStoredVersion, decided: Bool = false) {
         self.version = version

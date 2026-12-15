@@ -118,6 +118,7 @@ extension Vault {
         try prepareSyncConflicts(writer: writer)
         let candidates = try store.readSyncTables { tables in
             var candidates: [SyncID] = try tables.pendingIntents().map { try $0.value.item }
+            candidates += try tables.heldCandidates()
             candidates += try tables.hiddenRepublishCandidates(now: now)
             candidates += try tables.conflictCandidates()
             var seen = Set<SyncID>()
@@ -171,7 +172,8 @@ extension Vault {
 extension SyncTables {
     /// What to build for the item now, or nil.
     func buildPlan(_ itemID: SyncID, writer: DeviceID, frozen: Bool, now: Date) throws -> SyncBuildPlan? {
-        guard let record = try itemRecord(itemID), try !holdStopsBuilds(record) else { return nil }
+        guard let record = try itemRecord(itemID) ?? heldGroupRecord(itemID), try !holdStopsBuilds(record) else { return nil }
+        if let plan = try heldBuildPlan(record, writer: writer, frozen: frozen) { return plan }
         // A version awaiting confirmation that a conflict on the original meets is never confirmed: CloudKit
         // holds the other side, so it becomes this Mac's branch first (`ConflictBuild.swift`).
         if let plan = try conflictPlan(record, writer: writer, frozen: frozen) { return plan }

@@ -110,6 +110,8 @@ package struct SyncBuiltVersion: Codable, Equatable, Sendable {
     package let epoch: UInt32
     /// A restriction-only version: its intent stays, and moves its base to it once it is confirmed.
     package let restrictionOnly: Bool
+    /// What its send met on the server and waits on, if anything (`HeldWaiting.swift`).
+    package var waiting: SyncSendWait? = nil
 
     package func version() throws -> SyncItemVersion {
         guard let version = try? SyncItemVersion(bytes: bytes) else {
