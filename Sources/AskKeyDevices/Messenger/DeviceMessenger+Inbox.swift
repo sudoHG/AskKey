@@ -88,6 +88,7 @@ extension DeviceMessenger {
         // Preparation reports local identity errors. CloudKit saves run independently.
         async let retryPreparation: Void = retryUpgrades()
         await advanceLocalTimers()
+        await advanceSyncEnrollmentTimers()
         var report = InboxReport()
         var cursor = inboxToken
         var restarted = false
@@ -276,7 +277,7 @@ extension DeviceMessenger {
         } catch {
             return .refused(error as? DeviceMessageRefusal ?? .malformed, authenticated: false)
         }
-        guard routing.kind.canBeReceived(on: platform) else {
+        guard routing.kind.canBeReceived(on: platform, asSyncResponder: isSyncEnrollmentResponder) else {
             return .refused(routing.kind.isPairing ? .noSession : .unexpectedKind, authenticated: false)
         }
         if routing.kind.isUpgrade || routing.kind == .cardPublication {
@@ -297,9 +298,13 @@ extension DeviceMessenger {
         guard !processed.contains(inner.messageID) else { return .refused(.replayed, authenticated: false) }
         guard inFlight.insert(inner.messageID).inserted else { return .busy }
         defer { inFlight.remove(inner.messageID) }
-        let outcome = routing.kind.isPairing
-            ? try await handlePairingMessage(inner, recordName: envelope.recordName, pskSession: opened.session, now: now, epoch: upgradeEpoch)
-            : try await handlePeerMessage(inner, envelope: envelope, now: now, epoch: upgradeEpoch)
+        let outcome: Outcome = if isSyncEnrollmentSession(opened.session) {
+            try await handleSyncEnrollmentMessage(inner, recordName: envelope.recordName, sessionID: opened.session, now: now, epoch: upgradeEpoch)
+        } else if routing.kind.isPairing {
+            try await handlePairingMessage(inner, recordName: envelope.recordName, pskSession: opened.session, now: now, epoch: upgradeEpoch)
+        } else {
+            try await handlePeerMessage(inner, envelope: envelope, now: now, epoch: upgradeEpoch)
+        }
         guard (try? upgradeAccess.token()) == upgradeEpoch else { return .busy }
         switch outcome {
         case .processed, .refused(_, authenticated: true):
@@ -312,8 +317,8 @@ extension DeviceMessenger {
 
     /// Opens a message. PSK-mode kinds need a session that can hold them: a
     /// request only the current initiator session, a withdrawal also a
-    /// retired one. Returns nil when no session can, and which session's
-    /// pre-shared key opened the message.
+    /// retired one; the sync enrollment is tried first. Returns nil when no
+    /// session can, and which session's pre-shared key opened the message.
     private func open(_ envelope: DeviceEnvelope, routing: MessageCodec.Routing,
                       now: Date) async throws -> (inner: InnerMessage, session: PairingSessionID?)? {
         guard routing.kind.usesPreSharedKey else {
@@ -345,6 +350,9 @@ extension DeviceMessenger {
             case .pairingRequest, .pairingWithdrawal: return candidate.role == .initiator
             default: return candidate.peerID == routing.sender
             }
+        }
+        if let opened = try openSyncEnrollmentMessage(envelope, routing: routing, now: now, othersRemain: !candidates.isEmpty) {
+            return opened
         }
         for (index, candidate) in candidates.enumerated() {
             do {

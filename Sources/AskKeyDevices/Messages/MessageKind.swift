@@ -35,7 +35,10 @@ public enum MessageKind: UInt8, Hashable, Sendable, CaseIterable {
     case upgradeCommit = 18
     case upgradeAcknowledgement = 19
 
-    func canBeReceived(on platform: DevicePlatform) -> Bool {
+    /// A Mac takes kind 2 only while it is a sync enrollment's joining Mac
+    /// (credential-sync spec → Enrollment pairing).
+    func canBeReceived(on platform: DevicePlatform, asSyncResponder: Bool = false) -> Bool {
+        if self == .pairingChallenge, platform == .macOS, asSyncResponder { return true }
         switch self {
         case .pairingRequest, .pairingReveal, .pairingWithdrawal, .approvalDecision, .approvalReceipt,
              .upgradeReady, .upgradeAcknowledgement, .cardPublication:
