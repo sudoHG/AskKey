@@ -1,0 +1,76 @@
+import AskKeyDevices
+import Foundation
+import XCTest
+@testable import AskKeyVault
+
+/// The sealed payloads T8b adds or extends (credential-sync spec → Local storage), pinned as property lists: rows
+/// written before T8b decode with none of its fields, and every new field has the key and shape stored here, so a
+/// later change that would strand stored rows fails (Astra R1-12, Fable R1-10). Synthetic values only.
+final class SyncHeldEncodingTests: XCTestCase {
+    private let digest = Data(repeating: 0xD1, count: 32)
+    private let device = Data(repeating: 0xE2, count: 16)
+    private let item = Data(repeating: 0x1A, count: 16)
+
+    func testRowsWrittenBeforeT8bDecodeWithNoneOfItsFields() throws {
+        let stored: [String: Any] = ["bytes": Data([1, 2, 3]), "wrapEpoch": 1]
+        let arrival = try decode(SyncHeldArrival.self, ["version": stored, "decided": true])
+        XCTAssertTrue(arrival.decided)
+        XCTAssertNil(arrival.decision)
+        XCTAssertNil(arrival.covering)
+
+        let built = try decode(SyncBuiltVersion.self, ["bytes": Data([4]), "epoch": 2, "restrictionOnly": false])
+        XCTAssertNil(built.waiting)
+        let payload = try SyncOutboundPayload(encoded: try plist(["built": ["bytes": Data([4]), "epoch": 2,
+                                                                            "restrictionOnly": true]]))
+        XCTAssertNil(payload.held)
+        XCTAssertEqual(payload.built?.restrictionOnly, true)
+    }
+
+    func testTheNewStoredEncodingsArePinned() throws {
+        let reference: [String: Any] = ["digest": digest, "entries": [["device": device, "counter": 7]]]
+        var arrival = SyncHeldArrival(version: try decode(SyncStoredVersion.self, ["bytes": Data([9]), "wrapEpoch": 3]),
+                                      decided: true)
+        arrival.decision = .discard
+        arrival.covering = try decode(SyncVersionReference.self, reference)
+        try assertPinned(arrival, ["version": ["bytes": Data([9]), "wrapEpoch": 3], "decided": true, "decision": 2,
+                                   "covering": reference])
+
+        try assertPinned(SyncSendWait.held(digest: digest), ["held": ["digest": digest]])
+        try assertPinned(SyncSendWait.setAside(recordName: "i_name"), ["setAside": ["recordName": "i_name"]])
+
+        let intent: [String: Any] = ["itemID": item, "kind": 1, "credentialID": "credential", "base": reference,
+                                     "action": 2, "permission": "ask", "recycledAt": "2026-12-16T00:00:00.000Z"]
+        let plan = SyncHeldPlan(originID: item, branchID: device, waiting: try decode(SyncIntent.self, intent))
+        try assertPinned(plan, ["originID": item, "branchID": device, "waiting": intent])
+
+        try assertPinned(SyncSetAsideRecord(recordName: "i_name", systemFields: Data([5]), ignored: true),
+                         ["recordName": "i_name", "systemFields": Data([5]), "ignored": true])
+
+        let entry = SyncExposurePayload.Entry(itemID: item, credentialID: "credential", name: "SYNTHETIC",
+                                              component: "VALUE", values: [digest], revoked: false)
+        let exposure = SyncExposurePayload(statement: digest, lastEpoch: 4, answer: 1, localAnswer: nil, entries: [entry])
+        try assertPinned(exposure, ["statement": digest, "lastEpoch": 4, "answer": 1,
+                                    "entries": [["itemID": item, "credentialID": "credential", "name": "SYNTHETIC",
+                                                 "component": "VALUE", "values": [digest], "revoked": false]]])
+    }
+
+    // MARK: Helpers
+
+    private func plist(_ object: [String: Any]) throws -> Data {
+        try PropertyListSerialization.data(fromPropertyList: object, format: .binary, options: 0)
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, _ object: [String: Any]) throws -> T {
+        try PropertyListDecoder().decode(type, from: try plist(object))
+    }
+
+    /// The value encodes to exactly this property list, and that property list decodes back to the value.
+    private func assertPinned<T: Codable & Equatable>(_ value: T, _ expected: [String: Any],
+                                                      file: StaticString = #filePath, line: UInt = #line) throws {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let encoded = try PropertyListSerialization.propertyList(from: try encoder.encode(value), format: nil)
+        XCTAssertEqual(encoded as? NSDictionary, expected as NSDictionary, file: file, line: line)
+        XCTAssertEqual(try decode(T.self, expected), value, file: file, line: line)
+    }
+}

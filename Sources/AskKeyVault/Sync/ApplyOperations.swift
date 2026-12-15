@@ -45,7 +45,9 @@ extension Vault {
         }
         // An original whose own branch a cleanup closed meets its conflicting versions again, so one that
         // now dominates this Mac's side applies; they were processed before, so only their effect counts.
-        if !reoffer.isEmpty { _ = try applySyncItems(reoffer, context: context) }
+        var local = context
+        local.isLocalReoffer = true
+        if !reoffer.isEmpty { _ = try applySyncItems(reoffer, context: local) }
         return outcomes
     }
 
@@ -95,8 +97,9 @@ extension Vault {
             finishCredentialChange(wasPaused: wasPaused, snapshotChanged: !changed.isEmpty || groupsChanged)
         }
         let allowRemote = (try? syncAllowRemote(libraryID: context.eligibility.state.libraryID)) == .on
-        let environment = SyncApplyEnvironment(eligibility: context.eligibility, allowRemote: allowRemote,
+        var environment = SyncApplyEnvironment(eligibility: context.eligibility, allowRemote: allowRemote,
                                                frozen: context.frozen, now: currentDate, ownDevice: context.ownDevice)
+        environment.isLocalReoffer = context.isLocalReoffer
         let step = try store.db.write { db in try body(store, db, environment) }
         changed = step.changed
         groupsChanged = step.groupsChanged

@@ -16,6 +16,14 @@ extension SyncTables {
         return try !collisions(on: record.itemID).isEmpty || !undecidedHolds(on: record.itemID).isEmpty
     }
 
+    /// What a decision's covering version waits for: a conflict on the original, a collision, or another
+    /// undecided hold of the item itself. Open branches, and holds of branches, are decided on their own and do
+    /// not stop it (Astra R2-2).
+    func blocksCovering(_ record: SyncItemRecord) throws -> Bool {
+        if !(record.payload.conflicts ?? []).isEmpty { return true }
+        return try !collisions(on: record.itemID).isEmpty || !undecidedHeld(on: record.itemID).isEmpty
+    }
+
     /// What a resolution waits for: a hold, a collision or a conflict on the original. Other open branches do not
     /// stop it; the resolution leaves them open.
     func blocksResolution(_ record: SyncItemRecord) throws -> Bool {
@@ -37,8 +45,11 @@ extension SyncTables {
                 throw SyncStorageError.rowRefused(table: SyncTable.held.rawValue)
             }
             guard !held.decided else { continue }
-            guard reason == .newerFormat else { continue }
             let version = try held.version.version()
+            // A newer content format stops builds whatever its writer's admission (Astra R1-4).
+            guard reason == .newerFormat || (reason == .endedAdmission && version.meaning == .newerContent) else {
+                continue
+            }
             if version.itemID == record.itemID || version.originID == record.itemID { return true }
         }
         return false

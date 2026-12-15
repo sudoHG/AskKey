@@ -10,9 +10,16 @@ package enum SyncHoldChoice: Equatable, Sendable {
 }
 
 /// A version held from an ended admission that the person decides: changes from a removed Mac. A group's hold
-/// has no prompt: its Discard is automatic (`HeldBuild.swift`).
+/// has no prompt: its Discard is automatic (`HeldBuild.swift`). A version in a newer content format is not
+/// listed: nothing decides it before a reader understands it.
 package struct SyncHold: Equatable, Sendable {
-    package enum Kind: Equatable, Sendable { case credential, branch }
+    package enum Kind: Equatable, Sendable {
+        case credential
+        case branch
+        /// A branch's cleanup tombstone: only Discard, which keeps the branch as it is here and never deletes the
+        /// original (Astra R1-1).
+        case cleanup
+    }
 
     /// The held version's record: the credential's item, or the branch's.
     package let itemID: SyncID
@@ -30,9 +37,11 @@ package struct SyncHold: Equatable, Sendable {
     package let isWithdrawn: Bool
     /// A send of this Mac's waits with it: a pending change, or a version built here awaiting confirmation.
     package let hasWaitingSend: Bool
-    /// False for a branch whose original this Mac holds no version of yet (#455 Fable R2-1).
+    /// False for a branch whose original this Mac holds no version of yet (#455 Fable R2-1), and while another
+    /// undecided hold is the applied version of the item, or of the branch's original: that one comes first.
     package let isReady: Bool
-    /// Keep is offered only while the held content still validates.
+    /// Keep is offered only while the held content still validates and would not park a waiting change that
+    /// cannot build, or make a second branch for one a conflict on the original already meets.
     package let choices: [SyncHoldChoice]
     /// What the person decides on: the held version and this Mac's side, its unsent change included. A choice
     /// passes the hold back, and is refused with `changed` if this changed, as a conflict's choice is.
@@ -47,16 +56,21 @@ package struct SyncHold: Equatable, Sendable {
 ///
 /// - Credential, Keep: the held content is validated again and becomes the credential here, as Keep the Other's
 ///   takes the other side; it is published as this Mac's version. A waiting change of content, or a deletion,
-///   becomes a branch built after it; one of only the permission or recycle state folds into it.
+///   becomes a branch built after it; one of only the permission or recycle state folds into it and stays here.
 /// - Credential, Discard: this Mac's newest eligible version, its waiting send if any, or a tombstone
 ///   (`HeldDiscard.swift`). A withdrawn credential returns to its eligible fallback, or to the Recycle Bin.
-/// - Branch: Keep resolves as Keep the Other's, Discard as Keep This Mac's, through the resolution plans.
+/// - Branch: Keep resolves as Keep the Other's, Discard as Keep This Mac's, through the resolution plans, whose
+///   cleanup tombstone closes the held branch everywhere once the resolution is confirmed.
+/// - Cleanup: Discard only, against the branch record.
 extension Vault {
     package func syncHolds() throws -> [SyncHold] {
         try store.readSyncTables { try $0.holds() }
     }
 
-    package func decideSyncHold(_ hold: SyncHold, choice: SyncHoldChoice,
+    /// Decides `hold` as the person saw it. `renameSuffix` gives the suffix for a candidate number, as for a
+    /// conflict's choices: a held branch kept as an edit of a credential deleted here becomes a new credential,
+    /// under the first free `<name> <suffix>` while the deleted copy still holds its name.
+    package func decideSyncHold(_ hold: SyncHold, choice: SyncHoldChoice, renameSuffix: (Int) -> String,
                                 using authenticator: ManagementAuthenticator) throws {
         let itemID = hold.itemID, digest = hold.digest
         try requireManagementSession()
@@ -69,28 +83,24 @@ extension Vault {
         guard open.hold.token == hold.token else { throw SyncResolutionError.changed }
         guard open.hold.isReady else { throw SyncResolutionError.notReady }
         guard open.hold.choices.contains(choice) else { throw SyncResolutionError.choiceNotOffered }
-        let content = try store.readSyncTables { try $0.holdRowContent(open, choice: choice) }
+        let prepared = try store.readSyncTables { try $0.holdPreparation(open, choice: choice) }
         var rows = SyncResolutionRows(allowRemote: syncCapture().allowRemote, now: currentDate)
-        if let content {
-            rows.other = try syncAppliedRecord(content, key: key)
+        if var content = prepared.content {
+            if prepared.isNewItem, try isSyncNameTaken(content.name, key: key) {
+                content.name = try freeSyncName(for: content.name, renameSuffix: renameSuffix, key: key)
+            }
             rows.otherName = content.name
+            rows.other = try syncAppliedRecord(content, key: key)
         }
         try withSyncBackgroundChange(gate: .management) { store in
             try store.writeSyncTables { tables in
                 guard let current = try tables.openHold(itemID: itemID, digest: digest) else {
                     throw SyncResolutionError.notOpen
                 }
-                guard current.hold == open.hold, try tables.holdRowContent(current, choice: choice) == content else {
+                guard current.hold == open.hold, try tables.holdPreparation(current, choice: choice) == prepared else {
                     throw SyncResolutionError.changed
                 }
-                switch open.hold.kind {
-                case .credential:
-                    let changed = choice == .keep ? try store.keepSyncHeld(tables, open.held, rows: rows)
-                        : try store.discardSyncHeld(tables, open.held, rows: rows)
-                    return ((), changed)
-                case .branch:
-                    return ((), try store.decideSyncHeldBranch(tables, open.held, choice: choice, rows: rows))
-                }
+                return ((), try store.decideSyncHold(tables, open, choice: choice, prepared: prepared, rows: rows))
             }
         }
     }
@@ -100,6 +110,16 @@ extension Vault {
 struct SyncOpenHold {
     let hold: SyncHold
     let held: SyncInboundItem
+}
+
+/// What a decision writes, read before its transaction and read again inside it: the content the credential row
+/// takes (the held content for a Keep, a held branch's for Keep the Other's or Keep the Edit, or the eligible
+/// fallback a withdrawn credential returns to), the conflict choice a branch decision maps to, and whether the
+/// content becomes a new credential, which needs a free name.
+struct SyncHoldPreparation: Equatable {
+    var content: BackupSnapshot.Credential?
+    var resolution: SyncResolutionChoice?
+    var isNewItem = false
 }
 
 extension SyncTables {
@@ -116,30 +136,30 @@ extension SyncTables {
         return SyncOpenHold(hold: hold, held: try row.item)
     }
 
-    /// The content the decision writes into a credential row: the held content for a Keep, or the eligible
-    /// fallback a withdrawn credential returns to for a Discard when no waiting change of content of its own
-    /// shows in the row. Nil when the row keeps its content, goes to the Recycle Bin, or, for a branch, when the
-    /// resolution needs no other row.
-    func holdRowContent(_ open: SyncOpenHold, choice: SyncHoldChoice) throws -> BackupSnapshot.Credential? {
+    func holdPreparation(_ open: SyncOpenHold, choice: SyncHoldChoice) throws -> SyncHoldPreparation {
         let version = open.held.version
-        if choice == .keep { return try Self.credential(of: version) }
-        guard open.hold.kind == .credential, open.hold.isWithdrawn, try !hasWaitingContent(version.itemID),
-              let record = try itemRecord(version.itemID), let fallback = try eligibleFallback(record) else { return nil }
-        return try Self.credential(of: try fallback.version())
-    }
-
-    /// Whether this Mac's waiting send changes content: a pending revision or deletion, or a version built here.
-    /// A waiting change of only the permission or recycle state carries the content Discard publishes instead.
-    func hasWaitingContent(_ itemID: SyncID) throws -> Bool {
-        if try builtVersion(itemID) != nil { return true }
-        guard let intent = try pendingIntent(itemID)?.value else { return false }
-        return intent.revision != nil || intent.action == .delete
-    }
-
-    /// The fallback a withdrawn credential returns to: its version from before, unless that one is held too.
-    func eligibleFallback(_ record: SyncItemRecord) throws -> SyncStoredVersion? {
-        guard let fallback = record.payload.fallback, try !isHeldFromEndedAdmission(try fallback.version()) else { return nil }
-        return fallback
+        switch open.hold.kind {
+        case .cleanup:
+            return SyncHoldPreparation()
+        case .credential:
+            if choice == .keep { return SyncHoldPreparation(content: try Self.credential(of: version)) }
+            guard open.hold.isWithdrawn, let record = try itemRecord(version.itemID), try !hasWaitingContent(record),
+                  let fallback = try eligibleFallback(record) else { return SyncHoldPreparation() }
+            return SyncHoldPreparation(content: try Self.credential(of: try fallback.version()))
+        case .branch:
+            let theirs = try Self.credential(of: version)
+            let mine = try version.originID.flatMap { try itemRecord($0) }.flatMap { try ownContent($0) }
+            let resolution: SyncResolutionChoice
+            switch (choice, theirs != nil, mine != nil) {
+            case (.keep, true, true): resolution = .keepTheOthers
+            case (.keep, true, false): resolution = .keepTheEdit
+            case (.discard, _, true): resolution = .keepThisMacs
+            default: resolution = .acceptTheDeletion
+            }
+            let takesTheirs: Bool = resolution == .keepTheOthers || resolution == .keepTheEdit
+            return SyncHoldPreparation(content: takesTheirs ? theirs : nil, resolution: resolution,
+                                       isNewItem: resolution == .keepTheEdit)
+        }
     }
 
     /// A version's credential object, validated as a reader validates it; nil for a deletion.
@@ -150,235 +170,57 @@ extension SyncTables {
 
     private func hold(_ row: SyncHeldRow) throws -> SyncHold? {
         let version = try row.version
+        guard version.kind != .group, version.meaning != .newerContent else { return nil }
         let content = try? SyncItemContent(version)
         var name: String?
         if case .credential(let credential)? = content { name = credential.name }
-        let keepable: Bool = content != nil && content != .newer
-        let choices: [SyncHoldChoice] = keepable ? [.keep, .discard] : [.discard]
-        let token = try holdToken(version)
-        switch version.kind {
-        case .group:
-            return nil
-        case .credential:
-            let record = try itemRecord(version.itemID)
-            let withdrawn: Bool = try record?.payload.applied?.version().digest == version.digest
-            let waiting: Bool = try pendingIntent(version.itemID) != nil || builtVersion(version.itemID) != nil
-            // A waiting change that a conflict on the original also meets has one branch already coming: Keep
-            // would make a second, so only Discard is offered until that conflict is resolved.
-            let conflicted: Bool = waiting && !(record?.payload.conflicts ?? []).isEmpty
-            return SyncHold(itemID: version.itemID, digest: version.digest, kind: .credential, originID: nil,
-                            credentialID: record?.credentialID, name: name, otherWriter: version.writerDevice,
-                            isWithdrawn: withdrawn, hasWaitingSend: waiting, isReady: true,
-                            choices: conflicted ? [.discard] : choices, token: token)
-        case .branch:
-            let origin = try version.originID.flatMap { try itemRecord($0) }
-            var ready = false
-            if let origin, origin.kind == .credential { ready = try ownVersion(origin) != nil }
-            var waiting = false
-            if let originID = version.originID {
-                waiting = try pendingIntent(originID) != nil || builtVersion(originID) != nil
-            }
-            return SyncHold(itemID: version.itemID, digest: version.digest, kind: .branch, originID: version.originID,
-                            credentialID: origin?.credentialID, name: name, otherWriter: version.writerDevice,
-                            isWithdrawn: false, hasWaitingSend: waiting, isReady: ready, choices: choices,
-                            token: token)
+        let side = version.kind == .branch ? version.originID : version.itemID
+        let record = try side.flatMap { try itemRecord($0) }
+        let waiting: Bool = try side.map { try pendingIntent($0) != nil || builtVersion($0) != nil } ?? false
+        let behind = try isBehindWithdrawal(version)
+        let token = try holdToken(version, record: record)
+        if version.meaning == .cleanup {
+            return SyncHold(itemID: version.itemID, digest: version.digest, kind: .cleanup, originID: version.originID,
+                            credentialID: record?.credentialID, name: nil, otherWriter: version.writerDevice,
+                            isWithdrawn: false, hasWaitingSend: waiting, isReady: !behind, choices: [.discard], token: token)
         }
+        var keepable: Bool = content != nil
+        if version.kind == .branch {
+            var ready = false
+            if let record, record.kind == .credential { ready = try ownVersion(record) != nil }
+            return SyncHold(itemID: version.itemID, digest: version.digest, kind: .branch, originID: version.originID,
+                            credentialID: record?.credentialID, name: name, otherWriter: version.writerDevice,
+                            isWithdrawn: false, hasWaitingSend: waiting, isReady: ready && !behind,
+                            choices: keepable ? [.keep, .discard] : [.discard], token: token)
+        }
+        let withdrawn: Bool = try record?.payload.applied?.version().digest == version.digest
+        if waiting, let record {
+            // A waiting change a conflict on the original also meets has one branch coming already, and one that
+            // cannot build would be parked out of sight: Keep is not offered then, Discard is.
+            let conflicted = !(record.payload.conflicts ?? []).isEmpty
+            let builds = try waitingChangeBuilds(record)
+            if conflicted || !builds { keepable = false }
+        }
+        return SyncHold(itemID: version.itemID, digest: version.digest, kind: .credential, originID: nil,
+                        credentialID: record?.credentialID, name: name, otherWriter: version.writerDevice,
+                        isWithdrawn: withdrawn, hasWaitingSend: waiting, isReady: !behind,
+                        choices: keepable ? [.keep, .discard] : [.discard], token: token)
     }
-}
 
-extension SyncTables {
-    /// The hold's decision token: the held version, and this Mac's side of its record (a branch's original),
-    /// with its newest and applied versions, pending intent and version built here.
-    fileprivate func holdToken(_ version: SyncItemVersion) throws -> Data {
+    /// The hold's decision token: the held version, and this Mac's side of its record (a branch's original), with
+    /// its newest and applied versions, pending intent and version built here.
+    private func holdToken(_ version: SyncItemVersion, record: SyncItemRecord?) throws -> Data {
         var hasher = SHA256()
         hasher.update(data: version.digest.rawValue)
         let none = Data(count: SyncDigest.byteCount)
-        if let side = version.kind == .branch ? version.originID : version.itemID {
-            let record = try itemRecord(side)
-            hasher.update(data: try record.flatMap { try ownVersion($0) }?.digest.rawValue ?? none)
-            hasher.update(data: try record?.payload.applied?.version().digest.rawValue ?? none)
-            if let pending = try pendingIntent(side)?.value { hasher.update(data: try SyncOutboundPayload(intent: pending).encoded()) }
-            if let built = try builtVersion(side)?.value { hasher.update(data: built.bytes) }
+        if let record {
+            hasher.update(data: try ownVersion(record)?.digest.rawValue ?? none)
+            hasher.update(data: try record.payload.applied?.version().digest.rawValue ?? none)
+            if let pending = try pendingIntent(record.itemID)?.value {
+                hasher.update(data: try SyncOutboundPayload(intent: pending).encoded())
+            }
+            if let built = try builtVersion(record.itemID)?.value { hasher.update(data: built.bytes) }
         }
         return Data(hasher.finalize())
-    }
-}
-
-extension VaultStore {
-    /// Keep for a held credential version. Returns the credentials whose row changed.
-    func keepSyncHeld(_ tables: SyncTables, _ held: SyncInboundItem, rows: SyncResolutionRows) throws -> [String] {
-        let version = held.version
-        let source = version.digest.rawValue
-        var record = try tables.itemRecord(version.itemID) ?? SyncItemRecord(itemID: version.itemID, kind: .credential)
-        let base = try tables.coveringBase([version], record: record)
-        try tables.decideHeld(itemID: version.itemID, digest: version.digest, decision: .keep, covering: base)
-        let kept = try SyncTables.credential(of: version)
-        var waiting = try tables.takeWaitingSend(record)
-        var folded: SyncIntent?
-        if let change = waiting, change.revision == nil, change.action != .delete {
-            folded = change
-            waiting = nil
-        }
-        var changed: [String] = []
-        var state = record.payload.permission
-        if let kept, var row = rows.other {
-            let holder = try CredentialRecord.filter(Column("name_index") == row.nameIndex).fetchOne(tables.db)
-            if let holder, holder.id != record.credentialID { throw VaultError.credentialNameConflict(kept.name) }
-            let previous = try record.credentialID.flatMap {
-                try CredentialRecord.fetchOne(tables.db, key: $0).map(authenticatedCredential)
-            }
-            var updated = state ?? SyncPermissionTable.initial(.arrival(remote: kept.permission), own: kept.permission,
-                                                               allowRemote: rows.allowRemote)
-            updated.applyVersion(permission: kept.permission, allowRemote: rows.allowRemote)
-            updated.closeHold(source: source)
-            updated.remove(.withdrawn, source: source)
-            if previous == nil {
-                for other in try tables.undecidedHolds(on: version.itemID) { updated.openHold(source: other) }
-            }
-            row.id = record.credentialID ?? UUID().uuidString
-            row.permission = updated.effective.rawValue
-            if row.deletedAt == nil, let recycled = folded?.recycledAt { row.deletedAt = recycled }
-            try recycleClock(tables, &row, previous: previous, now: rows.now)
-            if previous == nil {
-                try credentialForPersistence(row).insert(tables.db)
-            } else {
-                try credentialForPersistence(row).update(tables.db)
-            }
-            record.credentialID = row.id
-            record.payload.deleted = nil
-            state = updated
-            changed.append(row.id)
-        } else if kept == nil {
-            // A kept deletion: the credential goes to the Recycle Bin, as an applied tombstone moves it.
-            record.payload.deleted = true
-            if let id = record.credentialID, try recycleForDiscard(tables, credentialID: id, now: rows.now) {
-                changed.append(id)
-            }
-            state?.closeHold(source: source)
-            state?.remove(.withdrawn, source: source)
-        }
-        record.payload.permission = state
-        try tables.save(record)
-        if let id = record.credentialID, let state {
-            _ = try updateSyncPermission(tables.db, credentialID: id) { $0 = state }
-            if !changed.contains(id) { changed.append(id) }
-        }
-        try tables.saveIntent(try keptIntent(record, kept: kept, base: base, folded: folded, state: state))
-        if let waiting { try queueKeptBranch(tables, origin: record.itemID, waiting: waiting) }
-        return changed
-    }
-
-    /// The kept version's intent: the held content unchanged, Hidden while a Hide intent is outstanding, with a
-    /// folded change's stricter permission and recycle state; or a deletion.
-    private func keptIntent(_ record: SyncItemRecord, kept: BackupSnapshot.Credential?, base: SyncVersionReference,
-                            folded: SyncIntent?, state: SyncPermissionState?) throws -> SyncIntent {
-        guard var object = kept else {
-            return SyncIntent(itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
-                              credentialID: record.credentialID, base: base, action: .delete)
-        }
-        let published = state?.publishing(object.permission) ?? object.permission
-        object.permission = .strictest(published, [folded?.permission].compactMap { $0 })
-        let recycledAt = folded?.recycledAt ?? object.deletedAt.map { sharedDateFormatter.string(from: $0) }
-        object.deletedAt = try SyncTables.recycleTime(recycledAt)
-        return SyncIntent(itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
-                          credentialID: record.credentialID, base: base, action: .update,
-                          revision: try SyncObjectCoding.encode(object), permission: object.permission,
-                          recycledAt: recycledAt)
-    }
-
-    /// Queues the branch a Keep turns the waiting change into, under a new branch item.
-    private func queueKeptBranch(_ tables: SyncTables, origin: SyncID, waiting: SyncIntent) throws {
-        let branch = SyncID.random()
-        try tables.save(SyncItemRecord(itemID: branch, kind: .branch))
-        var change = waiting
-        if change.action == .create { change.action = .update }
-        try tables.saveHeldPlan(SyncHeldPlan(originID: origin.rawValue, branchID: branch.rawValue, waiting: change))
-    }
-
-    /// Discard for a held credential version. Returns the credentials whose row changed.
-    func discardSyncHeld(_ tables: SyncTables, _ held: SyncInboundItem, rows: SyncResolutionRows) throws -> [String] {
-        let version = held.version
-        let source = version.digest.rawValue
-        var record = try tables.itemRecord(version.itemID) ?? SyncItemRecord(itemID: version.itemID, kind: .credential)
-        let base = try tables.coveringBase([version], record: record)
-        try tables.decideHeld(itemID: version.itemID, digest: version.digest, decision: .discard, covering: base)
-        let withdrawn: Bool = try record.payload.applied?.version().digest == version.digest
-        if withdrawn {
-            // The withdrawn version is no longer this Mac's: its eligible fallback, if any, is again.
-            record.payload.applied = try tables.eligibleFallback(record)
-            record.payload.fallback = nil
-            try tables.save(record)
-        }
-        let tombstone = try publishDiscard(tables, record: &record, base: base, own: try tables.ownContent(record))
-        var changed: [String] = []
-        var state = record.payload.permission
-        state?.closeHold(source: source)
-        state?.remove(.withdrawn, source: source)
-        if let id = record.credentialID, try CredentialRecord.exists(tables.db, key: id) {
-            if tombstone, try recycleForDiscard(tables, credentialID: id, now: rows.now) { changed.append(id) }
-            // With no eligible version to return to, the discarded version's permission does not stay either.
-            if tombstone, withdrawn { state?.applyRestriction(permission: .ask, allowRemote: rows.allowRemote) }
-            if !tombstone, let content = try record.payload.applied.flatMap({ try SyncTables.credential(of: try $0.version()) }),
-               var row = rows.other {
-                if let holder = try CredentialRecord.filter(Column("name_index") == row.nameIndex).fetchOne(tables.db),
-                   holder.id != id {
-                    throw VaultError.credentialNameConflict(content.name)
-                }
-                let previous = try CredentialRecord.fetchOne(tables.db, key: id).map(authenticatedCredential)
-                state?.applyVersion(permission: content.permission, allowRemote: rows.allowRemote)
-                row.id = id
-                row.permission = (state?.effective ?? content.permission).rawValue
-                try recycleClock(tables, &row, previous: previous, now: rows.now)
-                try credentialForPersistence(row).update(tables.db)
-                changed.append(id)
-            }
-            if let state {
-                record.payload.permission = state
-                try tables.save(record)
-                _ = try updateSyncPermission(tables.db, credentialID: id) { $0 = state }
-                if !changed.contains(id) { changed.append(id) }
-            }
-        } else if let state {
-            record.payload.permission = state
-            try tables.save(record)
-        }
-        return changed
-    }
-
-    /// Keep or Discard for a held branch: resolved as Keep the Other's or Keep This Mac's against this Mac's
-    /// version of the original, naming both digests, so the resolution, with the pointwise maximum and a fresh
-    /// entry, covers the held branch. A branch made from a deletion, or one meeting a deletion here, maps to
-    /// the delete-versus-edit choices. Returns the credentials whose row changed.
-    func decideSyncHeldBranch(_ tables: SyncTables, _ held: SyncInboundItem, choice: SyncHoldChoice,
-                              rows: SyncResolutionRows) throws -> [String] {
-        let version = held.version
-        guard let originID = version.originID, let origin = try tables.itemRecord(originID), origin.kind == .credential,
-              let own = try tables.ownVersion(origin) else { throw SyncResolutionError.notReady }
-        let base = SyncVersionReference(digest: version.digest, vector: try own.vector.merged(with: version.vector))
-        try tables.decideHeld(itemID: version.itemID, digest: version.digest,
-                              decision: choice == .keep ? .keep : .discard, covering: base)
-        // The hold no longer limits the original, so the resolution sees only what else is open.
-        if let id = origin.credentialID {
-            _ = try updateSyncPermission(tables.db, credentialID: id) { $0.closeHold(source: version.digest.rawValue) }
-        }
-        guard let current = try tables.itemRecord(originID) else { throw SyncResolutionError.notOpen }
-        let theirs = try SyncTables.credential(of: version)
-        let mine = try tables.ownContent(current)
-        let branch = try tables.itemRecord(version.itemID)
-        let open: Bool = branch != nil && branch?.payload.closed != true
-        let sides = SyncConflictSides(record: current, source: version.itemID.rawValue, other: SyncStoredVersion(held),
-                                      otherVersion: version, theirs: theirs, mine: mine, mineVector: own.vector,
-                                      branch: open ? version.itemID : nil, resolves: [own.digest, version.digest],
-                                      isLocalOnly: false, isReady: true)
-        let resolution: SyncResolutionChoice
-        switch (choice, theirs != nil, mine != nil) {
-        case (.keep, true, true): resolution = .keepTheOthers
-        case (.keep, true, false): resolution = .keepTheEdit
-        case (.discard, _, true): resolution = .keepThisMacs
-        default: resolution = .acceptTheDeletion
-        }
-        var changed = try resolveSyncConflict(tables, sides, choice: resolution, rows: rows)
-        if let id = origin.credentialID, !changed.contains(id) { changed.append(id) }
-        return changed
     }
 }

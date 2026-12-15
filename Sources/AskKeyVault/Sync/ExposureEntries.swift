@@ -43,7 +43,10 @@ struct SyncExposurePayload: Codable, Equatable {
 
     let statement: Data
     let lastEpoch: UInt32
+    /// The Remove's signed answer; nil after a Leave.
     var answer: UInt8?
+    /// The answer given here after a Leave; never set where the Remove signed one.
+    var localAnswer: UInt8?
     var entries: [Entry]
 }
 
@@ -54,9 +57,12 @@ struct SyncExposurePayload: Codable, Equatable {
 /// "Replacement saved" once the credential's current version was first written above `L` and changed that
 /// value, clears only when marked revoked, and forces nothing: no permission, restriction or send follows.
 extension Vault {
-    /// Records the entries for each departure, additively: the receiver passes `SyncChainState.exposures` after
-    /// each fetch it applies. An entry is added once and keeps its Mark as Revoked; a value newly found readable
-    /// joins it; an answer given here after a Leave is kept.
+    /// Records the entries for each departure, additively. The receiver passes `SyncChainState.exposures` at the
+    /// chain step, once the statements are verified and before the fetch's items apply, so the versions current at
+    /// the departure are counted before a later version replaces them; `withdrawSyncVersions` records them there
+    /// too (Fable R1-5). An entry is added once and keeps its Mark as Revoked until a value newly found readable
+    /// joins it, which reopens it; its name follows the credential's current one; an answer given here after a
+    /// Leave is kept.
     package func recordSyncExposures(_ exposures: [SyncExposure]) throws {
         try store.writeSyncTables { tables in
             for exposure in exposures { try tables.recordExposure(exposure) }
@@ -79,12 +85,14 @@ extension Vault {
         }
     }
 
-    /// The lost-or-not answer asked here after a Leave, in the management session.
+    /// The lost-or-not answer asked here after a Leave, in the management session. A Remove's signed answer is
+    /// never overwritten: there the question is not asked.
     package func answerSyncDeparture(admission: SyncDigest, exposure: SyncStatement.Exposure) throws {
         try requireManagementSession()
         try store.writeSyncTables { tables in
             guard var payload = try tables.exposure(admission) else { throw SyncResolutionError.notOpen }
-            payload.answer = exposure.rawValue
+            guard payload.answer == nil else { throw SyncResolutionError.choiceNotOffered }
+            payload.localAnswer = exposure.rawValue
             try tables.saveExposure(payload, admission: admission)
         }
     }
@@ -108,6 +116,11 @@ extension SyncTables {
         if payload.answer == nil { payload.answer = exposure.answer?.rawValue }
         for (itemID, versions) in try heldVersionsByCredential() {
             let record = try itemRecord(itemID)
+            let current = try currentName(record) ?? versions.compactMap { try? Self.credential(of: $0)?.name }.last
+            for index in payload.entries.indices where payload.entries[index].itemID == itemID.rawValue {
+                if let current { payload.entries[index].name = current }
+                payload.entries[index].credentialID = record?.credentialID
+            }
             for version in versions where exposure.covers(version) {
                 guard let credential = try Self.credential(of: version) else { continue }
                 for component in credential.components {
@@ -115,8 +128,11 @@ extension SyncTables {
                     if let index = payload.entries.firstIndex(where: {
                         $0.itemID == itemID.rawValue && $0.component == component.name
                     }) {
-                        if !payload.entries[index].values.contains(value) { payload.entries[index].values.append(value) }
-                        payload.entries[index].credentialID = record?.credentialID
+                        // A value newly found readable reopens a revoked entry (Astra R1-10, Fable R1-9).
+                        if !payload.entries[index].values.contains(value) {
+                            payload.entries[index].values.append(value)
+                            payload.entries[index].revoked = false
+                        }
                     } else {
                         payload.entries.append(.init(itemID: itemID.rawValue, credentialID: record?.credentialID,
                                                      name: credential.name, component: component.name, values: [value],
@@ -144,7 +160,8 @@ extension SyncTables {
                                          replacementSaved: try replacementSaved(entry, item: itemID, after: payload.lastEpoch))
             }
             return SyncDepartureExposure(admission: admission, statement: statement, lastEpoch: payload.lastEpoch,
-                                         answer: payload.answer.flatMap(SyncStatement.Exposure.init(rawValue:)),
+                                         answer: (payload.answer ?? payload.localAnswer)
+                                             .flatMap(SyncStatement.Exposure.init(rawValue:)),
                                          entries: entries)
         }
     }
@@ -155,6 +172,13 @@ extension SyncTables {
               let credential = try Self.credential(of: current),
               let component = credential.components.first(where: { $0.name == entry.component }) else { return false }
         return !entry.values.contains(Self.fingerprint(component.value))
+    }
+
+    /// The name of the credential's current version here: its newest eligible content, else its row's.
+    private func currentName(_ record: SyncItemRecord?) throws -> String? {
+        guard let record else { return nil }
+        if let own = try ownCredentialObject(record) { return own.name }
+        return nil
     }
 
     /// Every version this Mac holds of each credential item, by item: the applied version, the fallback, open

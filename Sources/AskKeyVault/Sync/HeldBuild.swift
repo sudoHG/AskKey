@@ -59,7 +59,7 @@ extension SyncTables {
         let base = try coveringBase(held, record: record)
         let pending = try pendingIntent(record.itemID)
         var content = pending?.value.revision
-        if content == nil, let own = try ownVersion(record), try !isHeldFromEndedAdmission(own),
+        if content == nil, let own = try eligibleOwnVersion(record),
            case .group(let name, let present)? = try? SyncItemContent(own) {
             content = try SyncObjectCoding.encodeGroup(name: name, present: present)
         }

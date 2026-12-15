@@ -52,6 +52,9 @@ package struct SyncApplyContext: Sendable {
     /// Nil only before this Mac knows its own admission: an arrival above a pending intent's base
     /// anywhere is then a conflict.
     package let ownDevice: DeviceID?
+    /// Arrivals this Mac offers again from its own rows (held collisions, newer formats, a cleanup's re-offer),
+    /// not records just fetched: they never clear a record set aside under their name (`HeldCovered.swift`).
+    var isLocalReoffer = false
 
     package init(eligibility: SyncEligibility, frozen: Bool = false, ownDevice: DeviceID?) {
         self.eligibility = eligibility
@@ -79,6 +82,7 @@ struct SyncApplyEnvironment {
     let frozen: Bool
     let now: Date
     let ownDevice: DeviceID?
+    var isLocalReoffer = false
 }
 
 struct SyncApplyStep {
@@ -215,10 +219,16 @@ struct SyncApplyTransaction {
         switch arrival.verdict {
         case .setAside: return .done(.setAside)
         case .staged: return .done(.staged)
-        case .held: return .hold(.endedAdmission, on: version.kind == .branch ? origin : record)
-        case .eligible: break
+        case .held, .eligible: break
         }
+        // A newer content format is held unapplied whatever its writer's admission, so neither a departure nor
+        // a decision replaces it before a reader understands it (Astra R1-4).
         if arrival.content == .newer { return .hold(.newerFormat, on: nil) }
+        if case .held = arrival.verdict {
+            let side = version.kind == .branch ? origin : record
+            if try isCoveredByConflictSide(side) { return .done(.ignored) }
+            return .hold(.endedAdmission, on: side)
+        }
         switch version.kind {
         case .group: return .group(record)
         case .branch: return .branch(record, origin: origin)
@@ -227,7 +237,9 @@ struct SyncApplyTransaction {
             // This Mac's newest version, sent or not: a pending intent is never replaced unseen.
             switch try tables.ownNewest(record).arrival(version, ownDevice: environment.ownDevice) {
             case .ignore: return .done(.ignored)
-            case .conflict: return .conflict(record)
+            case .conflict:
+                if try coversWithdrawnPermissionChange(record) { return .dominate(record) }
+                return .conflict(record)
             case .apply:
                 // A mapping kept after this Mac deleted its credential for good: a dominating version
                 // never recreates the row or clears the deletion marker, and stays staged. A tombstone

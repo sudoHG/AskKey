@@ -9,11 +9,11 @@ import GRDB
 /// after a complete fetch, as for every version.
 extension VaultStore {
     /// Records the Discard of a held version of `record` on `base`: this Mac's waiting send if any, else `own`,
-    /// its newest eligible content of the item, else a tombstone, which also sets the deletion marker. A version
-    /// built here awaiting confirmation is part of the waiting send: it goes back to an intent, so the covering
-    /// version replaces it and nothing waits on a send that can no longer be saved. A waiting send that changed
-    /// only the permission or recycle state carries `own` as its content, never the held version's. Returns
-    /// whether it records a tombstone.
+    /// its newest eligible content of the item (`syncDiscardContent`), else a tombstone, which also sets the
+    /// deletion marker. A version built here awaiting confirmation is part of the waiting send: it goes back to
+    /// an intent, so the covering version replaces it and nothing waits on a send that can no longer be saved. A
+    /// waiting send that changed only the permission or recycle state carries `own` as its content, never a held
+    /// version's. Returns whether it records a tombstone.
     @discardableResult
     func publishDiscard(_ tables: SyncTables, record: inout SyncItemRecord, base: SyncVersionReference,
                         own: BackupSnapshot.Credential?) throws -> Bool {
@@ -22,7 +22,12 @@ extension VaultStore {
             intent.base = base
             if intent.action == .create { intent.action = .update }
             if intent.action != .delete, intent.revision == nil {
-                if let own { intent.revision = try SyncObjectCoding.encode(own) } else { intent.action = .delete }
+                if var object = own {
+                    if let permission = intent.permission { object.permission = permission }
+                    intent.revision = try SyncObjectCoding.encode(object)
+                } else {
+                    intent.action = .delete
+                }
             }
             if intent.action == .delete {
                 intent.revision = nil
@@ -49,6 +54,19 @@ extension VaultStore {
         return true
     }
 
+    /// The content Discard publishes when no waiting change carries its own: this Mac's newest eligible content
+    /// of the item, never a held version's (`eligibleOwnVersion`); or, for a credential bound here with no known
+    /// version, its row's content, since unknown is never absent (Fable R1-6). Nil for a pending deletion, or
+    /// when this Mac has no eligible version: a tombstone.
+    func syncDiscardContent(_ tables: SyncTables, _ record: SyncItemRecord) throws -> BackupSnapshot.Credential? {
+        if let own = try tables.ownContent(record) { return own }
+        if try tables.pendingIntent(record.itemID)?.value.action == .delete { return nil }
+        guard record.kind == .credential, record.payload.deleted != true, let id = record.credentialID,
+              try tables.ownVersion(record) == nil, try tables.builtVersion(record.itemID) == nil,
+              let row = try CredentialRecord.fetchOne(tables.db, key: id).map(authenticatedCredential) else { return nil }
+        return try row.snapshotCredential(key: try requireCredentialAuthenticationKey(), validating: false)
+    }
+
     /// Moves the credential to the Recycle Bin with its local clock, as an applied tombstone does; a credential
     /// already in the bin keeps its time and clock. Returns whether its row changed.
     func recycleForDiscard(_ tables: SyncTables, credentialID id: String, now: Date) throws -> Bool {
@@ -63,30 +81,53 @@ extension VaultStore {
 }
 
 extension SyncTables {
-    /// This Mac's unsent change of a credential item as one intent, taken out of the queue: its pending intent,
-    /// with the content of a version it built made explicit, or, with no pending intent, that built version back
-    /// as an intent on its own vector. The caller saves what it keeps. Nil when it has neither.
+    /// This Mac's unsent change of a credential item as one intent, taken out of the queue (`waitingSend`).
     func takeWaitingSend(_ record: SyncItemRecord) throws -> SyncIntent? {
-        let pending = try pendingIntent(record.itemID)
-        let built = try builtVersion(record.itemID)
-        var intent = pending?.value
-        if let built {
-            let version = try built.value.version()
-            var object: BackupSnapshot.Credential?
-            if case .credential(let credential)? = try? SyncItemContent(version) { object = credential }
-            if intent == nil {
-                intent = SyncIntent(
-                    itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
-                    credentialID: record.credentialID, base: SyncVersionReference(version),
-                    action: object == nil ? .delete : .update, revision: try object.map(SyncObjectCoding.encode),
-                    permission: object?.permission, recycledAt: object?.deletedAt.map { sharedDateFormatter.string(from: $0) },
-                    resolves: version.resolves.isEmpty ? nil : version.resolves.map(\.rawValue))
-            } else if intent?.action != .delete, intent?.revision == nil, let object {
-                intent?.revision = try SyncObjectCoding.encode(object)
-            }
-            try deleteOutbound(sequence: built.sequence)
-        }
-        if let pending { try deleteOutbound(sequence: pending.sequence) }
+        let intent = try waitingSend(record)
+        if let built = try builtVersion(record.itemID) { try deleteOutbound(sequence: built.sequence) }
+        if let pending = try pendingIntent(record.itemID) { try deleteOutbound(sequence: pending.sequence) }
         return intent
+    }
+
+    /// This Mac's unsent change of a credential item as one intent: its pending intent, with the content of a
+    /// version it built made explicit, or, with no pending intent, that built version back as an intent on its
+    /// own vector. A restriction-only version comes back as the change of permission or recycle state it is, with
+    /// no revision, so a Keep folds it in (Fable R1-2). Nil when it has neither.
+    func waitingSend(_ record: SyncItemRecord) throws -> SyncIntent? {
+        var intent = try pendingIntent(record.itemID)?.value
+        guard let built = try builtVersion(record.itemID) else { return intent }
+        let version = try built.value.version()
+        var object: BackupSnapshot.Credential?
+        if case .credential(let credential)? = try? SyncItemContent(version) { object = credential }
+        let restrictionOnly = built.value.restrictionOnly
+        if intent == nil {
+            intent = SyncIntent(
+                itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
+                credentialID: record.credentialID, base: SyncVersionReference(version),
+                action: object == nil ? .delete : .update,
+                revision: restrictionOnly ? nil : try object.map(SyncObjectCoding.encode),
+                permission: object?.permission, recycledAt: object?.deletedAt.map { sharedDateFormatter.string(from: $0) },
+                resolves: version.resolves.isEmpty ? nil : version.resolves.map(\.rawValue))
+        } else if !restrictionOnly, intent?.action != .delete, intent?.revision == nil, let object {
+            intent?.revision = try SyncObjectCoding.encode(object)
+        }
+        return intent
+    }
+
+    /// Whether this Mac's waiting send changes content: a revision or deletion, pending or built. A waiting change
+    /// of only the permission or recycle state carries the content Discard publishes instead.
+    func hasWaitingContent(_ record: SyncItemRecord) throws -> Bool {
+        guard let intent = try waitingSend(record) else { return false }
+        return intent.revision != nil || intent.action == .delete
+    }
+
+    /// Whether a waiting change of content would build: a deletion does, and a revision a reader takes within the
+    /// writer's cap. One that would not is never turned into a branch (Astra R1-11, Fable R1-8).
+    func waitingChangeBuilds(_ record: SyncItemRecord) throws -> Bool {
+        guard let intent = try waitingSend(record), intent.revision != nil, intent.action != .delete else { return true }
+        guard let content = try encodedContent(intent, record: record) else { return false }
+        let base = try intent.base?.vector()
+        return Self.isValidContent(content)
+            && SyncWriterCap.fits(vectorCount: (base?.entries.count ?? 0) + 1, contentCount: content.count)
     }
 }

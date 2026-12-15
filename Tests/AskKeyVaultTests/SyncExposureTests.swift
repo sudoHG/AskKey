@@ -66,6 +66,37 @@ final class SyncExposureTests: SyncConflictTestCase {
                                                                    exposure: .lostOrOutOfControl))
     }
 
+    /// F R1-5, A R1-10, F R1-9: recorded at the chain step, before the fetch's items apply, the version current at
+    /// the departure counts even when a later version replaces it in the same fetch; the name follows the
+    /// credential; a value newly found readable reopens a revoked entry; a Remove's signed answer stays.
+    func testExposuresAreRecordedAtTheChainStepAndReopenForANewValue() async throws {
+        let (library, macs) = try await makeMember()
+        let item = Macs.id("asleep")
+        XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 1], content: Macs.credential(
+            "SYNTHETIC-ASLEEP", value: "synthetic-old"))), [.applied])
+        try await macs.remove("B", by: "A")
+        let admission = try XCTUnwrap(try macs.state.exposures.first).admission
+        try library.vault.withdrawSyncVersions(context: macs.context(excluded: try library.vault.syncHeldDigests(),
+                                                                     here: "Here"))
+        let renamed = try macs.item("A", item, ["A": 2], content: Macs.credential("SYNTHETIC-AWAKE", value: "synthetic-old"),
+                                    firstEpoch: 2, wrapEpoch: 2)
+        XCTAssertEqual(try receive(library, macs, renamed), [.applied])
+        try library.vault.recordSyncExposures(try macs.state.exposures)
+        XCTAssertEqual(try entry(library, item)?.name, "SYNTHETIC-AWAKE")
+        XCTAssertEqual(try entry(library, item)?.replacementSaved, false)
+
+        try library.vault.markSyncExposureRevoked(admission: admission, itemID: item, component: "VALUE")
+        XCTAssertNil(try entry(library, item))
+        let late = try macs.item("B", item, ["B": 3], content: Macs.credential("SYNTHETIC-AWAKE", value: "synthetic-late"))
+        XCTAssertEqual(try receive(library, macs, late), [.held])
+        try library.vault.recordSyncExposures(try macs.state.exposures)
+        XCTAssertNotNil(try entry(library, item), "a value newly found readable reopens it")
+        XCTAssertThrowsError(try library.vault.answerSyncDeparture(admission: admission, exposure: .replacedOrReset)) {
+            XCTAssertEqual($0 as? SyncResolutionError, .choiceNotOffered)
+        }
+        XCTAssertEqual(try library.vault.syncCredentialsToChange().first?.answer, .lostOrOutOfControl)
+    }
+
     private func entry(_ library: SyncPermissionLibrary, _ itemID: SyncID) throws -> SyncExposureEntry? {
         try library.vault.syncCredentialsToChange().first?.entries.first { $0.itemID == itemID }
     }

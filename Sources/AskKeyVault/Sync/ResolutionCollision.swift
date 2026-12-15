@@ -54,6 +54,10 @@ extension Vault {
               case .credential(var arriving)? = try? SyncItemContent(held.version) else {
             throw SyncResolutionError.notOpen
         }
+        // A withdrawn version of the item is decided first, so Discard never takes its content (Fable R1-1).
+        guard try !store.readSyncTables({ try $0.isBehindWithdrawal(held.version) }) else {
+            throw SyncResolutionError.notReady
+        }
         var rows = SyncResolutionRows(allowRemote: syncCapture().allowRemote, now: currentDate)
         switch choice {
         case .rename(let name): arriving.name = try CredentialName.displayName(from: name)
@@ -109,7 +113,7 @@ extension VaultStore {
         guard let arriving, var row = rows.other else {
             // Discard, with a hold's semantics and implementation (`HeldDiscard.swift`). The row takes back the kept
             // version's recycle state and expiry, with what stays open (Astra R1-2, Fable R1-9).
-            let own = try tables.ownContent(record)
+            let own = try syncDiscardContent(tables, record)
             if let id, let own { try writeLimits(tables, id, of: own, original: record, now: rows.now) }
             try publishDiscard(tables, record: &record, base: base, own: own)
             return changed

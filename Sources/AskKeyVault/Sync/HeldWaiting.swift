@@ -49,7 +49,9 @@ extension Vault {
                 return item.version.meaning == .newerContent ? nil : item
             }
         }
-        return try applySyncItems(understood, context: context)
+        var local = context
+        local.isLocalReoffer = true
+        return try applySyncItems(understood, context: local)
     }
 }
 

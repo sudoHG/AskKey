@@ -141,9 +141,14 @@ extension SyncTables {
             let other = try stored.version()
             let own = try ownVersion(record)
             // A withdrawn version is not this Mac's side until its hold is decided ("held first").
-            let ready: Bool = try own.map { try !isHeldFromEndedAdmission($0) } ?? false
+            let ready: Bool = try own.map { try !isUndecidedHeld($0) } ?? false
+            // A pending covering version's base joins this Mac's side, so a resolution covers it too (Astra R2-3).
+            var mineVector = own?.vector
+            if let base = try pendingIntent(record.itemID)?.value.base?.vector() {
+                mineVector = try mineVector.map { try $0.merged(with: base) }
+            }
             return SyncConflictSides(record: record, source: source, other: stored, otherVersion: other,
-                                     theirs: try Self.credential(other), mine: mine, mineVector: own?.vector,
+                                     theirs: try Self.credential(other), mine: mine, mineVector: mineVector,
                                      branch: branchID, resolves: own.map { [$0.digest, other.digest] },
                                      isLocalOnly: false, isReady: ready)
         }
@@ -169,8 +174,7 @@ extension SyncTables {
         guard try builtVersion(record.itemID) == nil, let applied = try record.payload.applied?.version() else {
             return sides(nil, resolves: nil, ready: false)
         }
-        return sides(applied.vector, resolves: [other.digest, applied.digest],
-                     ready: try !isHeldFromEndedAdmission(applied))
+        return sides(applied.vector, resolves: [other.digest, applied.digest], ready: try !isUndecidedHeld(applied))
     }
 
     /// The branch a Keep turned this Mac's waiting change into, built here and awaiting confirmation: it is shown

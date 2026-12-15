@@ -50,23 +50,7 @@ extension SyncApplyTransaction {
     /// is stored unless a name that normalizes alike already is, in the spelling a credential's
     /// group already has when one does.
     private mutating func updateStoredGroups(removing before: [String], adding after: [String], of itemID: SyncID) throws {
-        let key = try store.requireCredentialAuthenticationKey()
-        let stored = try CredentialGroupsConfig.read(db, vaultKey: key)
-        var names = stored
-        let kept = Set(after.map(CredentialName.normalized))
-        var others = Set<String>()
-        for record in try tables.itemRecords(kind: .group) where record.itemID != itemID {
-            others.formUnion(try tables.groupNames(record).map(CredentialName.normalized))
-        }
-        for name in before.map(CredentialName.normalized) where !kept.contains(name) && !others.contains(name) {
-            names.removeAll { CredentialName.normalized($0) == name }
-        }
-        for name in after where !names.contains(where: { CredentialName.normalized($0) == CredentialName.normalized(name) }) {
-            names.append(try assignedGroupSpelling(name, excluding: nil) ?? name)
-        }
-        guard Set(names) != Set(stored) else { return }
-        try CredentialGroupsConfig.write(names, db, vaultKey: key)
-        groupsChanged = true
+        if try store.updateSyncStoredGroups(tables, removing: before, adding: after, of: itemID) { groupsChanged = true }
     }
 
     /// The spelling this Mac already uses for the group `name` names, so names that normalize
@@ -80,12 +64,43 @@ extension SyncApplyTransaction {
         return try assignedGroupSpelling(name, excluding: credentialID)
     }
 
-    /// The group spelling of the first credential, by ID, whose group normalizes like `name`.
     private func assignedGroupSpelling(_ name: String, excluding credentialID: String?) throws -> String? {
-        let key = try store.requireCredentialAuthenticationKey()
+        try store.assignedSyncGroupSpelling(db, name, excluding: credentialID)
+    }
+}
+
+extension VaultStore {
+    /// Updates the stored group list in the caller's transaction for a group item whose names went from
+    /// `before` to `after` (see `updateStoredGroups`); returns whether the list changed. A departure's
+    /// withdrawal uses it too (`HeldCovered.swift`).
+    func updateSyncStoredGroups(_ tables: SyncTables, removing before: [String], adding after: [String],
+                                of itemID: SyncID) throws -> Bool {
+        let db = tables.db
+        let key = try requireCredentialAuthenticationKey()
+        let stored = try CredentialGroupsConfig.read(db, vaultKey: key)
+        var names = stored
+        let kept = Set(after.map(CredentialName.normalized))
+        var others = Set<String>()
+        for record in try tables.itemRecords(kind: .group) where record.itemID != itemID {
+            others.formUnion(try tables.groupNames(record).map(CredentialName.normalized))
+        }
+        for name in before.map(CredentialName.normalized) where !kept.contains(name) && !others.contains(name) {
+            names.removeAll { CredentialName.normalized($0) == name }
+        }
+        for name in after where !names.contains(where: { CredentialName.normalized($0) == CredentialName.normalized(name) }) {
+            names.append(try assignedSyncGroupSpelling(db, name, excluding: nil) ?? name)
+        }
+        guard Set(names) != Set(stored) else { return false }
+        try CredentialGroupsConfig.write(names, db, vaultKey: key)
+        return true
+    }
+
+    /// The group spelling of the first credential, by ID, whose group normalizes like `name`.
+    func assignedSyncGroupSpelling(_ db: Database, _ name: String, excluding credentialID: String?) throws -> String? {
+        let key = try requireCredentialAuthenticationKey()
         let normalized = CredentialName.normalized(name)
         for fetched in try CredentialRecord.order(Column("id")).fetchAll(db) where fetched.id != credentialID {
-            guard let sealed = try store.authenticatedCredential(fetched).encryptedGroupName else { continue }
+            guard let sealed = try authenticatedCredential(fetched).encryptedGroupName else { continue }
             let group = try VaultCrypto.decrypt(sealed, using: key)
             if CredentialName.normalized(group) == normalized { return group }
         }

@@ -99,6 +99,45 @@ extension SyncTables {
         try heldRow(itemID: version.itemID, digest: version.digest)?.reason == .endedAdmission
     }
 
+    /// Whether this version is held from an ended admission and not decided yet.
+    func isUndecidedHeld(_ version: SyncItemVersion) throws -> Bool {
+        guard let row = try heldRow(itemID: version.itemID, digest: version.digest) else { return false }
+        return row.reason == .endedAdmission && !row.arrival.decided
+    }
+
+    /// This Mac's newest eligible version of the record (credential-sync spec → Holds: "this Mac's newest
+    /// eligible version"): its newest version, unless that is a version held from an ended admission, the
+    /// withdrawn one, whose content only Keep re-signs; then its eligible fallback, or none. Every content
+    /// lookup of this Mac's own goes through it (`ownCredentialObject`, `ownGroup`).
+    func eligibleOwnVersion(_ record: SyncItemRecord) throws -> SyncItemVersion? {
+        guard let own = try ownVersion(record) else { return nil }
+        guard try isHeldFromEndedAdmission(own) else { return own }
+        return try eligibleFallback(record)?.version()
+    }
+
+    /// The fallback a withdrawn version returns to: the version from before it, unless that one is held too.
+    func eligibleFallback(_ record: SyncItemRecord) throws -> SyncStoredVersion? {
+        guard let fallback = record.payload.fallback, try !isHeldFromEndedAdmission(try fallback.version()) else { return nil }
+        return fallback
+    }
+
+    /// Whether another undecided hold of the item (for a branch, of its original) is its applied version: that
+    /// withdrawn version is decided first, so no other decision on the item takes its content for this Mac's.
+    func isBehindWithdrawal(_ version: SyncItemVersion) throws -> Bool {
+        let side = version.kind == .branch ? version.originID : version.itemID
+        guard let side, let applied = try itemRecord(side)?.payload.applied?.version(),
+              applied.digest != version.digest else { return false }
+        return try isUndecidedHeld(applied)
+    }
+
+    /// Whether the intent is a decision's covering version: its base names a held version decided by Keep or
+    /// Discard, on that decision's covering base.
+    func isCoveringIntent(_ intent: SyncIntent) throws -> Bool {
+        guard let base = intent.base, let item = SyncID(rawValue: intent.itemID), let digest = SyncDigest(rawValue: base.digest),
+              let row = try heldRow(itemID: item, digest: digest), row.arrival.decided else { return false }
+        return row.arrival.decision == .keep || row.arrival.decision == .discard
+    }
+
     /// The undecided holds from ended admissions on the item itself, not on its branches.
     func undecidedHeld(on itemID: SyncID) throws -> [SyncHeldRow] {
         try rows(.held, where: ["item_id": itemID.rawValue, "reason": SyncHeldReason.endedAdmission.rawValue])
