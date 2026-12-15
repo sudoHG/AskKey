@@ -112,12 +112,13 @@ enum MessageCodec {
                      messageID: MessageID = .random()) throws -> Sealed {
         guard #available(macOS 26, iOS 26, *), kind != .cardPublication, scope.count == 16,
               kind.isPairing == (preSharedKey != nil), preSharedKey == nil || preSharedKey?.identifier == scope,
-              let lattice = card.latticeKeys?.recipient else { throw DeviceMessageRefusal.malformed }
+              let lattice = card.latticeKeys?.recipient,
+              let recipientKey = MLKEMKeyValidation.publicKey(lattice) else { throw DeviceMessageRefusal.malformed }
         let sender = identity.deviceID
         let recipient = card.deviceID
         let inner = try InnerMessage.make(kind: kind, sender: sender, recipient: recipient, messageID: messageID,
                                           sentAt: sentAt, expiresAt: expiresAt, payload: payload, identity: identity)
-        let kem = try MLKEM768.PublicKey(rawRepresentation: lattice).encapsulate()
+        let kem = try recipientKey.encapsulate()
         let (info, psk) = parameters(header: inner.bytes.prefix(66), scope: scope,
                                      curve: card.agreementPublicKey.compressedRepresentation, lattice: lattice,
                                      encapsulation: kem.encapsulated, secret: kem.sharedSecret, pairingSalt: preSharedKey)

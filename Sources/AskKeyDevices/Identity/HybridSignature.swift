@@ -12,7 +12,7 @@ public struct DeviceLatticeKeys: Hashable, Sendable {
         guard #available(macOS 26, iOS 26, *), message.count == 1952, recipient.count == 1184,
               approval.count == 1952, message != approval,
               try MLDSA65.PublicKey(rawRepresentation: message).rawRepresentation == message,
-              try MLKEM768.PublicKey(rawRepresentation: recipient).rawRepresentation == recipient,
+              MLKEMKeyValidation.publicKey(recipient) != nil,
               try MLDSA65.PublicKey(rawRepresentation: approval).rawRepresentation == approval else {
             throw DeviceCardError.malformed
         }

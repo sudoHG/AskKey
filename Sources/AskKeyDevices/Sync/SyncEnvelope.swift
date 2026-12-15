@@ -96,9 +96,10 @@ public struct SyncEnvelope: Hashable, Sendable {
             (.local, card.deviceID.rawValue, admission, card.agreementPublicKey, card.latticeKeys?.recipient)
         }
         let (purpose, id, transcript, agreement, lattice) = parts
-        guard #available(macOS 26, iOS 26, *), let lattice else { throw SyncRecordError.malformed }
+        guard #available(macOS 26, iOS 26, *), let lattice,
+              let recipientKey = MLKEMKeyValidation.publicKey(lattice) else { throw SyncRecordError.malformed }
         let plaintext = try plaintext(keys, position: position, predecessor: predecessor)
-        let kem = try MLKEM768.PublicKey(rawRepresentation: lattice).encapsulate()
+        let kem = try recipientKey.encapsulate()
         let (info, psk) = parameters(header: header(purpose: purpose, recipient: id, transcript: transcript), libraryID: libraryID,
                                      curve: agreement.compressedRepresentation, lattice: lattice,
                                      encapsulation: kem.encapsulated, secret: kem.sharedSecret)

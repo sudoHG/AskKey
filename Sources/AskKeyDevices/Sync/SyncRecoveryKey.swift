@@ -13,21 +13,9 @@ public struct SyncRecoveryPublicKeys: Hashable, Sendable {
         let bytes = Data(bytes)
         guard #available(macOS 26, iOS 26, *), bytes.count == Self.byteCount,
               let curve = try? P256.KeyAgreement.PublicKey(compressedRepresentation: bytes.prefix(33)),
-              curve.compressedRepresentation == bytes.prefix(33), Self.passesModulusCheck(bytes.suffix(1_184)),
-              let lattice = try? MLKEM768.PublicKey(rawRepresentation: bytes.suffix(1_184)),
-              lattice.rawRepresentation == bytes.suffix(1_184) else { throw SyncRecordError.malformed }
+              curve.compressedRepresentation == bytes.prefix(33),
+              MLKEMKeyValidation.publicKey(bytes.suffix(1_184)) != nil else { throw SyncRecordError.malformed }
         self.bytes = bytes
-    }
-
-    /// FIPS 203's encapsulation key check, which CryptoKit's initializer does not make: every
-    /// 12-bit coefficient packed in the first 1,152 bytes is below q = 3,329.
-    private static func passesModulusCheck(_ key: Data) -> Bool {
-        let bytes = [UInt16](key.prefix(1_152).map(UInt16.init))
-        return stride(from: 0, to: bytes.count, by: 3).allSatisfy { (index: Int) -> Bool in
-            let first: UInt16 = bytes[index] | (bytes[index + 1] & 0x0F) << 8
-            let second: UInt16 = bytes[index + 1] >> 4 | bytes[index + 2] << 4
-            return first < 3_329 && second < 3_329
-        }
     }
 
     var agreementKey: P256.KeyAgreement.PublicKey {
