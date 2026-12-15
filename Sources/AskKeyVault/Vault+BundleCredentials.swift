@@ -36,7 +36,7 @@ extension Vault {
             }
             let prepared = try preparedBundleRecord(from: input, id: id, key: key, existing: existing)
             try checkDeliveryMappings(prepared, replacing: existing, key: key)
-            return (prepared, try store.updateCredential(prepared))
+            return try store.updateCredentialReturningRow(prepared)
         }
         return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
     }
@@ -80,7 +80,7 @@ extension Vault {
             existing.contentDigest = nil
             existing.updatedAt = sharedDateFormatter.string(from: currentDate)
             try checkDeliveryMappings(existing, replacing: stored, key: key)
-            return (existing, try store.updateCredential(existing))
+            return try store.updateCredentialReturningRow(existing)
         }
         return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
     }

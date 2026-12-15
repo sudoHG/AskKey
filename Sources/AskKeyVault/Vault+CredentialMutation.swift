@@ -6,7 +6,11 @@ extension Vault {
     /// `gate`. The row must still carry `expectedTag`, the tag the caller's view
     /// loaded, or nothing is written and the change fails with `credentialChanged`
     /// (credential-sync spec → Permissions). Pending requests, approvals and
-    /// delivered files for the credential end with the change.
+    /// delivered files for the credential end with the change. The row write in
+    /// `mutation` applies the sync local-change rules in its own transaction
+    /// (`VaultStore.applyLocalSyncChange`): a credential bound to a sync item
+    /// stores its effective permission and takes only Hide while a hold, conflict
+    /// or collision is open.
     func performCredentialMutation<T>(
         id: String,
         gate: AgentAccessGate.ChangeKind,

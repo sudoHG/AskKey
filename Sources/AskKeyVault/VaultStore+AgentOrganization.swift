@@ -50,7 +50,12 @@ extension VaultStore {
             var groups = Set(snapshot.storedGroups)
             groups = Set(groups.filter { !names.contains(CredentialName.normalized($0)) })
             groups.formUnion(frozen.finalGroupNames)
-            for record in frozen.after { try credentialForPersistence(record).update(db) }
+            for record in frozen.after {
+                guard let current = records[record.id] else { throw VaultError.credentialChanged }
+                var record = record
+                try applyLocalSyncChange(db, current: current, proposed: &record, refusal: .credentialUnavailable)
+                try credentialForPersistence(record).update(db)
+            }
             if groups != Set(snapshot.storedGroups) { try CredentialGroupsConfig.write(groups, db, vaultKey: key) }
             try AgentWriteOperationRecord(operationId: frozen.request.operationID, payloadDigest: frozen.digest,
                 credentialId: "", operation: BrokerApprovalOperation.organize.rawValue,
