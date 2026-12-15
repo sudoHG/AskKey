@@ -16,7 +16,7 @@ struct FrozenFileImportPage: View {
     @State private var permission = CredentialPermission.ask
     @State private var preview: [(name: String, value: String)] = []
     @State private var importedFile: FileImport.FrozenFile?
-    @State private var conflictChoice = FrozenImportConflictChoice.skip
+    @State private var conflictSelection = FrozenImportConflictSelection()
 
     init(
         group: String?,
@@ -31,7 +31,7 @@ struct FrozenFileImportPage: View {
         self.onSaved = onSaved
         self.onReplaced = onReplaced ?? { _ in onSaved() }
         _preview = State(initialValue: previewValues)
-        _conflictChoice = State(initialValue: initialConflictChoice)
+        _conflictSelection = State(initialValue: FrozenImportConflictSelection(initialConflictChoice))
     }
 
     private var isPreviewing: Bool {
@@ -85,9 +85,10 @@ struct FrozenFileImportPage: View {
         let replacement = existing.map {
             FrozenImportReplacementPresentation(existing: $0, imported: importedComponents)
         }
+        let choice = conflictSelection.choice(previewing: existing)
         let conflict = FrozenImportConflictPresentation(
             existingName: existing?.name,
-            choice: conflictChoice
+            choice: choice
         )
         return ScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.xl) {
@@ -136,9 +137,10 @@ struct FrozenFileImportPage: View {
                     .background(Theme.warningSubtle, in: .rect(cornerRadius: 9))
                     FrozenSegmentedControl(
                         options: Array(zip(FrozenImportConflictChoice.allCases, conflict.choices)),
-                        selection: $conflictChoice
+                        selection: Binding(get: { choice },
+                                           set: { conflictSelection.select($0, previewing: existing) })
                     )
-                    if let replacement, conflictChoice == .replace {
+                    if let replacement, choice == .replace {
                         FrozenImportReplacementChanges(presentation: replacement)
                     }
                 }
@@ -155,6 +157,10 @@ struct FrozenFileImportPage: View {
             )
         )
         .background(Theme.windowBackground)
+        .onAppear { conflictSelection.reconcile(previewing: existingCredential) }
+        .onChange(of: existing.map(FrozenImportConflictSelection.Target.init)) { _, _ in
+            conflictSelection.reconcile(previewing: existingCredential)
+        }
     }
 
     private func header(back: @escaping () -> Void, subtitle: String) -> some View {
@@ -261,7 +267,9 @@ struct FrozenFileImportPage: View {
 
     /// What saving delivers each row as: a replacement keeps existing items' deliveries.
     private var savedDeliveries: [CredentialComponentDelivery] {
-        guard let existingCredential, conflictChoice == .replace else { return importedComponents.map(\.delivery) }
+        guard let existingCredential, conflictSelection.choice(previewing: existingCredential) == .replace else {
+            return importedComponents.map(\.delivery)
+        }
         return CredentialImportReplacement.components(
             importedComponents, replacing: CredentialImportReplacement.existingComponents(of: existingCredential)
         ).map(\.delivery)
@@ -276,19 +284,21 @@ struct FrozenFileImportPage: View {
             permission: permission
         )
         if let existingCredential {
-            switch conflictChoice {
+            switch conflictSelection.decision(previewing: existingCredential) {
             case .skip:
                 onSaved()
-            case .replace:
+            case .replace(let target):
                 Task {
                     if await vault.replaceImportedBundleCredential(
-                        id: existingCredential.id,
-                        expectedTag: existingCredential.rowTag,
+                        id: target.id,
+                        expectedTag: target.rowTag,
                         components: components
                     ) {
-                        onReplaced(existingCredential.id)
+                        onReplaced(target.id)
                     }
                 }
+            case .decideAgain:
+                break
             }
             return
         }

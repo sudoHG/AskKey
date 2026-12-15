@@ -66,7 +66,8 @@ extension Vault {
                 // before approval. All other uniqueness checks run at commit.
                 let name = try CredentialName.displayName(from: request.action.credentialName)
                 let normalized = CredentialName.normalized(name)
-                if try brokerCredentialCatalog(now: currentDate).contains(where: {
+                // This request already holds its agent operation.
+                if try brokerCredentialCatalogHoldingOperation(now: currentDate).contains(where: {
                     CredentialName.normalized($0.name) == normalized
                 }) {
                     throw BrokerProviderError.credentialNameConflict

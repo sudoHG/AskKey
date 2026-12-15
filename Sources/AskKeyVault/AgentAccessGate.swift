@@ -34,11 +34,15 @@ final class AgentAccessGate: @unchecked Sendable {
     func beginAgentOperation(validating policy: () throws -> Void = {}) throws {
         condition.lock(); defer { condition.unlock() }
         let deadline = Date().addingTimeInterval(backgroundWait)
-        while backgroundChange, !backgroundChangeWasPaused, state != .invalid {
-            guard Date() < deadline else { throw BrokerProviderError.requestRejected }
+        var heldByBackground = false
+        while backgroundChange, !backgroundChangeWasPaused, state != .invalid, Date() < deadline {
+            heldByBackground = true
             _ = condition.wait(until: deadline)
         }
         guard state != .invalid else { throw invalidStateError }
+        // Checked after the wait: an operation held past its deadline never
+        // starts, even when the change ended meanwhile.
+        if heldByBackground, Date() >= deadline { throw BrokerProviderError.requestRejected }
         // A transient policy-read pause may recover on the next request. An
         // exclusive mutation still owns its pause until endExclusiveChange.
         if !changing && (state == .active || policyReadPaused) { try policy() }
@@ -101,13 +105,18 @@ final class AgentAccessGate: @unchecked Sendable {
     func beginExclusiveAgentChange() throws -> Bool {
         condition.lock()
         let deadline = Date().addingTimeInterval(backgroundWait)
+        var heldByBackground = false
         while changing {
             guard backgroundChange else { condition.wait(); continue }
-            guard Date() < deadline else {
-                condition.unlock()
-                throw BrokerProviderError.requestRejected
-            }
+            heldByBackground = true
+            guard Date() < deadline else { break }
             _ = condition.wait(until: deadline)
+        }
+        // Checked after the wait: a write held past its deadline never starts
+        // its commit, even when the change ended meanwhile.
+        if heldByBackground, Date() >= deadline {
+            condition.unlock()
+            throw BrokerProviderError.requestRejected
         }
         guard state == .active else {
             let error: Error = state == .paused ? VaultError.agentAccessPaused : invalidStateError

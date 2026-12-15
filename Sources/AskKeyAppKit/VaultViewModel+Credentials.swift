@@ -79,6 +79,12 @@ extension VaultViewModel {
             let snapshot = try loadCredentialWorkspaceImpl()
             credentials = snapshot.credentials
             recycledCredentials = snapshot.recycled
+            // A cached reveal stays only while the row it was read from is current.
+            if let revealed = revealedCredential, !(snapshot.credentials + snapshot.recycled).contains(where: {
+                $0.id == revealed.id && $0.rowTag == revealed.rowTag
+            }) {
+                revealedCredential = nil
+            }
             onboardingCredentialCount = try storedCredentialCountImpl()
             storedCredentialGroups = snapshot.groups
             if snapshot.accessRecordWriteFailure {
@@ -373,10 +379,13 @@ extension VaultViewModel {
     }
 
     /// A write against a row that changed since its view loaded it saves
-    /// nothing; the workspace reloads so the views show the current version.
+    /// nothing; the workspace reloads so the views show the current version,
+    /// and no previously revealed value stays on screen.
     func presentCredentialWriteError(_ error: Error) {
-        if case VaultError.credentialChanged = error { reloadCredentials() }
-        presentError(error)
+        guard case VaultError.credentialChanged = error else { return presentError(error) }
+        revealedCredential = nil
+        reloadCredentials()
+        errorMessage = UserFacingCopy.managementCredentialChanged
     }
 
     func revealTextCredential(_ credential: ManagedTextCredential) async -> ManagedTextCredential? {

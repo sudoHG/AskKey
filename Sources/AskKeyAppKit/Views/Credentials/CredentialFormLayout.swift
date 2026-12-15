@@ -69,6 +69,7 @@ struct CredentialFormBottomBar: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(isPrimaryDisabled)
                     .accessibilityIdentifier(primaryIdentifier)
+                    .registerAction(primaryIdentifier, action: isPrimaryDisabled ? {} : onPrimary)
             }
             .padding(.horizontal, Theme.Spacing.xxl)
             .padding(.vertical, Theme.Spacing.md)

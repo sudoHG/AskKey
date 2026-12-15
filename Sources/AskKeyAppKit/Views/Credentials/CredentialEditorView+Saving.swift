@@ -25,19 +25,21 @@ extension CredentialEditorView {
                 return
             }
             if let existingImportCredential {
-                switch importConflictChoice {
+                switch importSelection.decision(previewing: existingImportCredential) {
                 case .skip:
                     close()
-                case .replace:
+                case .replace(let target):
                     Task {
                         if await vault.replaceImportedBundleCredential(
-                            id: existingImportCredential.id,
-                            expectedTag: existingImportCredential.rowTag,
+                            id: target.id,
+                            expectedTag: target.rowTag,
                             components: input.components
                         ) {
                             close()
                         }
                     }
+                case .decideAgain:
+                    break
                 }
                 return
             }

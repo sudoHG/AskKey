@@ -142,6 +142,42 @@ final class CredentialVersionBoundWriteTests: XCTestCase {
         }
     }
 
+    /// The comparison happens inside the gate: a save that queued behind a change
+    /// with the tag it loaded before that change is refused once it runs.
+    func testAManagementWriteThatWentStaleWhileQueuedIsRefused() throws {
+        let vault = try makeVault()
+        let created = try vault.createTextCredential(
+            .init(name: "Synthetic Queued", value: "synthetic-value", permission: .allowed), using: .allow)
+        let loaded = try listed(vault, created.id)
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let change = ConcurrentWork {
+            try vault.performCredentialMutation(id: created.id, gate: .background, expectedTag: loaded.rowTag) {
+                entered.signal()
+                _ = release.wait(timeout: .now() + 10)
+                var record = try XCTUnwrap(try vault.store.fetchCredential(id: created.id))
+                record.encryptedUsageInstructions = try VaultCrypto.encrypt("changed elsewhere", using: vault.requireKey())
+                try vault.store.updateCredential(record)
+            }
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        let save = ConcurrentWork {
+            try vault.updateCredentialPermission(id: created.id, expectedTag: loaded.rowTag, permission: .hidden,
+                                                 using: .allow)
+        }
+        XCTAssertTrue(save.started())
+        XCTAssertFalse(save.finished(within: 0.3), "the save waits behind the change")
+        release.signal()
+        XCTAssertNoThrow(try change.get(within: 5))
+        XCTAssertThrowsError(try save.get(within: 5)) {
+            guard case VaultError.credentialChanged = $0 else { return XCTFail("expected credentialChanged, got \($0)") }
+        }
+        let after = try listed(vault, created.id)
+        XCTAssertEqual(after.permission, .allowed, "the queued save wrote nothing")
+        XCTAssertEqual(after.usageInstructions, "changed elsewhere", "the change it queued behind is kept")
+    }
+
     func testWritesReturnTheTagOfTheRowTheyStored() throws {
         let vault = try makeVault()
         let created = try vault.createTextCredential(.init(name: "Synthetic", value: "synthetic"), using: .allow)

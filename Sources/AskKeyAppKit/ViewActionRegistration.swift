@@ -26,7 +26,10 @@ private struct ActionRegistrationModifier: ViewModifier {
     let action: () -> Void
 
     func body(content: Content) -> some View {
-        content.onAppear { registration?.register(identifier, action) }
+        // Registered again on every update, so a host presses the action the
+        // view shows now, not the one it had when it first appeared.
+        registration?.register(identifier, action)
+        return content.onAppear { registration?.register(identifier, action) }
     }
 }
 

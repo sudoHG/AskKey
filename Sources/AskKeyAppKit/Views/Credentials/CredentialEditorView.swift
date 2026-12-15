@@ -29,7 +29,7 @@ struct CredentialEditorView: View {
     @State var template = CredentialTemplate.custom
     @State var components: [CredentialComponentDraft]
     @State var isEnvImport = false
-    @State var importConflictChoice = FrozenImportConflictChoice.skip
+    @State var importSelection = FrozenImportConflictSelection()
     @State private var moreExpanded = false
     /// The row the editor opened; a later reload of `credential` does not move it.
     @State var loadedRowTag: CredentialRowTag
@@ -86,7 +86,7 @@ struct CredentialEditorView: View {
             _isEnvImport = State(initialValue: true)
             _name = State(initialValue: Self.importedName)
         }
-        _importConflictChoice = State(initialValue: initialConflictChoice)
+        _importSelection = State(initialValue: FrozenImportConflictSelection(initialConflictChoice))
     }
 
     private var isValid: Bool {
@@ -112,9 +112,10 @@ struct CredentialEditorView: View {
     var body: some View {
         let existingImport = existingImportCredential
         let replacement = existingImport.map(replacementPresentation)
+        let importChoice = importSelection.choice(previewing: existingImport)
         let conflict = FrozenImportConflictPresentation(
             existingName: existingImport?.name,
-            choice: importConflictChoice
+            choice: importChoice
         )
         return ScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.xl) {
@@ -157,9 +158,10 @@ struct CredentialEditorView: View {
                     .background(Theme.warningSubtle, in: .rect(cornerRadius: 9))
                     FrozenSegmentedControl(
                         options: Array(zip(FrozenImportConflictChoice.allCases, conflict.choices)),
-                        selection: $importConflictChoice
+                        selection: Binding(get: { importChoice },
+                                           set: { importSelection.select($0, previewing: existingImport) })
                     )
-                    if let replacement, importConflictChoice == .replace {
+                    if let replacement, importChoice == .replace {
                         FrozenImportReplacementChanges(presentation: replacement)
                     }
                 }
@@ -178,6 +180,10 @@ struct CredentialEditorView: View {
         )
         .background(Theme.windowBackground)
         .task { await applyPendingImport() }
+        .onAppear { importSelection.reconcile(previewing: existingImportCredential) }
+        .onChange(of: existingImport.map(FrozenImportConflictSelection.Target.init)) { _, _ in
+            importSelection.reconcile(previewing: existingImportCredential)
+        }
     }
 
     @MainActor

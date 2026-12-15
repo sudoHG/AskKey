@@ -4,17 +4,18 @@ import XCTest
 @testable import AskKeyVault
 
 /// The App passes each write the row tag its view loaded. A stale one saves
-/// nothing, reloads the workspace and shows the existing `credentialChanged`
-/// copy through the ordinary error alert (credential-sync spec → Permissions).
+/// nothing, drops any revealed value, reloads the workspace and shows the
+/// management message through the ordinary error alert (credential-sync spec
+/// → Permissions).
 private let loadedTag = CredentialRowTag(bytes: Data(repeating: 1, count: 33))
 private let currentTag = CredentialRowTag(bytes: Data(repeating: 2, count: 33))
 
 @MainActor
 final class CredentialVersionBoundWriteViewModelTests: AskKeyAppTestCase {
-
-    private static func credential(_ tag: CredentialRowTag, deleted: Bool = false) -> ManagedTextCredential {
+    private static func credential(_ tag: CredentialRowTag, deleted: Bool = false,
+                                   value: String? = nil) -> ManagedTextCredential {
         ManagedTextCredential(
-            id: "synthetic-version", name: "Synthetic", value: nil, usageInstructions: "", privateNotes: nil,
+            id: "synthetic-version", name: "Synthetic", value: value, usageInstructions: "", privateNotes: nil,
             groupName: nil, environmentVariable: nil, permission: .allowed, expiresAt: nil, payloadKind: .text,
             originalFilename: nil, byteSize: nil, contentDigest: nil, fileBytes: nil, components: [],
             deletedAt: deleted ? Date(timeIntervalSince1970: 1_800_000_000) : nil, rowTag: tag
@@ -43,8 +44,10 @@ final class CredentialVersionBoundWriteViewModelTests: AskKeyAppTestCase {
         mutations.updateText = { _, tag, _ in try rows.write("text", tag) }
         mutations.updateBundle = { _, tag, _ in try rows.write("bundle", tag) }
         mutations.updateFile = { _, tag, _ in try rows.write("file", tag) }
+        mutations.replaceImportedBundle = { _, tag, _, _ in try rows.write("import", tag) }
         mutations.deleteText = { _, tag in try rows.write("recycle", tag) }
         mutations.restoreRecycled = { _, tag in try rows.write("restore", tag) }
+        mutations.permanentlyDeleteRecycled = { _, tag, _ in try rows.write("permanent delete", tag) }
         let defaults = UserDefaults(suiteName: "CredentialVersionBound-\(UUID().uuidString)")!
         let model = VaultViewModel(
             runtimeFileCleanupFailures: { false },
@@ -65,12 +68,13 @@ final class CredentialVersionBoundWriteViewModelTests: AskKeyAppTestCase {
         return model
     }
 
-    func testEveryWritePassesTheLoadedTagAndAStaleOneShowsTheExistingCopy() {
+    func testEveryWritePassesTheLoadedTagAndAStaleOneShowsTheManagementMessage() async {
         let rows = Rows()
         let model = makeModel(rows)
         let stale = Self.credential(loadedTag)
         let staleRecycled = Self.credential(loadedTag, deleted: true)
-        let writes: [(String, () -> Void)] = [
+        let components = [CredentialComponentInput(name: "API_KEY", value: .text("synthetic"))]
+        let writes: [(String, () async -> Void)] = [
             ("group", { model.moveCredential(stale, toGroup: "Synthetic Group") }),
             ("permission", { model.updateCredentialPermission(stale, permission: .hidden) }),
             ("metadata", {
@@ -81,23 +85,31 @@ final class CredentialVersionBoundWriteViewModelTests: AskKeyAppTestCase {
             ("text", { model.updateTextCredential(id: stale.id, expectedTag: stale.rowTag,
                                                   .init(name: "Synthetic", value: "synthetic")) }),
             ("bundle", {
-                _ = model.updateBundleCredential(id: stale.id, expectedTag: stale.rowTag, .init(
-                    name: "Synthetic", components: [.init(name: "API_KEY", value: .text("synthetic"))]))
+                _ = model.updateBundleCredential(id: stale.id, expectedTag: stale.rowTag,
+                                                 .init(name: "Synthetic", components: components))
             }),
             ("file", { model.updateFileCredential(id: stale.id, expectedTag: stale.rowTag, .init(name: "Synthetic")) }),
+            ("import", {
+                _ = await model.replaceImportedBundleCredential(id: stale.id, expectedTag: stale.rowTag,
+                                                                components: components)
+            }),
             ("recycle", { model.deleteTextCredential(stale) }),
             ("restore", { model.restoreRecycledCredential(staleRecycled) }),
+            ("permanent delete", { await model.permanentlyDeleteRecycledCredential(staleRecycled) }),
         ]
         for (name, write) in writes {
             model.errorMessage = nil
             model.credentials = []
+            model.revealedCredential = Self.credential(loadedTag, value: "synthetic-old-value")
             let loads = rows.loads
-            write()
+            await write()
             XCTAssertEqual(rows.passed[name], loadedTag, name)
-            XCTAssertEqual(model.errorMessage, UserFacingCopy.message(for: VaultError.credentialChanged), name)
+            XCTAssertEqual(model.errorMessage, UserFacingCopy.managementCredentialChanged, name)
+            XCTAssertNil(model.revealedCredential, "\(name) leaves no old value on screen")
             XCTAssertGreaterThan(rows.loads, loads, "\(name) reloads the workspace")
             XCTAssertEqual(model.credentials.map(\.rowTag), [currentTag], name)
         }
+        XCTAssertEqual(Set(rows.passed.keys).count, 10)
 
         model.errorMessage = nil
         model.updateCredentialPermission(Self.credential(currentTag), permission: .hidden)
@@ -105,9 +117,25 @@ final class CredentialVersionBoundWriteViewModelTests: AskKeyAppTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
-    func testTheExistingCopyIsTranslated() {
-        let key = "The credential changed after this request was created. Submit a new request."
+    func testAReloadKeepsARevealOnlyWhileItsRowIsCurrent() {
+        let rows = Rows()
+        let model = makeModel(rows)
+        model.revealedCredential = Self.credential(currentTag, value: "synthetic-value")
+        XCTAssertTrue(model.reloadCredentials())
+        XCTAssertEqual(model.revealedCredential?.value, "synthetic-value")
+
+        rows.stored = CredentialRowTag(bytes: Data(repeating: 3, count: 33))
+        XCTAssertTrue(model.reloadCredentials())
+        XCTAssertNil(model.revealedCredential, "a changed row drops the revealed value")
+    }
+
+    func testTheManagementMessageIsTranslatedAndAgentsKeepTheirs() {
+        let key = "This credential was changed elsewhere and has been reloaded. Make your edit again."
         XCTAssertEqual(AppLanguage.localized(key, language: "en"), key)
         XCTAssertNotEqual(AppLanguage.localized(key, language: "zh-Hans"), key)
+        let agentKey = "The credential changed after this request was created. Submit a new request."
+        XCTAssertNotEqual(AppLanguage.localized(agentKey, language: "zh-Hans"), agentKey)
+        XCTAssertNotEqual(UserFacingCopy.message(for: VaultError.credentialChanged),
+                          UserFacingCopy.managementCredentialChanged)
     }
 }
