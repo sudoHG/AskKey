@@ -113,7 +113,7 @@ final class SyncApplyTests: SyncApplyTestCase {
         let (library, macs) = try await makeSyncLibrary()
         let local = try library.create("SYNTHETIC-TAKEN", .allowed)
         let arrival = try macs.item("B", item, ["B": 1], content: Macs.credential("SYNTHETIC-TAKEN", value: "remote"))
-        XCTAssertEqual(try apply(library, macs, arrival), [.nameTaken])
+        XCTAssertEqual(try apply(library, macs, arrival), [.collision])
         XCTAssertNil(try record(library, item))
         XCTAssertEqual(try value(library, local), "synthetic-SYNTHETIC-TAKEN")
         XCTAssertEqual(try library.row(local), .allowed)
@@ -144,10 +144,10 @@ final class SyncApplyTests: SyncApplyTestCase {
         XCTAssertEqual(try library.boundRecords(), [])
         XCTAssertNil(try record(library, group))
         XCTAssertEqual(try events(library), [])
-        // A valid group version is left to the group rules.
+        // A valid group version applies by the group rules.
         XCTAssertEqual(try apply(library, macs, try macs.item("B", group, ["B": 1], kind: .group,
                                                                content: Data(#"{"name":"Work","present":true}"#.utf8))),
-                       [.deferred])
+                       [.applied])
     }
 
     func testANewerContentFormatIsHeldUnappliedAndALeaversUnnamedVersionStaysStaged() async throws {

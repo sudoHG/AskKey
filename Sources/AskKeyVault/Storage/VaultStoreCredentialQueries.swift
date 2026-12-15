@@ -76,6 +76,7 @@ extension VaultStore {
             try requireLocalSyncRemoval(db, credentialID: id)
             let deleted = try CredentialRecord.filter(Column("id") == id).deleteAll(db)
             guard deleted > 0 else { throw VaultError.credentialNotFound(id) }
+            try markSyncDeletions(db, credentialIDs: [id])
         }
     }
 
@@ -103,6 +104,7 @@ extension VaultStore {
             var record = current
             record.deletedAt = nil
             try applyLocalSyncChange(db, current: current, proposed: &record)
+            try restoreSyncItem(db, proposed: &record)
             try credentialForPersistence(record).update(db)
             try deleteRecycleClocks(db, credentialIDs: [id])
         }
@@ -119,11 +121,13 @@ extension VaultStore {
                 .deleteAll(db)
             guard deleted > 0 else { throw VaultError.credentialNotFound(id) }
             try deleteRecycleClocks(db, credentialIDs: [id])
+            try markSyncDeletions(db, credentialIDs: [id])
         }
     }
 
     /// Purges by the local recycle clock where one exists, otherwise by
-    /// `deleted_at`, and returns the purged IDs so their tombstones can be queued.
+    /// `deleted_at`, and returns the purged IDs so their tombstones can be queued;
+    /// each bound item keeps its mapping and takes the deletion marker.
     /// A credential with an open sync hold, conflict or collision, or whose bound
     /// row does not open, is skipped and keeps its recycle clock.
     func purgeRecycledCredentials(deletedOnOrBefore cutoff: String) throws -> [String] {
@@ -134,6 +138,7 @@ extension VaultStore {
             let ids = records.map(\.id)
             try CredentialRecord.filter(ids.contains(Column("id"))).deleteAll(db)
             try deleteRecycleClocks(db, credentialIDs: ids)
+            try markSyncDeletions(db, credentialIDs: ids)
             return ids
         }
     }

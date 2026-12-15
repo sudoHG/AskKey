@@ -2,9 +2,10 @@ import AskKeyDevices
 import Foundation
 import GRDB
 
-/// What applying one arrival did (credential-sync spec → Receiving, steps 4 and 6). The
-/// receiver keeps `staged`, `restricted`, `awaitingOrigin`, `nameTaken` and `deferred`
-/// arrivals staged and offers them again; every other outcome has processed the record.
+/// What applying one arrival did (credential-sync spec → Receiving, steps 4 to 6). The
+/// receiver keeps `staged`, `restricted` and `awaitingOrigin` arrivals staged and offers them
+/// again; every other outcome has processed the record. A `collision` waits in `sync_held`,
+/// and `retrySyncCollisions` offers it again after the fetch.
 package enum SyncApplyOutcome: Equatable, Sendable {
     /// It did not verify, or its content failed validation: set it aside.
     case setAside
@@ -25,7 +26,7 @@ package enum SyncApplyOutcome: Equatable, Sendable {
     /// The version rule applied it.
     case applied
     /// A freeze holds part of it: only its restrictions applied. It dominates and its content
-    /// waits, or it would loosen an open conflict, or it is a cleanup.
+    /// waits, or it would loosen an open conflict, or it is a cleanup or a group version.
     case restricted
     /// It conflicts with this Mac's version, or is a branch: its restrictions apply as a
     /// `conflict` reason until a resolution decides.
@@ -34,11 +35,10 @@ package enum SyncApplyOutcome: Equatable, Sendable {
     case closedBranch
     /// A branch whose original record this Mac does not hold yet.
     case awaitingOrigin
-    /// Another credential here holds its name; its restrictions applied, and name ownership
-    /// decides the rest.
-    case nameTaken
-    /// A group version, which the group rules apply.
-    case deferred
+    /// Name ownership held it as a collision: another credential here holds its name, or a
+    /// lower record name took the name in the same fetch. Its restrictions applied to this
+    /// Mac's credential of the item as a `collision` reason.
+    case collision
 }
 
 /// The chain view an apply runs against, and whether the Mac is frozen.
@@ -59,6 +59,9 @@ struct SyncPreparedArrival {
     let verdict: SyncEligibility.Verdict
     let content: SyncItemContent
     let record: CredentialRecord?
+    /// Name ownership gave its name to a lower record name in the same fetch, or kept it for
+    /// a credential that is not freed (`NamesPlan.swift`): it is held as a collision.
+    var lostName = false
 }
 
 struct SyncApplyEnvironment {
@@ -70,9 +73,11 @@ struct SyncApplyEnvironment {
 }
 
 struct SyncApplyStep {
-    let outcome: SyncApplyOutcome
+    let outcomes: [SyncApplyOutcome]
     /// Credentials whose row the arrival changed, which the caller revalidates.
     let changed: Set<String>
+    /// Whether the stored group list changed, which changes the catalog.
+    let groupsChanged: Bool
 }
 
 extension VaultStore {
@@ -83,8 +88,21 @@ extension VaultStore {
         var transaction = SyncApplyTransaction(store: self, db: db, tables: tables, environment: environment,
                                                arrival: arrival)
         let outcome = try transaction.run()
-        return SyncApplyStep(outcome: outcome, changed: try transaction.finish())
+        return SyncApplyStep(outcomes: [outcome], changed: try transaction.finish(),
+                             groupsChanged: transaction.groupsChanged)
     }
+}
+
+/// Where step 4 sends an arrival, before anything is written.
+enum SyncApplyRoute {
+    case done(SyncApplyOutcome)
+    case cleanup(SyncItemRecord?)
+    case wrapping(SyncItemRecord)
+    case hold(SyncHeldReason, on: SyncItemRecord?)
+    case group(SyncItemRecord?)
+    case branch(SyncItemRecord?, origin: SyncItemRecord?)
+    case dominate(SyncItemRecord?)
+    case conflict(SyncItemRecord)
 }
 
 /// One arrival's transaction. Every path that changes a credential row first `touch`es it,
@@ -98,6 +116,8 @@ struct SyncApplyTransaction {
     private var touched: [String] = []
     private var before: [String: CredentialRecord] = [:]
     private var flags: [String: SyncEvent.Changes] = [:]
+    /// Whether the arrival changed the stored group list.
+    var groupsChanged = false
 
     init(store: VaultStore, db: Database, tables: SyncTables, environment: SyncApplyEnvironment,
          arrival: SyncPreparedArrival) {
@@ -113,38 +133,76 @@ struct SyncApplyTransaction {
 
     /// Step 4.3 and 4.4: a cleanup tombstone against its own branch record, then an arrival
     /// with the applied version's digest to the wrapping rule, both before the covered check;
-    /// then covered, staged, held, newer, and only eligible versions go on to the vectors.
+    /// then covered, staged, held, newer, and only eligible versions go on to the vectors. A
+    /// held collision offered again goes on too, so name ownership decides it again; a route
+    /// that processes it otherwise first closes it, and one that waits keeps it held, as a
+    /// freeze does whatever the route.
     mutating func run() throws -> SyncApplyOutcome {
-        if case .setAside = arrival.verdict { return .setAside }
+        if environment.frozen, try isOpenCollision() { return .collision }
+        var route = try self.route()
+        var closed = false
+        switch route {
+        case .dominate, .done(.staged), .done(.setAside): break
+        default:
+            // Closing rewrites the record, so the arrival is classified again against it, and the
+            // row's recycle state and expiry are computed once, after the route, from the row as
+            // it was: a collision that becomes a conflict keeps its recycle clock.
+            let digest = version.digest
+            if try !closeCollisions(of: version.itemID, where: { $0.digest == digest }).isEmpty {
+                closed = true
+                route = try self.route()
+            }
+        }
+        let outcome: SyncApplyOutcome
+        switch route {
+        case .done(let done): outcome = done
+        case .cleanup(let record): outcome = try cleanup(record)
+        case .wrapping(let record): outcome = try wrapping(record)
+        case .hold(let reason, let target): outcome = try hold(reason, on: target)
+        case .group(let record): outcome = try group(record)
+        case .branch(let record, let origin): outcome = try branch(record, origin: origin)
+        case .dominate(let record): outcome = try dominate(record)
+        case .conflict(let record): outcome = try conflict(record)
+        }
+        if closed, let record = try tables.itemRecord(version.itemID), let id = record.credentialID {
+            try recomputeLimits(id, original: record)
+        }
+        return outcome
+    }
+
+    /// Classifies the arrival against this Mac's rows without writing anything.
+    func route() throws -> SyncApplyRoute {
+        if case .setAside = arrival.verdict { return .done(.setAside) }
         let record = try tables.itemRecord(version.itemID)
         // An item ID names one record of one kind.
-        if let record, record.kind != version.kind { return .setAside }
-        if version.meaning == .cleanup { return try cleanup(record) }
-        if let record, try record.payload.applied?.version().digest == version.digest { return try wrapping(record) }
-        if version.kind == .branch, record?.payload.closed == true { return .ignored }
+        if let record, record.kind != version.kind { return .done(.setAside) }
+        if version.meaning == .cleanup { return .cleanup(record) }
+        if let record, try record.payload.applied?.version().digest == version.digest { return .wrapping(record) }
+        if version.kind == .branch, record?.payload.closed == true { return .done(.ignored) }
         let origin = try version.originID.flatMap { try tables.itemRecord($0) }
-        if let origin, origin.kind != .credential { return .setAside }
-        if try isCovered(by: version.kind == .branch ? origin : record) { return .ignored }
+        if let origin, origin.kind != .credential { return .done(.setAside) }
+        if try isCovered(by: version.kind == .branch ? origin : record) { return .done(.ignored) }
         if version.kind == .branch, let current = try record?.payload.applied?.version(),
-           version.vector.compare(current.vector) == .dominated { return .ignored }
-        if let held = try alreadyHeld() { return held }
+           version.vector.compare(current.vector) == .dominated { return .done(.ignored) }
+        if try isSupersededByHeldCollision() { return .done(.ignored) }
+        if let held = try alreadyHeld() { return .done(held) }
         switch arrival.verdict {
-        case .setAside: return .setAside
-        case .staged: return .staged
-        case .held: return try hold(.endedAdmission, on: version.kind == .branch ? origin : record)
+        case .setAside: return .done(.setAside)
+        case .staged: return .done(.staged)
+        case .held: return .hold(.endedAdmission, on: version.kind == .branch ? origin : record)
         case .eligible: break
         }
-        if arrival.content == .newer { return try hold(.newerFormat, on: nil) }
+        if arrival.content == .newer { return .hold(.newerFormat, on: nil) }
         switch version.kind {
-        case .group: return .deferred
-        case .branch: return try branch(record, origin: origin)
+        case .group: return .group(record)
+        case .branch: return .branch(record, origin: origin)
         case .credential:
-            guard let record, let newest = try record.payload.applied?.version() else { return try dominate(record) }
+            guard let record, let newest = try record.payload.applied?.version() else { return .dominate(record) }
             switch SyncVersionVector.arrival(version.vector, digest: version.digest, against: newest.vector,
                                              digest: newest.digest) {
-            case .ignore: return .ignored
-            case .apply: return try dominate(record)
-            case .conflict: return try conflict(record)
+            case .ignore: return .done(.ignored)
+            case .apply: return .dominate(record)
+            case .conflict: return .conflict(record)
             }
         }
     }
@@ -186,11 +244,15 @@ struct SyncApplyTransaction {
     }
 
     /// An arrival already in `sync_held` is held once: decided, it is ignored; otherwise it
-    /// stays as it was held.
+    /// stays as it was held, except that a collision goes on, so name ownership decides it again.
     func alreadyHeld() throws -> SyncApplyOutcome? {
         guard let held = try tables.heldArrival(itemID: version.itemID, digest: version.digest) else { return nil }
         if held.arrival.decided { return .ignored }
-        return held.reason == .newerFormat ? .newer : .held
+        switch held.reason {
+        case .collision: return nil
+        case .newerFormat: return .newer
+        case .endedAdmission: return .held
+        }
     }
 
     /// Keeps the arrival in `sync_held`. A version from an ended admission also opens an

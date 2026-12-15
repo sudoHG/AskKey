@@ -19,8 +19,8 @@ final class SyncPermissionLibrary {
     var store: VaultStore { get throws { try library.store } }
     private var names: [String: String] = [:]
 
-    init(approvals: BrokerApprovalStateMachine = .init()) throws {
-        library = try AgentAccessPolicyLibrary(approvals: approvals)
+    init(approvals: BrokerApprovalStateMachine = .init(), now: @escaping () -> Date = Date.init) throws {
+        library = try AgentAccessPolicyLibrary(approvals: approvals, now: now)
         try library.vault.beginManagementSession(using: .allow)
     }
 
@@ -115,8 +115,9 @@ class SyncPermissionTestCase: XCTestCase {
         libraries = []
     }
 
-    func makeLibrary(approvals: BrokerApprovalStateMachine = .init()) throws -> SyncPermissionLibrary {
-        let library = try SyncPermissionLibrary(approvals: approvals)
+    func makeLibrary(approvals: BrokerApprovalStateMachine = .init(),
+                     now: @escaping () -> Date = Date.init) throws -> SyncPermissionLibrary {
+        let library = try SyncPermissionLibrary(approvals: approvals, now: now)
         libraries.append(library)
         return library
     }

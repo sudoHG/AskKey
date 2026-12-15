@@ -57,12 +57,13 @@ extension SyncItemContent {
 /// of the original folded in, whatever the arrival order; they are computed again whenever a
 /// version applies under an open conflict, a conflict is replaced or a decision closes.
 extension SyncApplyTransaction {
-    /// `base` with the restrictions of every open conflicting version and open branch of the
-    /// original `record` folded in.
+    /// `base` with the restrictions of every open conflicting version, open branch and open
+    /// collision of the original `record` folded in.
     func foldingOpenConflicts(of record: SyncItemRecord, into base: SyncRowLimits) throws -> SyncRowLimits {
         var limits = base
         let branches = try tables.branchRecords(origin: record.itemID).filter { $0.payload.closed != true }
-        for stored in (record.payload.conflicts ?? []) + branches.compactMap(\.payload.applied) {
+        let open = (record.payload.conflicts ?? []) + branches.compactMap(\.payload.applied)
+        for stored in try open + tables.collisions(on: record.itemID) {
             limits = try limits.folding(try storedContent(stored).limits(now: environment.now))
         }
         return limits

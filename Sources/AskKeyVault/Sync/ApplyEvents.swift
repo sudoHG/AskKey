@@ -22,6 +22,8 @@ package struct SyncEvent: Codable, Equatable, Sendable {
         package static let deleted = Changes(rawValue: 1 << 6)
         /// A concurrent version or a branch opened or updated a conflict.
         package static let conflict = Changes(rawValue: 1 << 7)
+        /// A version of the credential was held as a name collision.
+        package static let collision = Changes(rawValue: 1 << 8)
     }
 
     package static let retention: TimeInterval = 90 * 24 * 60 * 60

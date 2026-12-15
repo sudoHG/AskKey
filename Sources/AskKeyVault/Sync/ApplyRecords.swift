@@ -68,11 +68,19 @@ extension SyncTables {
         try row(.records, where: ["item_id": itemID.rawValue]).map(Self.itemRecord)
     }
 
+    /// The record bound to this credential, a kept mapping included.
+    func itemRecord(credentialID: String) throws -> SyncItemRecord? {
+        try row(.records, where: ["credential_id": credentialID]).map(Self.itemRecord)
+    }
+
+    /// Every record of `kind`, in key order.
+    func itemRecords(kind: SyncItemKind) throws -> [SyncItemRecord] {
+        try rows(.records, where: ["kind": Int64(kind.rawValue)]).map(Self.itemRecord)
+    }
+
     /// The branch rows whose applied version names `origin`.
     func branchRecords(origin: SyncID) throws -> [SyncItemRecord] {
-        try rows(.records, where: ["kind": Int64(SyncItemKind.branch.rawValue)]).map(Self.itemRecord).filter {
-            try $0.payload.applied?.version().originID == origin
-        }
+        try itemRecords(kind: .branch).filter { try $0.payload.applied?.version().originID == origin }
     }
 
     func save(_ record: SyncItemRecord) throws {

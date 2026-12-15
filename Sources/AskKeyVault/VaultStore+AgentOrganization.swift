@@ -13,7 +13,8 @@ extension VaultStore {
         guard records.allSatisfy({ CredentialPermission(rawValue: $0.permission) != nil }) else {
             throw VaultError.databaseError("Credential has an unknown permission.")
         }
-        return .init(records: records, storedGroups: try CredentialGroupsConfig.read(db, vaultKey: key))
+        return .init(records: records, storedGroups: try CredentialGroupsConfig.read(db, vaultKey: key),
+                     remoteOnlyGroups: try remoteOnlyGroupNames(db))
     }
 
     func commitAgentOrganization(_ frozen: FrozenAgentOrganization, requestID: String,

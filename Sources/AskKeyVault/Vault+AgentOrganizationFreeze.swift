@@ -12,10 +12,8 @@ extension Vault {
         var assignments = try snapshot.assignments(key: key)
         var storedGroupNames = Set(snapshot.storedGroups)
         var groupNames = Set(snapshot.storedGroups).union(assignments.values)
-        var knownGroups = Set(groupNames.filter { group in
-            let members = snapshot.records.filter { assignments[$0.id].map(CredentialName.normalized) == CredentialName.normalized(group) }
-            return members.isEmpty || members.contains { $0.deletedAt == nil && $0.permission != CredentialPermission.hidden.rawValue }
-        }.map(CredentialName.normalized))
+        var knownGroups = Set(groupNames.filter { snapshot.isAgentVisible($0, assignments: assignments) }
+            .map(CredentialName.normalized))
         let original = Dictionary(uniqueKeysWithValues: snapshot.records.map { ($0.id, $0) })
         var records = original
         var affected = Set<String>()

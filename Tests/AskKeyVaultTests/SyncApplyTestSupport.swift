@@ -124,9 +124,9 @@ final class SyncApplyMacs {
 class SyncApplyTestCase: SyncPermissionTestCase {
     /// A library whose chain `founder` founds and to which it adds `others`, with Use Allow
     /// from other Macs written for it.
-    func makeSyncLibrary(_ founder: String = "A", adding others: [String] = ["B", "C"],
-                         allowRemote: Bool = true) async throws -> (SyncPermissionLibrary, SyncApplyMacs) {
-        let library = try makeLibrary()
+    func makeSyncLibrary(_ founder: String = "A", adding others: [String] = ["B", "C"], allowRemote: Bool = true,
+                         now: @escaping () -> Date = Date.init) async throws -> (SyncPermissionLibrary, SyncApplyMacs) {
+        let library = try makeLibrary(now: now)
         let macs = try SyncApplyMacs(libraryID: library.libraryID)
         try await macs.found(founder, adding: others)
         try library.vault.saveSyncAllowRemote(allowRemote, libraryID: library.libraryID)
@@ -174,4 +174,15 @@ class SyncApplyTestCase: SyncPermissionTestCase {
     }
 
     func events(_ library: SyncPermissionLibrary) throws -> [SyncEvent] { try library.vault.syncEvents() }
+
+    /// Moves the manual clock, then opens the management session again, which a long move ends.
+    func advance(_ clock: ManualDeviceClock, _ library: SyncPermissionLibrary, by interval: TimeInterval) throws {
+        clock.advance(by: interval)
+        try library.vault.beginManagementSession(using: .allow)
+    }
+
+    /// The credential's local recycle clock.
+    func clockRow(_ library: SyncPermissionLibrary, _ id: String) throws -> String? {
+        try library.store.readSyncTables { try $0.recycleClock(credentialID: id) }
+    }
 }
