@@ -130,21 +130,28 @@ extension Vault {
 
     /// Initialization on every binding (founding, merge, Start Over, a restore's
     /// founding): writes Use Allow from other Macs for the new library first, on unless
-    /// the person turned it off in that authenticated flow, then binds each credential in
-    /// one transaction with the base and synced permission the table gives its row's
-    /// permission. A failure after the Keychain write binds nothing.
+    /// the person turned it off in that authenticated flow, then, in one transaction,
+    /// stores the library binding, binds each credential with the base and synced
+    /// permission the table gives its row's permission, and gives every stored group an
+    /// item created here. From that commit on, every local change records its intent. A
+    /// failure after the Keychain write binds nothing.
     @discardableResult
     package func initializeSyncPermissions(libraryID: SyncID, allowRemote: Bool,
                                            bindings: [SyncPermissionBinding]) throws -> [SyncPermissionChange] {
         try requireManagementSession()
-        _ = try requireKey()
+        let key = try requireKey()
         try saveSyncAllowRemote(allowRemote, libraryID: libraryID)
         return try changeSyncPermissions(gate: .management) { store, changes in
             changes = try store.db.write { db in
-                try bindings.map {
+                try store.storeSyncBinding(db, libraryID: libraryID)
+                let bound = try bindings.map {
                     try store.bindSyncPermission(db, credentialID: $0.credentialID, itemID: $0.itemID,
                                                  binding: $0.binding, allowRemote: allowRemote)
                 }
+                for name in try CredentialGroupsConfig.read(db, vaultKey: key).sorted() {
+                    try store.captureSyncGroupCreation(db, name: name)
+                }
+                return bound
             }
         }
     }

@@ -34,14 +34,28 @@ extension VaultStore {
         row.permission = state.effective.rawValue
     }
 
-    /// The create intent of a credential bound to a new item here, publishing `permission`.
+    /// The create intent of a credential bound to a new item here, publishing `permission`. Only
+    /// creations here are creates: an unbuilt create and its delete cancel out.
     func recordSyncCreate(_ tables: SyncTables, itemID: SyncID, row: CredentialRecord,
                           publishing permission: CredentialPermission) throws {
-        let object = try row.snapshotCredential(key: try requireCredentialAuthenticationKey())
+        let object = try row.snapshotCredential(key: try requireCredentialAuthenticationKey(), validating: false)
         let item = SyncIntentReducer.Item(itemID: itemID, kind: .credential, credentialID: row.id, base: nil)
-        try tables.record(SyncIntentReducer.reduce(nil, .create(revision: try SyncObjectCoding.encode(object),
-                                                               permission: permission, recycledAt: row.deletedAt),
+        try tables.record(SyncIntentReducer.reduce(try tables.pendingIntent(itemID)?.value,
+                                                  .create(revision: try SyncObjectCoding.encode(object),
+                                                          permission: permission, recycledAt: row.deletedAt),
                                                   item: item), for: SyncItemRecord(itemID: itemID, kind: .credential))
+    }
+
+    /// A credential this Mac brings to a binding (`.local`: founding, Start Over, a merge's own
+    /// credential), in the binding's transaction, which has stored the library binding first; a `.local`
+    /// binding without it is refused. An item not yet published here is a create of the row's current
+    /// content and permission, so binding it again replaces both; a published item keeps its intents.
+    func recordSyncLocalBinding(_ tables: SyncTables, itemID: SyncID, row: CredentialRecord,
+                                publishing permission: CredentialPermission) throws {
+        guard try tables.isBound() else { throw SyncStorageError.unavailable }
+        guard let record = try tables.itemRecord(itemID), record.payload.applied == nil,
+              try tables.builtVersion(itemID) == nil else { return }
+        try recordSyncCreate(tables, itemID: itemID, row: row, publishing: permission)
     }
 
     /// A local change to a credential bound to an item, in the row write's transaction
@@ -66,13 +80,13 @@ extension VaultStore {
         var proposedObject: BackupSnapshot.Credential?
         var contentChanged = false
         if !Self.keepsContentColumns(current, proposed) {
-            let object = try proposed.snapshotCredential(key: key)
+            let object = try proposed.snapshotCredential(key: key, validating: false)
             proposedObject = object
-            contentChanged = try !current.snapshotCredential(key: key).hasSameContent(as: object)
+            contentChanged = try !current.snapshotCredential(key: key, validating: false).hasSameContent(as: object)
         }
         var revision: Data?
         if contentChanged || unknown {
-            var object = try proposedObject ?? proposed.snapshotCredential(key: key)
+            var object = try proposedObject ?? proposed.snapshotCredential(key: key, validating: false)
             if current.expiresAt == proposed.expiresAt, let mine { object.expiresAt = mine.expiresAt }
             revision = try SyncObjectCoding.encode(object)
         }
@@ -85,13 +99,17 @@ extension VaultStore {
             ownRecycle = proposed.deletedAt
         }
         let recycledAt = current.deletedAt != proposed.deletedAt ? proposed.deletedAt : ownRecycle
+        // What this Mac publishes or last published: the pending intent's permission, else its newest
+        // version's, built or applied; the synced permission only when it has neither, since that one
+        // moves only once a build is confirmed.
+        let outbound = existing?.permission ?? (existing == nil ? mine?.permission : nil)
         var permission = choice.flatMap {
             SyncPermissionTable.published(Self.localChange(choosing: $0, before: before),
-                                          allowRemote: capture.allowRemote, state: after, outbound: existing?.permission)
+                                          allowRemote: capture.allowRemote, state: after, outbound: outbound)
         }
         if permission == nil, contentChanged || recycledAt != ownRecycle || unknown {
             permission = SyncPermissionTable.published(.contentEdit, allowRemote: capture.allowRemote, state: after,
-                                                       outbound: existing?.permission)
+                                                       outbound: outbound)
         }
         if existing == nil, let mine {
             let publishes = contentChanged || permission.map { $0 != mine.permission } == true

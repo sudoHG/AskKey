@@ -213,10 +213,23 @@ final class SyncRestrictionReasonTests: SyncPermissionTestCase {
         }
     }
 
+    /// A kept mapping and a bound credential, bound in one initialization: the deleted one as the
+    /// library's item, since a credential created here and deleted before it is ever built leaves no
+    /// mapping, its create and delete cancelling out.
+    private func keptMapping(_ library: SyncPermissionLibrary, _ deletedName: String,
+                             _ keptName: String) throws -> (deleted: String, kept: String) {
+        let deleted = try library.create(deletedName, .allowed)
+        let kept = try library.create(keptName, .allowed)
+        try library.vault.initializeSyncPermissions(libraryID: library.libraryID, allowRemote: true, bindings: [
+            .init(credentialID: deleted, itemID: .random(), binding: .arrival(remote: .allowed)),
+            .init(credentialID: kept, itemID: .random(), binding: .local)])
+        XCTAssertEqual(try [deleted, kept].map(library.agent), [.allowed, .allowed])
+        return (deleted, kept)
+    }
+
     func testAKeptMappingNeverAbortsARestrictionBatch() throws {
         let library = try makeLibrary()
-        let deleted = try allowed(library, "SYNTHETIC-GONE")
-        let kept = try allowed(library, "SYNTHETIC-STAYS")
+        let (deleted, kept) = try keptMapping(library, "SYNTHETIC-GONE", "SYNTHETIC-STAYS")
         try library.vault.deleteTextCredential(id: deleted, using: .allow)
         try library.vault.permanentlyDeleteRecycledTextCredential(id: deleted, using: .allow)
         let changes = try library.vault.addSyncRestriction(.withdrawn(source: heldA), credentialIDs: [deleted, kept])
@@ -234,8 +247,7 @@ final class SyncRestrictionReasonTests: SyncPermissionTestCase {
         XCTAssertEqual(try library.row(unbound), .allowed)
 
         // A mapping kept after its credential was deleted permanently is skipped.
-        let deleted = try allowed(library, "SYNTHETIC-DELETED")
-        let kept = try allowed(library, "SYNTHETIC-KEPT")
+        let (deleted, kept) = try keptMapping(library, "SYNTHETIC-DELETED", "SYNTHETIC-KEPT")
         try library.vault.deleteTextCredential(id: deleted, using: .allow)
         try library.vault.permanentlyDeleteRecycledTextCredential(id: deleted, using: .allow)
         XCTAssertEqual(try library.boundRecords().count, 2)

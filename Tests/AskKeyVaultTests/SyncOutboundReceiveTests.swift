@@ -114,4 +114,111 @@ final class SyncOutboundReceiveTests: SyncOutboundTestCase {
         XCTAssertEqual(try library.state(id), SyncPermissionState(base: .hidden, synced: .hidden), "fulfilled")
         XCTAssertEqual(try build(library, macs), [])
     }
+
+    /// Fable R1-7: an arrival concurrent with a built version awaiting confirmation is a conflict.
+    func testAnArrivalConcurrentWithAnUnconfirmedBuiltVersionIsAConflict() async throws {
+        let (library, macs) = try await makeMember()
+        let (remote, id) = try remoteCredential(library, macs, "SYNTHETIC-IN-FLIGHT")
+        _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-IN-FLIGHT", value: "synthetic-local"),
+                                                   using: .allow)
+        XCTAssertEqual(try build(library, macs).count, 1)
+        let concurrent = try macs.item("B", remote.version.itemID, ["B": 2], content: Macs.credential(
+            "SYNTHETIC-IN-FLIGHT", value: "synthetic-b"))
+        XCTAssertEqual(try receive(library, macs, concurrent), [.conflict])
+        XCTAssertEqual(try value(library, id), "synthetic-local")
+        XCTAssertEqual(try library.vault.syncBuiltVersions().count, 1, "still awaiting its confirmation")
+    }
+
+    /// Astra R1-3: a version that applies over this Mac's built version, whose confirmation was lost,
+    /// retires it in the same transaction, so an idle build has nothing left to send.
+    func testADominatingFetchRetiresASupersededBuiltVersion() async throws {
+        let (library, macs) = try await makeMember()
+        let (remote, id) = try remoteCredential(library, macs, "SYNTHETIC-LOST")
+        try library.vault.updateCredentialPermission(id: id, permission: .allowed, using: .allow)
+        XCTAssertEqual(try build(library, macs).count, 1)
+        let dominating = try macs.item("B", remote.version.itemID, ["B": 2, "Here": 1], content: Macs.credential(
+            "SYNTHETIC-LOST", value: "synthetic-b", permission: .allowed))
+        XCTAssertEqual(try receive(library, macs, dominating), [.applied])
+        XCTAssertEqual(try library.vault.syncBuiltVersions(), [])
+        try library.library.reopen()
+        try library.vault.beginManagementSession(using: .allow)
+        XCTAssertEqual(try build(library, macs), [])
+        XCTAssertEqual(try library.vault.syncBuiltVersions(), [])
+    }
+
+    /// Fable R1-7: a group arrival meets a pending group intent and then a built one.
+    func testGroupArrivalsMeetPendingAndBuiltGroupIntents() async throws {
+        let (library, macs) = try await makeMember()
+        try library.vault.createCredentialGroup("SYNTHETIC-PENDING", using: .allow)
+        let pending = try itemID(of: try XCTUnwrap(try intents(library).first))
+        XCTAssertEqual(try receive(library, macs, try group(macs, "B", pending, ["B": 1], "SYNTHETIC-OTHER")), [.conflict])
+
+        try library.vault.createCredentialGroup("SYNTHETIC-BUILT", using: .allow)
+        let built = try XCTUnwrap(try build(library, macs).first, "the conflicting group waits for its resolution")
+        XCTAssertEqual(try groupObject(built.content).name, "SYNTHETIC-BUILT")
+        XCTAssertEqual(try receive(library, macs, try group(macs, "B", built.itemID, ["B": 1], "SYNTHETIC-THEIRS")),
+                       [.conflict])
+        XCTAssertEqual(try receive(library, macs, try group(macs, "B", built.itemID, ["B": 1, "Here": 1], "SYNTHETIC-BUILT")),
+                       [.applied])
+        XCTAssertEqual(try library.vault.syncBuiltVersions(), [], "the applied version retired the built one")
+    }
+
+    /// Astra R1-4: a version in a newer content format, held unapplied, stops every build of its item
+    /// and keeps the intent, for a credential and a group.
+    func testANewerFormatHoldStopsEveryBuild() async throws {
+        let (library, macs) = try await makeMember()
+        let (remote, id) = try remoteCredential(library, macs, "SYNTHETIC-NEWER")
+        _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-NEWER", value: "synthetic-local"),
+                                                   using: .allow)
+        try library.vault.createCredentialGroup("SYNTHETIC-GROUP", using: .allow)
+        try library.vault.deleteCredentialGroup("SYNTHETIC-GROUP", using: .allow)
+        try library.vault.createCredentialGroup("SYNTHETIC-TEAM", using: .allow)
+        let team = try itemID(of: try XCTUnwrap(try intents(library).first { $0.kind == SyncItemKind.group.rawValue }))
+        XCTAssertEqual(try receive(library, macs, try macs.item("B", remote.version.itemID, ["B": 2], content: Data("{}".utf8),
+                                                                contentFormat: 2)), [.newer])
+        XCTAssertEqual(try receive(library, macs, try macs.item("B", team, ["B": 1], kind: .group, content: Data("{}".utf8),
+                                                                contentFormat: 2)), [.newer])
+        XCTAssertEqual(try build(library, macs), [])
+        XCTAssertEqual(try build(library, macs, frozen: true), [])
+        XCTAssertEqual(try intents(library).count, 2, "both intents stay")
+    }
+
+    /// Astra R2-3: a group build waits on an undecided hold from an ended admission.
+    func testAGroupBuildWaitsOnAHoldFromARemovedMac() async throws {
+        let (library, macs) = try await makeMember()
+        let team = Macs.id("team")
+        try receive(library, macs, try group(macs, "B", team, ["B": 1], "SYNTHETIC-TEAM"))
+        try library.vault.deleteCredentialGroup("SYNTHETIC-TEAM", using: .allow)
+        XCTAssertEqual(try groupObject(try XCTUnwrap(try intents(library).first).revision).present, false)
+        let late = try group(macs, "B", team, ["B": 2], "SYNTHETIC-RENAMED")
+        try await macs.remove("B", by: "A")
+        XCTAssertEqual(try receive(library, macs, late), [.held])
+        XCTAssertEqual(try build(library, macs), [])
+        XCTAssertEqual(try intents(library).count, 1)
+    }
+
+    /// Fable R1-2 and R1-7: an open hold, collision or local decision builds only a restriction; a
+    /// conflict on the original builds none, since that restriction belongs on this Mac's branch.
+    func testOpenDecisionsBuildRestrictionsOnlyAndAConflictOnTheOriginalBuildsNone() async throws {
+        let (library, macs) = try await makeMember()
+        let (collided, first) = try remoteCredential(library, macs, "SYNTHETIC-COLLIDED")
+        let (conflicted, second) = try remoteCredential(library, macs, "SYNTHETIC-CONFLICTED")
+        for id in [first, second] {
+            _ = try library.vault.updateTextCredential(id: id, .init(name: id == first ? "SYNTHETIC-COLLIDED"
+                                                                         : "SYNTHETIC-CONFLICTED", value: "synthetic-queued"),
+                                                       using: .allow)
+        }
+        try library.vault.addSyncRestriction(.collision(source: Data("synthetic".utf8), cap: .ask), credentialIDs: [first])
+        XCTAssertEqual(try receive(library, macs, try macs.item("B", conflicted.version.itemID, ["B": 2],
+                                                                content: Macs.credential("SYNTHETIC-CONFLICTED"))),
+                       [.conflict])
+        for id in [first, second] { try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow) }
+
+        let built = try build(library, macs)
+        XCTAssertEqual(built.map(\.itemID), [collided.version.itemID])
+        let restriction = try object(built.first?.content)
+        XCTAssertEqual(restriction.permission, .hidden)
+        XCTAssertEqual(restriction.components.first?.value, .text("synthetic-value"), "never the queued content")
+        XCTAssertEqual(try intents(library).count, 2, "both intents stay for their decisions")
+    }
 }

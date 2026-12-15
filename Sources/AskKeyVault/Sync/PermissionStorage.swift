@@ -136,8 +136,7 @@ extension VaultStore {
         let state = SyncPermissionTable.initial(binding, own: own, allowRemote: allowRemote)
         record.payload.permission = state
         try tables.save(record)
-        // A credential this Mac brings is published as a local create of the row's permission.
-        if existing == nil, binding == .local { try recordSyncCreate(tables, itemID: itemID, row: row, publishing: state.synced) }
+        if binding == .local { try recordSyncLocalBinding(tables, itemID: itemID, row: row, publishing: state.synced) }
         return try storeEffectivePermission(db, credentialID: credentialID, state: state)
     }
 

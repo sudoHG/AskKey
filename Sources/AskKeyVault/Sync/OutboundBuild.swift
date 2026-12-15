@@ -27,6 +27,16 @@ package struct SyncBuildContext {
         self.frozen = frozen
         self.nextCounter = nextCounter
     }
+
+    var writer: DeviceID { DeviceID(messagePublicKey: identity.messagePublicKey) }
+}
+
+/// A build refused before anything is signed.
+package enum SyncBuildError: Error, Equatable, Sendable {
+    /// The context names another library than the stored binding.
+    case otherLibrary
+    /// The counter is not above this Mac's own entry in the version it replaces.
+    case staleCounter
 }
 
 /// The writer's cap (credential-sync spec → Sealed records; decision Q1). A version with new content is
@@ -50,6 +60,20 @@ package enum SyncWriterCap {
     static func fits(vectorCount: Int, contentCount: Int) -> Bool {
         innerCount(vectorCount: vectorCount, resolvesCount: 0, contentCount: contentCount) + reserve <= paddedCount - 4
     }
+
+    /// The entries the writer's version has: the base's, plus the writer's own unless the base has it.
+    static func vectorCount(base: SyncVersionVector?, writer: DeviceID) -> Int {
+        guard let base else { return 1 }
+        return base.entries.count + (base.counter(for: writer) > 0 ? 0 : 1)
+    }
+}
+
+/// Why a credential's pending content stays local.
+package enum SyncNotSyncedReason: Equatable, Sendable {
+    /// Over the writer's cap.
+    case tooLarge
+    /// Content a reader would refuse, such as supported historical material over today's limits.
+    case invalid
 }
 
 /// One version to build for an item, decided from stored state alone.
@@ -68,26 +92,29 @@ struct SyncBuildPlan {
 /// versions). T10b calls it after an applied complete fetch. Building takes the content from the
 /// intent's revision, or its base version, with the intent's permission and recycle state; assigns a
 /// counter; signs; stores the built version and clears the intent, in one transaction per version. A
-/// frozen Mac, an item with a hold, conflict or collision open, and content over the writer's cap
-/// publish only a restriction, as this Mac's applied version with only its permission, recycle state
-/// or expiry tightened, and their intent stays. A Hide intent over an applied version without Hidden
-/// publishes Hidden the same way. An item with a version awaiting confirmation builds nothing more.
+/// frozen Mac, an item with a hold or collision open, and content over the writer's cap or refused by
+/// a reader publish only a restriction (`OutboundRestriction.swift`), and their intent stays. An item
+/// with a version awaiting confirmation, or with a hold that stops every build, builds nothing.
 extension Vault {
     /// Builds every version due, in queue order, and returns them for the send.
     @discardableResult
     package func buildSyncVersions(_ context: SyncBuildContext) throws -> [SyncBuiltVersion] {
         let store = try store
         let now = currentDate
+        let writer = context.writer
         let candidates = try store.readSyncTables { tables in
-            try tables.pendingIntents().map { try $0.value.item } + tables.hiddenRepublishCandidates(now: now)
+            guard try tables.boundLibraryID() == context.libraryID else { throw SyncBuildError.otherLibrary }
+            return try tables.pendingIntents().map { try $0.value.item } + tables.hiddenRepublishCandidates(now: now)
         }
         var built: [SyncBuiltVersion] = []
         for itemID in candidates {
-            guard try store.readSyncTables({ try $0.buildPlan(itemID, frozen: context.frozen, now: now) }) != nil
-            else { continue }
+            guard try store.readSyncTables({ try $0.buildPlan(itemID, writer: writer, frozen: context.frozen, now: now) })
+                != nil else { continue }
             let counter = try context.nextCounter()
             if let version = try store.writeSyncTables({ tables -> SyncBuiltVersion? in
-                guard let plan = try tables.buildPlan(itemID, frozen: context.frozen, now: now) else { return nil }
+                guard let plan = try tables.buildPlan(itemID, writer: writer, frozen: context.frozen, now: now) else {
+                    return nil
+                }
                 return try tables.build(plan, counter: counter, context: context, now: now)
             }) {
                 built.append(version)
@@ -96,26 +123,35 @@ extension Vault {
         return built
     }
 
-    /// The credentials whose pending content is over the writer's cap: they stay local, listed as too
-    /// large to sync, and publish only their restrictions.
-    package func syncCredentialsTooLarge() throws -> [String] {
+    /// The credentials whose pending content stays local, and why: over the writer's cap for a
+    /// version `writer` builds, or refused by a reader. Each publishes only its restrictions.
+    package func syncCredentialsNotSynced(writer: DeviceID) throws -> [String: SyncNotSyncedReason] {
         try store.readSyncTables { tables in
-            try tables.pendingIntents().compactMap { queued in
+            var notSynced: [String: SyncNotSyncedReason] = [:]
+            for queued in try tables.pendingIntents() {
                 let intent = queued.value
-                guard intent.kind == SyncItemKind.credential.rawValue, let id = intent.credentialID,
-                      let record = try tables.itemRecord(try intent.item),
-                      let content = try tables.fullContent(intent, record: record) else { return nil }
-                let vectorCount = (try intent.base?.vector().entries.count ?? 0) + 1
-                return SyncWriterCap.fits(vectorCount: vectorCount, contentCount: content.count) ? nil : id
+                guard intent.kind == SyncItemKind.credential.rawValue, intent.action != .delete,
+                      let id = intent.credentialID, let record = try tables.itemRecord(try intent.item),
+                      let content = try tables.encodedContent(intent, record: record) else { continue }
+                if !SyncTables.isValidContent(content) {
+                    notSynced[id] = .invalid
+                } else if !SyncWriterCap.fits(vectorCount: SyncWriterCap.vectorCount(base: try intent.base?.vector(),
+                                                                                       writer: writer),
+                                              contentCount: content.count) {
+                    notSynced[id] = .tooLarge
+                }
             }
+            return notSynced
         }
     }
 }
 
 extension SyncTables {
     /// What to build for the item now, or nil.
-    func buildPlan(_ itemID: SyncID, frozen: Bool, now: Date) throws -> SyncBuildPlan? {
-        guard let record = try itemRecord(itemID), try !awaitsConfirmation(record) else { return nil }
+    func buildPlan(_ itemID: SyncID, writer: DeviceID, frozen: Bool, now: Date) throws -> SyncBuildPlan? {
+        guard let record = try itemRecord(itemID), try !awaitsConfirmation(record), try !holdStopsBuilds(record) else {
+            return nil
+        }
         guard let queued = try pendingIntent(itemID) else { return try hiddenRepublish(record, now: now) }
         let intent = queued.value
         let base = try intent.base?.vector()
@@ -125,14 +161,17 @@ extension SyncTables {
             return SyncBuildPlan(itemID: itemID, kind: .group, base: base, contentFormat: SyncItemVersion.contentFormat,
                                  content: revision, restrictionOnly: false, clears: queued.sequence)
         }
+        // Only a delete builds for a credential deleted here for good.
+        if intent.action != .delete, try record.payload.deleted == true || !rowExists(record) { return nil }
         if !frozen, try !hasOpenDecision(record) {
             if intent.action == .delete {
                 return SyncBuildPlan(itemID: itemID, kind: .credential, base: base,
                                      contentFormat: SyncItemVersion.tombstoneFormat, content: Data(), restrictionOnly: false,
                                      clears: queued.sequence)
             }
-            if let content = try fullContent(intent, record: record),
-               SyncWriterCap.fits(vectorCount: (base?.entries.count ?? 0) + 1, contentCount: content.count) {
+            if let content = try encodedContent(intent, record: record), Self.isValidContent(content),
+               SyncWriterCap.fits(vectorCount: SyncWriterCap.vectorCount(base: base, writer: writer),
+                                  contentCount: content.count) {
                 return SyncBuildPlan(itemID: itemID, kind: .credential, base: base,
                                      contentFormat: SyncItemVersion.contentFormat, content: content, restrictionOnly: false,
                                      clears: queued.sequence)
@@ -142,9 +181,8 @@ extension SyncTables {
     }
 
     /// The content a full build of a credential intent carries: its revision, or its base version's
-    /// content, with the intent's permission and recycle state. Nil when it has neither, or when a
-    /// reader would refuse it, so it stays local.
-    func fullContent(_ intent: SyncIntent, record: SyncItemRecord) throws -> Data? {
+    /// content, with the intent's permission and recycle state. Nil when it has neither.
+    func encodedContent(_ intent: SyncIntent, record: SyncItemRecord) throws -> Data? {
         var object: BackupSnapshot.Credential
         if let revision = intent.revision {
             object = try SyncObjectCoding.storedCredential(revision)
@@ -154,75 +192,43 @@ extension SyncTables {
             return nil
         }
         if let permission = intent.permission { object.permission = permission }
-        object.deletedAt = intent.recycledAt.flatMap { sharedDateFormatter.date(from: $0) }
-        let content = try SyncObjectCoding.encode(object)
-        return (try? SyncObjectCoding.credential(content)) == nil ? nil : content
+        object.deletedAt = try Self.recycleTime(intent.recycledAt)
+        return try SyncObjectCoding.encode(object)
+    }
+
+    /// Whether a reader would take this credential object; content it refuses stays local.
+    static func isValidContent(_ content: Data) -> Bool {
+        (try? SyncObjectCoding.credential(content)) != nil
+    }
+
+    /// An intent's recycle time; one that does not parse is refused, never published as not recycled.
+    static func recycleTime(_ recycledAt: String?) throws -> Date? {
+        try recycledAt.map {
+            guard let date = sharedDateFormatter.date(from: $0) else {
+                throw SyncStorageError.rowRefused(table: SyncTable.outbound.rawValue)
+            }
+            return date
+        }
     }
 
     /// Whether a version built here awaits confirmation and no applied arrival has superseded it.
-    /// A superseded one, which CloudKit must already hold for another Mac to have built on it, gives
-    /// way to the next build.
     private func awaitsConfirmation(_ record: SyncItemRecord) throws -> Bool {
         guard let built = try builtVersion(record.itemID)?.value.version() else { return false }
         return try ownVersion(record)?.digest == built.digest
     }
 
-    /// Whether a hold, conflict or collision is open on the credential item, whose decision a
-    /// resolution or Keep publishes instead.
-    private func hasOpenDecision(_ record: SyncItemRecord) throws -> Bool {
-        if record.payload.permission?.hasOpenDecision == true || !(record.payload.conflicts ?? []).isEmpty { return true }
-        if try branchRecords(origin: record.itemID).contains(where: { $0.payload.closed != true }) { return true }
-        return try !collisions(on: record.itemID).isEmpty || !undecidedHolds(on: record.itemID).isEmpty
-    }
-
-    /// A restriction-only version: this Mac's applied credential version with only its permission
-    /// made stricter, a recycle added or its expiry shortened, to what the intent (or an outstanding
-    /// Hide) asks for. Nil when the item was never published or nothing tightens; queued content
-    /// never goes into it.
-    private func restriction(_ record: SyncItemRecord, intent: SyncIntent?, hidden: Bool = false,
-                             now: Date) throws -> SyncBuildPlan? {
-        guard let applied = try record.payload.applied?.version(), applied.kind == .credential,
-              case .credential(var object)? = try? SyncItemContent(applied) else { return nil }
-        let original = object
-        let permission = hidden ? CredentialPermission.hidden : intent?.permission
-        if let permission, permission.strictness > object.permission.strictness { object.permission = permission }
-        if object.deletedAt == nil, let intent {
-            if intent.action == .delete {
-                object.deletedAt = now
-            } else if let recycled = intent.recycledAt.flatMap({ sharedDateFormatter.date(from: $0) }) {
-                object.deletedAt = recycled
-            }
-        }
-        if let intent, intent.action != .delete, let expiry = try ownCredentialObject(record)?.expiresAt,
-           object.expiresAt.map({ expiry < $0 }) ?? true {
-            object.expiresAt = expiry
-        }
-        guard object != original else { return nil }
-        return SyncBuildPlan(itemID: record.itemID, kind: .credential, base: applied.vector,
-                             contentFormat: SyncItemVersion.contentFormat, content: try SyncObjectCoding.encode(object),
-                             restrictionOnly: true, clears: nil)
-    }
-
-    /// An outstanding Hide intent over an applied version that is not Hidden, with no intent of its own.
-    private func hiddenRepublish(_ record: SyncItemRecord, now: Date) throws -> SyncBuildPlan? {
-        guard record.kind == .credential, let state = record.payload.permission,
-              let applied = try record.payload.applied?.version(),
-              case .credential(let object)? = try? SyncItemContent(applied),
-              state.needsHiddenPublished(over: object.permission) else { return nil }
-        return try restriction(record, intent: nil, hidden: true, now: now)
-    }
-
-    /// The items whose outstanding Hide intent needs Hidden published over their applied version.
-    func hiddenRepublishCandidates(now: Date) throws -> [SyncID] {
-        try itemRecords(kind: .credential).filter { record in
-            try pendingIntent(record.itemID) == nil && hiddenRepublish(record, now: now) != nil
-        }.map(\.itemID)
+    private func rowExists(_ record: SyncItemRecord) throws -> Bool {
+        guard let id = record.credentialID else { return false }
+        return try CredentialRecord.exists(db, key: id)
     }
 
     /// Signs the planned version with a fresh counter and stores it awaiting confirmation; a full build
-    /// clears its intent in the same transaction.
+    /// clears its intent in the same transaction. The context must name the bound library, and the
+    /// counter must be above this Mac's entry in the version replaced, or nothing is signed.
     func build(_ plan: SyncBuildPlan, counter: UInt64, context: SyncBuildContext, now: Date) throws -> SyncBuiltVersion {
-        let me = DeviceID(messagePublicKey: context.identity.messagePublicKey)
+        guard try boundLibraryID() == context.libraryID else { throw SyncBuildError.otherLibrary }
+        let me = context.writer
+        guard counter > plan.base?.counter(for: me) ?? 0 else { throw SyncBuildError.staleCounter }
         let vector = try plan.base?.setting(me, to: counter) ?? SyncVersionVector([me: counter])
         let version = try SyncItemVersion.make(
             kind: plan.kind, libraryID: context.libraryID, itemID: plan.itemID, originID: nil,

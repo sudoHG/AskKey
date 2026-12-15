@@ -132,7 +132,7 @@ final class SyncIntentReducerTests: SyncOutboundTestCase {
         _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-LARGE", value: "synthetic-value",
                                                                  privateNotes: notes), using: .allow)
         try library.vault.deleteTextCredential(id: id, using: .allow)
-        XCTAssertEqual(try library.vault.syncCredentialsTooLarge(), [id])
+        XCTAssertEqual(try library.vault.syncCredentialsNotSynced(writer: try macs.identity("Here").deviceID), [id: .tooLarge])
 
         let restriction = try XCTUnwrap(try build(library, macs).first)
         let content = try object(restriction.content)
@@ -153,5 +153,62 @@ final class SyncIntentReducerTests: SyncOutboundTestCase {
         XCTAssertTrue(SyncWriterCap.fits(vectorCount: 1, contentCount: bound))
         XCTAssertFalse(SyncWriterCap.fits(vectorCount: 1, contentCount: bound + 1))
         XCTAssertEqual(SyncWriterCap.paddedCount, 32 << 20)
+
+        // Astra R1-8: the writer's own entry is replaced, not added again.
+        let me = try here(macs)
+        XCTAssertEqual(SyncWriterCap.vectorCount(base: version.vector, writer: me), 1)
+        XCTAssertEqual(SyncWriterCap.vectorCount(base: version.vector, writer: try macs.identity("B").deviceID), 2)
+        XCTAssertEqual(SyncWriterCap.vectorCount(base: nil, writer: me), 1)
+    }
+
+    /// Astra R1-2, Fable R1-3: an edit made while a built version awaits confirmation publishes this
+    /// Mac's newest permission, not the synced one, which moves only at confirmation.
+    func testAnEditBeforeConfirmationPublishesThisMacsNewestPermission() async throws {
+        let (library, macs) = try await makeMember(allowRemote: false)
+        let (_, id) = try remoteCredential(library, macs, "SYNTHETIC-UNHIDDEN", permission: .hidden)
+        try library.vault.updateCredentialPermission(id: id, permission: .ask, using: .allow)
+        XCTAssertEqual(try intent(library, credential: id).permission, .ask)
+        XCTAssertEqual(try build(library, macs).count, 1, "built, its confirmation still to come")
+        _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-UNHIDDEN", value: "synthetic-value",
+                                                                 privateNotes: "synthetic notes"), using: .allow)
+        XCTAssertEqual(try intent(library, credential: id).permission, .ask, "the unhide is not undone")
+    }
+
+    /// Fable R1-6 and R1-8b: nothing is signed for another library, with a counter at or below this
+    /// Mac's entry in the base, or with a recycle time that does not read.
+    func testABuildRefusesAnotherLibraryAStaleCounterOrAnUnreadableRecycleTime() async throws {
+        let (library, macs) = try await makeMember()
+        let id = try library.create("SYNTHETIC-GUARDED", .ask)
+        XCTAssertThrowsError(try build(library, macs, libraryID: .random())) {
+            XCTAssertEqual($0 as? SyncBuildError, .otherLibrary)
+        }
+        try confirm(library, try build(library, macs))
+        _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-GUARDED", value: "synthetic-two"),
+                                                   using: .allow)
+        XCTAssertThrowsError(try build(library, macs, counter: { 1 })) {
+            XCTAssertEqual($0 as? SyncBuildError, .staleCounter)
+        }
+        XCTAssertEqual(try intents(library).count, 1, "the intent stays")
+        XCTAssertEqual(try library.vault.syncBuiltVersions(), [])
+
+        let item = try itemID(of: try intent(library, credential: id))
+        try library.store.writeSyncTables { tables in
+            var intent = try XCTUnwrap(try tables.pendingIntent(item)).value
+            intent.recycledAt = "synthetic-not-a-time"
+            try tables.saveIntent(intent)
+        }
+        XCTAssertThrowsError(try build(library, macs), "never published as not recycled")
+    }
+
+    /// Fable R1-1: a content intent whose credential is gone builds nothing.
+    func testAContentIntentWhoseCredentialIsGoneBuildsNothing() async throws {
+        let (library, macs) = try await makeMember()
+        let (_, id) = try remoteCredential(library, macs, "SYNTHETIC-VANISHED")
+        _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-VANISHED", value: "synthetic-edit"),
+                                                   using: .allow)
+        // A path that missed capture, simulated: the row goes and the content intent stays.
+        try library.store.writeSyncTables { tables in _ = try CredentialRecord.deleteOne(tables.db, key: id) }
+        XCTAssertEqual(try build(library, macs), [])
+        XCTAssertEqual(try intents(library).count, 1)
     }
 }

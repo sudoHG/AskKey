@@ -6,8 +6,10 @@ import Foundation
 /// group object `{"name", "present"}`, both with sorted keys, no escaped slashes and canonical times.
 extension CredentialRecord {
     /// The row's material as whole-credential components, the representation bundles use: legacy
-    /// single-material records convert without exposing their values to Broker.
-    func storedComponents(key: SymmetricKey) throws -> [CredentialComponentInput] {
+    /// single-material records convert without exposing their values to Broker. Without `validating`,
+    /// supported historical material over today's limits is returned as stored, for capture, which
+    /// keeps it local; a row that does not open or whose file digest differs still throws.
+    func storedComponents(key: SymmetricKey, validating: Bool = true) throws -> [CredentialComponentInput] {
         let components: [CredentialComponentInput]
         switch CredentialPayloadKind(rawValue: payloadKind) {
         case .bundle:
@@ -31,7 +33,7 @@ extension CredentialRecord {
         case nil:
             throw VaultError.databaseError("Credential has an unknown payload kind.")
         }
-        return try CredentialBundleValidator.validatedComponents(components)
+        return validating ? try CredentialBundleValidator.validatedComponents(components) : components
     }
 
     private static func legacyComponentName(mapping: String?, fallback: String) -> String {
@@ -40,8 +42,9 @@ extension CredentialRecord {
         return name
     }
 
-    /// ADR 0012's snapshot credential object for this row, as backup export writes it.
-    func snapshotCredential(key: SymmetricKey) throws -> BackupSnapshot.Credential {
+    /// ADR 0012's snapshot credential object for this row, as backup export writes it; `validating` as
+    /// for `storedComponents`.
+    func snapshotCredential(key: SymmetricKey, validating: Bool = true) throws -> BackupSnapshot.Credential {
         guard let payloadKind = CredentialPayloadKind(rawValue: payloadKind),
               let permission = CredentialPermission(rawValue: permission) else {
             throw VaultError.databaseError("Credential has an unknown payload kind or permission.")
@@ -49,7 +52,7 @@ extension CredentialRecord {
         return .init(
             name: try VaultCrypto.decrypt(encryptedDisplayName, using: key),
             payloadKind: payloadKind,
-            components: try storedComponents(key: key),
+            components: try storedComponents(key: key, validating: validating),
             usageInstructions: try VaultCrypto.decrypt(encryptedUsageInstructions, using: key),
             privateNotes: try VaultCrypto.decrypt(encryptedPrivateNotes, using: key),
             groupName: try encryptedGroupName.map { try VaultCrypto.decrypt($0, using: key) },

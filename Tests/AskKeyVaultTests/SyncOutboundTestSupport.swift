@@ -44,14 +44,26 @@ class SyncOutboundTestCase: SyncApplyTestCase {
         return try library.vault.applySyncItems(items, context: macs.context(frozen: frozen, excluded: excluded, here: "Here"))
     }
 
-    /// Builds what is due as this Mac, under epoch 1.
+    /// Builds what is due as this Mac, under epoch 1, with this test's counters unless `counter` is given.
     @discardableResult
-    func build(_ library: SyncPermissionLibrary, _ macs: SyncApplyMacs, frozen: Bool = false) throws -> [SyncItemVersion] {
-        let context = SyncBuildContext(libraryID: library.libraryID, writerAdmission: try XCTUnwrap(macs.admissions["Here"]),
-                                       epoch: 1, identity: try macs.identity("Here"), frozen: frozen,
-                                       nextCounter: { [counters] in counters.next() })
+    func build(_ library: SyncPermissionLibrary, _ macs: SyncApplyMacs, frozen: Bool = false, libraryID: SyncID? = nil,
+               counter: (() -> UInt64)? = nil) throws -> [SyncItemVersion] {
+        let context = SyncBuildContext(libraryID: libraryID ?? library.libraryID,
+                                       writerAdmission: try XCTUnwrap(macs.admissions["Here"]), epoch: 1,
+                                       identity: try macs.identity("Here"), frozen: frozen,
+                                       nextCounter: counter ?? { [counters] in counters.next() })
         return try library.vault.buildSyncVersions(context).map { try $0.version() }
     }
+
+    /// A group version `writer` signs.
+    func group(_ macs: SyncApplyMacs, _ writer: String, _ itemID: SyncID, _ counters: [String: UInt64],
+               _ name: String, present: Bool = true) throws -> SyncInboundItem {
+        try macs.item(writer, itemID, counters, kind: .group,
+                      content: Data(#"{"name":"\#(name)","present":\#(present)}"#.utf8))
+    }
+
+    /// This Mac's device ID, the writer of what it builds.
+    func here(_ macs: SyncApplyMacs) throws -> DeviceID { try macs.identity("Here").deviceID }
 
     /// Confirms each version as the send would once CloudKit saved it.
     func confirm(_ library: SyncPermissionLibrary, _ versions: [SyncItemVersion]) throws {

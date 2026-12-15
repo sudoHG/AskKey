@@ -31,7 +31,7 @@ enum SyncIntentReducer {
         let itemID: SyncID
         let kind: SyncItemKind
         let credentialID: String?
-        /// This Mac's newest version of the item, the base of a new intent; nil when never published.
+        /// This Mac's newest version of the item, the base of a new intent; nil when it has none.
         let base: SyncVersionReference?
     }
 
@@ -57,8 +57,10 @@ enum SyncIntentReducer {
         return .save(intent)
     }
 
-    /// The first change since the item's last build. Without a base the item was never published
-    /// here, so an update publishes its whole content as a create, and a delete has nothing to delete.
+    /// The first change since the item's last build. Only a creation here is a create; an item with no
+    /// base otherwise is one this Mac holds without knowing its version, so an update publishes its
+    /// whole content on no base, and a delete is a tombstone on no base, never a cancel. Either meets
+    /// the library's version as a conflict, and the mapping and its deletion marker stay.
     private static func first(_ change: SyncIntentChange, item: Item) -> Outcome {
         func intent(_ action: SyncIntent.Action, _ revision: Data?, _ permission: CredentialPermission?,
                     _ recycledAt: String?) -> SyncIntent {
@@ -70,9 +72,9 @@ enum SyncIntentReducer {
         case .create(let revision, let permission, let recycledAt):
             return .save(intent(.create, revision, permission, recycledAt))
         case .update(let revision, let permission, let recycledAt):
-            return .save(intent(item.base == nil ? .create : .update, revision, permission, recycledAt))
+            return .save(intent(.update, revision, permission, recycledAt))
         case .delete:
-            return item.base == nil ? .unchanged : .save(intent(.delete, nil, nil, nil))
+            return .save(intent(.delete, nil, nil, nil))
         }
     }
 }

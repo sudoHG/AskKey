@@ -1,6 +1,7 @@
 import AskKeyBroker
 import AskKeyDevices
 import AskKeyDevicesTestSupport
+import CryptoKit
 import Foundation
 import XCTest
 @testable import AskKeyVault
@@ -11,28 +12,42 @@ import XCTest
 /// record nothing. Synthetic values only.
 final class SyncOutboundCaptureTests: SyncOutboundTestCase {
     func testAMacInNoLibraryRecordsNothingAndAnApplyRecordsNothing() async throws {
-        let (library, macs) = try await makeSyncLibrary()
+        let library = try makeLibrary(approvals: BrokerApprovalStateMachine(authenticate: { _ in true }))
         let vault = library.vault
-        let id = try library.create("SYNTHETIC-LOCAL", .allowed)
-        try vault.updateCredentialPermission(id: id, permission: .ask, using: .allow)
-        try vault.createCredentialGroup("SYNTHETIC-TEAM", using: .allow)
-        try vault.updateCredentialGroup(id: id, groupName: "SYNTHETIC-TEAM", using: .allow)
-        try vault.deleteCredentialGroup("SYNTHETIC-TEAM", using: .allow)
-        try vault.deleteTextCredential(id: id, using: .allow)
-        try vault.restoreRecycledTextCredential(id: id, using: .allow)
-        try vault.deleteTextCredential(id: id, using: .allow)
-        try vault.permanentlyDeleteRecycledTextCredential(id: id, using: .allow)
-        XCTAssertEqual(try intents(library), [])
-        XCTAssertEqual(try library.boundRecords(), [], "nothing is bound on a Mac in no library")
+        var id = ""
+        let steps: [(String, () throws -> Void)] = [
+            ("create", { id = try library.create("SYNTHETIC-LOCAL", .allowed) }),
+            ("permission", { try vault.updateCredentialPermission(id: id, permission: .ask, using: .allow) }),
+            ("edit", { _ = try vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-LOCAL", value: "synthetic-two"),
+                                                          using: .allow) }),
+            ("group create", { try vault.createCredentialGroup("SYNTHETIC-TEAM", using: .allow) }),
+            ("group assignment", { try vault.updateCredentialGroup(id: id, groupName: "SYNTHETIC-TEAM", using: .allow) }),
+            ("group delete", { try vault.deleteCredentialGroup("SYNTHETIC-TEAM", using: .allow) }),
+            ("recycle", { try vault.deleteTextCredential(id: id, using: .allow) }),
+            ("restore", { try vault.restoreRecycledTextCredential(id: id, using: .allow) }),
+            ("agent create", { try self.agentCommit(vault, .create(name: "SYNTHETIC-AGENT", value: "synthetic")) }),
+            ("agent organize", { try self.agentCommit(vault, .organize([.createGroup("SYNTHETIC-AGENTS")])) }),
+            ("delete for good", {
+                try vault.deleteTextCredential(id: id, using: .allow)
+                try vault.permanentlyDeleteRecycledTextCredential(id: id, using: .allow)
+            }),
+            ("purge", { _ = try vault.purgeExpiredRecycledCredentials() }),
+        ]
+        for (name, step) in steps {
+            try step()
+            XCTAssertEqual(try intents(library), [], "\(name): a Mac in no library records nothing")
+            XCTAssertEqual(try library.boundRecords(), [], "\(name): nothing is bound")
+            XCTAssertNil(try library.store.readSyncTables { try $0.state(.binding) })
+        }
 
         let (member, memberMacs) = try await makeMember()
         try receive(member, memberMacs, try memberMacs.item("B", Macs.id("remote"), ["B": 1],
                                                             content: Macs.credential("SYNTHETIC-REMOTE")))
-        try receive(member, memberMacs, try memberMacs.item("B", Macs.id("team"), ["B": 1], kind: .group,
-                                                            content: Data(#"{"name":"SYNTHETIC-TEAM","present":true}"#.utf8)))
+        XCTAssertEqual(try intents(member), [])
+        try receive(member, memberMacs, try group(memberMacs, "B", Macs.id("team"), ["B": 1], "SYNTHETIC-TEAM"))
+        XCTAssertEqual(try intents(member), [])
         try receive(member, memberMacs, try memberMacs.item("B", Macs.id("remote"), ["B": 2], content: nil))
         XCTAssertEqual(try intents(member), [], "nothing sync writes echoes back")
-        _ = macs
     }
 
     func testCreatingACredentialBindsItToANewItemAndQueuesItsCreate() async throws {
@@ -270,13 +285,29 @@ final class SyncOutboundCaptureTests: SyncOutboundTestCase {
         XCTAssertEqual(groups.map(\.name), ["SYNTHETIC-EMPTY"], "the empty group the list gains is created here")
     }
 
-    func testFoundingPublishesEachLocalCredentialAsACreate() async throws {
-        let library = try makeLibrary()
-        let recycled = try library.create("SYNTHETIC-RECYCLED", .allowed)
-        try library.vault.deleteTextCredential(id: recycled, using: .allow)
-        let kept = try library.create("SYNTHETIC-KEPT", .allowed)
-        try library.bind([kept, recycled], allowRemote: false)
-        XCTAssertEqual(try intent(library, credential: kept).permission, .ask, "published as a local create, setting off")
-        XCTAssertNotNil(try intent(library, credential: recycled).recycledAt, "uploaded as recycled")
+    func testTheLegacyAgentFileWriteCapturesItsRotation() async throws {
+        let (library, macs) = try await makeMember()
+        let created = try library.vault.createFileCredential(.init(
+            name: "SYNTHETIC-KEY", snapshot: try FileImport.FrozenFile(originalFilename: "synthetic.pem",
+                                                                      bytes: Data("synthetic-old".utf8))), using: .allow)
+        try confirm(library, try build(library, macs))
+        let bytes = Data("synthetic-new".utf8)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        func frozen(_ ticket: BrokerApprovalTicket? = nil) -> BrokerFrozenFile {
+            BrokerFrozenFile(operationID: "synthetic-rotation", credentialID: created.id, targetID: created.id,
+                             operation: .modify, previousDigest: created.contentDigest, originalFilename: "synthetic.pem",
+                             bytes: bytes, byteCount: bytes.count, digest: digest,
+                             approvalRequestID: ticket?.requestID, approvalCapability: ticket?.capability)
+        }
+        let ticket = try library.vault.approvalRequests.submit(.init(
+            operationID: "synthetic-rotation", credentialID: created.id, targetID: created.id, operation: .modify,
+            payloadDigest: frozen().approvalPayloadDigest), trustedCredentialDeadline: .none)
+        _ = try library.vault.approvalRequests.decide(requestID: ticket.requestID, capability: ticket.capability,
+                                                      decision: .once)
+        try library.vault.commitAgentFileWrite(frozen(ticket))
+        let rotation = try intent(library, credential: created.id)
+        XCTAssertEqual(rotation.action, .update)
+        XCTAssertEqual(try object(rotation.revision).components.first?.value,
+                       .file(filename: "synthetic.pem", bytes: bytes))
     }
 }

@@ -78,13 +78,16 @@ final class SyncPermissionLocalChangeTests: SyncPermissionTestCase {
     }
 
     func testAPurgeSkipsCredentialsAwaitingADecisionAndKeepsTheirClocks() throws {
-        let library = try makeLibrary()
-        let vault = library.vault, store = try library.store
         let longAgo = Date(timeIntervalSince1970: 1_000_000_000)
-        // Each entry point gets its own batch: free, unbound, held, local-only and unreadable.
-        let purges: [() throws -> [String]] = [{ try vault.purgeRecycledTextCredentials(olderThan: Date(), using: .allow) },
-                                               { try vault.purgeExpiredRecycledCredentials() }]
-        for (round, purge) in purges.enumerated() {
+        // Each entry point gets its own library and batch: free, unbound, held, local-only and
+        // unreadable. Binding stores the library binding, after which a new credential is bound when
+        // it is created, so each batch is created before its binding.
+        for round in 0..<2 {
+            let library = try makeLibrary()
+            let vault = library.vault, store = try library.store
+            let purge: () throws -> [String] = round == 0
+                ? { try vault.purgeRecycledTextCredentials(olderThan: Date(), using: .allow) }
+                : { try vault.purgeExpiredRecycledCredentials() }
             let ids = try ["FREE", "UNBOUND", "HELD", "LOCAL-ONLY", "UNREADABLE"].map {
                 try library.create("SYNTHETIC-\(round)-\($0)", .ask)
             }

@@ -65,12 +65,13 @@ extension SyncRecordPayload {
 
 extension SyncTables {
     /// The credential items whose credential this Mac deleted for good while their current
-    /// version is no tombstone: each owes one, which its delete intent builds. An item never
-    /// published, with no applied version and none built here, owes nothing.
+    /// version is no tombstone: each owes one, which its delete intent builds. An item created here
+    /// and never published, whose create the delete cancelled, owes nothing.
     package func tombstonesOwed() throws -> [SyncID] {
         try itemRecords(kind: .credential).filter { record in
-            try record.payload.deleted == true && !record.payload.holdsTombstone()
-                && (record.payload.applied != nil || builtVersion(record.itemID) != nil)
+            guard record.payload.deleted == true, try !record.payload.holdsTombstone() else { return false }
+            return try record.payload.applied != nil || builtVersion(record.itemID) != nil
+                || pendingIntent(record.itemID)?.value.action == .delete
         }.map(\.itemID)
     }
 }

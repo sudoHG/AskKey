@@ -36,6 +36,14 @@ extension VaultStore {
 }
 
 extension SyncApplyTransaction {
+    /// An applied version that dominates this Mac's version awaiting confirmation retires it in the
+    /// same transaction: its writer built on it, so CloudKit held it, and it is never sent again.
+    func retireSupersededBuilt() throws {
+        guard let built = try tables.builtVersion(version.itemID),
+              version.vector.compare(try built.value.version().vector) == .dominates else { return }
+        try tables.deleteOutbound(sequence: built.sequence)
+    }
+
     /// The fetched copy of this Mac's own version awaiting confirmation: CloudKit holds it.
     mutating func confirm(_ record: SyncItemRecord) throws -> SyncApplyOutcome {
         if let id = record.credentialID { try touch(id) }

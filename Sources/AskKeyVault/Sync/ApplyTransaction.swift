@@ -178,6 +178,7 @@ struct SyncApplyTransaction {
         if closed, let record = try tables.itemRecord(version.itemID), let id = record.credentialID {
             try recomputeLimits(id, original: record)
         }
+        if outcome == .applied { try retireSupersededBuilt() }
         return outcome
     }
 

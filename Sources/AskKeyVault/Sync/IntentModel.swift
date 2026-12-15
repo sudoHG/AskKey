@@ -1,5 +1,6 @@
 import AskKeyDevices
 import Foundation
+import GRDB
 
 /// Use Allow from other Macs as a local change reads it, inside its exclusive change and before its
 /// transaction (credential-sync spec → Permissions, the table). It fixes the permission the change
@@ -128,6 +129,23 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         return try encoder.encode(self)
+    }
+}
+
+extension VaultStore {
+    /// Stores the library binding in the caller's transaction, the one that binds the library's
+    /// credentials, so every local change from that commit on records its intent. A binding to this
+    /// library already stored is kept as it is; one to another library, or one this reader cannot
+    /// read, is refused.
+    func storeSyncBinding(_ db: Database, libraryID: SyncID) throws {
+        guard let tables = try syncTables(in: db) else { throw SyncStorageError.unavailable }
+        guard let stored = try tables.state(.binding) else {
+            try tables.setState(.binding, SyncBindingPayload(libraryID: libraryID).encoded())
+            return
+        }
+        guard (try? SyncBindingPayload(encoded: stored))?.libraryID == libraryID.rawValue else {
+            throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
+        }
     }
 }
 
