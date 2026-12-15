@@ -339,7 +339,7 @@ CREATE TABLE "sync_set_aside" ("record_name" TEXT PRIMARY KEY, "sealed" BLOB NOT
 ### Permissions
 
 - **Base and reasons.** For every credential bound to an item, `sync_records` keeps the **base** permission, this Mac's under decision 2, and a set of **restriction reasons**, each with its cap:
-  - `freeze`: Ask every time, on every bound row while frozen, when Use Allow from other Macs is on;
+  - `freeze`: Ask every time, on every bound row while frozen, when Use Allow from other Macs is on. For this cap alone, a missing, refused or other-library value counts as on, although it otherwise reads as off ([Local storage](#local-storage)), so a frozen Mac caps Allow unless the setting reads explicitly off;
   - `withdrawn`: Hidden, while a held version this Mac had applied is undecided;
   - `conflict`: the permission the conflicting version carries, while that conflict is open;
   - `collision`: the permission the held arrival carries, while that collision is open.

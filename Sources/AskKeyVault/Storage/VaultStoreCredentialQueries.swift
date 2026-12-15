@@ -15,15 +15,24 @@ extension VaultStore {
 
     /// Returns the stored row's tag.
     @discardableResult
-    func updateCredential(_ record: CredentialRecord) throws -> CredentialRowTag {
+    func updateCredential(_ record: CredentialRecord, write: SyncLocalWrite = .save) throws -> CredentialRowTag {
+        try updateCredentialReturningRow(record, write: write).tag
+    }
+
+    /// A local change: a credential bound to a sync item stores its effective
+    /// permission, so the returned row is what was stored, with its tag. `write`
+    /// says whether the person chose the permission (`SyncLocalWrite`).
+    func updateCredentialReturningRow(_ record: CredentialRecord, write: SyncLocalWrite = .save) throws
+        -> (record: CredentialRecord, tag: CredentialRowTag) {
         try db.write { db in
             guard let current = try CredentialRecord.fetchOne(db, key: record.id) else {
                 throw VaultError.credentialNotFound(record.id)
             }
-            _ = try authenticatedCredential(current)
+            var record = record
+            try applyLocalSyncChange(db, current: try authenticatedCredential(current), proposed: &record, write: write)
             let sealed = try credentialForPersistence(record)
             try sealed.update(db)
-            return CredentialRowTag(sealed)
+            return (record, CredentialRowTag(sealed))
         }
     }
 
@@ -64,6 +73,7 @@ extension VaultStore {
             if let record = try CredentialRecord.fetchOne(db, key: id) {
                 _ = try authenticatedCredential(record)
             }
+            try requireLocalSyncRemoval(db, credentialID: id)
             let deleted = try CredentialRecord.filter(Column("id") == id).deleteAll(db)
             guard deleted > 0 else { throw VaultError.credentialNotFound(id) }
         }
@@ -74,9 +84,11 @@ extension VaultStore {
             guard let fetched = try CredentialRecord.fetchOne(db, key: id) else {
                 throw VaultError.credentialNotFound(id)
             }
-            var record = try authenticatedCredential(fetched)
-            guard record.deletedAt == nil else { throw VaultError.credentialNotFound(id) }
+            let current = try authenticatedCredential(fetched)
+            guard current.deletedAt == nil else { throw VaultError.credentialNotFound(id) }
+            var record = current
             record.deletedAt = deletedAt
+            try applyLocalSyncChange(db, current: current, proposed: &record)
             try credentialForPersistence(record).update(db)
         }
     }
@@ -86,9 +98,11 @@ extension VaultStore {
             guard let fetched = try CredentialRecord.fetchOne(db, key: id) else {
                 throw VaultError.credentialNotFound(id)
             }
-            var record = try authenticatedCredential(fetched)
-            guard record.deletedAt != nil else { throw VaultError.credentialNotFound(id) }
+            let current = try authenticatedCredential(fetched)
+            guard current.deletedAt != nil else { throw VaultError.credentialNotFound(id) }
+            var record = current
             record.deletedAt = nil
+            try applyLocalSyncChange(db, current: current, proposed: &record)
             try credentialForPersistence(record).update(db)
             try deleteRecycleClocks(db, credentialIDs: [id])
         }
@@ -99,6 +113,7 @@ extension VaultStore {
             if let record = try CredentialRecord.fetchOne(db, key: id) {
                 _ = try authenticatedCredential(record)
             }
+            try requireLocalSyncRemoval(db, credentialID: id)
             let deleted = try CredentialRecord
                 .filter(Column("id") == id && Column("deleted_at") != nil)
                 .deleteAll(db)
@@ -109,9 +124,12 @@ extension VaultStore {
 
     /// Purges by the local recycle clock where one exists, otherwise by
     /// `deleted_at`, and returns the purged IDs so their tombstones can be queued.
+    /// A credential with an open sync hold, conflict or collision, or whose bound
+    /// row does not open, is skipped and keeps its recycle clock.
     func purgeRecycledCredentials(deletedOnOrBefore cutoff: String) throws -> [String] {
         try db.write { db in
             let records = try recycledCredentialsDue(db, cutoff: cutoff)
+                .filter { try allowsLocalSyncRemoval(db, credentialID: $0.id) }
             for record in records { _ = try authenticatedCredential(record) }
             let ids = records.map(\.id)
             try CredentialRecord.filter(ids.contains(Column("id"))).deleteAll(db)

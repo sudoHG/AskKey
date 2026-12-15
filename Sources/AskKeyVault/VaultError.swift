@@ -38,6 +38,9 @@ public enum VaultError: Error, LocalizedError {
     case credentialNotFound(String)
     case credentialChanged
     case credentialUnavailable
+    /// A sync hold, conflict or collision is open on the credential: it takes only
+    /// its choices and Hide (credential-sync spec → Permissions).
+    case credentialSyncDecisionPending
     case agentAccessPaused
     case invalidFileCredential(FileCredentialIssue)
 
@@ -80,6 +83,8 @@ public enum VaultError: Error, LocalizedError {
             return "The credential changed after this request was created. Submit a new request."
         case .credentialUnavailable:
             return "The credential is unavailable for this Agent operation."
+        case .credentialSyncDecisionPending:
+            return "Resolve this credential's sync conflict or held changes first."
         case .agentAccessPaused:
             return "Agent access is paused in the Ask Key app."
         case .invalidFileCredential(let issue):

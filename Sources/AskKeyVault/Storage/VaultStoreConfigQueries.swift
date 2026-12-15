@@ -44,11 +44,13 @@ extension VaultStore {
             var clearedIDs: [String] = []
             if deleting {
                 for fetched in try CredentialRecord.fetchAll(db) {
-                    var record = try authenticatedCredential(fetched)
-                    guard let encrypted = record.encryptedGroupName,
+                    let current = try authenticatedCredential(fetched)
+                    guard let encrypted = current.encryptedGroupName,
                           try VaultCrypto.decrypt(encrypted, using: key) == name else { continue }
+                    var record = current
                     record.encryptedGroupName = nil
                     record.updatedAt = updatedAt
+                    try applyLocalSyncChange(db, current: current, proposed: &record)
                     try credentialForPersistence(record).update(db)
                     clearedIDs.append(record.id)
                 }

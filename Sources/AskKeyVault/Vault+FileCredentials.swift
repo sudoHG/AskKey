@@ -247,7 +247,8 @@ extension Vault {
             }
             let prepared = try preparedFileRecord(from: input, id: existing.id, key: key, existing: existing)
             try checkDeliveryMappings(prepared, replacing: existing, key: key)
-            return (prepared, try store.updateCredential(prepared))
+            return try store.updateCredentialReturningRow(prepared,
+                write: try editorWrite(prepared, replacing: existing, key: key))
         }
         return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
     }

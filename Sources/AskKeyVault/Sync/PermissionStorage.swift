@@ -1,0 +1,152 @@
+import AskKeyDevices
+import Foundation
+import GRDB
+
+/// The sealed payload of a `sync_records` row (credential-sync spec → Local storage),
+/// a binary property list inside the row's versioned seal. This holds the permission
+/// part; the other parts the spec lists are added as optional fields by the tasks that
+/// write them.
+package struct SyncRecordPayload: Codable, Equatable, Sendable {
+    /// The base permission, restriction reasons and Hide intent of a bound credential.
+    package var permission: SyncPermissionState?
+
+    package init(permission: SyncPermissionState? = nil) {
+        self.permission = permission
+    }
+
+    package init(encoded: Data) throws {
+        self = try PropertyListDecoder().decode(Self.self, from: encoded)
+    }
+
+    package func encoded() throws -> Data {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return try encoder.encode(self)
+    }
+}
+
+/// A `sync_records` row that binds a credential to an item.
+package struct SyncBoundRecord: Equatable, Sendable {
+    package let itemID: SyncID
+    package let kind: Int64
+    package let credentialID: String
+    package var payload: SyncRecordPayload
+
+    /// The permission state every bound credential has; a row without one is refused.
+    package func permission() throws -> SyncPermissionState {
+        guard let permission = payload.permission else {
+            throw SyncStorageError.rowRefused(table: SyncTable.records.rawValue)
+        }
+        return permission
+    }
+}
+
+extension SyncTables {
+    /// The opened row bound to this credential, or nil when none is.
+    package func boundRecord(credentialID: String) throws -> SyncBoundRecord? {
+        try row(.records, where: ["credential_id": credentialID]).map(Self.boundRecord)
+    }
+
+    /// Every opened row bound to a credential.
+    package func boundRecords() throws -> [SyncBoundRecord] {
+        try rows(.records).filter { !$0.columns[2].isNull }.map(Self.boundRecord)
+    }
+
+    package func save(_ record: SyncBoundRecord) throws {
+        try save(.records, [record.itemID.rawValue, record.kind, record.credentialID],
+                 payload: try record.payload.encoded())
+    }
+
+    private static func boundRecord(_ row: SyncStoredRow) throws -> SyncBoundRecord {
+        guard case .blob(let rawID) = row.columns[0].storage, let itemID = SyncID(rawValue: rawID),
+              case .int64(let kind) = row.columns[1].storage,
+              case .string(let credentialID) = row.columns[2].storage,
+              let payload = try? SyncRecordPayload(encoded: row.payload) else {
+            throw SyncStorageError.rowRefused(table: SyncTable.records.rawValue)
+        }
+        return SyncBoundRecord(itemID: itemID, kind: kind, credentialID: credentialID, payload: payload)
+    }
+}
+
+/// A recomputed row permission. `lowered` asks for revalidation.
+package struct SyncPermissionChange: Equatable, Sendable {
+    package let credentialID: String
+    package let before: CredentialPermission
+    package let after: CredentialPermission
+
+    package var changed: Bool { before != after }
+    package var lowered: Bool { after.strictness > before.strictness }
+}
+
+extension VaultStore {
+    /// Changes the permission state of the credential bound to an item and, in the
+    /// caller's transaction, sets its row's permission to the state's effective one.
+    /// Nil when no item is bound to the credential, its row is gone (a mapping kept
+    /// after a permanent deletion), or the library is before 0004.
+    func updateSyncPermission(_ db: Database, credentialID: String,
+                              _ change: (inout SyncPermissionState) throws -> Void) throws -> SyncPermissionChange? {
+        guard let tables = try syncTables(in: db),
+              var record = try tables.boundRecord(credentialID: credentialID),
+              try CredentialRecord.exists(db, key: credentialID) else { return nil }
+        var state = try record.permission()
+        try change(&state)
+        record.payload.permission = state
+        try tables.save(record)
+        return try storeEffectivePermission(db, credentialID: credentialID, state: state)
+    }
+
+    /// `updateSyncPermission` for every credential bound to an item, in key order.
+    func updateAllSyncPermissions(_ db: Database,
+                                  _ change: (inout SyncPermissionState) throws -> Void) throws -> [SyncPermissionChange] {
+        guard let tables = try syncTables(in: db) else { return [] }
+        return try tables.boundRecords().compactMap { try updateSyncPermission(db, credentialID: $0.credentialID, change) }
+    }
+
+    /// Binds an existing credential to an item on a new binding, with the state the
+    /// table gives its row's permission, and recomputes the row. An item bound to another
+    /// credential, or a credential bound to another item, is refused; the same binding
+    /// again keeps the row's other payload and starts its permission state over.
+    func bindSyncPermission(_ db: Database, credentialID: String, itemID: SyncID,
+                            binding: SyncPermissionTable.Binding, allowRemote: Bool) throws -> SyncPermissionChange {
+        guard let tables = try syncTables(in: db) else { throw SyncStorageError.unavailable }
+        let own = try storedPermission(db, credentialID: credentialID).permission
+        let existing = try tables.boundRecord(credentialID: credentialID)
+        let refused = SyncStorageError.rowRefused(table: SyncTable.records.rawValue)
+        if let existing, existing.itemID != itemID { throw refused }
+        if existing == nil, try tables.row(.records, where: ["item_id": itemID.rawValue]) != nil { throw refused }
+        var record = existing ?? SyncBoundRecord(itemID: itemID, kind: Int64(SyncItemKind.credential.rawValue),
+                                                 credentialID: credentialID, payload: SyncRecordPayload())
+        let state = SyncPermissionTable.initial(binding, own: own, allowRemote: allowRemote)
+        record.payload.permission = state
+        try tables.save(record)
+        return try storeEffectivePermission(db, credentialID: credentialID, state: state)
+    }
+
+    /// The authenticated row, recycled or not, and its permission. An unknown stored
+    /// permission is refused, as every reader refuses it.
+    func storedPermission(_ db: Database, credentialID: String) throws
+        -> (record: CredentialRecord, permission: CredentialPermission) {
+        guard let fetched = try CredentialRecord.fetchOne(db, key: credentialID) else {
+            throw VaultError.credentialNotFound(credentialID)
+        }
+        let record = try authenticatedCredential(fetched)
+        guard let permission = CredentialPermission(rawValue: record.permission) else {
+            throw VaultError.databaseError("Credential has an unknown permission.")
+        }
+        return (record, permission)
+    }
+
+    /// Writes the effective permission into the row when it differs. The updated time
+    /// stays: a recompute is not a content change, and the new row tag already ends
+    /// every view and frozen agent write that loaded the old row.
+    private func storeEffectivePermission(_ db: Database, credentialID: String,
+                                          state: SyncPermissionState) throws -> SyncPermissionChange {
+        var (record, before) = try storedPermission(db, credentialID: credentialID)
+        let after = state.effective
+        if after != before {
+            record.permission = after.rawValue
+            try credentialForPersistence(record).update(db)
+        }
+        return SyncPermissionChange(credentialID: credentialID, before: before, after: after)
+    }
+}
