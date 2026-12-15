@@ -124,9 +124,9 @@ final class SyncApplyMacs {
 class SyncApplyTestCase: SyncPermissionTestCase {
     /// A library whose chain `founder` founds and to which it adds `others`, with Use Allow
     /// from other Macs written for it.
-    func makeSyncLibrary(_ founder: String = "A", adding others: [String] = ["B", "C"],
-                         allowRemote: Bool = true) async throws -> (SyncPermissionLibrary, SyncApplyMacs) {
-        let library = try makeLibrary()
+    func makeSyncLibrary(_ founder: String = "A", adding others: [String] = ["B", "C"], allowRemote: Bool = true,
+                         now: @escaping () -> Date = Date.init) async throws -> (SyncPermissionLibrary, SyncApplyMacs) {
+        let library = try makeLibrary(now: now)
         let macs = try SyncApplyMacs(libraryID: library.libraryID)
         try await macs.found(founder, adding: others)
         try library.vault.saveSyncAllowRemote(allowRemote, libraryID: library.libraryID)

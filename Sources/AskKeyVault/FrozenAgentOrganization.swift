@@ -21,11 +21,16 @@ struct AgentOrganizationGroupState: Codable, Equatable {
     let storedNames: [String]
     let memberIDs: [String]
     let memberDigests: [String]
+    /// Only group items received from other Macs name it, so agents see it only with a
+    /// visible member.
+    let remoteOnly: Bool
 }
 
 struct AgentOrganizationSnapshot {
     let records: [CredentialRecord]
     let storedGroups: [String]
+    /// Normalized names only remote group items name (`GroupVisibility.swift`).
+    var remoteOnlyGroups: Set<String> = []
 
     func assignments(key: SymmetricKey) throws -> [String: String] {
         var result: [String: String] = [:]
@@ -49,7 +54,8 @@ struct AgentOrganizationSnapshot {
                 names: allNames.filter { CredentialName.normalized($0) == normalized }.sorted(),
                 storedNames: storedGroups.filter { CredentialName.normalized($0) == normalized }.sorted(),
                 memberIDs: members.map(\.id),
-                memberDigests: try members.map { Vault.componentDigest(try encoder.encode($0)) })
+                memberDigests: try members.map { Vault.componentDigest(try encoder.encode($0)) },
+                remoteOnly: remoteOnlyGroups.contains(normalized))
         }
     }
 }

@@ -7,6 +7,8 @@ import GRDB
 extension SyncApplyTransaction {
     mutating func dominate(_ record: SyncItemRecord?) throws -> SyncApplyOutcome {
         if environment.frozen {
+            // A held collision stays as it is; it was restricted when it was held.
+            if try isOpenCollision() { return .collision }
             // Its restrictions apply alone while the freeze holds its content.
             if let id = record?.credentialID { try restrictDominating(id) }
             return .restricted
@@ -14,14 +16,16 @@ extension SyncApplyTransaction {
         switch arrival.content {
         case .credential(let content): return try applyCredential(content, record: record)
         case .tombstone: return try applyDeletion(record)
-        case .group, .newer: return .deferred
+        // Groups have their own route, and a newer format is held before this.
+        case .group, .newer: throw SyncContentError.invalid
         }
     }
 
     /// The version rule: the credential row becomes the version's content, with the base the
     /// permission table gives, the recycle state with its local clock, and the effective
     /// permission. The record keeps the version, the replaced one as its fallback when another
-    /// admission wrote it, and the state; what the version decides closes. Conflicts it leaves
+    /// admission wrote it, and the state; what the version decides closes, collisions it
+    /// supersedes included, and the deletion marker clears. Conflicts and collisions it leaves
     /// open keep their recycle and shorter expiry in the row. A row created here takes the
     /// undecided holds already stored for its item, a branch's included.
     private mutating func applyCredential(_ content: BackupSnapshot.Credential,
@@ -29,10 +33,10 @@ extension SyncApplyTransaction {
         guard var row = arrival.record else { throw SyncContentError.invalid }
         var record = record ?? SyncItemRecord(itemID: version.itemID, kind: .credential)
         let id = record.credentialID ?? UUID().uuidString
-        // Name ownership decides an arrival whose name another credential here holds.
+        // Name ownership (step 5): the name index covers recycled credentials.
+        if arrival.lostName { return try collide(record) }
         if let holder = try CredentialRecord.filter(Column("name_index") == row.nameIndex).fetchOne(db), holder.id != id {
-            if let bound = record.credentialID { try restrictDominating(bound) }
-            return .nameTaken
+            return try collide(record)
         }
         var state: SyncPermissionState
         if record.credentialID != nil {
@@ -48,6 +52,9 @@ extension SyncApplyTransaction {
         try touch(id, previous == nil ? [] : .updated)
         state.applyVersion(permission: content.permission, allowRemote: environment.allowRemote)
         for source in try closeDecided(&record) { state.remove(.conflict, source: source) }
+        for source in try closeCollisions(of: record.itemID, liftingReasons: false, where: version.supersedes) {
+            state.remove(.collision, source: source)
+        }
         if previous == nil {
             for source in try tables.undecidedHolds(on: version.itemID) { state.openHold(source: source) }
         }
@@ -65,25 +72,33 @@ extension SyncApplyTransaction {
         }
         record.credentialID = id
         record.payload.permission = state
+        record.payload.deleted = nil
         try record.apply(item)
         try tables.save(record)
         return .applied
     }
 
-    /// A tombstone that dominates: the record keeps the deletion as its applied version, and
-    /// the credential, if this Mac has it, moves to the Recycle Bin with its local clock.
+    /// A tombstone that dominates: the record keeps the deletion as its applied version and the
+    /// deletion marker, even with no copy here, and the credential, if this Mac has it, moves to
+    /// the Recycle Bin with its local clock (credential-sync spec → Tombstones and recycling).
     private mutating func applyDeletion(_ record: SyncItemRecord?) throws -> SyncApplyOutcome {
         var record = record ?? SyncItemRecord(itemID: version.itemID, kind: .credential)
         let lifted = try closeDecided(&record)
+        let collisions = try closeCollisions(of: record.itemID, liftingReasons: false, where: version.supersedes)
         try record.apply(item)
+        record.payload.deleted = true
         try tables.save(record)
         if let id = record.credentialID {
             try touch(id, .deleted)
-            try updatePermission(id) { state in lifted.forEach { state.remove(.conflict, source: $0) } }
+            try updatePermission(id) { state in
+                lifted.forEach { state.remove(.conflict, source: $0) }
+                collisions.forEach { state.remove(.collision, source: $0) }
+            }
             try restrictRow(id)
         }
         return .applied
     }
+
 
     /// A dominating version's restrictions alone, while its content waits: the base lowers by
     /// the permission table (Hidden hides; with the setting off an Allow lowers nothing below
@@ -121,5 +136,13 @@ extension SyncApplyTransaction {
             lifted.append(branch.itemID.rawValue)
         }
         return lifted
+    }
+}
+
+extension SyncItemVersion {
+    /// Whether this version supersedes a held collision of its item: it dominates it, or it is
+    /// that version applying now.
+    func supersedes(_ held: SyncItemVersion) -> Bool {
+        held.digest == digest || vector.compare(held.vector) == .dominates
     }
 }

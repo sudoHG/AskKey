@@ -3,9 +3,9 @@ import Foundation
 import GRDB
 
 /// The sealed payload of a `sync_records` row (credential-sync spec → Local storage),
-/// a binary property list inside the row's versioned seal. This holds the permission
-/// part; the other parts the spec lists are added as optional fields by the tasks that
-/// write them.
+/// a binary property list inside the row's versioned seal. Each part the spec lists is an
+/// optional field, added by the task that writes it, so a payload stored earlier reads as
+/// having none.
 package struct SyncRecordPayload: Codable, Equatable, Sendable {
     /// The base permission, restriction reasons and Hide intent of a bound credential.
     package var permission: SyncPermissionState?
@@ -17,6 +17,14 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
     package var conflicts: [SyncStoredVersion]?
     /// A branch closed by a resolution naming it or by its cleanup tombstone.
     package var closed: Bool?
+    /// The deletion marker (credential-sync spec → Receiving → Tombstones and recycling): the
+    /// item's credential is deleted here for good, by a tombstone that applied or by a permanent
+    /// deletion or purge on this Mac. It stays when no copy is left, and clears when a credential
+    /// version applies again. See `TombstoneMarker.swift`.
+    package var deleted: Bool?
+    /// A group item created on this Mac: its group appears to agents while it has no member
+    /// (credential-sync spec → Receiving → Groups). Never set by a remote version.
+    package var createdHere: Bool?
 
     package init(permission: SyncPermissionState? = nil) {
         self.permission = permission
