@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted on 2026-12-13 for stage 5 of the multi-device roadmap in [#269](https://github.com/sudoHG/AskKey/issues/269). Nothing here is implemented yet.
+Accepted on 2026-12-13 for stage 5 of the multi-device roadmap in [#269](https://github.com/sudoHG/AskKey/issues/269). Implementation is in progress under [#434](https://github.com/sudoHG/AskKey/issues/434); it ships only after the real-Mac acceptance (T18).
 
 It amends [ADR 0001](0001-domain-storage-and-schema.md) (storage), [ADR 0002](0002-broker-and-approval-protocol.md) (the Broker and approvals), [ADR 0004](0004-backup-removal-and-future-design.md) (constraints on sync), [ADR 0013](0013-device-identity-and-pairing.md) (device identity and pairing) and [ADR 0015](0015-post-quantum-device-protocol.md) (the device protocol), as described under [Amendments](#amendments). It reuses the snapshot format of [ADR 0012](0012-encrypted-backup-export-and-import.md). It leaves remote approval ([ADR 0014](0014-remote-approval.md)) unchanged.
 
