@@ -252,35 +252,66 @@ final class SyncPermissionLocalChangeTests: SyncPermissionTestCase {
 
     /// Agent writes are local changes too: while a hold, conflict or collision is open,
     /// an approved agent write is refused as the credential being unavailable.
-    func testAnApprovedAgentWriteIsRefusedWhileADecisionIsOpen() throws {
+    /// The agent write actions this suite requests: a value change and an organization.
+    private func agentWrite(_ operationID: String, organize: Bool) -> AgentTextWriteRequest {
+        AgentTextWriteRequest(operationID: operationID, action: organize
+            ? .organize([.createGroup("Synthetic"), .move(credential: "SYNTHETIC-AGENT", group: "Synthetic")])
+            : .modify(name: "SYNTHETIC-AGENT", value: operationID))
+    }
+
+    private func approve(_ vault: Vault, _ request: AgentTextWriteRequest) throws -> AgentTextWriteSubmission {
+        guard case let .submitted(ticket) = try vault.requestAgentTextWrite(request) else {
+            throw VaultError.credentialUnavailable
+        }
+        _ = try vault.approvalRequests.decide(requestID: ticket.requestID, capability: ticket.capability, decision: .once)
+        return ticket
+    }
+
+    func testAnAgentWriteIsRefusedBeforeItRequestsApprovalWhileADecisionIsOpen() throws {
         let library = try makeLibrary(approvals: BrokerApprovalStateMachine(authenticate: { _ in true }))
         let vault = library.vault
         let id = try library.create("SYNTHETIC-AGENT", .ask)
         try library.bind([id])
         try vault.addSyncRestriction(.collision(source: source, cap: .ask), credentialIDs: [id])
-        let commit = { (operationID: String, organize: Bool) throws in
-            let action: AgentTextWriteAction = organize
-                ? .organize([.createGroup("Synthetic"), .move(credential: "SYNTHETIC-AGENT", group: "Synthetic")])
-                : .modify(name: "SYNTHETIC-AGENT", value: operationID)
-            let request = AgentTextWriteRequest(operationID: operationID, action: action)
-            guard case let .submitted(ticket) = try vault.requestAgentTextWrite(request) else {
-                return XCTFail("expected an approval request")
-            }
-            _ = try vault.approvalRequests.decide(requestID: ticket.requestID, capability: ticket.capability,
-                                                  decision: .once)
-            _ = try vault.commitAgentTextWrite(request, requestID: ticket.requestID, capability: ticket.capability)
+        for organize in [false, true] {
+            assertRefused(_ = try vault.requestAgentTextWrite(agentWrite("synthetic-open-\(organize)", organize: organize)),
+                          "organize \(organize)", as: .credentialUnavailable)
         }
-        assertRefused(try commit("synthetic-open", false), "agent modify", as: .credentialUnavailable)
-        assertRefused(try commit("synthetic-organize", true), "agent organize", as: .credentialUnavailable)
-        let unchanged = try vault.revealTextCredential(id: id, using: .allow)
-        XCTAssertEqual([unchanged.value, unchanged.groupName], ["synthetic-SYNTHETIC-AGENT", nil])
+        XCTAssertEqual(vault.approvalRequests.pendingRequests().count, 0, "no approval is asked for")
 
         try vault.removeSyncRestriction(.collision, source: source, credentialIDs: [id])
-        try commit("synthetic-closed", false)
-        try commit("synthetic-organized", true)
+        for organize in [false, true] {
+            let request = agentWrite("synthetic-closed-\(organize)", organize: organize)
+            let ticket = try approve(vault, request)
+            _ = try vault.commitAgentTextWrite(request, requestID: ticket.requestID, capability: ticket.capability)
+        }
         let changed = try vault.revealTextCredential(id: id, using: .allow)
-        XCTAssertEqual([changed.value, changed.groupName], ["synthetic-closed", "Synthetic"])
+        XCTAssertEqual([changed.value, changed.groupName], ["synthetic-closed-false", "Synthetic"])
         XCTAssertEqual(try library.state(id), SyncPermissionState(base: .ask, synced: .ask),
                        "an agent write never changes the permission")
+    }
+
+    /// A decision that opens after approval still refuses the commit in its transaction. It
+    /// ends that write alone: unlike expiry, other requests for the credential survive.
+    func testADecisionOpenedAfterApprovalRefusesOnlyThatWrite() throws {
+        let library = try makeLibrary(approvals: BrokerApprovalStateMachine(authenticate: { _ in true }))
+        let vault = library.vault
+        let id = try library.create("SYNTHETIC-AGENT", .ask)
+        try library.bind([id])
+        for organize in [false, true] {
+            let request = agentWrite("synthetic-late-\(organize)", organize: organize)
+            let ticket = try approve(vault, request)
+            let unrelated = try library.pendingApproval(id, "synthetic-read-\(organize)")
+            try vault.addSyncRestriction(.collision(source: source, cap: .ask), credentialIDs: [id])
+            assertRefused(_ = try vault.commitAgentTextWrite(request, requestID: ticket.requestID,
+                                                             capability: ticket.capability),
+                          "organize \(organize)", as: .credentialUnavailable)
+            XCTAssertEqual(try vault.approvalRequests.status(requestID: ticket.requestID, capability: ticket.capability),
+                           .cancelled, "the refused write ends")
+            XCTAssertEqual(try library.status(unrelated), .pending, "organize \(organize): an unrelated approval survives")
+            try vault.removeSyncRestriction(.collision, source: source, credentialIDs: [id])
+        }
+        let unchanged = try vault.revealTextCredential(id: id, using: .allow)
+        XCTAssertEqual([unchanged.value, unchanged.groupName], ["synthetic-SYNTHETIC-AGENT", nil])
     }
 }

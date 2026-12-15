@@ -35,14 +35,20 @@ package struct SyncPermissionState: Codable, Equatable, Sendable {
     package private(set) var reasons: [SyncRestrictionReason]
     /// A local Hide not yet fulfilled; see `HideIntent.swift`.
     package private(set) var hasHideIntent: Bool
+    /// Undecided holds on this credential, each named by its held version's digest. A hold
+    /// has no cap: it limits local changes and keeps a Hide intent outstanding, whether or
+    /// not this Mac had applied the held version (which `withdrawn` caps separately).
+    package private(set) var holds: [Data]
 
     package init(base: CredentialPermission, synced: CredentialPermission,
-                 reasons: [SyncRestrictionReason] = [], hasHideIntent: Bool = false) {
+                 reasons: [SyncRestrictionReason] = [], hasHideIntent: Bool = false, holds: [Data] = []) {
         self.base = base
         self.synced = synced
         self.reasons = []
         self.hasHideIntent = hasHideIntent
+        self.holds = []
         reasons.forEach { add($0) }
+        holds.forEach { openHold(source: $0) }
     }
 
     /// The permission the row holds and every reader sees.
@@ -82,14 +88,31 @@ package struct SyncPermissionState: Codable, Equatable, Sendable {
 
     /// Whether a hold, conflict or collision is open; a freeze is none of these.
     package var hasOpenDecision: Bool {
-        reasons.contains { $0.kind != .freeze }
+        !holds.isEmpty || reasons.contains { $0.kind != .freeze }
     }
 
     package var localChangeLimit: SyncLocalChangeLimit {
         let open = reasons.filter { $0.kind != .freeze }
-        if open.isEmpty { return .none }
-        if open.allSatisfy({ $0.kind == .conflict && $0.isLocalOnly }) { return .localOnlyConflict }
+        if open.isEmpty, holds.isEmpty { return .none }
+        if holds.isEmpty, open.allSatisfy({ $0.kind == .conflict && $0.isLocalOnly }) { return .localOnlyConflict }
         return .choicesAndHide
+    }
+
+    // MARK: Holds
+
+    /// Records an undecided hold, once per source. It changes no cap.
+    package mutating func openHold(source: Data) {
+        guard !holds.contains(source) else { return }
+        holds.append(source)
+        holds.sort { $0.lexicographicallyPrecedes($1) }
+    }
+
+    /// Ends the undecided hold with this source; returns whether one was open.
+    @discardableResult
+    package mutating func closeHold(source: Data) -> Bool {
+        let count = holds.count
+        holds.removeAll { $0 == source }
+        return holds.count != count
     }
 
     // MARK: Changes to the base
@@ -130,5 +153,17 @@ package struct SyncPermissionState: Codable, Equatable, Sendable {
 
     mutating func clearHideIntent() {
         hasHideIntent = false
+    }
+
+    private enum CodingKeys: String, CodingKey { case base, synced, reasons, hasHideIntent, holds }
+
+    /// A state stored before holds were recorded reads as having none.
+    package init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        base = try container.decode(CredentialPermission.self, forKey: .base)
+        synced = try container.decode(CredentialPermission.self, forKey: .synced)
+        reasons = try container.decode([SyncRestrictionReason].self, forKey: .reasons)
+        hasHideIntent = try container.decode(Bool.self, forKey: .hasHideIntent)
+        holds = try container.decodeIfPresent([Data].self, forKey: .holds) ?? []
     }
 }

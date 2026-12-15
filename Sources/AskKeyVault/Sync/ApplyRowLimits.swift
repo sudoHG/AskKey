@@ -1,0 +1,128 @@
+import AskKeyDevices
+import Foundation
+
+/// A credential row's recycle state and expiry, in the row's stored form.
+struct SyncRowLimits: Equatable {
+    var deletedAt: String?
+    var expiresAt: String?
+
+    /// Both together: recycled if either is, and the earlier expiry.
+    func folding(_ other: SyncRowLimits) throws -> SyncRowLimits {
+        let expiry: String?
+        switch (try Self.date(expiresAt), try Self.date(other.expiresAt)) {
+        case (let mine?, let theirs?): expiry = theirs < mine ? other.expiresAt : expiresAt
+        case (nil, _): expiry = other.expiresAt
+        case (_, nil): expiry = expiresAt
+        }
+        return SyncRowLimits(deletedAt: deletedAt ?? other.deletedAt, expiresAt: expiry)
+    }
+
+    /// Whether `other` drops a recycle or lengthens an expiry these limits impose.
+    func isLoosened(by other: SyncRowLimits) throws -> Bool {
+        if deletedAt != nil, other.deletedAt == nil { return true }
+        guard let mine = try Self.date(expiresAt) else { return false }
+        return try Self.date(other.expiresAt).map { $0 > mine } ?? true
+    }
+
+    private static func date(_ value: String?) throws -> Date? {
+        try value.map {
+            guard let date = sharedDateFormatter.date(from: $0) else {
+                throw VaultError.databaseError("Credential expiry is not a valid timestamp.")
+            }
+            return date
+        }
+    }
+}
+
+extension SyncItemContent {
+    /// What a version does to the row: a credential version its recycle state and expiry, a
+    /// tombstone a recycle now.
+    func limits(now: Date) -> SyncRowLimits {
+        switch self {
+        case .credential(let credential):
+            return SyncRowLimits(deletedAt: credential.deletedAt.map { sharedDateFormatter.string(from: $0) },
+                                 expiresAt: credential.expiresAt.map { sharedDateFormatter.string(from: $0) })
+        case .tombstone: return SyncRowLimits(deletedAt: sharedDateFormatter.string(from: now))
+        case .group, .newer: return SyncRowLimits()
+        }
+    }
+
+    /// The cap its `conflict` reason has: its permission, or nothing for a tombstone.
+    var conflictCap: CredentialPermission { permission ?? .allowed }
+}
+
+/// While a conflict is open, its recycle and shorter expiry stay in the row until the
+/// resolution sets both (credential-sync spec → Permissions → Under a reason). The row's
+/// recycle state and expiry are therefore the applied version's with every still-open conflict
+/// of the original folded in, whatever the arrival order; they are computed again whenever a
+/// version applies under an open conflict, a conflict is replaced or a decision closes.
+extension SyncApplyTransaction {
+    /// `base` with the restrictions of every open conflicting version and open branch of the
+    /// original `record` folded in.
+    func foldingOpenConflicts(of record: SyncItemRecord, into base: SyncRowLimits) throws -> SyncRowLimits {
+        var limits = base
+        let branches = try tables.branchRecords(origin: record.itemID).filter { $0.payload.closed != true }
+        for stored in (record.payload.conflicts ?? []) + branches.compactMap(\.payload.applied) {
+            limits = try limits.folding(try storedContent(stored).limits(now: environment.now))
+        }
+        return limits
+    }
+
+    /// Recomputes the row of the original's credential once a conflict on it was replaced or
+    /// closed. The base is the applied version's limits; with no applied credential version
+    /// the row's own values stand for it, so recomputing never loosens them.
+    mutating func recomputeLimits(_ id: String, original record: SyncItemRecord) throws {
+        guard let current = try currentRow(id) else { return }
+        var base = SyncRowLimits(deletedAt: current.deletedAt, expiresAt: current.expiresAt)
+        if let applied = record.payload.applied {
+            let content = try storedContent(applied)
+            if case .credential = content { base = content.limits(now: environment.now) }
+        }
+        try writeLimits(id, try foldingOpenConflicts(of: record, into: base))
+    }
+
+    /// Recycles the credential when the arrival recycles or deletes it, and shortens its expiry
+    /// to the arrival's when that is earlier. Neither is ever undone here.
+    mutating func restrictRow(_ id: String) throws {
+        guard let current = try currentRow(id) else { return }
+        let limits = SyncRowLimits(deletedAt: current.deletedAt, expiresAt: current.expiresAt)
+        try writeLimits(id, try limits.folding(arrival.content.limits(now: environment.now)))
+    }
+
+    /// Writes the limits to the row with the local recycle clock.
+    mutating func writeLimits(_ id: String, _ limits: SyncRowLimits) throws {
+        guard let current = try currentRow(id) else { return }
+        try touch(id)
+        var row = current
+        row.deletedAt = limits.deletedAt
+        row.expiresAt = limits.expiresAt
+        try applyRecycleState(&row, previous: current)
+        guard row.deletedAt != current.deletedAt || row.expiresAt != current.expiresAt else { return }
+        try store.credentialForPersistence(row).update(db)
+    }
+
+    /// The recycle state with the local recycle clock: a remote recycle of a credential not in
+    /// the bin starts the clock now; a credential already in the bin keeps its time and clock,
+    /// written from its `deleted_at` if missing; a restore ends the clock.
+    func applyRecycleState(_ row: inout CredentialRecord, previous: CredentialRecord?) throws {
+        switch (previous?.deletedAt, row.deletedAt) {
+        case (nil, nil):
+            break
+        case (nil, .some):
+            try tables.startRecycleClock(credentialID: row.id, at: environment.now)
+        case (.some(let kept), .some):
+            row.deletedAt = kept
+            try tables.keepRecycleClock(credentialID: row.id, deletedAt: kept)
+        case (.some, nil):
+            try tables.deleteRecycleClocks(credentialIDs: [row.id])
+        }
+    }
+
+    /// The content of a version this Mac stored, which was validated before it was stored.
+    func storedContent(_ stored: SyncStoredVersion) throws -> SyncItemContent {
+        guard let content = try? SyncItemContent(try stored.version()) else {
+            throw SyncStorageError.rowRefused(table: SyncTable.records.rawValue)
+        }
+        return content
+    }
+}

@@ -53,7 +53,7 @@ extension VaultStore {
             for record in frozen.after {
                 guard let current = records[record.id] else { throw VaultError.credentialChanged }
                 var record = record
-                try applyLocalSyncChange(db, current: current, proposed: &record, refusal: .credentialUnavailable)
+                try applyLocalSyncChange(db, current: current, proposed: &record, refusal: .credentialSyncDecisionPending)
                 try credentialForPersistence(record).update(db)
             }
             if groups != Set(snapshot.storedGroups) { try CredentialGroupsConfig.write(groups, db, vaultKey: key) }

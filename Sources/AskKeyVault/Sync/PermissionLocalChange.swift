@@ -54,6 +54,12 @@ extension VaultStore {
         guard try allowsLocalSyncRemoval(db, credentialID: credentialID) else { throw refusal }
     }
 
+    /// Whether a hold, a published conflict or a collision is open on the credential, so a
+    /// local change other than Hide would be refused. A bound row that does not open counts.
+    func isSyncDecisionPending(_ db: Database, credentialID: String) throws -> Bool {
+        try !allowsLocalSyncRemoval(db, credentialID: credentialID)
+    }
+
     /// Whether a permanent deletion, the person's or a purge's, may remove the credential:
     /// not while a hold, a published conflict or a collision is open. A bound row that
     /// does not open counts as undecided.
@@ -69,6 +75,17 @@ extension VaultStore {
 }
 
 extension Vault {
+    /// Refuses an agent write before it requests approval while a decision is open on a
+    /// credential it would change, so no approval is asked for a write that cannot commit.
+    /// The commit transaction checks again (`applyLocalSyncChange`).
+    func requireNoSyncDecision(credentialIDs: [String]) throws {
+        let store = try store
+        let pending = try store.db.read { db in
+            try credentialIDs.contains { try store.isSyncDecisionPending(db, credentialID: $0) }
+        }
+        if pending { throw VaultError.credentialUnavailable }
+    }
+
     /// What an editor save means. A save that changes the permission and nothing else is
     /// the person's choice, so a Hide made in the editor is taken while a decision is
     /// open; a save that also changes content stays an ordinary one, so the Hide never

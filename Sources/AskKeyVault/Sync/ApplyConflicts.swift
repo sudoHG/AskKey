@@ -1,0 +1,115 @@
+import AskKeyDevices
+import Foundation
+
+/// Step 6 for versions that conflict, branches and cleanup tombstones (credential-sync spec →
+/// Receiving; Conflicts, collisions and holds; Permissions → Under a reason). A conflicting
+/// version's restriction is a `conflict` reason, because its resolution decides; its recycle
+/// and shorter expiry go into the row until the resolution sets both. While frozen, only
+/// restrictions apply: nothing here lifts a reason, loosens a cap or drops a recycle or a
+/// shorter expiry, and an arrival that would is kept staged as `restricted` until the thaw.
+extension SyncApplyTransaction {
+    /// A version concurrent with this Mac's newest version of the original record, or equal to
+    /// it with another digest. Its reason is named by its digest. A version an open conflict
+    /// already dominates is stale or replayed, and is ignored. Otherwise it replaces each open
+    /// conflicting version it dominates, whose reason lifts; the same open version arriving
+    /// again refreshes its wrapping and completes a replacement a freeze held back.
+    mutating func conflict(_ record: SyncItemRecord) throws -> SyncApplyOutcome {
+        var record = record
+        let known = try (record.payload.conflicts ?? []).map { (stored: $0, version: try $0.version()) }
+        if known.contains(where: { $0.version.vector.compare(version.vector) == .dominates }) { return .ignored }
+        let superseded = Set(known.filter { $0.version.digest != version.digest
+            && version.vector.compare($0.version.vector) == .dominates }.map(\.version.digest))
+        let withheld = environment.frozen && !superseded.isEmpty
+        let lifted = withheld ? [] : superseded.map(\.rawValue)
+        let previous = known.first { $0.version.digest == version.digest }?.stored
+        var open = known.filter { withheld || !superseded.contains($0.version.digest) }.map(\.stored)
+        if let previous, let index = open.firstIndex(of: previous) {
+            if item.wrapEpoch > previous.wrapEpoch { open[index] = SyncStoredVersion(item) }
+        } else {
+            open.append(SyncStoredVersion(item))
+        }
+        if open != record.payload.conflicts ?? [] {
+            record.payload.conflicts = open
+            try tables.save(record)
+        }
+        if let id = record.credentialID, previous == nil || !lifted.isEmpty {
+            try touch(id, .conflict)
+            let source = version.digest.rawValue, cap = arrival.content.conflictCap
+            try updatePermission(id) { state in
+                lifted.forEach { state.remove(.conflict, source: $0) }
+                state.add(.conflict(source: source, cap: cap))
+            }
+            if lifted.isEmpty { try restrictRow(id) } else { try recomputeLimits(id, original: record) }
+        }
+        return withheld ? .restricted : .conflict
+    }
+
+    /// A branch creates no credential: it is shown as a conflict on its origin, whose credential
+    /// takes the branch's restrictions under a `conflict` reason named by the branch's item ID,
+    /// so a later version of the branch replaces the cap. A branch whose origin this Mac does
+    /// not hold yet waits for it. While frozen, a later version that would loosen the cap, the
+    /// recycle or the expiry adds only what it tightens and waits for the thaw.
+    mutating func branch(_ record: SyncItemRecord?, origin: SyncItemRecord?) throws -> SyncApplyOutcome {
+        guard let origin else { return .awaitingOrigin }
+        let replaced = try record?.payload.applied.map(storedContent)
+        let cap = arrival.content.conflictCap, source = version.itemID.rawValue
+        if environment.frozen, let replaced, try replaced.conflictCap.strictness > cap.strictness
+            || replaced.limits(now: environment.now).isLoosened(by: arrival.content.limits(now: environment.now)) {
+            if let id = origin.credentialID {
+                try touch(id, .conflict)
+                let kept = CredentialPermission.strictest(cap, [replaced.conflictCap])
+                try updatePermission(id) { $0.add(.conflict(source: source, cap: kept)) }
+                try restrictRow(id)
+            }
+            return .restricted
+        }
+        var branch = record ?? SyncItemRecord(itemID: version.itemID, kind: .branch)
+        try branch.apply(item)
+        try tables.save(branch)
+        if let id = origin.credentialID {
+            try touch(id, .conflict)
+            try updatePermission(id) { $0.add(.conflict(source: source, cap: cap)) }
+            // Recomputing may loosen, which a freeze never does; adding is enough while it holds.
+            if replaced == nil || environment.frozen {
+                try restrictRow(id)
+            } else {
+                try recomputeLimits(id, original: origin)
+            }
+        }
+        return .conflict
+    }
+
+    /// A cleanup tombstone is matched against its own branch record only, before any origin
+    /// comparison, and closes the branch whatever the arrival order: the branch's `conflict`
+    /// reason lifts, its recycle and shorter expiry leave the origin's row, later versions of the
+    /// branch are ignored, and it deletes no credential, applies no restriction and opens no
+    /// conflict. Lifting a reason is no restriction, so a frozen Mac keeps it staged.
+    mutating func cleanup(_ record: SyncItemRecord?) throws -> SyncApplyOutcome {
+        if let record, let current = try record.payload.applied?.version() {
+            if current.digest == version.digest { return try wrapping(record) }
+            switch version.vector.compare(current.vector) {
+            case .dominated, .equal: return .ignored
+            case .dominates, .concurrent: break
+            }
+        }
+        if let held = try alreadyHeld() { return held }
+        let origin = try version.originID.flatMap { try tables.itemRecord($0) }
+        switch arrival.verdict {
+        case .setAside: return .setAside
+        case .staged: return .staged
+        case .held: return try hold(.endedAdmission, on: origin)
+        case .eligible: break
+        }
+        if environment.frozen { return .restricted }
+        var branch = record ?? SyncItemRecord(itemID: version.itemID, kind: .branch)
+        try branch.apply(item)
+        branch.payload.closed = true
+        try tables.save(branch)
+        if let origin, let id = origin.credentialID {
+            let source = version.itemID.rawValue
+            try updatePermission(id) { $0.remove(.conflict, source: source) }
+            try recomputeLimits(id, original: origin)
+        }
+        return .closedBranch
+    }
+}

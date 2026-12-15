@@ -213,6 +213,17 @@ final class SyncRestrictionReasonTests: SyncPermissionTestCase {
         }
     }
 
+    func testAKeptMappingNeverAbortsARestrictionBatch() throws {
+        let library = try makeLibrary()
+        let deleted = try allowed(library, "SYNTHETIC-GONE")
+        let kept = try allowed(library, "SYNTHETIC-STAYS")
+        try library.vault.deleteTextCredential(id: deleted, using: .allow)
+        try library.vault.permanentlyDeleteRecycledTextCredential(id: deleted, using: .allow)
+        let changes = try library.vault.addSyncRestriction(.withdrawn(source: heldA), credentialIDs: [deleted, kept])
+        XCTAssertEqual(changes.map(\.credentialID), [kept])
+        XCTAssertEqual(try library.agent(kept), .unavailable)
+    }
+
     func testAReasonNeedsABoundCredentialAndStoredReasonsAreChecked() throws {
         let library = try makeLibrary()
         let unbound = try library.create("SYNTHETIC-UNBOUND", .allowed)
