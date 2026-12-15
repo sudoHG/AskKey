@@ -155,16 +155,6 @@ final class SyncTombstoneTests: SyncApplyTestCase {
 
     // MARK: Helpers
 
-    /// Moves the manual clock, then opens the management session again, which a long move ends.
-    private func advance(_ clock: ManualDeviceClock, _ library: SyncPermissionLibrary, by interval: TimeInterval) throws {
-        clock.advance(by: interval)
-        try library.vault.beginManagementSession(using: .allow)
-    }
-
-    private func clockRow(_ library: SyncPermissionLibrary, _ id: String) throws -> String? {
-        try library.store.readSyncTables { try $0.recycleClock(credentialID: id) }
-    }
-
     private func recycledIDs(_ library: SyncPermissionLibrary) throws -> [String] {
         try library.vault.listRecycledTextCredentials().map(\.id)
     }

@@ -9,11 +9,14 @@ import GRDB
 /// arrival carries, and its recycle and shorter expiry in the row, which stay while the
 /// collision is open. A collision closes when a version of its item that dominates it applies
 /// or is held in its place, when it applies itself after its name became free, or when any
-/// other route takes it; the person's choices are T8a's.
+/// other route takes it; the person's choices are T8a's. A version that a held collision still
+/// eligible here dominates is a stale replay and is ignored.
 extension SyncApplyTransaction {
     /// Holds the arrival as a collision. An arrival that an open collision of its item already
     /// dominates is stale and ignored; otherwise it replaces each open collision it dominates.
-    /// The same collision offered again changes nothing.
+    /// The same collision offered again changes nothing. When one is replaced, the row's recycle
+    /// state and expiry are computed again from the applied version and every decision still
+    /// open, so the replaced one's restrictions leave the row.
     mutating func collide(_ record: SyncItemRecord) throws -> SyncApplyOutcome {
         let open = try tables.collisions(on: version.itemID)
         if try open.contains(where: { try $0.version().vector.compare(version.vector) == .dominates }) { return .ignored }
@@ -30,7 +33,7 @@ extension SyncApplyTransaction {
                 replaced.forEach { state.remove(.collision, source: $0) }
                 state.add(.collision(source: source, cap: cap))
             }
-            try restrictRow(id)
+            if replaced.isEmpty { try restrictRow(id) } else { try recomputeLimits(id, original: record) }
         }
         return .collision
     }
@@ -41,9 +44,22 @@ extension SyncApplyTransaction {
         return held.reason == .collision && !held.arrival.decided
     }
 
-    /// Closes the open collisions of `itemID` that `closes` selects: their `sync_held` rows go,
+    /// Whether an open collision of the item that is still eligible dominates this arrival, so it
+    /// is ignored before name ownership sees it and never applies under a name that became free
+    /// meanwhile. The same digest offered again is no replay.
+    func isSupersededByHeldCollision() throws -> Bool {
+        guard version.kind == .credential else { return false }
+        for stored in try tables.collisions(on: version.itemID) {
+            let held = try stored.version()
+            guard held.vector.compare(version.vector) == .dominates else { continue }
+            if case .eligible = environment.eligibility.verdict(for: held, wrapEpoch: stored.wrapEpoch) { return true }
+        }
+        return false
+    }
+
+    /// Closes the open collisions of `itemID` that `closes` selects: their `sync_held` rows go
     /// and, unless the caller lifts them itself, their `collision` reasons leave the item's
-    /// credential, whose row limits are then computed again. Returns their reason sources.
+    /// credential. The caller computes the row's limits again. Returns their reason sources.
     @discardableResult
     mutating func closeCollisions(of itemID: SyncID, liftingReasons: Bool = true,
                                   where closes: (SyncItemVersion) throws -> Bool) throws -> [Data] {
@@ -54,10 +70,8 @@ extension SyncApplyTransaction {
             try tables.deleteHeld(itemID: itemID, digest: held.digest)
             lifted.append(held.digest.rawValue)
         }
-        guard liftingReasons, !lifted.isEmpty, let record = try tables.itemRecord(itemID),
-              let id = record.credentialID else { return lifted }
+        guard liftingReasons, !lifted.isEmpty, let id = try tables.itemRecord(itemID)?.credentialID else { return lifted }
         try updatePermission(id) { state in lifted.forEach { state.remove(.collision, source: $0) } }
-        try recomputeLimits(id, original: record)
         return lifted
     }
 }

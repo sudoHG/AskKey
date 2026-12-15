@@ -52,7 +52,8 @@ extension SyncApplyTransaction {
 
     /// Updates the stored group list in the arrival's transaction. A removed name goes, in every
     /// spelling that normalizes alike, unless another group item still names it; an added name
-    /// is stored unless a name that normalizes alike already is.
+    /// is stored unless a name that normalizes alike already is, in the spelling a credential's
+    /// group already has when one does.
     private mutating func updateStoredGroups(removing before: [String], adding after: [String], of itemID: SyncID) throws {
         let key = try store.requireCredentialAuthenticationKey()
         let stored = try CredentialGroupsConfig.read(db, vaultKey: key)
@@ -66,11 +67,34 @@ extension SyncApplyTransaction {
             names.removeAll { CredentialName.normalized($0) == name }
         }
         for name in after where !names.contains(where: { CredentialName.normalized($0) == CredentialName.normalized(name) }) {
-            names.append(name)
+            names.append(try assignedGroupSpelling(name, excluding: nil) ?? name)
         }
         guard Set(names) != Set(stored) else { return }
         try CredentialGroupsConfig.write(names, db, vaultKey: key)
         groupsChanged = true
+    }
+
+    /// The spelling this Mac already uses for the group `name` names, so names that normalize
+    /// alike stay one group in the stored list, in every credential's assignment and in the
+    /// catalog: the stored list's, else another credential's group. Nil when none normalizes
+    /// alike. Only the apply path uses it; local writes keep the spelling the person chose.
+    func existingGroupSpelling(_ name: String, excluding credentialID: String?) throws -> String? {
+        let normalized = CredentialName.normalized(name)
+        let stored = try CredentialGroupsConfig.read(db, vaultKey: try store.requireCredentialAuthenticationKey())
+        if let spelling = stored.sorted().first(where: { CredentialName.normalized($0) == normalized }) { return spelling }
+        return try assignedGroupSpelling(name, excluding: credentialID)
+    }
+
+    /// The group spelling of the first credential, by ID, whose group normalizes like `name`.
+    private func assignedGroupSpelling(_ name: String, excluding credentialID: String?) throws -> String? {
+        let key = try store.requireCredentialAuthenticationKey()
+        let normalized = CredentialName.normalized(name)
+        for fetched in try CredentialRecord.order(Column("id")).fetchAll(db) where fetched.id != credentialID {
+            guard let sealed = try store.authenticatedCredential(fetched).encryptedGroupName else { continue }
+            let group = try VaultCrypto.decrypt(sealed, using: key)
+            if CredentialName.normalized(group) == normalized { return group }
+        }
+        return nil
     }
 }
 

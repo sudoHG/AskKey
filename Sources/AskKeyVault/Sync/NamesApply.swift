@@ -60,7 +60,8 @@ extension VaultStore {
             } else {
                 holder = .none
             }
-            return SyncNameClaim(position: position, itemID: itemID, nameIndex: row.nameIndex, holder: holder)
+            return SyncNameClaim(position: position, itemID: itemID, nameIndex: row.nameIndex, holder: holder,
+                                 vector: arrival.item.version.vector)
         }
     }
 

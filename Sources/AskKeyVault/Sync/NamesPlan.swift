@@ -22,10 +22,19 @@ struct SyncNameClaim: Equatable {
     let itemID: SyncID
     let nameIndex: Data
     let holder: Holder
+    let vector: SyncVersionVector
 
     /// Arrivals sharing a free name go to the lower record name in ASCII order, which differs
     /// from the item IDs' byte order.
     var recordName: String { SyncRecordName.item(itemID).text }
+
+    /// The item and the name it claims, which every claim of one item for one name shares.
+    var target: Target { Target(itemID: itemID, nameIndex: nameIndex) }
+
+    struct Target: Hashable {
+        let itemID: SyncID
+        let nameIndex: Data
+    }
 }
 
 /// Name ownership for one fetch, decided before any row is inserted (credential-sync spec →
@@ -46,11 +55,17 @@ struct SyncNamePlan: Equatable {
     /// For each winning position whose name another winner's credential frees, that winner.
     let after: [Int: Int]
 
-    /// Plans `claims`. When one item claims names more than once in a batch, its last claim
-    /// stands for it and the earlier ones are left to the check each apply makes.
+    /// Plans `claims`. When one item claims more than once in a batch, its newest claim stands
+    /// for it: the one whose vector dominates, else the later. The decision then holds for every
+    /// claim: each claim of a losing item for the name it lost is lost too, and so is any claim
+    /// to a name another item won, unless its own credential holds that name. Other claims are
+    /// left to the check each apply makes.
     init(claims: [SyncNameClaim]) {
         var latest: [SyncID: SyncNameClaim] = [:]
-        for claim in claims { latest[claim.itemID] = claim }
+        for claim in claims {
+            if let known = latest[claim.itemID], known.vector.compare(claim.vector) == .dominates { continue }
+            latest[claim.itemID] = claim
+        }
         var alive = Dictionary(uniqueKeysWithValues: latest.values.map { ($0.position, $0) })
         var after: [Int: Int] = [:]
         var changed = true
@@ -76,7 +91,13 @@ struct SyncNamePlan: Equatable {
                 }
             }
         }
-        lost = Set(latest.values.map(\.position)).subtracting(alive.keys)
+        let losing = Set(latest.values.filter { alive[$0.position] == nil }.map(\.target))
+        let owners = Dictionary(alive.values.map { ($0.nameIndex, $0.itemID) }, uniquingKeysWith: { first, _ in first })
+        lost = Set(claims.filter { claim in
+            if losing.contains(claim.target) { return true }
+            guard claim.holder != .own, let owner = owners[claim.nameIndex] else { return false }
+            return owner != claim.itemID
+        }.map(\.position))
         self.after = after
     }
 

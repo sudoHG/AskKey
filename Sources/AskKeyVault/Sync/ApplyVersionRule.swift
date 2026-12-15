@@ -7,8 +7,6 @@ import GRDB
 extension SyncApplyTransaction {
     mutating func dominate(_ record: SyncItemRecord?) throws -> SyncApplyOutcome {
         if environment.frozen {
-            // A held collision stays as it is; it was restricted when it was held.
-            if try isOpenCollision() { return .collision }
             // Its restrictions apply alone while the freeze holds its content.
             if let id = record?.credentialID { try restrictDominating(id) }
             return .restricted
@@ -60,6 +58,10 @@ extension SyncApplyTransaction {
         }
         state.fulfillHideIntent(confirmedCurrent: content.permission)
         row.id = id
+        // Same-named groups are one group, in the spelling this Mac already uses.
+        if let group = content.groupName, let spelling = try existingGroupSpelling(group, excluding: id), spelling != group {
+            row.encryptedGroupName = try VaultCrypto.encrypt(spelling, using: try store.requireCredentialAuthenticationKey())
+        }
         row.permission = state.effective.rawValue
         let limits = try foldingOpenConflicts(of: record, into: arrival.content.limits(now: environment.now))
         row.deletedAt = limits.deletedAt
@@ -81,24 +83,34 @@ extension SyncApplyTransaction {
     /// A tombstone that dominates: the record keeps the deletion as its applied version and the
     /// deletion marker, even with no copy here, and the credential, if this Mac has it, moves to
     /// the Recycle Bin with its local clock (credential-sync spec → Tombstones and recycling).
+    /// What it closes leaves the row: the recycle state and expiry are then those of the content
+    /// the row keeps, the deletion and every decision still open, keeping the recycle clock.
     private mutating func applyDeletion(_ record: SyncItemRecord?) throws -> SyncApplyOutcome {
         var record = record ?? SyncItemRecord(itemID: version.itemID, kind: .credential)
+        let replaced = record.payload.applied
         let lifted = try closeDecided(&record)
         let collisions = try closeCollisions(of: record.itemID, liftingReasons: false, where: version.supersedes)
         try record.apply(item)
         record.payload.deleted = true
         try tables.save(record)
-        if let id = record.credentialID {
-            try touch(id, .deleted)
-            try updatePermission(id) { state in
-                lifted.forEach { state.remove(.conflict, source: $0) }
-                collisions.forEach { state.remove(.collision, source: $0) }
-            }
+        guard let id = record.credentialID else { return .applied }
+        try touch(id, .deleted)
+        try updatePermission(id) { state in
+            lifted.forEach { state.remove(.conflict, source: $0) }
+            collisions.forEach { state.remove(.collision, source: $0) }
+        }
+        if lifted.isEmpty, collisions.isEmpty {
             try restrictRow(id)
+        } else if let current = try currentRow(id) {
+            var kept = SyncRowLimits(deletedAt: current.deletedAt, expiresAt: current.expiresAt)
+            if let replaced, case .credential = try storedContent(replaced) {
+                kept = try storedContent(replaced).limits(now: environment.now)
+            }
+            try writeLimits(id, try foldingOpenConflicts(of: record, into: kept)
+                .folding(arrival.content.limits(now: environment.now)))
         }
         return .applied
     }
-
 
     /// A dominating version's restrictions alone, while its content waits: the base lowers by
     /// the permission table (Hidden hides; with the setting off an Allow lowers nothing below

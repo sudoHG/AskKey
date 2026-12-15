@@ -1,5 +1,6 @@
 import AskKeyBroker
 import AskKeyDevices
+import AskKeyDevicesTestSupport
 import Foundation
 import XCTest
 @testable import AskKeyVault
@@ -152,6 +153,138 @@ final class SyncNameOwnershipTests: SyncApplyTestCase {
         XCTAssertEqual(try value(library, id), "back")
         XCTAssertEqual(try apply(library, macs, hiding), [.ignored], "covered by the applied version")
         XCTAssertEqual(try retry(library, macs), [])
+    }
+
+    func testACollisionThatBecomesAConflictLeavesNoCollisionAndKeepsItsRecycleClock() async throws {
+        let clock = ManualDeviceClock()
+        let (library, macs) = try await makeSyncLibrary(now: clock.now)
+        try apply(library, macs, try macs.item("B", mine, ["B": 1], content: Macs.credential("SYNTHETIC-MINE")))
+        let id = try credentialID(library, mine)
+        try library.create("SYNTHETIC-TAKEN", .ask)
+        let recycledAt = sharedDateFormatter.string(from: clock.now())
+        let held = try macs.item("B", mine, ["B": 2], content: Macs.credential(
+            "SYNTHETIC-TAKEN", deletedAt: Date(timeIntervalSince1970: 1_800_000_050)))
+        XCTAssertEqual(try apply(library, macs, held), [.collision])
+        XCTAssertEqual(try clockRow(library, id), recycledAt)
+
+        try advance(clock, library, by: 24 * 60 * 60)
+        let concurrent = try macs.item("C", mine, ["B": 1, "C": 1],
+                                       content: Macs.credential("SYNTHETIC-FREE", value: "concurrent"))
+        XCTAssertEqual(try apply(library, macs, concurrent), [.applied])
+        XCTAssertEqual(try clockRow(library, id), recycledAt, "the open collision keeps the row in the bin")
+
+        try advance(clock, library, by: 24 * 60 * 60)
+        XCTAssertEqual(try retry(library, macs), [.conflict])
+        XCTAssertFalse(try library.state(id).contains(.collision))
+        XCTAssertTrue(try library.state(id).contains(.conflict))
+        XCTAssertEqual(try library.store.readSyncTables { try $0.rows(.held).count }, 0)
+        XCTAssertEqual(try clockRow(library, id), recycledAt, "the recycle episode goes on")
+
+        let resolution = try macs.item("A", mine, ["A": 1, "B": 2, "C": 1],
+                                       resolves: [held.version.digest, concurrent.version.digest],
+                                       content: Macs.credential("SYNTHETIC-FREE", value: "resolved"))
+        XCTAssertEqual(try apply(library, macs, resolution), [.applied])
+        XCTAssertEqual(try library.state(id).reasons, [])
+        XCTAssertNil(try clockRow(library, id))
+        _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-FREE", value: "edited",
+                                                                 permission: .ask), using: .allow)
+        XCTAssertEqual(try value(library, id), "edited")
+    }
+
+    func testReplacingACollisionTakesItsRecycleAndExpiryOutOfTheRow() async throws {
+        let clock = ManualDeviceClock()
+        let (library, macs) = try await makeSyncLibrary(now: clock.now)
+        try apply(library, macs, try macs.item("B", mine, ["B": 1], content: Macs.credential("SYNTHETIC-MINE")))
+        let id = try credentialID(library, mine)
+        try library.create("SYNTHETIC-TAKEN", .ask)
+        let expiry = Date(timeIntervalSince1970: 1_900_000_000)
+        XCTAssertEqual(try apply(library, macs, try macs.item("B", mine, ["B": 2], content: Macs.credential(
+            "SYNTHETIC-TAKEN", expiresAt: expiry, deletedAt: Date(timeIntervalSince1970: 1_800_000_050)))), [.collision])
+        XCTAssertNotNil(try stored(library, id).deletedAt)
+
+        try advance(clock, library, by: 24 * 60 * 60)
+        XCTAssertEqual(try apply(library, macs, try macs.item("B", mine, ["B": 3],
+                                                               content: Macs.credential("SYNTHETIC-TAKEN"))), [.collision])
+        XCTAssertNil(try stored(library, id).deletedAt, "no open version recycles it")
+        XCTAssertNil(try stored(library, id).expiresAt)
+        XCTAssertNil(try clockRow(library, id))
+        XCTAssertEqual(try library.state(id).reasons.filter { $0.kind == .collision }.count, 1)
+
+        try advance(clock, library, by: 24 * 60 * 60)
+        XCTAssertEqual(try apply(library, macs, try macs.item("B", mine, ["B": 4], content: Macs.credential(
+            "SYNTHETIC-FREE", deletedAt: Date(timeIntervalSince1970: 1_800_000_050)))), [.applied])
+        XCTAssertEqual(try clockRow(library, id), sharedDateFormatter.string(from: clock.now()),
+                       "a later recycle starts its own episode")
+
+        // A tombstone that closes a collision leaves the closed version's expiry behind.
+        try apply(library, macs, try macs.item("B", other, ["B": 1], content: Macs.credential("SYNTHETIC-OTHER")))
+        let otherID = try credentialID(library, other)
+        XCTAssertEqual(try apply(library, macs, try macs.item("B", other, ["B": 2], content: Macs.credential(
+            "SYNTHETIC-TAKEN", expiresAt: expiry))), [.collision])
+        XCTAssertNotNil(try stored(library, otherID).expiresAt)
+        XCTAssertEqual(try apply(library, macs, try macs.item("B", other, ["B": 3], content: nil)), [.applied])
+        XCTAssertNil(try stored(library, otherID).expiresAt)
+        try library.vault.restoreRecycledTextCredential(id: otherID, using: .allow)
+        XCTAssertNil(try stored(library, otherID).expiresAt)
+        XCTAssertNil(try stored(library, otherID).deletedAt)
+    }
+
+    func testRepeatedClaimsOfOneItemFollowItsOwnershipInEveryOrder() async throws {
+        // `low` has the lower record name, though its bytes order it last.
+        let low = try XCTUnwrap(SyncID(rawValue: Data(repeating: 0xF8, count: 16)))
+        let high = try XCTUnwrap(SyncID(rawValue: Data(repeating: 0x00, count: 16)))
+        typealias Batch = (order: [String], outcomes: [SyncApplyOutcome], held: String)
+        let batches: [Batch] = [
+            (["H1", "L1", "H1"], [.collision, .applied, .collision], "H1"),
+            (["H1", "H1", "L1"], [.collision, .collision, .applied], "H1"),
+            (["L1", "H1", "H1"], [.applied, .collision, .collision], "H1"),
+            (["H1", "L1", "H2"], [.collision, .applied, .collision], "H2"),
+            (["H2", "L1", "H1"], [.collision, .applied, .ignored], "H2"),
+        ]
+        for batch in batches {
+            let (library, macs) = try await makeSyncLibrary()
+            let versions = [
+                "L1": try macs.item("C", low, ["C": 1], content: Macs.credential("SYNTHETIC-SHARED", value: "low")),
+                "H1": try macs.item("B", high, ["B": 1], content: Macs.credential("synthetic-shared", value: "high")),
+                "H2": try macs.item("B", high, ["B": 2], content: Macs.credential("Synthetic-Shared", value: "higher")),
+            ]
+            let outcomes = try library.vault.applySyncItems(batch.order.compactMap { versions[$0] }, context: macs.context())
+            XCTAssertEqual(outcomes, batch.outcomes, "\(batch.order)")
+            XCTAssertEqual(try value(library, credentialID(library, low)), "low", "\(batch.order)")
+            XCTAssertNil(try record(library, high), "\(batch.order)")
+            let held = try library.store.readSyncTables { try $0.collisions(on: high) }.map(\.bytes)
+            XCTAssertEqual(held, [try XCTUnwrap(versions[batch.held]).version.bytes], "\(batch.order)")
+        }
+
+        // An earlier claim to a name another item won is held, though the item's newest claim wins
+        // another name.
+        let (library, macs) = try await makeSyncLibrary()
+        let outcomes = try library.vault.applySyncItems([
+            try macs.item("B", high, ["B": 1], content: Macs.credential("SYNTHETIC-SHARED", value: "high")),
+            try macs.item("C", low, ["C": 1], content: Macs.credential("SYNTHETIC-SHARED", value: "low")),
+            try macs.item("B", high, ["B": 2], content: Macs.credential("SYNTHETIC-HIGH", value: "renamed")),
+        ], context: macs.context())
+        XCTAssertEqual(outcomes, [.collision, .applied, .applied])
+        XCTAssertEqual(try names(library), ["SYNTHETIC-SHARED": try credentialID(library, low),
+                                            "SYNTHETIC-HIGH": try credentialID(library, high)])
+        XCTAssertEqual(try library.store.readSyncTables { try $0.rows(.held).count }, 0)
+    }
+
+    func testAReplayThatAHeldCollisionDominatesIsIgnoredOnceItsNameIsFree() async throws {
+        let (library, macs) = try await makeSyncLibrary()
+        try apply(library, macs, try macs.item("B", mine, ["B": 1], content: Macs.credential("SYNTHETIC-MINE")))
+        let id = try credentialID(library, mine)
+        let first = try library.create("SYNTHETIC-A", .ask)
+        try library.create("SYNTHETIC-B", .ask)
+        let older = try macs.item("B", mine, ["B": 2], content: Macs.credential("SYNTHETIC-A", value: "older"))
+        let newer = try macs.item("B", mine, ["B": 3], content: Macs.credential("SYNTHETIC-B", value: "newer"))
+        XCTAssertEqual(try apply(library, macs, older, newer), [.collision, .collision])
+        _ = try library.vault.updateTextCredential(id: first, .init(name: "SYNTHETIC-ELSEWHERE", value: "kept",
+                                                                    permission: .ask), using: .allow)
+        XCTAssertEqual(try apply(library, macs, older), [.ignored])
+        XCTAssertEqual(try value(library, id), "synthetic-value")
+        XCTAssertEqual(try agent(library, named: "SYNTHETIC-MINE"), .approval)
+        XCTAssertEqual(try retry(library, macs), [.collision], "the newer version still waits for its name")
     }
 
     // MARK: Helpers

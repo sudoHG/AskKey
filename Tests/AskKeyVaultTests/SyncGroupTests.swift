@@ -93,6 +93,36 @@ final class SyncGroupTests: SyncApplyTestCase {
         XCTAssertEqual(try events(library), [], "groups confer no authority and record no event")
     }
 
+    func testNamesThatNormalizeAlikeAreOneGroupInEitherArrivalOrder() async throws {
+        for groupFirst in [true, false] {
+            let (library, macs) = try await makeSyncLibrary()
+            let member = SyncApplyMacs.id("member")
+            let group = try group(macs, "B", team, ["B": 1], "SYNTHETIC-TEAM")
+            let credential = try macs.item("B", member, ["B": 1], content: Macs.credential(
+                "SYNTHETIC-MEMBER", group: "synthetic-team"))
+            if groupFirst {
+                try apply(library, macs, group)
+                try apply(library, macs, credential)
+            } else {
+                try apply(library, macs, credential)
+                try apply(library, macs, group)
+            }
+            let spelling = groupFirst ? "SYNTHETIC-TEAM" : "synthetic-team"
+            XCTAssertEqual(try storedGroups(library), [spelling], "\(groupFirst)")
+            XCTAssertEqual(try library.vault.listCredentialGroups(), [spelling], "\(groupFirst)")
+            XCTAssertEqual(try library.vault.brokerCredentialGroups(), [spelling], "\(groupFirst)")
+            XCTAssertEqual(try library.vault.brokerCredentialCatalog().first?.group, spelling, "\(groupFirst)")
+            let id = try credentialID(library, member)
+            XCTAssertEqual(try library.vault.listTextCredentials().first { $0.id == id }?.groupName, spelling)
+
+            // A local write keeps the spelling the person chose, as on a Mac in no library.
+            let local = try library.vault.createTextCredential(.init(name: "SYNTHETIC-LOCAL", value: "synthetic",
+                                                                      groupName: "Synthetic-Team"), using: .allow)
+            XCTAssertEqual(try library.vault.listTextCredentials().first { $0.id == local.id }?.groupName,
+                           "Synthetic-Team")
+        }
+    }
+
     // MARK: Helpers
 
     private func group(_ macs: SyncApplyMacs, _ writer: String, _ itemID: SyncID, _ counters: [String: UInt64],

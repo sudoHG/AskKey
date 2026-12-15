@@ -174,4 +174,15 @@ class SyncApplyTestCase: SyncPermissionTestCase {
     }
 
     func events(_ library: SyncPermissionLibrary) throws -> [SyncEvent] { try library.vault.syncEvents() }
+
+    /// Moves the manual clock, then opens the management session again, which a long move ends.
+    func advance(_ clock: ManualDeviceClock, _ library: SyncPermissionLibrary, by interval: TimeInterval) throws {
+        clock.advance(by: interval)
+        try library.vault.beginManagementSession(using: .allow)
+    }
+
+    /// The credential's local recycle clock.
+    func clockRow(_ library: SyncPermissionLibrary, _ id: String) throws -> String? {
+        try library.store.readSyncTables { try $0.recycleClock(credentialID: id) }
+    }
 }

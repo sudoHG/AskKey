@@ -135,25 +135,39 @@ struct SyncApplyTransaction {
     /// with the applied version's digest to the wrapping rule, both before the covered check;
     /// then covered, staged, held, newer, and only eligible versions go on to the vectors. A
     /// held collision offered again goes on too, so name ownership decides it again; a route
-    /// that processes it otherwise first closes it, and one that waits keeps it held.
+    /// that processes it otherwise first closes it, and one that waits keeps it held, as a
+    /// freeze does whatever the route.
     mutating func run() throws -> SyncApplyOutcome {
-        let route = try route()
+        if environment.frozen, try isOpenCollision() { return .collision }
+        var route = try self.route()
+        var closed = false
         switch route {
         case .dominate, .done(.staged), .done(.setAside): break
         default:
+            // Closing rewrites the record, so the arrival is classified again against it, and the
+            // row's recycle state and expiry are computed once, after the route, from the row as
+            // it was: a collision that becomes a conflict keeps its recycle clock.
             let digest = version.digest
-            try closeCollisions(of: version.itemID) { $0.digest == digest }
+            if try !closeCollisions(of: version.itemID, where: { $0.digest == digest }).isEmpty {
+                closed = true
+                route = try self.route()
+            }
         }
+        let outcome: SyncApplyOutcome
         switch route {
-        case .done(let outcome): return outcome
-        case .cleanup(let record): return try cleanup(record)
-        case .wrapping(let record): return try wrapping(record)
-        case .hold(let reason, let target): return try hold(reason, on: target)
-        case .group(let record): return try group(record)
-        case .branch(let record, let origin): return try branch(record, origin: origin)
-        case .dominate(let record): return try dominate(record)
-        case .conflict(let record): return try conflict(record)
+        case .done(let done): outcome = done
+        case .cleanup(let record): outcome = try cleanup(record)
+        case .wrapping(let record): outcome = try wrapping(record)
+        case .hold(let reason, let target): outcome = try hold(reason, on: target)
+        case .group(let record): outcome = try group(record)
+        case .branch(let record, let origin): outcome = try branch(record, origin: origin)
+        case .dominate(let record): outcome = try dominate(record)
+        case .conflict(let record): outcome = try conflict(record)
         }
+        if closed, let record = try tables.itemRecord(version.itemID), let id = record.credentialID {
+            try recomputeLimits(id, original: record)
+        }
+        return outcome
     }
 
     /// Classifies the arrival against this Mac's rows without writing anything.
@@ -170,6 +184,7 @@ struct SyncApplyTransaction {
         if try isCovered(by: version.kind == .branch ? origin : record) { return .done(.ignored) }
         if version.kind == .branch, let current = try record?.payload.applied?.version(),
            version.vector.compare(current.vector) == .dominated { return .done(.ignored) }
+        if try isSupersededByHeldCollision() { return .done(.ignored) }
         if let held = try alreadyHeld() { return .done(held) }
         switch arrival.verdict {
         case .setAside: return .done(.setAside)
