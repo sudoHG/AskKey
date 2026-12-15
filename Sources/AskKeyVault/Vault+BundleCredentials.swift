@@ -36,7 +36,8 @@ extension Vault {
             }
             let prepared = try preparedBundleRecord(from: input, id: id, key: key, existing: existing)
             try checkDeliveryMappings(prepared, replacing: existing, key: key)
-            return try store.updateCredentialReturningRow(prepared)
+            return try store.updateCredentialReturningRow(prepared,
+                write: try editorWrite(prepared, replacing: existing, key: key))
         }
         return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
     }

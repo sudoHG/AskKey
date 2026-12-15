@@ -1,5 +1,17 @@
+import CryptoKit
 import Foundation
 import GRDB
+
+/// What a local write means for the permission of a credential bound to an item. The
+/// writer says it; the store never infers a choice from the shape of a row.
+enum SyncLocalWrite: Equatable, Sendable {
+    /// An ordinary write: its permission is a choice only when it differs from the row's.
+    case save
+    /// The person's own permission selection, such as the inspector's, or an editor save
+    /// that changed the permission and nothing else: always a choice, so selecting the
+    /// permission a cap already shows sets the base, and Hidden is a Hide.
+    case permissionChoice
+}
 
 extension VaultStore {
     /// The rules for a local change to a credential bound to an item (credential-sync
@@ -8,16 +20,18 @@ extension VaultStore {
     /// and the Recycle Bin make, group deletion, and agent writes. A credential bound to
     /// no item, or a library before 0004, is changed exactly as before.
     ///
-    /// - A change of permission, or a Hide, is a local permission change: it sets the
-    ///   base, a Hide also records the Hide intent, and an unhide clears it. Any other
-    ///   write that keeps the row's permission keeps the base, so saving an editor during
-    ///   a freeze does not turn an Allow base into the Ask every time the row shows.
-    /// - While a hold, a published conflict or a collision is open, only a Hide that
-    ///   changes nothing else is taken; every other change throws `refusal`. During a
-    ///   local-only conflict, edits to this Mac's revision are taken and keep the reason.
+    /// - A permission choice, or a write whose permission differs from the row's, is a
+    ///   local permission change: it sets the base, a Hide also records the Hide intent,
+    ///   and an unhide clears it. Any other write keeps the base, so saving an editor
+    ///   during a freeze does not turn an Allow base into the Ask every time the row shows.
+    /// - While a hold, a published conflict or a collision is open, only a Hide, a
+    ///   permission choice of Hidden, is taken; every other change throws `refusal`.
+    ///   During a local-only conflict, edits to this Mac's revision are taken and keep
+    ///   the reason.
     /// - The proposed row gets the effective permission, so it never holds a base that a
     ///   stricter reason caps.
     func applyLocalSyncChange(_ db: Database, current: CredentialRecord, proposed: inout CredentialRecord,
+                              write: SyncLocalWrite = .save,
                               refusal: VaultError = .credentialSyncDecisionPending) throws {
         guard let tables = try syncTables(in: db),
               var record = try tables.boundRecord(credentialID: current.id) else { return }
@@ -25,11 +39,9 @@ extension VaultStore {
         guard let chosen = CredentialPermission(rawValue: proposed.permission) else {
             throw VaultError.databaseError("Credential has an unknown permission.")
         }
-        // A Hide is a write of Hidden that changes nothing else, such as the
-        // inspector's; it records the intent even on a row a cap already hides.
-        let isHide = try chosen == .hidden && proposed.differsOnlyInPermission(from: current)
-        if state.localChangeLimit == .choicesAndHide, !isHide { throw refusal }
-        if isHide || proposed.permission != current.permission { state.choose(chosen) }
+        let isChoice = write == .permissionChoice
+        if state.localChangeLimit == .choicesAndHide, !(isChoice && chosen == .hidden) { throw refusal }
+        if isChoice || proposed.permission != current.permission { state.choose(chosen) }
         proposed.permission = state.effective.rawValue
         record.payload.permission = state
         try tables.save(record)
@@ -39,25 +51,41 @@ extension VaultStore {
     /// is open, as every change other than Hide is.
     func requireLocalSyncRemoval(_ db: Database, credentialID: String,
                                  refusal: VaultError = .credentialSyncDecisionPending) throws {
-        guard let tables = try syncTables(in: db),
-              let record = try tables.boundRecord(credentialID: credentialID) else { return }
-        guard try record.permission().localChangeLimit != .choicesAndHide else { throw refusal }
+        guard try allowsLocalSyncRemoval(db, credentialID: credentialID) else { throw refusal }
+    }
+
+    /// Whether a permanent deletion, the person's or a purge's, may remove the credential:
+    /// not while a hold, a published conflict or a collision is open. A bound row that
+    /// does not open counts as undecided.
+    func allowsLocalSyncRemoval(_ db: Database, credentialID: String) throws -> Bool {
+        guard let tables = try syncTables(in: db) else { return true }
+        do {
+            guard let record = try tables.boundRecord(credentialID: credentialID) else { return true }
+            return try record.permission().localChangeLimit != .choicesAndHide
+        } catch SyncStorageError.rowRefused {
+            return false
+        }
     }
 }
 
-extension CredentialRecord {
-    /// Whether every stored field other than the permission and the updated time is
-    /// unchanged: re-encrypting a field, even with the same plaintext, counts as a change.
-    func differsOnlyInPermission(from other: CredentialRecord) throws -> Bool {
-        func normalized(_ record: CredentialRecord) throws -> Data {
-            var record = record
-            record.permission = ""
-            record.updatedAt = ""
-            record.authenticationTag = nil
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            return try encoder.encode(record)
+extension Vault {
+    /// What an editor save means. A save that changes the permission and nothing else is
+    /// the person's choice, so a Hide made in the editor is taken while a decision is
+    /// open; a save that also changes content stays an ordinary one, so the Hide never
+    /// carries other changes past the limit. Fields are compared as plaintext, because
+    /// the editor encrypts every field again.
+    func editorWrite(_ proposed: CredentialRecord, replacing stored: CredentialRecord,
+                     key: SymmetricKey) throws -> SyncLocalWrite {
+        guard proposed.permission != stored.permission else { return .save }
+        func content(_ record: CredentialRecord) throws -> [Data?] {
+            let sealed = [record.encryptedDisplayName, record.encryptedPayload, record.encryptedUsageInstructions,
+                          record.encryptedPrivateNotes, record.encryptedGroupName, record.encryptedEnvironmentVariable,
+                          record.encryptedOriginalFilename, record.encryptedComponentMetadata]
+            let texts = [record.id, record.payloadKind, record.expiresAt, record.createdAt, record.deletedAt,
+                         record.byteSize.map(String.init)]
+            return try sealed.map { try $0.map { try VaultCrypto.decryptData($0, using: key) } }
+                + texts.map { $0.map { Data($0.utf8) } } + [record.nameIndex, record.contentDigest]
         }
-        return try normalized(self) == normalized(other)
+        return try content(proposed) == content(stored) ? .permissionChoice : .save
     }
 }

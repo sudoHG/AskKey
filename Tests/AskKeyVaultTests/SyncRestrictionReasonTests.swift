@@ -185,23 +185,32 @@ final class SyncRestrictionReasonTests: SyncPermissionTestCase {
         XCTAssertEqual(try library.agent(id), .approval, "readers keep the stored row")
     }
 
-    func testTheFreezeFollowsTheSettingAndAnUnreadableValueKeepsItStrict() throws {
+    /// For the freeze cap alone, only a value that reads explicitly off keeps Allow; a
+    /// missing, refused or other-library value counts as on. Each value is checked from a
+    /// thawed row, so no earlier reason can stand in for it.
+    func testTheFreezeCapsAllowUnlessTheSettingReadsExplicitlyOff() throws {
         let library = try makeLibrary()
+        let vault = library.vault, keys = library.library.keys
         let id = try library.create("SYNTHETIC-OWN-ALLOW", .allowed)
         try library.bind([id], allowRemote: false)
-        try library.vault.setSyncFreeze(true, libraryID: library.libraryID)
-        XCTAssertEqual(try library.agent(id), .allowed, "with the setting off, a freeze keeps this Mac's own Allow")
-        XCTAssertFalse(try library.state(id).contains(.freeze))
-
-        library.library.keys.deviceItems[.syncAllowRemote] = Data("unreadable".utf8)
-        XCTAssertEqual(try library.vault.syncAllowRemote(libraryID: library.libraryID), .refused)
-        try library.vault.setSyncFreeze(true, libraryID: library.libraryID)
-        XCTAssertEqual(try library.agent(id), .approval, "a value that cannot be read never lifts the freeze")
-        try library.vault.saveSyncAllowRemote(true, libraryID: .random())
-        try library.vault.setSyncFreeze(true, libraryID: library.libraryID)
-        XCTAssertEqual(try library.agent(id), .approval, "nor does another library's value")
-        try library.vault.setSyncFreeze(false, libraryID: library.libraryID)
-        XCTAssertEqual(try library.agent(id), .allowed)
+        let cases: [(SyncAllowRemoteValue, Bool, () throws -> Void)] = [
+            (.off, false, {}),
+            (.missing, true, { keys.deviceItems[.syncAllowRemote] = nil }),
+            (.refused, true, { keys.deviceItems[.syncAllowRemote] = Data("unreadable".utf8) }),
+            (.otherLibrary, true, { try vault.saveSyncAllowRemote(true, libraryID: .random()) }),
+            (.on, true, { try vault.saveSyncAllowRemote(true, libraryID: library.libraryID) }),
+            (.off, false, { try vault.saveSyncAllowRemote(false, libraryID: library.libraryID) }),
+        ]
+        for (value, caps, setUp) in cases {
+            try setUp()
+            XCTAssertEqual(try vault.syncAllowRemote(libraryID: library.libraryID), value)
+            XCTAssertFalse(try library.state(id).contains(.freeze), "\(value): thawed before the freeze")
+            try vault.setSyncFreeze(true, libraryID: library.libraryID)
+            XCTAssertEqual(try library.state(id).contains(.freeze), caps, "\(value)")
+            XCTAssertEqual(try library.agent(id), caps ? .approval : .allowed, "\(value)")
+            try vault.setSyncFreeze(false, libraryID: library.libraryID)
+            XCTAssertEqual(try library.agent(id), .allowed, "\(value): the thaw lifts the cap")
+        }
     }
 
     func testAReasonNeedsABoundCredentialAndStoredReasonsAreChecked() throws {

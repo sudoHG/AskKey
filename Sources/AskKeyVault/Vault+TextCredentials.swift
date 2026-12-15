@@ -31,7 +31,7 @@ extension Vault {
             }
             existing.permission = permission.rawValue
             existing.updatedAt = sharedDateFormatter.string(from: currentDate)
-            try store.updateCredential(existing)
+            try store.updateCredential(existing, write: .permissionChoice)
         }
     }
 
@@ -59,6 +59,7 @@ extension Vault {
             guard var existing = try store.fetchCredential(id: id) else {
                 throw VaultError.credentialNotFound(id)
             }
+            let stored = existing
             if let conflict = try store.fetchCredentialIncludingRecycled(nameIndex: nameIndex),
                conflict.id != id {
                 throw VaultError.credentialNameConflict(displayName)
@@ -70,7 +71,7 @@ extension Vault {
             existing.permission = permission.rawValue
             existing.expiresAt = expiresAt.map { sharedDateFormatter.string(from: $0) }
             existing.updatedAt = sharedDateFormatter.string(from: currentDate)
-            try store.updateCredential(existing)
+            try store.updateCredential(existing, write: try editorWrite(existing, replacing: stored, key: key))
         }
     }
 
@@ -123,7 +124,8 @@ extension Vault {
             }
             let prepared = try preparedRecord(from: input, id: existing.id, key: key, existing: existing)
             try checkDeliveryMappings(prepared, replacing: existing, key: key)
-            return try store.updateCredentialReturningRow(prepared)
+            return try store.updateCredentialReturningRow(prepared,
+                write: try editorWrite(prepared, replacing: existing, key: key))
         }
         return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
     }

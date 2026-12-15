@@ -15,20 +15,21 @@ extension VaultStore {
 
     /// Returns the stored row's tag.
     @discardableResult
-    func updateCredential(_ record: CredentialRecord) throws -> CredentialRowTag {
-        try updateCredentialReturningRow(record).tag
+    func updateCredential(_ record: CredentialRecord, write: SyncLocalWrite = .save) throws -> CredentialRowTag {
+        try updateCredentialReturningRow(record, write: write).tag
     }
 
     /// A local change: a credential bound to a sync item stores its effective
-    /// permission, so the returned row is what was stored, with its tag.
-    func updateCredentialReturningRow(_ record: CredentialRecord) throws
+    /// permission, so the returned row is what was stored, with its tag. `write`
+    /// says whether the person chose the permission (`SyncLocalWrite`).
+    func updateCredentialReturningRow(_ record: CredentialRecord, write: SyncLocalWrite = .save) throws
         -> (record: CredentialRecord, tag: CredentialRowTag) {
         try db.write { db in
             guard let current = try CredentialRecord.fetchOne(db, key: record.id) else {
                 throw VaultError.credentialNotFound(record.id)
             }
             var record = record
-            try applyLocalSyncChange(db, current: try authenticatedCredential(current), proposed: &record)
+            try applyLocalSyncChange(db, current: try authenticatedCredential(current), proposed: &record, write: write)
             let sealed = try credentialForPersistence(record)
             try sealed.update(db)
             return (record, CredentialRowTag(sealed))
@@ -123,9 +124,12 @@ extension VaultStore {
 
     /// Purges by the local recycle clock where one exists, otherwise by
     /// `deleted_at`, and returns the purged IDs so their tombstones can be queued.
+    /// A credential with an open sync hold, conflict or collision, or whose bound
+    /// row does not open, is skipped and keeps its recycle clock.
     func purgeRecycledCredentials(deletedOnOrBefore cutoff: String) throws -> [String] {
         try db.write { db in
             let records = try recycledCredentialsDue(db, cutoff: cutoff)
+                .filter { try allowsLocalSyncRemoval(db, credentialID: $0.id) }
             for record in records { _ = try authenticatedCredential(record) }
             let ids = records.map(\.id)
             try CredentialRecord.filter(ids.contains(Column("id"))).deleteAll(db)

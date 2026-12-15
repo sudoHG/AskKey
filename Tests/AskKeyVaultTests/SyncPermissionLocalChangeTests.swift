@@ -39,6 +39,82 @@ final class SyncPermissionLocalChangeTests: SyncPermissionTestCase {
         XCTAssertEqual(try library.agent(id), .unavailable)
     }
 
+    func testAnExplicitChoiceOfTheShownPermissionSetsTheBase() throws {
+        let library = try makeLibrary()
+        let vault = library.vault
+        let id = try library.create("SYNTHETIC-CHOICE", .allowed)
+        try library.bind([id])
+        try vault.setSyncFreeze(true, libraryID: library.libraryID)
+        try vault.updateCredentialPermission(id: id, permission: .allowed, using: .allow)
+        XCTAssertEqual(try library.state(id).base, .allowed)
+        try vault.updateCredentialPermission(id: id, permission: .ask, using: .allow)
+        XCTAssertEqual(try library.state(id).base, .ask, "selecting the Ask every time the freeze shows is a choice")
+        try vault.setSyncFreeze(false, libraryID: library.libraryID)
+        XCTAssertEqual(try library.agent(id), .approval, "so the thaw gives Ask every time")
+    }
+
+    func testAWriteThatIsNotAChoiceNeverRecordsAHide() throws {
+        let library = try makeLibrary()
+        let vault = library.vault
+        let id = try library.create("SYNTHETIC-CAPPED", .ask)
+        try library.bind([id])
+        let localOnly = Data(repeating: 0xD5, count: 32)
+        try vault.addSyncRestriction(.conflict(source: localOnly, cap: .hidden, isLocalOnly: true), credentialIDs: [id])
+        XCTAssertEqual(try library.row(id), .hidden)
+
+        try vault.updateCredentialGroup(id: id, groupName: nil, using: .allow)
+        try vault.updateCredentialMetadata(id: id, name: "SYNTHETIC-CAPPED", usageInstructions: "", groupName: nil,
+                                           permission: .hidden, expiresAt: nil, using: .allow)
+        XCTAssertEqual(try library.state(id), SyncPermissionState(
+            base: .ask, synced: .ask, reasons: [.conflict(source: localOnly, cap: .hidden, isLocalOnly: true)]),
+            "a no-op group write or editor save keeps the base and records no intent")
+
+        try vault.addSyncRestriction(.collision(source: source, cap: .hidden), credentialIDs: [id])
+        assertRefused(try vault.updateCredentialGroup(id: id, groupName: nil, using: .allow), "no-op group write")
+        XCTAssertFalse(try library.state(id).hasHideIntent)
+        try vault.removeSyncRestriction(.collision, source: source, credentialIDs: [id])
+        try vault.removeSyncRestriction(.conflict, source: localOnly, credentialIDs: [id])
+        XCTAssertEqual(try library.agent(id), .approval)
+    }
+
+    func testAPurgeSkipsCredentialsAwaitingADecisionAndKeepsTheirClocks() throws {
+        let library = try makeLibrary()
+        let vault = library.vault, store = try library.store
+        let longAgo = Date(timeIntervalSince1970: 1_000_000_000)
+        // Each entry point gets its own batch: free, unbound, held, local-only and unreadable.
+        let purges: [() throws -> [String]] = [{ try vault.purgeRecycledTextCredentials(olderThan: Date(), using: .allow) },
+                                               { try vault.purgeExpiredRecycledCredentials() }]
+        for (round, purge) in purges.enumerated() {
+            let ids = try ["FREE", "UNBOUND", "HELD", "LOCAL-ONLY", "UNREADABLE"].map {
+                try library.create("SYNTHETIC-\(round)-\($0)", .ask)
+            }
+            try library.bind(ids.filter { $0 != ids[1] })
+            for id in ids { try vault.deleteTextCredential(id: id, using: .allow) }
+            try store.writeSyncTables { tables in
+                for id in ids { try tables.startRecycleClock(credentialID: id, at: longAgo) }
+            }
+            try vault.addSyncRestriction(.withdrawn(source: source), credentialIDs: [ids[2]])
+            try vault.addSyncRestriction(.conflict(source: source, cap: .ask, isLocalOnly: true), credentialIDs: [ids[3]])
+            try store.db.write {
+                try $0.execute(sql: #"UPDATE "sync_records" SET "sealed" = x'00' WHERE "credential_id" = ?"#,
+                               arguments: [ids[4]])
+            }
+
+            XCTAssertEqual(Set(try purge()), Set([ids[0], ids[1], ids[3]]), "round \(round)")
+            XCTAssertEqual(Set(try vault.listRecycledTextCredentials().map(\.id)), Set([ids[2], ids[4]]), "round \(round)")
+            try store.readSyncTables { tables in
+                XCTAssertNotNil(try tables.recycleClock(credentialID: ids[2]), "a skipped credential keeps its clock")
+                XCTAssertNotNil(try tables.recycleClock(credentialID: ids[4]))
+                XCTAssertNil(try tables.recycleClock(credentialID: ids[0]))
+            }
+            try store.writeSyncTables { tables in
+                for id in [ids[2], ids[4]] { _ = try tables.delete(.records, where: ["credential_id": id]) }
+            }
+            try vault.permanentlyDeleteRecycledTextCredential(id: ids[2], using: .allow)
+            try vault.permanentlyDeleteRecycledTextCredential(id: ids[4], using: .allow)
+        }
+    }
+
     func testAFreezeAloneLimitsNoChange() throws {
         let library = try makeLibrary()
         let vault = library.vault
@@ -118,10 +194,10 @@ final class SyncPermissionLocalChangeTests: SyncPermissionTestCase {
             assertRefused(try vault.updateCredentialPermission(id: id, permission: .allowed, using: .allow), name)
             assertRefused(_ = try vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-OPEN", value: "edit",
                                                                            permission: .ask), using: .allow), name)
-            assertRefused(try vault.updateCredentialMetadata(id: id, name: "SYNTHETIC-OPEN", usageInstructions: "",
+            assertRefused(try vault.updateCredentialMetadata(id: id, name: "SYNTHETIC-OPEN", usageInstructions: "changed",
                                                              groupName: "Synthetic", permission: .hidden,
                                                              expiresAt: nil, using: .allow),
-                          "\(name): a Hide that also re-saves the other fields")
+                          "\(name): a Hide never carries a content change")
             assertRefused(try vault.updateCredentialGroup(id: id, groupName: nil, using: .allow), name)
             assertRefused(try vault.deleteCredentialGroup("Synthetic", using: .allow), name)
             assertRefused(try vault.deleteTextCredential(id: id, using: .allow), name)
@@ -130,7 +206,15 @@ final class SyncPermissionLocalChangeTests: SyncPermissionTestCase {
             XCTAssertEqual(try vault.listRecycledTextCredentials().map(\.id), [recycled], name)
             XCTAssertEqual(try library.state(id).base, .ask, name)
 
-            try vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+            if reason.kind == .withdrawn {
+                // The inspector's Hide, on a row the hold already hides.
+                try vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+            } else {
+                // An editor save that changes the permission to Hidden and nothing else.
+                try vault.updateCredentialMetadata(id: id, name: "SYNTHETIC-OPEN", usageInstructions: "",
+                                                   groupName: "Synthetic", permission: .hidden, expiresAt: nil,
+                                                   using: .allow)
+            }
             XCTAssertEqual(try library.agent(id), .unavailable, name)
             XCTAssertTrue(try library.state(id).hasHideIntent, name)
             assertRefused(try vault.updateCredentialPermission(id: id, permission: .ask, using: .allow),
