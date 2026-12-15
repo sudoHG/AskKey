@@ -4,7 +4,7 @@ Normative specification for stage 5 of the multi-device roadmap ([#269](https://
 
 ## Implementation Decisions
 
-Everything here follows ADR 0017 and the [Corrections](https://github.com/sudoHG/AskKey/issues/434#corrections-to-adr-0017), which await the maintainer's yes or no; a passage that cites a correction or amendment is provisional until it is answered. "Not verified" marks claims that need T1 or T18.
+Everything here follows ADR 0017 and the [Corrections](https://github.com/sudoHG/AskKey/issues/434#corrections-to-adr-0017), which the maintainer accepted in full on 2026-12-15 and ADR 0017 now reflects. "Not verified" marks claims that need T1 or T18.
 
 ### Conventions
 
