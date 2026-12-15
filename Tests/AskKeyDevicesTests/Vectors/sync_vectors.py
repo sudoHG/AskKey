@@ -480,7 +480,7 @@ def fixtures():
         "sealedItem": {"name": item_name, "epoch": 1, "body": b64(sealed_item)},
         "sealedHead": {"name": head_name, "epoch": 1, "body": b64(sealed_head)},
         **statement_fixtures(signer, head[1]),
-        "confirmation": confirmation(signer),
+        "confirmation": confirmation(),
     }
 
 
@@ -558,13 +558,20 @@ def statement_fixtures(signer, head_digest):
             "recoveryKey": {"secret": bytes(range(16)).hex(), "publicKeys": b64(keys)}}
 
 
-def confirmation(signer):
-    """T5: the joining Mac's kind 3 payload, role 3, with `signer` as the joining Mac and the table's transcript."""
+def confirmation():
+    """T5: the joining Mac's kind 3 payload, role 3, for the table's transcript.
+
+    This joining Mac has full-size P-256 scalars. Under the T2 signer's approval key 9·G, macOS 26's CryptoKit refused a
+    valid ECDSA half that macOS 27 and this script accept, while it accepted the same pair with n − s.
+    """
+    scalars = [int.from_bytes(H(("enrollment joiner " + role).encode()), "big") % N
+               for role in ("message", "agreement", "approval")]
+    joiner = Signer(scalars, (b"e" * 32, b"f" * 64, b"g" * 32), 1_800_000_000)
     transcript = bytes.fromhex(EXPECTED["transcript"])
-    preimage = S("enrollment confirmation") + LIBRARY + signer.device_id + transcript
-    payload = b"\3" + signer.device_id + transcript + signer.pair(preimage, approval=True)
+    preimage = S("enrollment confirmation") + LIBRARY + joiner.device_id + transcript
+    payload = b"\3" + joiner.device_id + transcript + joiner.pair(preimage, approval=True)
     assert (len(preimage), len(payload)) == (103, 3422)
-    return {"bytes": b64(payload), "preimageHash": H(preimage).hex()}
+    return {"card": b64(joiner.card), "bytes": b64(payload), "preimageHash": H(preimage).hex()}
 
 
 def main():

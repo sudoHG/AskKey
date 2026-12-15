@@ -236,6 +236,8 @@ final class SyncEnrollmentPair {
         member = try harness.makeDevice(.macOS)
         joiner = try harness.makeDevice(.macOS)
         link = try await member.messenger.startSyncEnrollment(libraryID: SyncTestData.library, displayName: "Studio Mac")
+        // `PairingRuleTests.seal` and `open` find the session's pre-shared key here.
+        harness.qr = link.pairing
     }
 
     /// The joining Mac pastes the link and both Macs exchange kinds 1, 2 and 9. Returns code 1.

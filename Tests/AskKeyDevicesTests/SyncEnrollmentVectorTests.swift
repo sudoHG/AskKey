@@ -13,11 +13,9 @@ final class SyncEnrollmentVectorTests: XCTestCase {
             let linkTextLength: Int
         }
 
-        struct Signer: Decodable { let card: Data }
-        struct Confirmation: Decodable { let bytes: Data; let preimageHash: String }
+        struct Confirmation: Decodable { let card, bytes: Data; let preimageHash: String }
 
         let rows: Rows
-        let signer: Signer
         let confirmation: Confirmation
     }
 
@@ -64,7 +62,8 @@ final class SyncEnrollmentVectorTests: XCTestCase {
     func testIndependentSignedConfirmationVerifiesWithLowS() throws {
         guard #available(macOS 26, *) else { throw XCTSkip("Hybrid signatures require macOS 26") }
         let file = try load()
-        let card = try DeviceCard(bytes: file.signer.card)
+        let card = try DeviceCard(bytes: file.confirmation.card)
+        XCTAssertEqual(card.platform, .macOS)
         let transcript = try XCTUnwrap(SyncDigest(rawValue: T.bytes(hex: file.rows.transcript)))
         let confirmation = try SyncEnrollmentConfirmation(decoding: file.confirmation.bytes)
         XCTAssertEqual(confirmation.bytes, file.confirmation.bytes)
@@ -79,12 +78,6 @@ final class SyncEnrollmentVectorTests: XCTestCase {
         XCTAssertTrue(card.approvalPublicKey.isValidSignature(curve, for: preimage), "the ECDSA half")
         let lattice = try MLDSA65.PublicKey(rawRepresentation: XCTUnwrap(card.latticeKeys).approval)
         XCTAssertTrue(lattice.isValidSignature(Data(confirmation.signature.dropFirst(64)), for: preimage), "the ML-DSA half")
-        let repeats = [
-            (0..<20).filter { _ in card.approvalPublicKey.isValidSignature(curve, for: preimage) }.count,
-            (0..<20).filter { _ in lattice.isValidSignature(Data(confirmation.signature.dropFirst(64)), for: preimage) }.count,
-            (0..<20).filter { _ in confirmation.isValid(libraryID: T.library, transcript: transcript, joinerCard: card) }.count,
-        ]
-        XCTAssertEqual(repeats, [20, 20, 20], "ECDSA, ML-DSA and pair verifications that passed out of 20")
         XCTAssertTrue(confirmation.isValid(libraryID: T.library, transcript: transcript, joinerCard: card))
 
         // Another library or transcript, or the same pair with a high `s`, does not verify.
@@ -94,7 +87,7 @@ final class SyncEnrollmentVectorTests: XCTestCase {
         XCTAssertTrue(HybridSignature.verify(high.signature, data: preimage, curve: card.approvalPublicKey, lattice: card.latticeKeys?.approval),
                       "n − s still verifies under ECDSA")
         XCTAssertFalse(high.isValid(libraryID: T.library, transcript: transcript, joinerCard: card), "sync readers refuse a high s")
-        // Each half corrupted, and a message-key pair over the same bytes, are refused.
+        // Each half corrupted is refused, and the pair does not verify under the card's message keys.
         for offset in [0, 63, 64, HybridSignature.byteCount - 1] {
             var signature = confirmation.signature
             signature[offset] ^= 1

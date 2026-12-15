@@ -45,25 +45,29 @@ extension DeviceMessenger {
                 try await journalPublication?(name, false, permit)
                 break
             }
-            // The session is live before the save, so a concurrent cleanup keeps its publication.
-            syncEnrollment?.session = new
+            publishing.insert(name)
             ownPublications[name] = (publication, permit.epoch)
             do {
                 try await transport.send(publication, permit: permit)
             } catch CardPublicationError.collision {
+                publishing.remove(name)
                 ownPublications[name] = nil
-                if syncEnrollment?.attempt == slot.attempt { syncEnrollment?.session = nil }
                 try await journalPublication?(name, false, permit)
                 continue
             } catch {
+                publishing.remove(name)
                 if syncEnrollment?.attempt == slot.attempt { syncEnrollment = nil }
                 // An ambiguous save can still appear in the zone.
                 await cleanPublications()
                 throw error
             }
-            guard permit.isValid, syncEnrollment?.attempt == slot.attempt, syncEnrollment?.session?.endReason == nil,
-                  qr.qrExpiry > clock.now() else { break }
+            publishing.remove(name)
+            guard permit.isValid, syncEnrollment?.attempt == slot.attempt, qr.qrExpiry > clock.now() else { break }
+            // The link becomes visible only once its card publication is saved.
+            syncEnrollment?.session = new
             await cleanPublications()
+            guard permit.isValid, syncEnrollment?.attempt == slot.attempt, syncEnrollment?.session?.endReason == nil,
+                  qr.qrExpiry > clock.now() else { throw DeviceMessengerError.sessionEnded }
             return new.link
         }
         if syncEnrollment?.attempt == slot.attempt { syncEnrollment = nil }

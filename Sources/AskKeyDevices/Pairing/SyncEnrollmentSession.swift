@@ -236,7 +236,9 @@ struct SyncEnrollmentSession: PairingSessionDerivations {
     /// Joining Mac, kind 2: checks the challenge against its own request and the member's
     /// published card, freezes it, derives `T` and both codes, and queues the reveal; code 1 is
     /// shown once the transport accepted the reveal. A verified challenge with other bytes ends
-    /// the session, because the secret is revealed for one challenge only.
+    /// the session, because the secret is revealed for one challenge only. A first challenge
+    /// processed 60 seconds or more after the request withdraws it instead, even when the fetch
+    /// that found it began in time.
     private mutating func handleChallenge(_ inner: InnerMessage, now: Date, list: PairedDeviceList) throws -> PairingOutcome {
         guard role == .joiner else { return .refused(.unexpectedKind, authenticated: true) }
         let payload: PairingChallengePayload
@@ -251,6 +253,9 @@ struct SyncEnrollmentSession: PairingSessionDerivations {
             guard inner.digest != challengeDigest else { return .accepted([]) }
             guard result == nil else { return .refused(.bindingMismatch, authenticated: true) }
             return .accepted(end(.conflictingChallenge, now: now))
+        }
+        if let requestSentAt, now >= requestSentAt.addingTimeInterval(PairingSession.challengeTimeout) {
+            return .accepted(end(.noChallenge, now: now))
         }
         guard !conflicts(payload.card, list: list) else { return .refused(.keyConflict, authenticated: true) }
         guard let commitment, let revealSecret else { return .refused(.bindingMismatch, authenticated: true) }

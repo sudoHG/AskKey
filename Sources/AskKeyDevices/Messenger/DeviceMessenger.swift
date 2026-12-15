@@ -80,7 +80,7 @@ public actor DeviceMessenger {
     private(set) var sessionSendPermit: DeviceSendPermit?
     let journalPublication: (@Sendable (String, Bool, DeviceSendPermit) async throws -> Void)?
     var ownPublications: [String: (envelope: DeviceEnvelope, epoch: UInt64)] = [:]
-    private var publishing = Set<String>()
+    var publishing = Set<String>()
     var session: PairingSession?
     /// The sync enrollment pairing, beside any phone pairing (`DeviceMessenger+SyncEnrollment.swift`).
     var syncEnrollment: SyncEnrollmentSlot?
