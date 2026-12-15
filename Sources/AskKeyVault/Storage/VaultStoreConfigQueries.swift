@@ -32,7 +32,10 @@ extension VaultStore {
     }
 
     /// On a member, a created group gets an item created here and a deleted one publishes its
-    /// removal, with an intent for every credential it ungroups, in the same transaction.
+    /// removal, with an intent for every credential it ungroups, in the same transaction. A
+    /// member treats names that normalize alike as one group, as its capture does: creating
+    /// one keeps the spelling already stored, and deleting one removes every stored spelling
+    /// and ungroups every credential in any of them. A Mac in no library matches exactly.
     func editCredentialGroup(
         _ name: String,
         key: SymmetricKey,
@@ -42,7 +45,15 @@ extension VaultStore {
     ) throws -> [String] {
         try db.write { db in
             var groups = Set(try CredentialGroupsConfig.read(db, vaultKey: key))
-            if deleting { groups.remove(name) } else { groups.insert(name) }
+            let member = try syncCaptureTables(db) != nil
+            func matches(_ other: String) -> Bool {
+                member ? CredentialName.normalized(other) == CredentialName.normalized(name) : other == name
+            }
+            if deleting {
+                groups = groups.filter { !matches($0) }
+            } else if !groups.contains(where: matches) {
+                groups.insert(name)
+            }
             try CredentialGroupsConfig.write(groups, db, vaultKey: key)
             try deleting ? captureSyncGroupRemoval(db, name: name) : captureSyncGroupCreation(db, name: name)
             var clearedIDs: [String] = []
@@ -50,7 +61,7 @@ extension VaultStore {
                 for fetched in try CredentialRecord.fetchAll(db) {
                     let current = try authenticatedCredential(fetched)
                     guard let encrypted = current.encryptedGroupName,
-                          try VaultCrypto.decrypt(encrypted, using: key) == name else { continue }
+                          matches(try VaultCrypto.decrypt(encrypted, using: key)) else { continue }
                     var record = current
                     record.encryptedGroupName = nil
                     record.updatedAt = updatedAt

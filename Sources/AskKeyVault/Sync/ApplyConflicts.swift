@@ -32,6 +32,7 @@ extension SyncApplyTransaction {
             record.payload.conflicts = open
             try tables.save(record)
         }
+        if !withheld { try closeBranchesNamedByConflict(&record) }
         if let id = record.credentialID, previous == nil || !lifted.isEmpty {
             try touch(id, .conflict)
             let source = version.digest.rawValue, cap = arrival.content.conflictCap
@@ -109,6 +110,7 @@ extension SyncApplyTransaction {
             let source = version.itemID.rawValue
             try updatePermission(id) { $0.remove(.conflict, source: source) }
             try recomputeLimits(id, original: origin)
+            try fulfillHideIntent(id, original: origin)
         }
         return .closedBranch
     }

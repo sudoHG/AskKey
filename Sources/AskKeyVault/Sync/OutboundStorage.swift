@@ -9,10 +9,13 @@ import GRDB
 package struct SyncOutboundPayload: Codable, Equatable, Sendable {
     package var intent: SyncIntent?
     package var built: SyncBuiltVersion?
+    /// A resolution plan's remaining steps (`ResolutionPlan.swift`).
+    package var plan: SyncResolutionPlan?
 
-    init(intent: SyncIntent? = nil, built: SyncBuiltVersion? = nil) {
+    init(intent: SyncIntent? = nil, built: SyncBuiltVersion? = nil, plan: SyncResolutionPlan? = nil) {
         self.intent = intent
         self.built = built
+        self.plan = plan
     }
 
     init(encoded: Data) throws {
@@ -78,11 +81,11 @@ extension SyncTables {
         try delete(.outbound, where: ["sequence": sequence])
     }
 
-    private func outbound(_ itemID: SyncID) throws -> [SyncQueued<SyncOutboundPayload>] {
+    func outbound(_ itemID: SyncID) throws -> [SyncQueued<SyncOutboundPayload>] {
         try rows(.outbound, where: ["record_name": SyncRecordName.item(itemID).text]).map(Self.queued)
     }
 
-    private func outboundRows() throws -> [SyncQueued<SyncOutboundPayload>] {
+    func outboundRows() throws -> [SyncQueued<SyncOutboundPayload>] {
         try rows(.outbound).filter { row in
             guard case .string(let name) = row.columns[1].storage else {
                 throw SyncStorageError.rowRefused(table: SyncTable.outbound.rawValue)

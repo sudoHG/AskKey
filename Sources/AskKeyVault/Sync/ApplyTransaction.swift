@@ -186,8 +186,11 @@ struct SyncApplyTransaction {
     func route() throws -> SyncApplyRoute {
         if case .setAside = arrival.verdict { return .done(.setAside) }
         let record = try tables.itemRecord(version.itemID)
-        // An item ID names one record of one kind.
+        // An item ID names one record of one kind, and a branch record one original (Fable R1-6).
         if let record, record.kind != version.kind { return .done(.setAside) }
+        if version.kind == .branch, let record, let origin = try tables.branchOrigin(record), origin != version.originID {
+            return .done(.setAside)
+        }
         if version.meaning == .cleanup { return .cleanup(record) }
         if let record, try record.payload.applied?.version().digest == version.digest { return .wrapping(record) }
         if let record, try tables.builtVersion(record.itemID)?.value.version().digest == version.digest {

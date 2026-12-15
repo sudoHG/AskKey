@@ -23,8 +23,13 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
     /// version applies again. See `TombstoneMarker.swift`.
     package var deleted: Bool?
     /// A group item created on this Mac: its group appears to agents while it has no member
-    /// (credential-sync spec → Receiving → Groups). Never set by a remote version.
+    /// (credential-sync spec → Receiving → Groups). On a branch, one this Mac built for its own side,
+    /// which it never shows as a conflict with itself. Never set by a remote version.
     package var createdHere: Bool?
+    /// On an original record: the branch this Mac built for its own side of the conflict open on the
+    /// original (credential-sync spec → Conflicts). It stands for this Mac's side until a version that
+    /// dominates it or a resolution naming it applies, or this Mac resolves (`Conflict*`, `Resolution*`).
+    package var ownBranch: Data?
 
     package init(permission: SyncPermissionState? = nil) {
         self.permission = permission

@@ -37,17 +37,20 @@ extension SyncTables {
         return false
     }
 
-    /// A restriction-only version: this Mac's applied credential version with only its permission made
-    /// stricter, a recycle added or its expiry shortened, to what the intent (or an outstanding Hide)
-    /// asks for. Nil when the item was never published or nothing tightens. Nil too while a conflict on
-    /// the original is open: CloudKit holds the other side there, which a version built on the applied
-    /// one could never replace, so the restriction belongs on this Mac's branch (T8a).
+    /// A restriction-only version: this Mac's side with only its permission made stricter, a recycle added
+    /// or its expiry shortened, to what the intent (or an outstanding Hide) asks for. This Mac's side is its
+    /// applied credential version, or, while a conflict on the original is open, the branch it built for its
+    /// side (credential-sync spec → Explicit Hide: "a restriction-only version of this Mac's side, its branch
+    /// or the original"). Nil when the item was never published, nothing tightens, or a conflict is open on
+    /// the original with no branch of this Mac's: CloudKit holds the other side there, which a version built
+    /// on the applied one could never replace. A version that carries all a restriction-only intent asks
+    /// clears it, so nothing stays queued over a decision.
     func restriction(_ record: SyncItemRecord, intent: SyncIntent?, hidden: Bool = false,
                      now: Date) throws -> SyncBuildPlan? {
-        guard (record.payload.conflicts ?? []).isEmpty, let applied = try record.payload.applied?.version(),
-              applied.kind == .credential, case .credential(var object)? = try? SyncItemContent(applied) else {
+        guard let side = try restrictionSide(record), case .credential(var object)? = try? SyncItemContent(side) else {
             return nil
         }
+        let applied = side
         let original = object
         let permission = hidden ? CredentialPermission.hidden : intent?.permission
         if let permission, permission.strictness > object.permission.strictness { object.permission = permission }
@@ -63,16 +66,36 @@ extension SyncTables {
             object.expiresAt = expiry
         }
         guard object != original else { return nil }
-        return SyncBuildPlan(itemID: record.itemID, kind: .credential, base: applied.vector,
+        let carriesAll = intent.map { intent in
+            intent.revision == nil && intent.action != .delete && intent.resolves == nil
+                && (intent.permission.map { $0 == object.permission } ?? true)
+                && (intent.recycledAt != nil) == (object.deletedAt != nil)
+        } ?? false
+        let queued = carriesAll ? try pendingIntent(record.itemID)?.sequence : nil
+        return SyncBuildPlan(itemID: applied.itemID, kind: applied.kind, base: applied.vector,
                              contentFormat: SyncItemVersion.contentFormat, content: try SyncObjectCoding.encode(object),
-                             restrictionOnly: true, clears: nil)
+                             restrictionOnly: true, clears: queued, originID: applied.originID)
+    }
+
+    /// The version a restriction of this Mac's side builds on: the branch it built for its side of a conflict
+    /// on the original, unless that branch awaits confirmation; else the applied credential version while no
+    /// conflict is open on the original.
+    private func restrictionSide(_ record: SyncItemRecord) throws -> SyncItemVersion? {
+        if let raw = record.payload.ownBranch, let branch = SyncID(rawValue: raw),
+           try itemRecord(branch)?.payload.closed != true {
+            guard try builtVersion(branch) == nil else { return nil }
+            return try itemRecord(branch)?.payload.applied?.version()
+        }
+        guard (record.payload.conflicts ?? []).isEmpty, let applied = try record.payload.applied?.version(),
+              applied.kind == .credential else { return nil }
+        return applied
     }
 
     /// An outstanding Hide intent over an applied version that is not Hidden, with no intent of its own.
     func hiddenRepublish(_ record: SyncItemRecord, now: Date) throws -> SyncBuildPlan? {
         guard record.kind == .credential, let state = record.payload.permission, state.hasHideIntent,
-              let applied = try record.payload.applied?.version(),
-              case .credential(let object)? = try? SyncItemContent(applied),
+              let side = try restrictionSide(record),
+              case .credential(let object)? = try? SyncItemContent(side),
               state.needsHiddenPublished(over: object.permission) else { return nil }
         return try restriction(record, intent: nil, hidden: true, now: now)
     }

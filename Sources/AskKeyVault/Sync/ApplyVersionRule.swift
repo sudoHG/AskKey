@@ -55,6 +55,10 @@ extension SyncApplyTransaction {
         }
         if previous == nil {
             for source in try tables.undecidedHolds(on: version.itemID) { state.openHold(source: source) }
+            // A row created while a collision of its item stays open takes that collision's reason (Fable R2-1).
+            for stored in try tables.collisions(on: version.itemID) {
+                state.add(.collision(source: try stored.version().digest.rawValue, cap: try storedContent(stored).conflictCap))
+            }
         }
         state.fulfillHideIntent(confirmedCurrent: content.permission)
         row.id = id
@@ -138,15 +142,8 @@ extension SyncApplyTransaction {
             }
         }
         record.payload.conflicts = open.isEmpty ? nil : open
-        guard !version.resolves.isEmpty else { return lifted }
-        for var branch in try tables.branchRecords(origin: version.itemID) where branch.payload.closed != true {
-            guard let current = try branch.payload.applied?.version(), version.resolves.contains(current.digest) else {
-                continue
-            }
-            branch.payload.closed = true
-            try tables.save(branch)
-            lifted.append(branch.itemID.rawValue)
-        }
+        lifted += try closeNamedBranches(&record)
+        try releaseOwnBranch(&record)
         return lifted
     }
 }
