@@ -117,9 +117,11 @@ extension Vault {
         }
         try prepareSyncConflicts(writer: writer)
         let candidates = try store.readSyncTables { tables in
+            var candidates: [SyncID] = try tables.pendingIntents().map { try $0.value.item }
+            candidates += try tables.hiddenRepublishCandidates(now: now)
+            candidates += try tables.conflictCandidates()
             var seen = Set<SyncID>()
-            return try (tables.pendingIntents().map { try $0.value.item } + tables.hiddenRepublishCandidates(now: now)
-                + tables.conflictCandidates()).filter { seen.insert($0).inserted }
+            return candidates.filter { seen.insert($0).inserted }
         }
         var built: [SyncBuiltVersion] = []
         for itemID in candidates {

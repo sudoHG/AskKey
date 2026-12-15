@@ -89,9 +89,9 @@ extension SyncTables {
 
     /// Whether the original's resolution, or the new item before it, is still unsent or unconfirmed.
     private func resolutionWaits(_ record: SyncItemRecord, plan: SyncResolutionPlan) throws -> Bool {
-        if try pendingIntent(record.itemID)?.value.resolves == plan.resolves || builtVersion(record.itemID) != nil {
-            return true
-        }
+        let pending: [Data]? = try pendingIntent(record.itemID)?.value.resolves
+        if pending == plan.resolves { return true }
+        if try builtVersion(record.itemID) != nil { return true }
         guard let newItem = try plan.id(plan.newItemID), let created = try itemRecord(newItem) else { return false }
         return created.payload.applied == nil
     }
@@ -105,9 +105,11 @@ extension VaultStore {
             let plan = queued.value
             var done = try tables.itemRecord(try plan.origin) == nil
             if let branchID = try plan.id(plan.branchID) {
-                done = try done || tables.itemRecord(branchID)?.payload.applied?.version().meaning == .cleanup
+                let current: SyncItemVersion? = try tables.itemRecord(branchID)?.payload.applied?.version()
+                if current?.meaning == .cleanup { done = true }
             } else {
-                done = try done || tables.pendingIntent(try plan.origin)?.value.resolves != plan.resolves
+                let pending: [Data]? = try tables.pendingIntent(try plan.origin)?.value.resolves
+                if pending != plan.resolves { done = true }
             }
             if done { try tables.deleteOutbound(sequence: queued.sequence) }
         }

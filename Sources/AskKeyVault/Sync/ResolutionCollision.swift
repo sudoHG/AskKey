@@ -104,8 +104,8 @@ extension VaultStore {
         var record = try tables.itemRecord(itemID) ?? SyncItemRecord(itemID: itemID, kind: .credential)
         try tables.decideHeld(itemID: itemID, digest: held.version.digest)
         let pending = try tables.pendingIntent(itemID)?.value
-        var covering = try tables.ownVersion(record).map { try $0.vector.merged(with: held.version.vector) }
-            ?? held.version.vector
+        var covering: SyncVersionVector = held.version.vector
+        if let own = try tables.ownVersion(record) { covering = try covering.merged(with: own.vector) }
         if let base = try pending?.base?.vector() { covering = try covering.merged(with: base) }
         let base = SyncVersionReference(digest: held.version.digest, vector: covering)
         var changed: [String] = []

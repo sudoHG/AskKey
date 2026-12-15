@@ -55,10 +55,13 @@ extension SyncTables {
     /// The originals whose conflict a version built here meets with no pending intent, and the originals
     /// of resolution plans, which build their cleanup tombstones.
     func conflictCandidates() throws -> [SyncID] {
-        let built = try (itemRecords(kind: .credential) + itemRecords(kind: .group)).filter {
-            try !($0.payload.conflicts ?? []).isEmpty && builtVersion($0.itemID) != nil
-        }.map(\.itemID)
-        return try built + resolutionPlans().map { try $0.value.origin }
+        var candidates: [SyncID] = []
+        for record in try itemRecords(kind: .credential) + itemRecords(kind: .group) {
+            guard let conflicts = record.payload.conflicts, !conflicts.isEmpty else { continue }
+            if try builtVersion(record.itemID) != nil { candidates.append(record.itemID) }
+        }
+        for plan in try resolutionPlans() { candidates.append(try plan.value.origin) }
+        return candidates
     }
 
     /// Whether this Mac's side of the conflict on the original lives on an open branch it built.
@@ -195,9 +198,9 @@ extension VaultStore {
             guard let side = try tables.ownUnsentSide(record), side.intent != nil,
                   try tables.branchContent(side, writer: writer) == nil else { continue }
             let sources = try conflicts.map { try $0.version().digest.rawValue }
-            guard try tables.boundRecord(credentialID: id)?.permission().reasons.contains(where: {
-                $0.kind == .conflict && sources.contains($0.source) && !$0.isLocalOnly
-            }) == true else { continue }
+            guard let reasons = try tables.boundRecord(credentialID: id)?.permission().reasons else { continue }
+            let published = reasons.filter { reason in reason.kind == .conflict && !reason.isLocalOnly }
+            guard published.contains(where: { sources.contains($0.source) }) else { continue }
             _ = try updateSyncPermission(tables.db, credentialID: id) { state in
                 for reason in state.reasons where reason.kind == .conflict && sources.contains(reason.source) {
                     state.add(.conflict(source: reason.source, cap: reason.cap, isLocalOnly: true))

@@ -88,10 +88,11 @@ extension SyncTables {
     func conflictSides() throws -> [SyncConflictSides] {
         var all: [SyncConflictSides] = []
         for record in try itemRecords(kind: .credential) {
-            let sources = try (record.payload.conflicts ?? []).map { try $0.version().digest.rawValue }
-                + branchRecords(origin: record.itemID).filter {
-                    $0.payload.closed != true && $0.payload.createdHere != true
-                }.map(\.itemID.rawValue)
+            var sources: [Data] = try (record.payload.conflicts ?? []).map { try $0.version().digest.rawValue }
+            for branch in try branchRecords(origin: record.itemID)
+            where branch.payload.closed != true && branch.payload.createdHere != true {
+                sources.append(branch.itemID.rawValue)
+            }
             all += try sources.compactMap { try conflictSides(record, source: $0) }
         }
         return all

@@ -45,8 +45,11 @@ extension VaultStore {
         }
         let isChoice = write == .permissionChoice
         if state.localChangeLimit == .choicesAndHide, !(isChoice && chosen == .hidden) { throw refusal }
-        if state.localChangeLimit == .localOnlyConflict, current.deletedAt != proposed.deletedAt
-            || ((isChoice || proposed.permission != current.permission) && chosen != .hidden) { throw refusal }
+        if state.localChangeLimit == .localOnlyConflict {
+            let lifecycle: Bool = current.deletedAt != proposed.deletedAt
+            let otherChoice: Bool = (isChoice || proposed.permission != current.permission) && chosen != .hidden
+            if lifecycle || otherChoice { throw refusal }
+        }
         let choice = isChoice || proposed.permission != current.permission ? chosen : nil
         if choice != nil { state.choose(chosen) }
         proposed.permission = state.effective.rawValue

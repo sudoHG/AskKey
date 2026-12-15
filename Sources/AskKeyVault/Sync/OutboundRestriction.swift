@@ -66,15 +66,20 @@ extension SyncTables {
             object.expiresAt = expiry
         }
         guard object != original else { return nil }
-        let carriesAll = intent.map { intent in
-            intent.revision == nil && intent.action != .delete && intent.resolves == nil
-                && (intent.permission.map { $0 == object.permission } ?? true)
-                && (intent.recycledAt != nil) == (object.deletedAt != nil)
-        } ?? false
-        let queued = carriesAll ? try pendingIntent(record.itemID)?.sequence : nil
+        let queued = try Self.carriesAll(of: intent, object) ? pendingIntent(record.itemID)?.sequence : nil
         return SyncBuildPlan(itemID: applied.itemID, kind: applied.kind, base: applied.vector,
                              contentFormat: SyncItemVersion.contentFormat, content: try SyncObjectCoding.encode(object),
                              restrictionOnly: true, clears: queued, originID: applied.originID)
+    }
+
+    /// Whether a restriction-only version carrying `object` carries all the intent asks: it has no content,
+    /// deletion or resolution, and its permission and recycle state are the version's.
+    private static func carriesAll(of intent: SyncIntent?, _ object: BackupSnapshot.Credential) -> Bool {
+        guard let intent, intent.revision == nil, intent.action != .delete, intent.resolves == nil else { return false }
+        if let permission = intent.permission, permission != object.permission { return false }
+        let recycled: Bool = intent.recycledAt != nil
+        let published: Bool = object.deletedAt != nil
+        return recycled == published
     }
 
     /// The version a restriction of this Mac's side builds on: the branch it built for its side of a conflict
