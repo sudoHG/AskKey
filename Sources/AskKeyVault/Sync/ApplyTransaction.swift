@@ -24,7 +24,8 @@ package enum SyncApplyOutcome: Equatable, Sendable {
     case newer
     /// The version rule applied it.
     case applied
-    /// It dominates, but a freeze holds its content: only its restrictions applied.
+    /// A freeze holds part of it: only its restrictions applied. It dominates and its content
+    /// waits, or it would loosen an open conflict, or it is a cleanup.
     case restricted
     /// It conflicts with this Mac's version, or is a branch: its restrictions apply as a
     /// `conflict` reason until a resolution decides.

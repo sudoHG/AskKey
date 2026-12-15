@@ -18,18 +18,13 @@ extension Vault {
     package func applySyncItems(_ items: [SyncInboundItem], context: SyncApplyContext) throws -> [SyncApplyOutcome] {
         let key = try requireKey()
         guard try isSyncStorageAvailable else { throw SyncStorageError.unavailable }
-        // Read before the gate and any transaction: the read takes the device lock. Only a
-        // value that reads on is on.
-        let allowRemote = (try? syncAllowRemote(libraryID: context.eligibility.state.libraryID)) == .on
         var outcomes: [SyncApplyOutcome] = []
         for item in items {
             guard let arrival = prepareSyncArrival(item, eligibility: context.eligibility, key: key) else {
                 outcomes.append(.setAside)
                 continue
             }
-            let environment = SyncApplyEnvironment(eligibility: context.eligibility, allowRemote: allowRemote,
-                                                   frozen: context.frozen, now: currentDate)
-            outcomes.append(try applySyncArrival(arrival, environment: environment))
+            outcomes.append(try applySyncArrival(arrival, context: context))
         }
         return outcomes
     }
@@ -56,11 +51,15 @@ extension Vault {
     }
 
     /// One arrival under the background exclusive change: an agent operation that starts
-    /// meanwhile waits for it instead of failing, and a pause stays a pause. Every credential
-    /// whose row changed then ends its pending requests and approvals, leaves timed allowances
-    /// and prepared runs, and has its delivered files revoked, and the catalog changes.
+    /// meanwhile waits for it instead of failing, and a pause stays a pause. Use Allow from
+    /// other Macs is read for each arrival inside the change and before the transaction, in the
+    /// order turning it off takes (the read takes the device lock), so an arrival after the
+    /// person turns it off never applies a remote Allow; only a value that reads on is on.
+    /// Every credential whose row changed then ends its pending requests and approvals, leaves
+    /// timed allowances and prepared runs, and has its delivered files revoked, and the catalog
+    /// changes.
     private func applySyncArrival(_ arrival: SyncPreparedArrival,
-                                  environment: SyncApplyEnvironment) throws -> SyncApplyOutcome {
+                                  context: SyncApplyContext) throws -> SyncApplyOutcome {
         let deliveryManager = try fileDeliveryManager.get()
         let store = try store
         let wasPaused = try agentAccessGate.beginExclusiveChange(.background)
@@ -73,6 +72,9 @@ extension Vault {
             }
             finishCredentialChange(wasPaused: wasPaused, snapshotChanged: !changed.isEmpty)
         }
+        let allowRemote = (try? syncAllowRemote(libraryID: context.eligibility.state.libraryID)) == .on
+        let environment = SyncApplyEnvironment(eligibility: context.eligibility, allowRemote: allowRemote,
+                                               frozen: context.frozen, now: currentDate)
         let step = try store.db.write { db in try store.applySyncArrival(db, arrival, environment: environment) }
         changed = step.changed
         return step.outcome

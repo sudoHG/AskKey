@@ -21,7 +21,9 @@ extension SyncApplyTransaction {
     /// The version rule: the credential row becomes the version's content, with the base the
     /// permission table gives, the recycle state with its local clock, and the effective
     /// permission. The record keeps the version, the replaced one as its fallback when another
-    /// admission wrote it, and the state; what the version decides closes.
+    /// admission wrote it, and the state; what the version decides closes. Conflicts it leaves
+    /// open keep their recycle and shorter expiry in the row. A row created here takes the
+    /// undecided holds already stored for its item, a branch's included.
     private mutating func applyCredential(_ content: BackupSnapshot.Credential,
                                           record: SyncItemRecord?) throws -> SyncApplyOutcome {
         guard var row = arrival.record else { throw SyncContentError.invalid }
@@ -46,9 +48,15 @@ extension SyncApplyTransaction {
         try touch(id, previous == nil ? [] : .updated)
         state.applyVersion(permission: content.permission, allowRemote: environment.allowRemote)
         for source in try closeDecided(&record) { state.remove(.conflict, source: source) }
+        if previous == nil {
+            for source in try tables.undecidedHolds(on: version.itemID) { state.openHold(source: source) }
+        }
         state.fulfillHideIntent(confirmedCurrent: content.permission)
         row.id = id
         row.permission = state.effective.rawValue
+        let limits = try foldingOpenConflicts(of: record, into: arrival.content.limits(now: environment.now))
+        row.deletedAt = limits.deletedAt
+        row.expiresAt = limits.expiresAt
         try applyRecycleState(&row, previous: previous)
         if previous == nil {
             try store.credentialForPersistence(row).insert(db)
@@ -86,56 +94,6 @@ extension SyncApplyTransaction {
             try updatePermission(id) { $0.applyRestriction(permission: permission, allowRemote: allowRemote) }
         }
         try restrictRow(id)
-    }
-
-    /// Recycles the credential when the arrival recycles or deletes it, and shortens its
-    /// expiry to the arrival's when that is earlier. Neither is ever undone here.
-    mutating func restrictRow(_ id: String) throws {
-        guard let current = try currentRow(id) else { return }
-        try touch(id)
-        var row = current
-        let recycledAt: Date?
-        switch arrival.content {
-        case .credential(let content): recycledAt = content.deletedAt
-        case .tombstone: recycledAt = environment.now
-        case .group, .newer: recycledAt = nil
-        }
-        if let recycledAt {
-            if let kept = row.deletedAt {
-                try tables.keepRecycleClock(credentialID: id, deletedAt: kept)
-            } else {
-                row.deletedAt = sharedDateFormatter.string(from: recycledAt)
-                try tables.startRecycleClock(credentialID: id, at: environment.now)
-            }
-        }
-        if case .credential(let content) = arrival.content, let expiry = content.expiresAt {
-            let stored = try row.expiresAt.map { value -> Date in
-                guard let date = sharedDateFormatter.date(from: value) else {
-                    throw VaultError.databaseError("Credential expiry is not a valid timestamp.")
-                }
-                return date
-            }
-            if stored.map({ expiry < $0 }) ?? true { row.expiresAt = sharedDateFormatter.string(from: expiry) }
-        }
-        guard row.deletedAt != current.deletedAt || row.expiresAt != current.expiresAt else { return }
-        try store.credentialForPersistence(row).update(db)
-    }
-
-    /// The version's recycle state with the local recycle clock: a remote recycle of a
-    /// credential not in the bin starts the clock now; a credential already in the bin keeps
-    /// its time and clock, written from its `deleted_at` if missing; a restore ends the clock.
-    private func applyRecycleState(_ row: inout CredentialRecord, previous: CredentialRecord?) throws {
-        switch (previous?.deletedAt, row.deletedAt) {
-        case (nil, nil):
-            break
-        case (nil, .some):
-            try tables.startRecycleClock(credentialID: row.id, at: environment.now)
-        case (.some(let kept), .some):
-            row.deletedAt = kept
-            try tables.keepRecycleClock(credentialID: row.id, deletedAt: kept)
-        case (.some, nil):
-            try tables.deleteRecycleClocks(credentialIDs: [row.id])
-        }
     }
 
     /// Closes what an applied version of the original decides: every open conflicting version

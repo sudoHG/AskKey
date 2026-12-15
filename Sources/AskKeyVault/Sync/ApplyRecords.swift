@@ -138,6 +138,19 @@ extension SyncTables {
                  payload: try encoder.encode(SyncHeldArrival(version: SyncStoredVersion(item))))
     }
 
+    /// The digests of undecided holds from ended admissions on `itemID` or on a branch whose
+    /// origin it is: the holds a credential bound to that item must carry.
+    func undecidedHolds(on itemID: SyncID) throws -> [Data] {
+        try rows(.held, where: ["reason": SyncHeldReason.endedAdmission.rawValue]).compactMap { row in
+            guard let held = try? PropertyListDecoder().decode(SyncHeldArrival.self, from: row.payload) else {
+                throw SyncStorageError.rowRefused(table: SyncTable.held.rawValue)
+            }
+            let version = try held.version.version()
+            guard !held.decided, version.itemID == itemID || version.originID == itemID else { return nil }
+            return version.digest.rawValue
+        }
+    }
+
     /// Every version held from an ended admission. Exclusions are final, so these are what
     /// `SyncEligibility` takes as `excluded`.
     package func heldDigests() throws -> Set<SyncDigest> {
