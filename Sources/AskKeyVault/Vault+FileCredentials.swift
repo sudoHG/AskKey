@@ -57,6 +57,7 @@ extension Vault {
             guard let record = try store.fetchCredential(id: credentialID) else {
                 throw VaultError.credentialUnavailable
             }
+            try requireNoSyncDecision(credentialIDs: [credentialID])
             trustedCredentialName = try VaultCrypto.decrypt(record.encryptedDisplayName, using: key)
         case .create:
             currentDigest = nil
@@ -206,8 +207,14 @@ extension Vault {
         }
         let write = FrozenAgentTextWrite(operationID: frozen.operationID, digest: digest,
             approvalRequest: approval, credentialExpiresAt: nil, mutation: mutation)
-        _ = try store.commitAgentTextWrite(write, requestID: requestID, capabilityDigest: capabilityDigest,
-            clock: { currentDate }, resultDigest: frozen.digest, expectedFileDigest: expectedFileDigest)
+        do {
+            _ = try store.commitAgentTextWrite(write, requestID: requestID, capabilityDigest: capabilityDigest,
+                clock: { currentDate }, resultDigest: frozen.digest, expectedFileDigest: expectedFileDigest)
+        } catch VaultError.credentialSyncDecisionPending {
+            // A sync decision opened after approval: this write ends alone.
+            _ = try? approvalRequests.cancel(requestID: requestID, capability: capability, operationRequest: approval)
+            throw VaultError.credentialUnavailable
+        }
         brokerRequests.cancelPending(credentialID: frozen.credentialID)
         approvalRequests.cancelPending(credentialID: frozen.credentialID)
         deliveryManager.revoke(credentialID: frozen.credentialID)

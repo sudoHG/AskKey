@@ -96,6 +96,13 @@ extension Vault {
             approvalRequests.cancelPending(credentialID: result.credentialID)
             snapshotChanged = true
             return result
+        } catch VaultError.credentialSyncDecisionPending {
+            // A sync decision opened after approval: this write ends alone. Unlike expiry, it
+            // leaves every other request and approval for the credential in place.
+            _ = try? approvalRequests.cancel(requestID: requestID, capability: capability,
+                                             operationRequest: frozen.approvalRequest)
+            agentTextWrites.remove(operationID: request.operationID)
+            throw VaultError.credentialUnavailable
         } catch VaultError.credentialUnavailable {
             cancelAgentWritesForExpiry(credentialID: frozen.approvalRequest.credentialID)
             throw VaultError.credentialUnavailable

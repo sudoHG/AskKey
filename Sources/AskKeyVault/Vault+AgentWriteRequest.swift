@@ -76,6 +76,7 @@ extension Vault {
             }
             candidate = try freezeAgentTextWrite(request, digest: digest, key: key, files: files)
         }
+        try requireNoSyncDecision(credentialIDs: [candidate.approvalRequest.credentialID])
         let reservation = try agentTextWrites.store(candidate)
         do {
             let ticket = try approvalRequests.submit(

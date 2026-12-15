@@ -32,17 +32,22 @@ extension Vault {
     }
 
     /// Opens `reason` on each credential, or replaces the cap of the open reason with
-    /// its kind and source. Every credential must be bound to an item.
+    /// its kind and source. Every credential must be bound to an item; a mapping kept
+    /// after its credential was deleted permanently has no row to restrict and is skipped,
+    /// so it never aborts the rest of the batch.
     @discardableResult
     package func addSyncRestriction(_ reason: SyncRestrictionReason,
                                     credentialIDs: [String]) throws -> [SyncPermissionChange] {
         try changeSyncPermissions(gate: .background) { store, changes in
             changes = try store.db.write { db in
-                try credentialIDs.map { id in
-                    guard let change = try store.updateSyncPermission(db, credentialID: id, { $0.add(reason) }) else {
+                try credentialIDs.compactMap { id in
+                    if let change = try store.updateSyncPermission(db, credentialID: id, { $0.add(reason) }) {
+                        return change
+                    }
+                    guard try store.syncTables(in: db)?.boundRecord(credentialID: id) != nil else {
                         throw VaultError.credentialNotFound(id)
                     }
-                    return change
+                    return nil
                 }
             }
         }

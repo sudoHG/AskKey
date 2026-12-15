@@ -45,7 +45,7 @@ extension BackupSnapshot: Codable {
     }
 }
 
-private struct CodedCredential: Codable {
+struct CodedCredential: Codable {
     let credential: BackupSnapshot.Credential
 
     init(_ credential: BackupSnapshot.Credential) { self.credential = credential }

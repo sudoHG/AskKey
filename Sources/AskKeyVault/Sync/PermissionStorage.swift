@@ -9,6 +9,14 @@ import GRDB
 package struct SyncRecordPayload: Codable, Equatable, Sendable {
     /// The base permission, restriction reasons and Hide intent of a bound credential.
     package var permission: SyncPermissionState?
+    /// The applied version: a credential's or group's current version, or a branch's.
+    package var applied: SyncStoredVersion?
+    /// The version the applied one replaced, kept when another admission wrote it.
+    package var fallback: SyncStoredVersion?
+    /// Concurrent versions of the original record still open as conflicts here.
+    package var conflicts: [SyncStoredVersion]?
+    /// A branch closed by a resolution naming it or by its cleanup tombstone.
+    package var closed: Bool?
 
     package init(permission: SyncPermissionState? = nil) {
         self.permission = permission

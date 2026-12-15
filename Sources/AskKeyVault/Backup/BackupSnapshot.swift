@@ -71,7 +71,7 @@ struct BackupSnapshot: Equatable {
 }
 
 extension BackupSnapshot.Credential {
-    fileprivate func validate(groups: Set<String>) throws {
+    func validate(groups: Set<String>) throws {
         guard (try? CredentialName.displayName(from: name)) == name else {
             throw BackupContentsIssue.invalidCredential
         }

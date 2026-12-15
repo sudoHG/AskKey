@@ -77,7 +77,7 @@ extension VaultStore {
                 try requireAgentWriteCredentialUnexpired(current, at: committedAt)
                 guard frozen.componentChanges.isEmpty || rebuildComponents != nil else { throw BrokerApprovalError.invalidRequest }
                 var prepared = try rebuildComponents?(current) ?? record
-                try applyLocalSyncChange(db, current: current, proposed: &prepared, refusal: .credentialUnavailable)
+                try applyLocalSyncChange(db, current: current, proposed: &prepared, refusal: .credentialSyncDecisionPending)
                 try credentialForPersistence(prepared).update(db)
                 credentialID = record.id
                 operation = .modify
@@ -92,7 +92,7 @@ extension VaultStore {
                 try requireAgentWriteCredentialUnexpired(current, at: committedAt)
                 var recycled = current
                 recycled.deletedAt = deletedAt
-                try applyLocalSyncChange(db, current: current, proposed: &recycled, refusal: .credentialUnavailable)
+                try applyLocalSyncChange(db, current: current, proposed: &recycled, refusal: .credentialSyncDecisionPending)
                 try credentialForPersistence(recycled).update(db)
                 credentialID = id
                 operation = .delete

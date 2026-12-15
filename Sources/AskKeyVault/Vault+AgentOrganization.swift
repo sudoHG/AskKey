@@ -20,6 +20,7 @@ extension Vault {
             let existing = agentOrganizations.entry(operationID: request.operationID)
             let frozen = try existing ?? freezeAgentOrganization(request, digest: digest, key: requireKey())
             guard frozen.digest == digest else { throw BrokerApprovalError.payloadMismatch }
+            try requireNoSyncDecision(credentialIDs: frozen.after.map(\.id))
             try agentOrganizations.store(frozen)
             do {
                 let ticket = try approvalRequests.submit(frozen.approvalRequest,
@@ -68,10 +69,18 @@ extension Vault {
             guard frozen.digest == digest else { throw BrokerApprovalError.payloadMismatch }
             var succeeded = false
             defer { recordAgentOrganizationAccess(frozen.approvalRequest, result: succeeded ? .allowed : .failed) }
-            let result = try approvalRequests.consumeApproved(requestID: requestID, capability: capability,
-                operationRequest: frozen.approvalRequest) {
-                try store.commitAgentOrganization(frozen, requestID: requestID, capabilityDigest: capabilityDigest,
-                    key: requireKey(), clock: { currentDate })
+            let result: AgentTextWriteResult
+            do {
+                result = try approvalRequests.consumeApproved(requestID: requestID, capability: capability,
+                    operationRequest: frozen.approvalRequest) {
+                    try store.commitAgentOrganization(frozen, requestID: requestID, capabilityDigest: capabilityDigest,
+                        key: requireKey(), clock: { currentDate })
+                }
+            } catch VaultError.credentialSyncDecisionPending {
+                // A sync decision opened after approval: this organization ends alone.
+                _ = try? approvalRequests.cancel(requestID: requestID, capability: capability,
+                                                 operationRequest: frozen.approvalRequest)
+                throw VaultError.credentialUnavailable
             }
             succeeded = true
             for id in frozen.approvalRequest.organizationCredentialIDs ?? [] {
