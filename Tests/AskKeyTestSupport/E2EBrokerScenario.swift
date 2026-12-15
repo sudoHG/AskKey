@@ -129,7 +129,9 @@ final class E2EBrokerScenario {
             for (name, permission) in [("Staging API", CredentialPermission.ask), ("Legacy API", .ask), ("Hidden CI Token", .hidden), ("Retired CI Token", .ask)] {
                 let credential = try Vault.shared.createTextCredential(.init(name: name, value: "synthetic-organization-token",
                     groupName: "Old Services", permission: permission), using: .allow)
-                if name == "Retired CI Token" { try Vault.shared.deleteTextCredential(id: credential.id, using: .allow) }
+                if name == "Retired CI Token" {
+                    try Vault.shared.deleteTextCredential(id: credential.id, expectedTag: credential.rowTag, using: .allow)
+                }
             }
             for (name, group, permission, recycled) in [
                 ("Private Service Token", "Existing Private Services", CredentialPermission.hidden, false),
@@ -140,7 +142,9 @@ final class E2EBrokerScenario {
             ] {
                 let credential = try Vault.shared.createTextCredential(.init(name: name, value: "synthetic-organization-token",
                     groupName: group, permission: permission), using: .allow)
-                if recycled { try Vault.shared.deleteTextCredential(id: credential.id, using: .allow) }
+                if recycled {
+                    try Vault.shared.deleteTextCredential(id: credential.id, expectedTag: credential.rowTag, using: .allow)
+                }
             }
         } catch {
             Vault.shared.endManagementSession()

@@ -3,19 +3,34 @@ import GRDB
 import AskKeyBroker
 
 extension VaultStore {
-    func insertCredential(_ record: CredentialRecord) throws {
+    /// Returns the stored row's tag.
+    @discardableResult
+    func insertCredential(_ record: CredentialRecord) throws -> CredentialRowTag {
         try db.write { db in
-            try credentialForPersistence(record).insert(db)
+            let sealed = try credentialForPersistence(record)
+            try sealed.insert(db)
+            return CredentialRowTag(sealed)
         }
     }
 
-    func updateCredential(_ record: CredentialRecord) throws {
+    /// Returns the stored row's tag.
+    @discardableResult
+    func updateCredential(_ record: CredentialRecord) throws -> CredentialRowTag {
         try db.write { db in
             guard let current = try CredentialRecord.fetchOne(db, key: record.id) else {
                 throw VaultError.credentialNotFound(record.id)
             }
             _ = try authenticatedCredential(current)
-            try credentialForPersistence(record).update(db)
+            let sealed = try credentialForPersistence(record)
+            try sealed.update(db)
+            return CredentialRowTag(sealed)
+        }
+    }
+
+    /// The authenticated tag of the row with this ID, recycled or not.
+    func credentialRowTag(id: String) throws -> CredentialRowTag? {
+        try db.read { db in
+            try CredentialRecord.fetchOne(db, key: id).map { CredentialRowTag(try authenticatedCredential($0)) }
         }
     }
 

@@ -283,6 +283,7 @@ struct FrozenFileImportPage: View {
                 Task {
                     if await vault.replaceImportedBundleCredential(
                         id: existingCredential.id,
+                        expectedTag: existingCredential.rowTag,
                         components: components
                     ) {
                         onReplaced(existingCredential.id)

@@ -16,29 +16,29 @@ extension Vault {
             existing: nil
         )
         try checkDeliveryMappings(prepared, replacing: nil, key: key)
-        try store.insertCredential(prepared)
-        return try managedCredential(from: prepared, key: key, includeSecrets: false)
+        let tag = try store.insertCredential(prepared)
+        return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
         }
     }
 
     public func updateBundleCredential(
         id: String,
+        expectedTag: CredentialRowTag,
         _ input: BundleCredentialInput,
         using authenticator: ManagementAuthenticator
     ) throws -> ManagedTextCredential {
         try requireManagementSession()
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         let key = try requireKey()
-        let prepared = try performCredentialMutation(id: id) {
+        let (prepared, tag) = try performCredentialMutation(id: id, gate: .management, expectedTag: expectedTag) {
             guard let existing = try store.fetchCredential(id: id) else {
                 throw VaultError.credentialNotFound(id)
             }
             let prepared = try preparedBundleRecord(from: input, id: id, key: key, existing: existing)
             try checkDeliveryMappings(prepared, replacing: existing, key: key)
-            try store.updateCredential(prepared)
-            return prepared
+            return (prepared, try store.updateCredential(prepared))
         }
-        return try managedCredential(from: prepared, key: key, includeSecrets: false)
+        return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
     }
 
     /// Replaces imported material without reconstructing redacted management
@@ -47,6 +47,7 @@ extension Vault {
     /// masking (`CredentialImportReplacement`).
     public func replaceImportedBundleCredential(
         id: String,
+        expectedTag: CredentialRowTag,
         components: [CredentialComponentInput],
         using authenticator: ManagementAuthenticator
     ) throws -> ManagedTextCredential {
@@ -54,7 +55,7 @@ extension Vault {
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         let key = try requireKey()
         let imported = try CredentialBundleValidator.validatedComponents(components)
-        let prepared = try performCredentialMutation(id: id) {
+        let (prepared, tag) = try performCredentialMutation(id: id, gate: .management, expectedTag: expectedTag) {
             guard let stored = try store.fetchCredential(id: id) else {
                 throw VaultError.credentialNotFound(id)
             }
@@ -79,10 +80,9 @@ extension Vault {
             existing.contentDigest = nil
             existing.updatedAt = sharedDateFormatter.string(from: currentDate)
             try checkDeliveryMappings(existing, replacing: stored, key: key)
-            try store.updateCredential(existing)
-            return existing
+            return (existing, try store.updateCredential(existing))
         }
-        return try managedCredential(from: prepared, key: key, includeSecrets: false)
+        return try managedCredential(from: prepared, key: key, includeSecrets: false, rowTag: tag)
     }
 
     /// Masking by item name. Only bundles store it; single items are masked.

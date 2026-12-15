@@ -31,6 +31,8 @@ struct CredentialEditorView: View {
     @State var isEnvImport = false
     @State var importConflictChoice = FrozenImportConflictChoice.skip
     @State private var moreExpanded = false
+    /// The row the editor opened; a later reload of `credential` does not move it.
+    @State var loadedRowTag: CredentialRowTag
 
     init(
         credential: ManagedTextCredential?,
@@ -47,6 +49,7 @@ struct CredentialEditorView: View {
         self.onClose = onClose
         self.onChooseAnotherType = onChooseAnotherType
         pendingImport = credential == nil ? [] : initialImport
+        _loadedRowTag = State(initialValue: credential?.rowTag ?? .unloaded)
         _name = State(initialValue: credential?.name ?? "")
         _value = State(initialValue: "")
         _usageInstructions = State(initialValue: credential?.usageInstructions ?? "")

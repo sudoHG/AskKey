@@ -2,18 +2,42 @@ import Foundation
 import AskKeyBroker
 
 final class AgentAccessGate: @unchecked Sendable {
+    /// Who holds an exclusive change (credential-sync spec → Receiving → Background gate).
+    enum ChangeKind: Sendable {
+        /// A local change: an agent operation that starts during it fails with
+        /// `agent_access_paused`.
+        case management
+        /// A remote change applying: an agent operation that starts during it,
+        /// while access was on, waits up to `backgroundWait` for it to end, then
+        /// fails with `request_rejected`. It never lifts or reports a pause.
+        case background
+    }
+
     private enum State { case active, paused, invalid }
 
+    let backgroundWait: TimeInterval
     private let condition = NSCondition()
     private var state: State = .paused
     private var activeOperations = 0
     private var changing = false
+    /// Set while the exclusive change is a background one, with the state it found.
+    private var backgroundChange = false
+    private var backgroundChangeWasPaused = false
     private var policyReadPaused = false
     private var mayRetryPolicyReadAfterChange = false
     private var ownershipRevoked = false
 
+    init(backgroundWait: TimeInterval = 10) {
+        self.backgroundWait = backgroundWait
+    }
+
     func beginAgentOperation(validating policy: () throws -> Void = {}) throws {
         condition.lock(); defer { condition.unlock() }
+        let deadline = Date().addingTimeInterval(backgroundWait)
+        while backgroundChange, !backgroundChangeWasPaused, state != .invalid {
+            guard Date() < deadline else { throw BrokerProviderError.requestRejected }
+            _ = condition.wait(until: deadline)
+        }
         guard state != .invalid else { throw invalidStateError }
         // A transient policy-read pause may recover on the next request. An
         // exclusive mutation still owns its pause until endExclusiveChange.
@@ -76,7 +100,15 @@ final class AgentAccessGate: @unchecked Sendable {
     /// ability to operate while access was already paused.
     func beginExclusiveAgentChange() throws -> Bool {
         condition.lock()
-        while changing { condition.wait() }
+        let deadline = Date().addingTimeInterval(backgroundWait)
+        while changing {
+            guard backgroundChange else { condition.wait(); continue }
+            guard Date() < deadline else {
+                condition.unlock()
+                throw BrokerProviderError.requestRejected
+            }
+            _ = condition.wait(until: deadline)
+        }
         guard state == .active else {
             let error: Error = state == .paused ? VaultError.agentAccessPaused : invalidStateError
             condition.unlock()
@@ -90,7 +122,7 @@ final class AgentAccessGate: @unchecked Sendable {
         return false
     }
 
-    func beginExclusiveChange(reopening: Bool = false) throws -> Bool {
+    func beginExclusiveChange(_ kind: ChangeKind = .management, reopening: Bool = false) throws -> Bool {
         condition.lock()
         while changing { condition.wait() }
         guard state != .invalid else {
@@ -100,6 +132,8 @@ final class AgentAccessGate: @unchecked Sendable {
         changing = true
         mayRetryPolicyReadAfterChange = reopening || state == .active || policyReadPaused
         let wasPaused = state == .paused
+        backgroundChange = kind == .background
+        backgroundChangeWasPaused = wasPaused
         state = .paused
         while activeOperations > 0 { condition.wait() }
         condition.unlock()
@@ -111,6 +145,7 @@ final class AgentAccessGate: @unchecked Sendable {
         state = paused || ownershipRevoked ? .paused : .active
         policyReadPaused = paused && retryPolicyRead && mayRetryPolicyReadAfterChange && !ownershipRevoked
         changing = false
+        backgroundChange = false
         condition.broadcast()
         condition.unlock()
     }
@@ -126,7 +161,7 @@ final class AgentAccessGate: @unchecked Sendable {
         condition.lock(); defer { condition.unlock() }
         switch state {
         case .active: return false
-        case .paused: return true
+        case .paused: return !backgroundChange || backgroundChangeWasPaused || ownershipRevoked
         case .invalid: throw invalidStateError
         }
     }

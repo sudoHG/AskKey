@@ -12,22 +12,26 @@ extension Vault {
 
     public func restoreRecycledTextCredential(
         id: String,
+        expectedTag: CredentialRowTag,
         using authenticator: ManagementAuthenticator
     ) throws {
         try requireManagementSession()
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         _ = try requireKey()
-        try performRecycledCredentialMutation(id: id) { try store.restoreCredential(id: id) }
+        try performRecycledCredentialMutation(id: id, expectedTag: expectedTag) { try store.restoreCredential(id: id) }
     }
 
     public func permanentlyDeleteRecycledTextCredential(
         id: String,
+        expectedTag: CredentialRowTag,
         using authenticator: ManagementAuthenticator
     ) throws {
         try requireManagementSession()
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         _ = try requireKey()
-        try performRecycledCredentialMutation(id: id) { try store.deleteRecycledCredential(id: id) }
+        try performRecycledCredentialMutation(id: id, expectedTag: expectedTag) {
+            try store.deleteRecycledCredential(id: id)
+        }
     }
 
     /// Returns the purged credential IDs.
@@ -63,11 +67,13 @@ extension Vault {
 
     private func performRecycledCredentialMutation(
         id: String,
+        expectedTag: CredentialRowTag,
         _ mutation: () throws -> Void
     ) throws {
         let wasPaused = try agentAccessGate.beginExclusiveChange()
         var changed = false
         defer { finishCredentialChange(wasPaused: wasPaused, snapshotChanged: changed) }
+        try requireLoadedRow(id: id, expectedTag: expectedTag)
         try mutation()
         brokerRequests.cancelPending(credentialID: id)
         approvalRequests.cancelPending(credentialID: id)
