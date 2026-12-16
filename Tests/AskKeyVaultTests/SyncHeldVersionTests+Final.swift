@@ -330,18 +330,30 @@ extension SyncHeldVersionTests {
         XCTAssertEqual(republished.vector.compare(kept.vector), .concurrent)
         XCTAssertEqual(republished.vector.compare(branch.vector), .dominates)
         XCTAssertEqual(try object(republished.content).components.first?.value, .text("synthetic-here"))
+        XCTAssertFalse(try conflict(library).isReady, "built, not yet confirmed")
         try confirm(library, built)
         XCTAssertTrue(try conflict(library).isReady)
+        // The branch's reason, from its item, with its content's cap (Astra R1-6).
+        let reasons = { (library: SyncPermissionLibrary, id: String) in
+            try library.state(id).reasons.filter { $0.kind == .conflict }
+        }
+        let here = try reasons(library, try credentialID(library, item))
+        XCTAssertEqual(here.map(\.source), [branch.itemID.rawValue])
+        XCTAssertEqual(here.map(\.cap), [.ask])
 
         for order in [[first, arrival(kept), arrival(branch), arrival(republished)],
-                      [first, arrival(branch), arrival(kept), arrival(republished)]] {
+                      [first, arrival(branch), arrival(kept), arrival(republished)],
+                      [first, arrival(republished), arrival(kept)],
+                      [first, arrival(republished), arrival(kept), arrival(branch)]] {
             let other = try secondMac(library)
             for arrival in order {
                 _ = try other.vault.applySyncItems([arrival], context: macs.context(excluded: try other.vault.syncHeldDigests()))
             }
-            XCTAssertEqual(try other.vault.syncConflicts().count, 1, "the conflict, whichever came first")
+            XCTAssertEqual(try other.vault.syncConflicts().map(\.source), [branch.itemID.rawValue],
+                           "the conflict, whichever came first")
             let id = try credentialID(other, item)
-            XCTAssertTrue(try other.state(id).reasons.contains { $0.kind == .conflict }, "with its cap")
+            XCTAssertEqual(try reasons(other, id).map(\.source), [branch.itemID.rawValue], "with its source")
+            XCTAssertEqual(try reasons(other, id).map(\.cap), [.ask], "and its cap")
             XCTAssertEqual(try value(other, id), "synthetic-b")
         }
     }

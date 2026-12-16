@@ -25,13 +25,16 @@ package enum SyncSendWait: Codable, Equatable, Sendable {
     case setAside(recordName: String)
 }
 
-/// The waiting change a Keep turned into a branch (credential-sync spec → Holds: "with a waiting send, Keep
-/// turns the waiting change into a branch"), queued under the branch's record name. The branch is built once
-/// the kept version is, so it takes the higher counter and stays concurrent with it.
+/// What a Keep queues to publish as a branch of the original, under the branch's record name: the waiting change
+/// a Keep turned into a branch (credential-sync spec → Holds: "with a waiting send, Keep turns the waiting change
+/// into a branch") under a new branch item, or the content of this Mac's own branch Keep released, under that
+/// branch's existing item (`releaseOrphanedOwnBranch`). Either is built once the kept version is, so it takes the
+/// higher counter and stays concurrent with it. A branch that closes first retires its plan.
 package struct SyncHeldPlan: Codable, Equatable, Sendable {
     package let originID: Data
     package let branchID: Data
-    /// This Mac's waiting change, with its content made explicit: a revision, or a deletion.
+    /// The content to publish, made explicit: a revision, or a deletion. For a waiting change, this Mac's change;
+    /// for a released branch, the branch's content on the branch's own vector.
     package let waiting: SyncIntent
 }
 

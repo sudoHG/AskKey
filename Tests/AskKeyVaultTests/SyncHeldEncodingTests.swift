@@ -86,6 +86,20 @@ final class SyncHeldEncodingTests: XCTestCase {
         let outbound = SyncOutboundPayload(held: plan)
         try assertPinned(outbound, ["held": ["originID": item, "branchID": device, "waiting": intent]])
         try assertPinned(SyncOutboundPayload(built: built), ["built": builtPlist])
+        // Each flag alone, so swapped keys would fail (Astra R1-7).
+        let plain: [String: Any] = ["bytes": Data([4]), "epoch": 2, "restrictionOnly": false]
+        var withoutRevision = try decode(SyncBuiltVersion.self, plain)
+        withoutRevision.withoutRevision = true
+        try assertPinned(withoutRevision, plain.merging(["withoutRevision": true]) { $1 })
+        var chosen = try decode(SyncBuiltVersion.self, plain)
+        chosen.choosesPermission = true
+        try assertPinned(chosen, plain.merging(["choosesPermission": true]) { $1 })
+        XCTAssertNil(try decode(SyncBuiltVersion.self, plain.merging(["choosesPermission": true]) { $1 }).withoutRevision)
+        XCTAssertNil(try decode(SyncBuiltVersion.self, plain.merging(["withoutRevision": true]) { $1 }).choosesPermission)
+        var released = SyncRecordPayload()
+        released.republishing = true
+        try assertPinned(released, ["republishing": true])
+        XCTAssertNil(try decode(SyncRecordPayload.self, [:]).republishing)
     }
 
     // MARK: Helpers

@@ -74,7 +74,7 @@ extension SyncTables {
     }
 
     private func keptBranchPlan(_ record: SyncItemRecord, writer: DeviceID) throws -> SyncBuildPlan? {
-        guard let queued = try heldPlan(branchID: record.itemID) else { return nil }
+        guard record.payload.closed != true, let queued = try heldPlan(branchID: record.itemID) else { return nil }
         let waiting = queued.value.waiting
         guard let origin = SyncID(rawValue: queued.value.originID), let original = try itemRecord(origin) else {
             throw SyncStorageError.rowRefused(table: SyncTable.outbound.rawValue)
@@ -98,13 +98,30 @@ extension SyncTables {
     }
 }
 
+extension SyncTables {
+    /// Saves a branch that closes, with what it would still publish retired in the same transaction: its queued
+    /// kept or republish plan, and its republish marker. When another Mac closed it, a version of it built here and
+    /// unconfirmed, other than a cleanup, leaves the send queue too (Astra R2-1). When this Mac's own resolution
+    /// closes it (`keepingBuilt`), that version is the one the resolution names, and it stays due, so the plan's
+    /// cleanup, which waits for it, can follow (fix round 5).
+    func retirePublications(ofClosed branch: inout SyncItemRecord, keepingBuilt: Bool = false) throws {
+        branch.payload.republishing = nil
+        try save(branch)
+        if let plan = try heldPlan(branchID: branch.itemID) { try deleteOutbound(sequence: plan.sequence) }
+        if !keepingBuilt, let built = try builtVersion(branch.itemID), try built.value.version().meaning != .cleanup {
+            try deleteOutbound(sequence: built.sequence)
+        }
+    }
+}
+
 extension VaultStore {
     /// A hold build's effect, in its transaction; returns the credentials whose row changed.
     func applyHeldBuildEffect(_ tables: SyncTables, _ plan: SyncBuildPlan, _ effect: SyncHeldBuildEffect) throws
         -> [String] {
         switch effect {
         case .keptBranch(let origin, let cap):
-            guard let id = try tables.itemRecord(origin)?.credentialID else { return [] }
+            guard try tables.itemRecord(plan.itemID)?.payload.closed != true,
+                  let id = try tables.itemRecord(origin)?.credentialID else { return [] }
             let source = plan.itemID.rawValue
             let change = try updateSyncPermission(tables.db, credentialID: id) { $0.add(.conflict(source: source, cap: cap)) }
             return change?.changed == true ? [id] : []

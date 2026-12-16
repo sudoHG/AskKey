@@ -35,6 +35,10 @@ extension VaultStore {
             return (true, changed)
         }
         try record.apply(item)
+        // A released branch's republished version, once its plan is built, is the one confirmed here.
+        if record.payload.republishing == true, try tables.heldPlan(branchID: itemID) == nil {
+            record.payload.republishing = nil
+        }
         try tables.save(record)
         if built.value.restrictionOnly, var intent = try tables.pendingIntent(itemID)?.value {
             // A pending resolution keeps the pointwise maximum it was chosen on (Astra R1-6).

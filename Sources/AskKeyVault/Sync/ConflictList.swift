@@ -37,8 +37,8 @@ package struct SyncConflict: Equatable, Sendable {
     /// The Mac whose version meets this Mac's.
     package let otherWriter: DeviceID
     /// False until a build carries this Mac's unsent side onto a branch (or finds it local-only), while an
-    /// earlier resolution of the same original is unsent, and for an arrived branch while a conflict on the
-    /// original is open, which is decided first.
+    /// earlier resolution of the same original is unsent, for an arrived branch while a conflict on the original
+    /// is open, which is decided first, and for a branch Keep released until its republished version is confirmed.
     package let isReady: Bool
     /// What the person decides on: both displayed sides and this Mac's unsent change, if any. A choice passes it
     /// back, and is refused if it changed (Astra R1-7).
@@ -149,12 +149,9 @@ extension SyncTables {
            let stored = try branch.payload.applied ?? keptBranchVersion(branchID) {
             let other = try stored.version()
             let own = try ownVersion(record)
-            // A withdrawn version is not this Mac's side until its hold is decided ("held first"). A branch Keep
-            // released is decided once its republished version, queued or built, is confirmed (`HeldDecisionStore`).
-            var ready: Bool = try own.map { try !isUndecidedHeld($0) } ?? false
-            if branch.payload.applied != nil, try heldPlan(branchID: branchID) != nil || builtVersion(branchID) != nil {
-                ready = false
-            }
+            // A withdrawn version is not this Mac's side until its hold is decided ("held first"), and a branch
+            // Keep released not until its republished version is confirmed (`SyncRecordPayload.republishing`).
+            let ready: Bool = try branch.payload.republishing != true && own.map { try !isUndecidedHeld($0) } ?? false
             // A pending covering version's base joins this Mac's side, so a resolution covers it too (Astra R2-3).
             var mineVector = own?.vector
             if let base = try pendingIntent(record.itemID)?.value.base?.vector() {

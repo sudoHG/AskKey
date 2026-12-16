@@ -105,7 +105,9 @@ extension VaultStore {
 }
 
 extension SyncTables {
-    /// Whether the intent's change was made on a version held from an ended admission.
+    /// Whether the intent's change was made on a version held from an ended admission. Defence in depth: Discard
+    /// decides such a change through `fallbackRecycle` on every path tested here; this also covers a change the
+    /// covering move did not reach (a T9c follow-up).
     func isBasedOnHeld(_ intent: SyncIntent) throws -> Bool {
         guard let raw = intent.base?.digest, let digest = SyncDigest(rawValue: raw) else { return false }
         return try heldRow(itemID: try intent.item, digest: digest)?.reason == .endedAdmission
@@ -140,9 +142,10 @@ extension SyncTables {
                 permission: object?.permission, recycledAt: object?.deletedAt.map { sharedDateFormatter.string(from: $0) },
                 resolves: version.resolves.isEmpty ? nil : version.resolves.map(\.rawValue), decision: built.value.decision,
                 choosesPermission: built.value.choosesPermission)
-        } else if revisionless, intent?.action != .delete, intent?.choosesPermission != true,
-                  built.value.choosesPermission == true, let object {
-            // A permission chosen in the built change stays the person's under a later recycle (Fable R1-8).
+        } else if revisionless, intent?.action != .delete, intent?.revision == nil, intent?.resolves == nil,
+                  intent?.choosesPermission != true, built.value.choosesPermission == true, let object {
+            // A permission chosen in the built change stays the person's under a later recycle (Fable R1-8). A
+            // later edit or resolution carries the newer permission itself, which stays (Astra R1-1 = Fable R1-3).
             intent?.choosesPermission = true
             intent?.permission = object.permission
         } else if !revisionless, intent?.action != .delete, intent?.revision == nil, let object {

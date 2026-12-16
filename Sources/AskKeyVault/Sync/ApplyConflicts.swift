@@ -116,7 +116,7 @@ extension SyncApplyTransaction {
         let last = try record.flatMap { try tables.newestOwn($0.itemID, applied: $0.payload.applied) }
         try branch.apply(item)
         branch.payload.closed = true
-        try tables.save(branch)
+        try tables.retirePublications(ofClosed: &branch)
         if var mine = origin, mine.payload.ownBranch == version.itemID.rawValue {
             try releaseClosedOwnBranch(&mine, last: last)
             origin = mine

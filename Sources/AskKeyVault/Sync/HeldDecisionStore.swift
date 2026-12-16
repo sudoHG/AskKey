@@ -119,6 +119,7 @@ extension VaultStore {
               let branchID = SyncID(rawValue: raw), var branch = try tables.itemRecord(branchID),
               let own = try tables.ownBranchVersion(record), let content = try? SyncItemContent(own) else { return }
         branch.payload.createdHere = nil
+        branch.payload.republishing = true
         try tables.save(branch)
         record.payload.ownBranch = nil
         if var state = record.payload.permission {
@@ -298,7 +299,7 @@ extension VaultStore {
         branch.payload.applied = SyncStoredVersion(held)
         branch.payload.closed = true
         branch.payload.withdrawn = nil
-        try tables.save(branch)
+        try tables.retirePublications(ofClosed: &branch, keepingBuilt: true)
         guard let current = try tables.itemRecord(originID) else { throw SyncResolutionError.notOpen }
         let sides = SyncConflictSides(record: current, source: version.itemID.rawValue, other: SyncStoredVersion(held),
                                       otherVersion: version, theirs: try SyncTables.credential(of: version),

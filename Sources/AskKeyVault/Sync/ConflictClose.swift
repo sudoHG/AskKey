@@ -16,7 +16,7 @@ extension SyncApplyTransaction {
             guard let current = try tables.newestOwn(branch.itemID, applied: branch.payload.applied),
                   version.resolves.contains(current.digest) else { continue }
             branch.payload.closed = true
-            try tables.save(branch)
+            try tables.retirePublications(ofClosed: &branch)
             lifted.append(branch.itemID.rawValue)
             if record.payload.ownBranch == branch.itemID.rawValue, try tables.pendingIntent(record.itemID) == nil {
                 record.payload.ownBranch = nil
