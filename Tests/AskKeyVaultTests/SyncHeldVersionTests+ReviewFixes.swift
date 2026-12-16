@@ -139,6 +139,7 @@ extension SyncHeldVersionTests {
         XCTAssertNil(try record(library, item)?.payload.conflicts, "an automatic resolution")
         let stored = try XCTUnwrap(try library.vault.syncBuiltVersions().first)
         XCTAssertEqual(stored.decision?.held, removed.version.digest.rawValue, "the built decision's mark")
+        XCTAssertEqual(stored.decision?.permission, .hidden, "with the person's later Hide in it")
     }
 
     /// #466 Astra R1-5: a branch that an eligible version of its original covers at the departure was the last

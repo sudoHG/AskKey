@@ -100,8 +100,6 @@ extension SyncApplyTransaction {
     /// Fulfils the credential's Hide intent once the last decision on it closed and the original's applied
     /// version, the confirmed current one, carries Hidden (Astra R1-3).
     mutating func fulfillHideIntent(_ id: String, original record: SyncItemRecord) throws {
-        guard let applied = record.payload.applied,
-              case .credential(let content) = try storedContent(applied) else { return }
-        try updatePermission(id) { $0.fulfillHideIntent(confirmedCurrent: content.permission) }
+        try tables.fulfillHideIntentIfCurrent(record.itemID)
     }
 }

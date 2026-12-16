@@ -1,3 +1,4 @@
+import AskKeyDevices
 import Foundation
 
 /// The Hide intent (credential-sync spec → Permissions → Explicit Hide). A local Hide
@@ -28,5 +29,29 @@ extension SyncPermissionState {
         base = .hidden
         clearHideIntent()
         return true
+    }
+}
+
+extension SyncTables {
+    /// Fulfils the Hide intent of the credential bound to `itemID` once the item's confirmed current version carries
+    /// Hidden. Every site that closes a decision or records a change publishing nothing new fulfils through this one
+    /// guard (#467 verification, Astra R1-1 = Fable R1-2, Fable R2-1, R2-2): a cleanup, a covered hold, a covered
+    /// branch at a departure, and both capture exits. It changes nothing while any of these holds:
+    /// - a version built here awaits confirmation, or an intent is pending: what this Mac publishes next is not the
+    ///   applied version;
+    /// - a decision is open, mirrored in the state or stored on the item (a conflict, a branch, a collision, a hold);
+    /// - a dominating version's restriction applied alone while a freeze holds its content, so the applied version is
+    ///   not current.
+    /// An applied version that no longer reads leaves the intent as it is.
+    func fulfillHideIntentIfCurrent(_ itemID: SyncID) throws {
+        guard let record = try itemRecord(itemID), let id = record.credentialID,
+              var bound = try boundRecord(credentialID: id), var state = bound.payload.permission,
+              state.hasHideIntent, state.restricted == nil,
+              try builtVersion(itemID) == nil, try pendingIntent(itemID) == nil, try !hasOpenDecision(record),
+              let applied = try? record.payload.applied?.version(),
+              let current = try? Self.credential(of: applied),
+              state.fulfillHideIntent(confirmedCurrent: current.permission) else { return }
+        bound.payload.permission = state
+        try save(bound)
     }
 }

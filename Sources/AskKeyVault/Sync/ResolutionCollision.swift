@@ -128,6 +128,9 @@ extension VaultStore {
                                            allowRemote: rows.allowRemote)
         if id == nil {
             state.applyVersion(permission: arriving.permission, allowRemote: rows.allowRemote)
+            // The item's undecided holds, a held branch's included, as a binding an apply creates takes them (#467
+            // Astra R1-2).
+            for source in try tables.undecidedHolds(on: itemID) { state.openHold(source: source) }
             // A row created while frozen takes the freeze, read before it is bound (Fable R1-8).
             if try tables.boundRowsAreFrozen() { state.add(.freeze) }
         }
