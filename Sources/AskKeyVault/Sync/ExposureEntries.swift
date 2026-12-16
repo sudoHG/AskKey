@@ -193,7 +193,7 @@ extension SyncTables {
         return !entry.values.contains(Self.fingerprint(component.value))
     }
 
-    /// The name of the credential's current version here: its newest eligible content, else its row's.
+    /// The name of the credential's current version here: its newest eligible content's; nil when it has none.
     private func currentName(_ record: SyncItemRecord?) throws -> String? {
         guard let record else { return nil }
         if let own = try ownCredentialObject(record) { return own.name }

@@ -72,8 +72,12 @@ struct SyncConflictSides: Equatable {
     var isReady: Bool
     var token = Data()
 
+    /// This Mac's side is a deletion: a pending one, or its own version a tombstone. Nil derives it from `mine`.
+    var mineDeleted: Bool?
+
     var conflict: SyncConflict {
-        let kind: SyncConflict.Kind = theirs == nil ? .deletedThere : mine == nil ? .deletedHere : .edit
+        let deletedHere: Bool = mineDeleted ?? (mine == nil)
+        let kind: SyncConflict.Kind = theirs == nil ? .deletedThere : deletedHere ? .deletedHere : .edit
         return SyncConflict(itemID: record.itemID, credentialID: record.credentialID, source: source, kind: kind,
                             isLocalOnly: isLocalOnly, otherWriter: otherVersion.writerDevice, isReady: isReady,
                             token: token)
@@ -116,6 +120,10 @@ extension SyncTables {
     func conflictSides(_ record: SyncItemRecord, source: Data) throws -> SyncConflictSides? {
         guard var sides = try bareSides(record, source: source) else { return nil }
         let pending = try pendingIntent(record.itemID)?.value
+        if sides.mine == nil {
+            let tombstone: Bool = try ownVersion(record)?.contentFormat == SyncItemVersion.tombstoneFormat
+            sides.mineDeleted = pending.map { $0.action == .delete } ?? tombstone
+        }
         if pending?.resolves != nil { sides.isReady = false }
         if sides.branch != nil, sides.resolves != nil, record.payload.ownBranch != sides.branch?.rawValue,
            !(record.payload.conflicts ?? []).isEmpty {

@@ -106,9 +106,21 @@ extension SyncApplyTransaction {
         var intent = local.intent.value
         intent.base = SyncVersionReference(version)
         if intent.recycledAt == nil { intent.recycledAt = arrival.content.limits(now: environment.now).deletedAt }
+        // Only a permission the person chose stays, and only to make the version's stricter; one a recycle carried
+        // came from the withdrawn version and goes (Fable R1-1).
+        let chosen = intent.choosesPermission == true ? intent.permission : nil
+        intent.permission = chosen.map { CredentialPermission.strictest(arrival.content.permission ?? $0, [$0]) }
         try tables.saveIntent(intent)
-        guard let id = local.credentialID, let record = try tables.itemRecord(version.itemID) else { return }
-        if let permission = intent.permission { try updatePermission(id) { $0.base = permission } }
+        guard let id = local.credentialID, var record = try tables.itemRecord(version.itemID) else { return }
+        if let chosen { try updatePermission(id) { $0.base = .strictest($0.base, [chosen]) } }
+        // A covering side the departure found stored applies here: it is no conflict side any more.
+        if let index = try record.payload.conflicts?.firstIndex(where: { try $0.version().digest == version.digest }) {
+            record.payload.conflicts?.remove(at: index)
+            if record.payload.conflicts?.isEmpty == true { record.payload.conflicts = nil }
+            try tables.save(record)
+            let source = version.digest.rawValue
+            try updatePermission(id) { $0.remove(.conflict, source: source) }
+        }
         try recomputeLimits(id, original: record)
         guard let deletedAt = local.deletedAt, try currentRow(id)?.deletedAt == deletedAt else { return }
         if let clock = local.clock {

@@ -111,10 +111,11 @@ extension SyncTables {
     /// lookup of this Mac's own goes through it (`ownCredentialObject`, `ownGroup`).
     func eligibleOwnVersion(_ record: SyncItemRecord) throws -> SyncItemVersion? {
         guard let own = try ownVersion(record) else { return nil }
-        // A restriction-only version built here carries its applied version's content, so that one decides.
+        // A version built here from a change of only the permission or recycle state, restriction-only or not,
+        // carries its applied version's content, so that one decides (Astra R2-1).
         var source = own
-        if let built = try builtVersion(record.itemID)?.value, built.restrictionOnly, try built.version().digest == own.digest,
-           let applied = try record.payload.applied?.version() {
+        if let built = try builtVersion(record.itemID)?.value, built.restrictionOnly || built.withoutRevision == true,
+           try built.version().digest == own.digest, let applied = try record.payload.applied?.version() {
             source = applied
         }
         guard try isHeldFromEndedAdmission(source) else { return own }

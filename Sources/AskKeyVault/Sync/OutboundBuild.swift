@@ -98,6 +98,10 @@ struct SyncBuildPlan {
     var effect: SyncBuildEffect = .none
     /// The decision mark of the intent it builds (`HeldModel.swift`).
     var decision: SyncIntentDecision?
+    /// Whether the intent it builds changed only the permission or recycle state, and whether it chose its
+    /// permission.
+    var withoutRevision = false
+    var choosesPermission = false
 }
 
 /// Building at send time (credential-sync spec → Sending → Intents, Counters; Restriction-only
@@ -180,7 +184,11 @@ extension SyncTables {
         // holds the other side, so it becomes this Mac's branch first (`ConflictBuild.swift`).
         if let plan = try conflictPlan(record, writer: writer, frozen: frozen) { return plan }
         guard try !awaitsConfirmation(record) else { return nil }
-        guard let queued = try pendingIntent(itemID) else { return try hiddenRepublish(record, now: now) }
+        guard let queued = try pendingIntent(itemID) else {
+            var republish = try hiddenRepublish(record, now: now)
+            republish?.choosesPermission = true
+            return republish
+        }
         let intent = queued.value
         // Keep Both saves the new item before the resolution (`ResolutionPlan.swift`).
         if try waitsForNewItem(record, intent: intent) { return nil }
@@ -209,17 +217,21 @@ extension SyncTables {
             if intent.action == .delete {
                 return SyncBuildPlan(itemID: itemID, kind: .credential, base: base,
                                      contentFormat: SyncItemVersion.tombstoneFormat, content: Data(), restrictionOnly: false,
-                                     clears: queued.sequence, resolves: resolves)
+                                     clears: queued.sequence, resolves: resolves, decision: intent.decision)
             }
             if let content = try encodedContent(intent, record: record), Self.isValidContent(content),
                SyncWriterCap.fits(vectorCount: SyncWriterCap.vectorCount(base: base, writer: writer),
                                   contentCount: content.count) {
                 return SyncBuildPlan(itemID: itemID, kind: .credential, base: base,
                                      contentFormat: SyncItemVersion.contentFormat, content: content, restrictionOnly: false,
-                                     clears: queued.sequence, resolves: resolves, decision: intent.decision)
+                                     clears: queued.sequence, resolves: resolves, decision: intent.decision,
+                                     withoutRevision: intent.revision == nil,
+                                     choosesPermission: intent.choosesPermission == true)
             }
         }
-        return try restriction(record, intent: intent, now: now)
+        var restricted = try restriction(record, intent: intent, now: now)
+        restricted?.choosesPermission = intent.choosesPermission == true
+        return restricted
     }
 
     /// The content a full build of a credential intent carries: its revision, or its base version's
@@ -283,7 +295,8 @@ extension SyncTables {
             resolves: plan.resolves.sorted(), contentFormat: plan.contentFormat, content: plan.content,
             identity: context.identity)
         let built = SyncBuiltVersion(bytes: version.bytes, epoch: context.epoch, restrictionOnly: plan.restrictionOnly,
-                                     decision: plan.decision)
+                                     decision: plan.decision, withoutRevision: plan.withoutRevision ? true : nil,
+                                     choosesPermission: plan.choosesPermission ? true : nil)
         if let superseded = try builtVersion(plan.itemID) { try deleteOutbound(sequence: superseded.sequence) }
         try saveBuilt(built, itemID: plan.itemID)
         if let sequence = plan.clears { try deleteOutbound(sequence: sequence) }

@@ -55,9 +55,10 @@ enum SyncIntentReducer {
         if let revision = later.revision {
             intent.revision = revision
             intent.decision = nil
+            intent.choosesPermission = nil
         } else if intent.decision != nil {
-            // A decision's content stays the decision's; this change of the permission or recycle state is the person's.
-            if let permission = later.permission { intent.decision?.permission = permission }
+            // A decision's content stays the decision's; this change of the recycle state is the person's, and so is a
+            // permission they choose (`captureSyncChange`).
             intent.decision?.recycledAt = later.recycledAt
         }
         if let permission = later.permission { intent.permission = permission }

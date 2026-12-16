@@ -31,8 +31,12 @@ extension Vault {
     package func syncSendsDue() throws -> [SyncBuiltVersion] {
         try store.readSyncTables { tables in
             try tables.builtVersions().map(\.value).filter { built in
+                let itemID = try built.version().itemID
+                // A record set aside under the name holds back every send to it until Ignore, a replacement too.
+                let name = SyncRecordName.item(itemID).text
+                if try tables.holdsBack(.setAside(recordName: name), itemID: itemID) { return false }
                 guard let wait = built.waiting else { return true }
-                return try !tables.holdsBack(wait, itemID: try built.version().itemID)
+                return try !tables.holdsBack(wait, itemID: itemID)
             }
         }
     }
@@ -51,7 +55,21 @@ extension Vault {
         }
         var local = context
         local.isLocalReoffer = true
-        return try applySyncItems(understood, context: local)
+        let outcomes = try applySyncItems(understood, context: local)
+        // One that now fails to verify or validate is set aside, with its system fields, so Ignore… applies to it.
+        let refused = zip(understood, outcomes).filter { $0.1 == .setAside }.map(\.0)
+        if !refused.isEmpty {
+            try store.writeSyncTables { tables in
+                for item in refused {
+                    guard try tables.heldRow(itemID: item.version.itemID, digest: item.version.digest)?.reason == .newerFormat
+                    else { continue }
+                    try tables.deleteHeld(itemID: item.version.itemID, digest: item.version.digest)
+                    try tables.saveSetAside(SyncSetAsideRecord(recordName: SyncRecordName.item(item.version.itemID).text,
+                                                               systemFields: item.systemFields))
+                }
+            }
+        }
+        return outcomes
     }
 }
 

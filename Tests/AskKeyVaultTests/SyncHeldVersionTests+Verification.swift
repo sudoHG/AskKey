@@ -77,6 +77,8 @@ extension SyncHeldVersionTests {
         let binnedID = try credentialID(library, binned), toggledID = try credentialID(library, toggled)
         try library.vault.deleteTextCredential(id: binnedID, using: .allow)
         let recycledAt = try XCTUnwrap(try stored(library, binnedID).deletedAt)
+        let clock = { try library.store.readSyncTables { try $0.recycleClock(credentialID: binnedID) } }
+        let recycleClock = try clock()
         try library.vault.updateCredentialPermission(id: toggledID, permission: .ask, using: .allow)
         try await macs.remove("B", by: "A")
         try withdraw(library, macs)
@@ -89,6 +91,7 @@ extension SyncHeldVersionTests {
                        [.applied, .applied])
         XCTAssertEqual(try library.vault.syncHolds(), [])
         XCTAssertEqual(try stored(library, binnedID).deletedAt, recycledAt, "the unsent recycle stays, with its time")
+        XCTAssertEqual(try clock(), recycleClock, "and its clock (Fable R1-7)")
         XCTAssertNotNil(try stored(library, toggledID).deletedAt, "the version's recycle stays")
         XCTAssertEqual(try library.row(toggledID), .ask)
         let built = try build(library, macs)

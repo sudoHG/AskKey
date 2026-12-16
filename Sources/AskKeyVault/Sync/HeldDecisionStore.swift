@@ -25,6 +25,7 @@ extension VaultStore {
         let version = held.version
         let source = version.digest.rawValue
         var record = try tables.itemRecord(version.itemID) ?? SyncItemRecord(itemID: version.itemID, kind: .credential)
+        try releaseOrphanedOwnBranch(tables, &record)
         let base = try tables.coveringBase([version], record: record)
         // The waiting change is classified before anything is decided, by the mark a decision leaves (Astra R1-1):
         // an earlier decision's intent gives way to this one, whose base covers it, and only the person's change in
@@ -36,14 +37,17 @@ extension VaultStore {
             folded = decision
             waiting = nil
         } else if let change = waiting, change.revision == nil, change.action != .delete {
-            folded = SyncIntentDecision(held: version.digest.rawValue, permission: change.permission,
-                                        recycledAt: change.recycledAt)
+            let chosen = change.choosesPermission == true ? change.permission : nil
+            folded = SyncIntentDecision(held: version.digest.rawValue, permission: chosen, recycledAt: change.recycledAt)
             waiting = nil
         }
         try tables.decideHeld(itemID: version.itemID, digest: version.digest, decision: .keep, covering: base)
         let kept = try SyncTables.credential(of: version)
         var changed: [String] = []
         var state = record.payload.permission
+        // The waiting change's branch is allocated now, and its cap applies at once, as an arrived branch's does
+        // (Astra R2-2); its build adds the same reason again.
+        let keptBranch: (id: SyncID, cap: CredentialPermission)? = try waiting.map { (SyncID.random(), try tables.waitingCap($0)) }
         if let kept, var row = rows.other {
             let holder = try CredentialRecord.filter(Column("name_index") == row.nameIndex).fetchOne(tables.db)
             if let holder, holder.id != record.credentialID { throw VaultError.credentialNameConflict(kept.name) }
@@ -52,9 +56,10 @@ extension VaultStore {
             }
             var updated = state ?? SyncPermissionTable.initial(.arrival(remote: kept.permission), own: kept.permission,
                                                                allowRemote: rows.allowRemote)
-            let chosen = updated.base
             updated.applyVersion(permission: kept.permission, allowRemote: rows.allowRemote)
-            if folded?.permission != nil, state != nil { updated.base = chosen }
+            // A permission the person chose only makes the kept version's stricter (Fable R1-1).
+            if let chosen = folded?.permission { updated.base = .strictest(updated.base, [chosen]) }
+            if let keptBranch { updated.add(.conflict(source: keptBranch.id.rawValue, cap: keptBranch.cap)) }
             updated.closeHold(source: source)
             updated.remove(.withdrawn, source: source)
             if previous == nil {
@@ -86,6 +91,7 @@ extension VaultStore {
             }
             state?.closeHold(source: source)
             state?.remove(.withdrawn, source: source)
+            if let keptBranch { state?.add(.conflict(source: keptBranch.id.rawValue, cap: keptBranch.cap)) }
         }
         record.payload.permission = state
         try tables.save(record)
@@ -94,7 +100,56 @@ extension VaultStore {
             if !changed.contains(id) { changed.append(id) }
         }
         try tables.saveIntent(try keptIntent(record, kept: kept, base: base, folded: folded, state: state))
-        if let waiting { try queueKeptBranch(tables, origin: record.itemID, waiting: waiting) }
+        if let waiting, let keptBranch {
+            try queueKeptBranch(tables, origin: record.itemID, branch: keptBranch.id, waiting: waiting)
+        }
+        return changed
+    }
+
+    /// When the departure moved the other side of this Mac's own branch into this hold, no conflict side is left on
+    /// the original, yet the branch still stands for this Mac's side (Fable R1-2, Astra R1-1). Keep releases it to
+    /// an ordinary open branch, shown here as elsewhere against the kept version, with its `conflict` reason.
+    private func releaseOrphanedOwnBranch(_ tables: SyncTables, _ record: inout SyncItemRecord) throws {
+        guard try tables.isOrphanedOwnBranch(record), let raw = record.payload.ownBranch,
+              let branchID = SyncID(rawValue: raw), var branch = try tables.itemRecord(branchID) else { return }
+        let own = try tables.ownBranchVersion(record)
+        branch.payload.createdHere = nil
+        try tables.save(branch)
+        record.payload.ownBranch = nil
+        if let own, var state = record.payload.permission {
+            state.add(.conflict(source: raw, cap: (try? SyncItemContent(own))?.conflictCap ?? .allowed))
+            record.payload.permission = state
+        }
+        try tables.save(record)
+    }
+
+    /// Discard where the departure moved the other side of this Mac's own branch into this hold: resolved as Keep
+    /// This Mac's, naming the held version and the branch, so the branch closes and its cleanup is queued.
+    private func discardIntoOwnBranch(_ tables: SyncTables, _ held: SyncInboundItem, _ record: SyncItemRecord,
+                                      rows: SyncResolutionRows) throws -> [String] {
+        let version = held.version
+        guard let raw = record.payload.ownBranch, let branchID = SyncID(rawValue: raw),
+              let own = try tables.ownBranchVersion(record) else { throw SyncResolutionError.notReady }
+        var mineVector = own.vector
+        if let pending = try tables.pendingIntent(record.itemID)?.value.base?.vector() {
+            mineVector = try mineVector.merged(with: pending)
+        }
+        let covering = SyncVersionReference(digest: version.digest, vector: try mineVector.merged(with: version.vector))
+        try tables.decideHeld(itemID: version.itemID, digest: version.digest, decision: .discard, covering: covering)
+        if let id = record.credentialID {
+            let source = version.digest.rawValue
+            _ = try updateSyncPermission(tables.db, credentialID: id) { state in
+                state.closeHold(source: source)
+                state.remove(.withdrawn, source: source)
+            }
+        }
+        guard let current = try tables.itemRecord(record.itemID) else { throw SyncResolutionError.notOpen }
+        let sides = SyncConflictSides(record: current, source: version.digest.rawValue, other: SyncStoredVersion(held),
+                                      otherVersion: version, theirs: try SyncTables.credential(of: version),
+                                      mine: try tables.ownContent(current), mineVector: mineVector, branch: branchID,
+                                      resolves: [version.digest, own.digest], isLocalOnly: false, isReady: true)
+        var changed = try resolveSyncConflict(tables, sides, choice: .keepThisMacs, rows: rows)
+        if let id = record.credentialID, !changed.contains(id) { changed.append(id) }
         return changed
     }
 
@@ -117,9 +172,8 @@ extension VaultStore {
                           recycledAt: recycledAt, decision: decision)
     }
 
-    /// Queues the branch a Keep turns the waiting change into, under a new branch item.
-    private func queueKeptBranch(_ tables: SyncTables, origin: SyncID, waiting: SyncIntent) throws {
-        let branch = SyncID.random()
+    /// Queues the branch a Keep turns the waiting change into, under its new branch item.
+    private func queueKeptBranch(_ tables: SyncTables, origin: SyncID, branch: SyncID, waiting: SyncIntent) throws {
         try tables.save(SyncItemRecord(itemID: branch, kind: .branch))
         var change = waiting
         if change.action == .create { change.action = .update }
@@ -133,12 +187,15 @@ extension VaultStore {
         let version = held.version
         let source = version.digest.rawValue
         var record = try tables.itemRecord(version.itemID) ?? SyncItemRecord(itemID: version.itemID, kind: .credential)
+        if try tables.isOrphanedOwnBranch(record) { return try discardIntoOwnBranch(tables, held, record, rows: rows) }
         let base = try tables.coveringBase([version], record: record)
         try tables.decideHeld(itemID: version.itemID, digest: version.digest, decision: .discard, covering: base)
         let withdrawn: Bool = try record.payload.applied?.version().digest == version.digest
         let waiting = try tables.waitingSend(record)
-        let local = waiting.map { $0.decision ?? SyncIntentDecision(held: Data(), permission: $0.permission,
-                                                                     recycledAt: $0.recycledAt) }
+        let local = waiting.map {
+            $0.decision ?? SyncIntentDecision(held: Data(), permission: $0.choosesPermission == true ? $0.permission : nil,
+                                              recycledAt: $0.recycledAt)
+        }
         let own = try syncDiscardContent(tables, record)
         if withdrawn {
             // The withdrawn version is no longer this Mac's: its eligible fallback, if any, is again.
@@ -146,7 +203,7 @@ extension VaultStore {
             record.payload.fallback = nil
             try tables.save(record)
         }
-        let tombstone = try publishDiscard(tables, record: &record, base: base, own: own)
+        let tombstone = try publishDiscard(tables, record: &record, base: base, own: own, fallbackRecycle: withdrawn)
         var changed: [String] = []
         var state = record.payload.permission
         state?.closeHold(source: source)
@@ -188,7 +245,9 @@ extension VaultStore {
             throw VaultError.credentialNameConflict(content.name)
         }
         let previous = try CredentialRecord.fetchOne(tables.db, key: id).map(authenticatedCredential)
-        if local?.permission == nil { state?.applyVersion(permission: content.permission, allowRemote: rows.allowRemote) }
+        // The fallback's permission, which only a permission the person chose makes stricter (Fable R1-1).
+        state?.applyVersion(permission: content.permission, allowRemote: rows.allowRemote)
+        if let chosen = local?.permission, let base = state?.base { state?.base = .strictest(base, [chosen]) }
         row.id = id
         row.permission = (state?.effective ?? content.permission).rawValue
         var limits = SyncRowLimits(deletedAt: row.deletedAt ?? local?.recycledAt, expiresAt: row.expiresAt)
@@ -252,6 +311,19 @@ extension SyncTables {
     static func fallbackContent(_ record: SyncItemRecord) throws -> BackupSnapshot.Credential? {
         guard let applied = record.payload.applied else { return nil }
         return try credential(of: try applied.version())
+    }
+
+    /// Whether this Mac's own branch still stands for its side of a conflict on `record` that has no conflict side
+    /// left: the departure moved that side into a hold.
+    func isOrphanedOwnBranch(_ record: SyncItemRecord) throws -> Bool {
+        try hasOpenOwnBranch(record) && (record.payload.conflicts ?? []).isEmpty
+    }
+
+    /// The `conflict` cap of the branch a waiting change becomes: its permission, or none for a deletion.
+    func waitingCap(_ intent: SyncIntent) throws -> CredentialPermission {
+        guard intent.action != .delete else { return .allowed }
+        if let permission = intent.permission { return permission }
+        return try intent.revision.map { try SyncObjectCoding.storedCredential($0).permission } ?? .allowed
     }
 
     /// The recycle state and expiry a change of this Mac's imposes: its recycle and its revision's expiry; a

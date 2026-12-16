@@ -88,6 +88,10 @@ package struct SyncIntent: Codable, Equatable, Sendable {
     /// decision never takes that content for a local edit. Nil for a local change, which every content edit
     /// makes this intent again.
     package var decision: SyncIntentDecision?
+    /// The person chose `permission` (a Hide, an unhide or a toggle), as opposed to its following a change of
+    /// content or recycle state. Only a choice is the person's to keep over a version a decision or a covering
+    /// version brings (`HeldDecisionStore.swift`, `HeldCovered.swift`).
+    package var choosesPermission: Bool?
 
     package var item: SyncID {
         get throws {
@@ -132,6 +136,11 @@ package struct SyncBuiltVersion: Codable, Equatable, Sendable {
     package var waiting: SyncSendWait? = nil
     /// The decision mark of the intent it was built from, if any.
     package var decision: SyncIntentDecision? = nil
+    /// Built from a change of only the permission or recycle state, its content its base's: recovered, it is that
+    /// change again, never content of its own (`HeldDiscard.swift`).
+    package var withoutRevision: Bool? = nil
+    /// Whether the intent it was built from chose its permission.
+    package var choosesPermission: Bool? = nil
 
     package func version() throws -> SyncItemVersion {
         guard let version = try? SyncItemVersion(bytes: bytes) else {

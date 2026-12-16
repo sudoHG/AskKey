@@ -13,25 +13,36 @@ extension VaultStore {
     /// deletion marker. A version built here awaiting confirmation is part of the waiting send: it goes back to
     /// an intent, so the covering version replaces it and nothing waits on a send that can no longer be saved. A
     /// waiting send that changed only the permission or recycle state carries `own` as its content, never a held
-    /// version's. Returns whether it records a tombstone.
+    /// version's: the eligible content as it stands, which a permission the person chose only makes stricter. Its
+    /// recycle state is the waiting change's, or, with `fallbackRecycle` (the row returns to its fallback), the
+    /// fallback's unless only the change recycles it, as `writeFallbackRow` writes the row (Astra R1-4). Returns
+    /// whether it records a tombstone.
     @discardableResult
     func publishDiscard(_ tables: SyncTables, record: inout SyncItemRecord, base: SyncVersionReference,
-                        own: BackupSnapshot.Credential?) throws -> Bool {
+                        own: BackupSnapshot.Credential?, fallbackRecycle: Bool = false) throws -> Bool {
         let state = record.payload.permission
         let decided = base.digest
         if var intent = try tables.takeWaitingSend(record) {
             intent.base = base
             if intent.action == .create { intent.action = .update }
             if intent.action != .delete, intent.revision == nil {
-                if var object = own {
-                    if let permission = intent.permission { object.permission = permission }
-                    if let recycled = try SyncTables.recycleTime(intent.recycledAt) { object.deletedAt = recycled }
+                // The waiting change is out of the queue, so this is the eligible content without its overlay.
+                if own != nil, var object = try tables.ownCredentialObject(record) ?? own {
+                    // The eligible content's permission, which only a choice of the person's makes stricter (Fable
+                    // R1-1), and one recycle state for the row and the version (Astra R1-4).
+                    let chosen = intent.choosesPermission == true ? intent.permission : nil
+                    let recycle = intent.recycledAt
+                    if let chosen { object.permission = .strictest(object.permission, [chosen]) }
+                    let recycled = try SyncTables.recycleTime(recycle)
+                    object.deletedAt = fallbackRecycle ? object.deletedAt ?? recycled : recycled
+                    intent.permission = object.permission
+                    intent.recycledAt = object.deletedAt.map { sharedDateFormatter.string(from: $0) }
                     intent.revision = try SyncObjectCoding.encode(object)
                     // The content is the decision's; the change of the permission or recycle state stays the person's.
-                    intent.decision = SyncIntentDecision(held: decided, permission: intent.permission,
-                                                         recycledAt: intent.recycledAt)
+                    intent.decision = SyncIntentDecision(held: decided, permission: chosen, recycledAt: recycle)
                 } else {
                     intent.action = .delete
+                    intent.decision = SyncIntentDecision(held: decided)
                 }
             }
             if intent.action == .delete {
@@ -108,17 +119,26 @@ extension SyncTables {
         let version = try built.value.version()
         var object: BackupSnapshot.Credential?
         if case .credential(let credential)? = try? SyncItemContent(version) { object = credential }
-        let restrictionOnly = built.value.restrictionOnly
+        // A version built from a change of only the permission or recycle state is that change again (Astra R2-1).
+        let revisionless: Bool = built.value.restrictionOnly || built.value.withoutRevision == true
         if intent == nil {
             intent = SyncIntent(
                 itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
                 credentialID: record.credentialID, base: SyncVersionReference(version),
                 action: object == nil ? .delete : .update,
-                revision: restrictionOnly ? nil : try object.map(SyncObjectCoding.encode),
+                revision: revisionless ? nil : try object.map(SyncObjectCoding.encode),
                 permission: object?.permission, recycledAt: object?.deletedAt.map { sharedDateFormatter.string(from: $0) },
-                resolves: version.resolves.isEmpty ? nil : version.resolves.map(\.rawValue), decision: built.value.decision)
-        } else if !restrictionOnly, intent?.action != .delete, intent?.revision == nil, let object {
+                resolves: version.resolves.isEmpty ? nil : version.resolves.map(\.rawValue), decision: built.value.decision,
+                choosesPermission: built.value.choosesPermission)
+        } else if !revisionless, intent?.action != .delete, intent?.revision == nil, let object {
             intent?.revision = try SyncObjectCoding.encode(object)
+            // A decision's built content stays the decision's under a later change of the person's (Fable R1-4).
+            if let decision = built.value.decision, intent?.decision == nil {
+                let chosen = intent?.choosesPermission == true ? intent?.permission : nil
+                let recycle = intent?.recycledAt
+                intent?.decision = SyncIntentDecision(held: decision.held, permission: chosen ?? decision.permission,
+                                                      recycledAt: recycle)
+            }
         }
         return intent
     }

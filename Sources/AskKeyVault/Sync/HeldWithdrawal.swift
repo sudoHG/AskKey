@@ -23,13 +23,15 @@ extension Vault {
     package func withdrawSyncVersions(context: SyncApplyContext) throws -> [SyncDigest] {
         guard try isSyncStorageAvailable else { throw SyncStorageError.unavailable }
         var withdrawn: [SyncDigest] = []
+        var reoffer: [SyncInboundItem] = []
         _ = try applySyncStep(context: context) { store, db, environment in
             guard let tables = try store.syncTables(in: db) else { throw SyncStorageError.unavailable }
             for exposure in environment.eligibility.state.exposures { try tables.recordExposure(exposure) }
             var changed = Set<String>()
             var groupsChanged = false
             for record in try tables.itemRecords(kind: .credential) {
-                withdrawn += try store.withdrawCredential(tables, record, environment: environment, changed: &changed)
+                withdrawn += try store.withdrawCredential(tables, record, environment: environment, changed: &changed,
+                                                          reoffer: &reoffer)
             }
             for record in try tables.itemRecords(kind: .branch) {
                 if let digest = try store.withdrawBranch(tables, record, environment: environment, changed: &changed) {
@@ -41,6 +43,13 @@ extension Vault {
             }
             return SyncApplyStep(outcomes: [], changed: changed, groupsChanged: groupsChanged)
         }
+        // A covering side found stored applies over a permission or recycle change made on the withdrawn version,
+        // through the same move as a covering arrival (Astra R1-2).
+        if !reoffer.isEmpty {
+            var local = context
+            local.isLocalReoffer = true
+            _ = try applySyncItems(reoffer, context: local)
+        }
         return withdrawn
     }
 }
@@ -49,7 +58,8 @@ extension VaultStore {
     /// Holds `stored` when the chain view no longer makes it eligible: nil when it is eligible, or already decided.
     /// One an accepted conflict side of `record` covers is decided at once, as covered.
     private func withdrawnVersion(_ tables: SyncTables, _ stored: SyncStoredVersion?, of record: SyncItemRecord?,
-                                  environment: SyncApplyEnvironment) throws -> (version: SyncItemVersion, covered: Bool)? {
+                                  environment: SyncApplyEnvironment)
+        throws -> (version: SyncItemVersion, covered: Bool, side: SyncStoredVersion?)? {
         guard let stored else { return nil }
         let version = try stored.version()
         guard case .held = environment.eligibility.verdict(for: version, wrapEpoch: stored.wrapEpoch) else { return nil }
@@ -60,11 +70,12 @@ extension VaultStore {
                             reason: .endedAdmission)
         }
         guard let side = try tables.coveringConflictSide(record, of: version, eligibility: environment.eligibility) else {
-            return (version, false)
+            return (version, false, nil)
         }
         try tables.decideHeld(itemID: version.itemID, digest: version.digest, decision: .covered,
                               covering: SyncVersionReference(side))
-        return (version, true)
+        let covering = try record?.payload.conflicts?.first { try $0.version().digest == side.digest }
+        return (version, true, covering)
     }
 
     /// Drops a fallback the chain view no longer makes eligible.
@@ -106,13 +117,17 @@ extension VaultStore {
     }
 
     fileprivate func withdrawCredential(_ tables: SyncTables, _ record: SyncItemRecord, environment: SyncApplyEnvironment,
-                                        changed: inout Set<String>) throws -> [SyncDigest] {
+                                        changed: inout Set<String>, reoffer: inout [SyncInboundItem]) throws -> [SyncDigest] {
         var record = record
         try dropIneligibleFallback(tables, &record, environment: environment)
         let sides = try withdrawConflictSides(tables, &record, environment: environment)
         var digests = sides.moved
         let applied = try withdrawnVersion(tables, record.payload.applied, of: record, environment: environment)
         if let applied { digests.append(applied.version.digest) }
+        if let applied, let side = applied.side, let intent = try tables.pendingIntent(record.itemID)?.value,
+           intent.revision == nil, intent.action == .update, intent.base?.digest == applied.version.digest.rawValue {
+            reoffer.append(SyncInboundItem(version: try side.version(), wrapEpoch: side.wrapEpoch, systemFields: side.systemFields))
+        }
         guard let id = record.credentialID, !digests.isEmpty else { return digests }
         let lifted = sides.moved.map(\.rawValue)
         let change = try updateSyncPermission(tables.db, credentialID: id) { state in

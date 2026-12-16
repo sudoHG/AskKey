@@ -118,7 +118,13 @@ extension VaultStore {
             guard publishes else { return }
         }
         let change = SyncIntentChange.update(revision: revision, permission: permission, recycledAt: recycledAt)
-        try tables.record(SyncIntentReducer.reduce(existing, change, item: try tables.intentItem(record)), for: record)
+        var outcome = SyncIntentReducer.reduce(existing, change, item: try tables.intentItem(record))
+        if choice != nil, case .save(var intent) = outcome {
+            intent.choosesPermission = true
+            if intent.decision != nil { intent.decision?.permission = permission }
+            outcome = .save(intent)
+        }
+        try tables.record(outcome, for: record)
     }
 
     /// Whether every column that holds the person's content is the same in both rows.
