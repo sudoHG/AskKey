@@ -124,6 +124,10 @@ extension SyncApplyTransaction {
     func localChangeOverWithdrawal(_ route: SyncApplyRoute) throws -> SyncLocalChangeOverWithdrawal? {
         guard case .dominate(let found) = route, let record = found, try coversWithdrawnPermissionChange(record),
               let change = try tables.withdrawnPermissionChange(record) else { return nil }
+        // An arrival that already dominates the built change took it in: it retires the change, which is not queued
+        // again (#466 Fable R1-3 = Astra R1-1).
+        if change.built, let built = try tables.builtVersion(record.itemID)?.value.version(),
+           version.vector.compare(built.vector) == .dominates { return nil }
         let id = record.credentialID
         return SyncLocalChangeOverWithdrawal(intent: change.intent, built: change.built, credentialID: id,
                                              deletedAt: try id.flatMap { try currentRow($0) }?.deletedAt,
@@ -173,8 +177,15 @@ extension SyncApplyTransaction {
                     state.closeHold(source: source)
                     state.remove(.withdrawn, source: source)
                 }
-                // A covered hold may have been the last decision, as a cleanup's branch may (#455 Astra R1-3).
-                if let record = try tables.itemRecord(credentialID: id) { try fulfillHideIntent(id, original: record) }
+                // A covered hold may have been the last decision, as a cleanup's branch may (#455 Astra R1-3). One a
+                // cleanup covers waits for the original's applied version to dominate it, as the cleanup's branch does.
+                guard let record = try tables.itemRecord(credentialID: id) else { continue }
+                if outcome == .closedBranch {
+                    let held = try SyncDigest(rawValue: source).flatMap { try tables.heldRow(itemID: version.itemID, digest: $0) }
+                    try awaitResolution(of: record, branchVersion: try held?.version)
+                } else {
+                    try tables.fulfillHideIntentIfCurrent(record.itemID)
+                }
             }
         default:
             break

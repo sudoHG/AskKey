@@ -170,6 +170,8 @@ extension VaultStore {
             state.remove(.conflict, source: source)
             if !withdrawn.covered { state.openHold(source: held) }
         }
+        // The covered branch may have been the last decision (#466 Astra R1-5).
+        if withdrawn.covered { try tables.fulfillHideIntentIfCurrent(origin.itemID) }
         if change?.changed == true { changed.insert(id) }
         if try recomputeSyncLimits(tables, credentialID: id, original: origin, now: environment.now) { changed.insert(id) }
         return version.digest

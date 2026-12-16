@@ -89,8 +89,12 @@ extension VaultStore {
                                                    arguments: [index]),
                   holder != id, ids.contains(holder) else { return nil }
         }
+        // From the first temporary index on, nothing falls back: the transaction must not commit a temporary value
+        // (#457 Astra R1-10 = Fable R1-10).
         for id in ids {
-            guard var row = try CredentialRecord.fetchOne(db, key: id).map(authenticatedCredential) else { return nil }
+            guard var row = try CredentialRecord.fetchOne(db, key: id).map(authenticatedCredential) else {
+                throw VaultError.databaseError("A synced rename cycle did not apply.")
+            }
             row.nameIndex = Self.temporaryNameIndex(id)
             try credentialForPersistence(row).update(db)
         }

@@ -42,7 +42,8 @@ struct SyncNameClaim: Equatable {
 /// credential's own item wins a claim to another name in this fetch, which frees it; among
 /// claims sharing a free name, the lower record name wins, and a credential's own item keeps
 /// the name it holds. Winners whose names others free apply after them, one transaction each;
-/// renames that free each other's names form a cycle and apply in one transaction.
+/// renames that free each other's names form a cycle and apply in one transaction. A cycle
+/// always can, so it is reserved first and wins its names over any claimant outside it.
 struct SyncNamePlan: Equatable {
     enum Step: Equatable {
         case one(Int)
@@ -66,6 +67,10 @@ struct SyncNamePlan: Equatable {
             if let known = latest[claim.itemID], known.vector.compare(claim.vector) == .dominates { continue }
             latest[claim.itemID] = claim
         }
+        // Renames that free each other's names in a cycle can always apply, in one transaction: they are reserved
+        // first, so a claimant outside the cycle with a lower record name for one of its names never holds all of
+        // them (#457 Astra R1-4).
+        let reserved = Self.cycles(in: Array(latest.values))
         var alive = Dictionary(uniqueKeysWithValues: latest.values.map { ($0.position, $0) })
         var after: [Int: Int] = [:]
         var changed = true
@@ -75,7 +80,8 @@ struct SyncNamePlan: Equatable {
             let byItem = Dictionary(uniqueKeysWithValues: alive.values.map { ($0.itemID, $0) })
             for (_, group) in Dictionary(grouping: alive.values, by: \.nameIndex) {
                 let keeper = group.first { $0.holder == .own }
-                let winner = keeper ?? group.min { $0.recordName < $1.recordName }!
+                let winner = keeper ?? group.first { reserved.contains($0.position) }
+                    ?? group.min { $0.recordName < $1.recordName }!
                 var losers = group.filter { $0.position != winner.position }
                 if keeper == nil {
                     switch winner.holder {
@@ -99,6 +105,26 @@ struct SyncNamePlan: Equatable {
             return owner != claim.itemID
         }.map(\.position))
         self.after = after
+    }
+
+    /// The positions of claims that form rename cycles: each claims the name the next one's credential holds, and
+    /// the last the first's.
+    private static func cycles(in claims: [SyncNameClaim]) -> Set<Int> {
+        let byItem = Dictionary(claims.map { ($0.itemID, $0) }, uniquingKeysWith: { first, _ in first })
+        var reserved = Set<Int>()
+        for start in claims where !reserved.contains(start.position) {
+            var path = [start]
+            var seen: Set<SyncID> = [start.itemID]
+            while case .item(let holder) = path[path.count - 1].holder, let next = byItem[holder] {
+                if next.itemID == start.itemID {
+                    reserved.formUnion(path.map(\.position))
+                    break
+                }
+                guard seen.insert(next.itemID).inserted else { break }
+                path.append(next)
+            }
+        }
+        return reserved
     }
 
     /// The order of a batch of `count` arrivals: each in batch order, except that a winner

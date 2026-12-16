@@ -184,8 +184,10 @@ extension SyncConflictTests {
 
     /// A Hide during a local-only conflict is published at once over the other side, whose confirmed version then
     /// stands for it; an edit of the oversized revision keeps the other side's shorter expiry in the row; and both
-    /// choices still work.
+    /// choices still work. Keep the Other's makes the confirmed Hidden stand-in current, which fulfils the Hide
+    /// (#467 Astra R1-3 = Fable R1-5).
     func testAHideDuringALocalOnlyConflictIsPublishedOverTheOtherSide() async throws {
+        for choice in [SyncResolutionChoice.keepThisMacs, .keepTheOthers] {
         let (library, macs) = try await makeMember()
         let (remote, id) = try remoteCredential(library, macs, "SYNTHETIC-LARGE-HIDE")
         let item = remote.version.itemID
@@ -223,9 +225,18 @@ extension SyncConflictTests {
         XCTAssertEqual(try receive(on: second, macs, remote, other, arrival(hidden)), [.applied, .applied, .applied])
         XCTAssertEqual(try second.row(try credentialID(second, item)), .hidden, "at once")
 
-        try resolve(library, try conflict(library), .keepThisMacs)
+        try resolve(library, try conflict(library), choice)
         XCTAssertEqual(try record(library, item)?.payload.applied?.bytes, hidden.bytes)
-        XCTAssertEqual(try intent(library, credential: id).base?.vector(), try hidden.vector.merged(with: remote.version.vector))
-        XCTAssertEqual(try value(library, id), "synthetic-larger")
+        if choice == .keepThisMacs {
+            XCTAssertEqual(try intent(library, credential: id).base?.vector(),
+                           try hidden.vector.merged(with: remote.version.vector))
+            XCTAssertEqual(try value(library, id), "synthetic-larger")
+        } else {
+            XCTAssertEqual(try intents(library), [], "nothing to publish")
+            XCTAssertEqual(try value(library, id), "synthetic-b")
+            XCTAssertFalse(try library.state(id).hasHideIntent, "the Hidden stand-in is current")
+            XCTAssertEqual(try library.row(id), .hidden)
+        }
+        }
     }
 }

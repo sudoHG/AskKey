@@ -32,14 +32,7 @@ extension Vault {
     /// same name with other system fields is another record, which needs Ignore again.
     package func setSyncRecordsAside(_ records: [SyncSetAsideRecord]) throws {
         try store.writeSyncTables { tables in
-            for record in records {
-                var stored = record
-                if let existing = try tables.setAsideRecord(record.recordName),
-                   existing.systemFields == record.systemFields {
-                    stored.ignored = existing.ignored || record.ignored
-                }
-                try tables.saveSetAside(stored)
-            }
+            for record in records { try tables.mergeSetAside(record) }
         }
     }
 
@@ -82,6 +75,16 @@ extension SyncTables {
 
     func setAsideRecords() throws -> [SyncSetAsideRecord] {
         try rows(.setAside).map(Self.setAside)
+    }
+
+    /// Sets `record` aside. The same record again, under the same name with the same system fields, keeps the
+    /// person's Ignore; one with other system fields is another record, which needs Ignore again.
+    func mergeSetAside(_ record: SyncSetAsideRecord) throws {
+        var stored = record
+        if let existing = try setAsideRecord(record.recordName), existing.systemFields == record.systemFields {
+            stored.ignored = existing.ignored || record.ignored
+        }
+        try saveSetAside(stored)
     }
 
     func saveSetAside(_ record: SyncSetAsideRecord) throws {

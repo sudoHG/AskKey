@@ -57,7 +57,7 @@ extension Vault {
             guard let record = try store.fetchCredential(id: credentialID) else {
                 throw VaultError.credentialUnavailable
             }
-            try requireNoSyncDecision(credentialIDs: [credentialID])
+            try requireNoSyncDecision(credentialIDs: [credentialID], retransmitting: request)
             trustedCredentialName = try VaultCrypto.decrypt(record.encryptedDisplayName, using: key)
         case .create:
             currentDigest = nil
@@ -140,10 +140,14 @@ extension Vault {
             throw BrokerApprovalError.invalidRequest
         }
         var succeeded = false
+        // A refusal whose cancellation recorded it records nothing more (#455 Astra R2-2).
+        var recorded = false
         defer {
-            recordCredentialAccess(.init(timestamp: currentDate, credentialID: frozen.credentialID,
-                operation: accessOperation, result: succeeded ? .allowed : .failed,
-                callerHint: nil, declaredPurpose: nil))
+            if !recorded {
+                recordCredentialAccess(.init(timestamp: currentDate, credentialID: frozen.credentialID,
+                    operation: accessOperation, result: succeeded ? .allowed : .failed,
+                    callerHint: nil, declaredPurpose: nil))
+            }
         }
         guard frozen.byteCount == frozen.bytes.count else {
             throw VaultError.invalidFileCredential(.digestMismatch)
@@ -212,8 +216,10 @@ extension Vault {
                 clock: { currentDate }, resultDigest: frozen.digest, expectedFileDigest: expectedFileDigest,
                 capture: syncCapture())
         } catch VaultError.credentialSyncDecisionPending {
-            // A sync decision opened after approval: this write ends alone.
-            _ = try? approvalRequests.cancel(requestID: requestID, capability: capability, operationRequest: approval)
+            // A sync decision opened after approval: this write ends alone, and its cancelled approval records the
+            // result.
+            recorded = (try? approvalRequests.cancel(requestID: requestID, capability: capability,
+                                                     operationRequest: approval)) == .cancelled
             throw VaultError.credentialUnavailable
         }
         brokerRequests.cancelPending(credentialID: frozen.credentialID)

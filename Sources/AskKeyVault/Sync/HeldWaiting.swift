@@ -64,8 +64,9 @@ extension Vault {
                     guard try tables.heldRow(itemID: item.version.itemID, digest: item.version.digest)?.reason == .newerFormat
                     else { continue }
                     try tables.deleteHeld(itemID: item.version.itemID, digest: item.version.digest)
-                    try tables.saveSetAside(SyncSetAsideRecord(recordName: SyncRecordName.item(item.version.itemID).text,
-                                                               systemFields: item.systemFields))
+                    // An existing marker for the same record keeps its Ignore (R4 Fable R1-9 = Astra R1-6).
+                    try tables.mergeSetAside(SyncSetAsideRecord(recordName: SyncRecordName.item(item.version.itemID).text,
+                                                                systemFields: item.systemFields))
                 }
             }
         }

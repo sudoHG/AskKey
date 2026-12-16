@@ -66,9 +66,10 @@ class SyncConflictTestCase: SyncOutboundTestCase {
     }
 
     /// `conflictOnTheOriginal`, then this Mac's branch built and confirmed.
-    func ownBranchConflict(_ library: SyncPermissionLibrary, _ macs: Macs, _ name: String) throws
+    func ownBranchConflict(_ library: SyncPermissionLibrary, _ macs: Macs, _ name: String,
+                           theirs: CredentialPermission = .ask) throws
         -> (remote: SyncInboundItem, other: SyncInboundItem, branch: SyncItemVersion, id: String) {
-        let (remote, other, id) = try conflictOnTheOriginal(library, macs, name)
+        let (remote, other, id) = try conflictOnTheOriginal(library, macs, name, theirs: theirs)
         let branch = try XCTUnwrap(try send(library, macs).first { $0.kind == .branch })
         return (remote, other, branch, id)
     }

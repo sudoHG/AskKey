@@ -16,7 +16,7 @@ final class SyncIntentReducerTests: SyncOutboundTestCase {
         try vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
         XCTAssertEqual(try intent(library, credential: id).permission, .hidden, "a Hide publishes Hidden")
         try vault.updateCredentialPermission(id: id, permission: .allowed, using: .allow)
-        XCTAssertEqual(try intent(library, credential: id).permission, .ask, "an unhide with the setting off publishes Ask")
+        XCTAssertEqual(try intents(library), [], "an unhide with the setting off publishes Ask, the base's: nothing new")
         _ = try vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-REDUCED", value: "synthetic-value",
                                                          privateNotes: "synthetic notes", permission: .allowed),
                                            using: .allow)

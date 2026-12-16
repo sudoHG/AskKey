@@ -102,9 +102,13 @@ extension VaultStore {
                               covering: base)
         var changed: [String] = []
         let id = try record.credentialID.flatMap { try CredentialRecord.exists(tables.db, key: $0) ? $0 : nil }
+        // Rename and Keep Both apply the held version as an arrival would, under another name: what it decides closes
+        // first, so only the decisions it leaves open stay on the row (#467 Astra R1-1, Fable R2-1).
+        let lifted = arriving == nil ? [] : try tables.closeDecided(&record, by: held.version)
         if let id {
             _ = try updateSyncPermission(tables.db, credentialID: id) { state in
                 state.remove(.collision, source: held.version.digest.rawValue)
+                lifted.forEach { state.remove(.conflict, source: $0) }
                 if let arriving { state.applyVersion(permission: arriving.permission, allowRemote: rows.allowRemote) }
             }
             record.payload.permission = try tables.boundRecord(credentialID: id)?.permission()
@@ -128,12 +132,20 @@ extension VaultStore {
                                            allowRemote: rows.allowRemote)
         if id == nil {
             state.applyVersion(permission: arriving.permission, allowRemote: rows.allowRemote)
+            // The item's undecided holds and other open collisions, as a binding an apply creates takes them.
+            try tables.attachOpenDecisions(of: itemID, to: &state)
             // A row created while frozen takes the freeze, read before it is bound (Fable R1-8).
             if try tables.boundRowsAreFrozen() { state.add(.freeze) }
         }
         let previous = try id.flatMap { try CredentialRecord.fetchOne(tables.db, key: $0).map(authenticatedCredential) }
         row.id = id ?? UUID().uuidString
         row.permission = state.effective.rawValue
+        // Every decision still open on the item keeps its recycle and shorter expiry in the row, as an apply's row
+        // does; the version published below stays the arriving one (#467 Astra R2-2).
+        let limits = try tables.foldingOpenDecisions(
+            of: record, into: SyncRowLimits(deletedAt: row.deletedAt, expiresAt: row.expiresAt), now: rows.now)
+        row.deletedAt = limits.deletedAt
+        row.expiresAt = limits.expiresAt
         try recycleClock(tables, &row, previous: previous, now: rows.now)
         if previous == nil {
             try credentialForPersistence(row).insert(tables.db)
@@ -145,6 +157,8 @@ extension VaultStore {
         record.payload.deleted = nil
         try record.apply(held)
         try tables.save(record)
+        // A version built here that the held one dominates retires as at an apply, so no send carries it again.
+        try tables.retireBuilt(supersededBy: held.version)
         let published = state.publishing(arriving.permission)
         var object = arriving
         object.permission = published

@@ -1,3 +1,4 @@
+import AskKeyBroker
 import CryptoKit
 import Foundation
 import GRDB
@@ -102,6 +103,21 @@ extension Vault {
             try credentialIDs.contains { try store.isSyncDecisionPending(db, credentialID: $0) }
         }
         if pending { throw VaultError.credentialUnavailable }
+    }
+
+    /// `requireNoSyncDecision` for a write `request` that may be a retransmission: refused, it also ends the
+    /// approval an earlier submission of the same operation still waits on, so nobody approves a write that cannot
+    /// commit (#455 Fable R1-10). Other requests and approvals for the credential stay.
+    func requireNoSyncDecision(credentialIDs: [String], retransmitting request: BrokerApprovalOperationRequest) throws {
+        do {
+            try requireNoSyncDecision(credentialIDs: credentialIDs)
+        } catch {
+            if let pending = approvalRequests.pendingRequests().first(where: { $0.request.operationID == request.operationID }) {
+                _ = try? approvalRequests.cancel(requestID: pending.requestID, capability: pending.capability,
+                                                 operationRequest: request)
+            }
+            throw error
+        }
     }
 
     /// What an editor save means. A save that changes the permission and nothing else is

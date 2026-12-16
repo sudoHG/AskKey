@@ -94,7 +94,8 @@ extension SyncApplyTransaction {
     /// comparison, and closes the branch whatever the arrival order: the branch's `conflict`
     /// reason lifts, its recycle and shorter expiry leave the origin's row, later versions of the
     /// branch are ignored, and it deletes no credential, applies no restriction and opens no
-    /// conflict. Lifting a reason is no restriction, so a frozen Mac keeps it staged.
+    /// conflict. Lifting a reason is no restriction, so a frozen Mac keeps it staged. A Hide intent waits for the
+    /// resolution that closed the branch, or a successor of it, to apply here (`awaitResolution`).
     mutating func cleanup(_ record: SyncItemRecord?) throws -> SyncApplyOutcome {
         if let record, let current = try record.payload.applied?.version() {
             if current.digest == version.digest { return try wrapping(record) }
@@ -125,7 +126,7 @@ extension SyncApplyTransaction {
             let source = version.itemID.rawValue
             try updatePermission(id) { $0.remove(.conflict, source: source) }
             try recomputeLimits(id, original: origin)
-            try fulfillHideIntent(id, original: origin)
+            try awaitResolution(of: origin, branchVersion: last)
         }
         return .closedBranch
     }

@@ -33,21 +33,21 @@ final class SyncPermissionFollowUpTests: SyncConflictTestCase {
         XCTAssertEqual(try library.row(id), .allowed, "nothing of the ended restriction is left")
     }
 
-    /// R4 Astra R2-1: with the setting off, a toggle publishes nothing, so the pending change's permission, which a
-    /// restore carried, is not marked as the person's choice.
+    /// R4 Astra R2-1: with the setting off, a toggle publishes nothing, so the pending change's permission, which an
+    /// edit carried, is not marked as the person's choice.
     func testALocalOnlyToggleNeverMarksTheInheritedPermissionAsChosen() async throws {
         let (library, macs) = try await makeMember(allowRemote: false)
         let (_, id) = try remoteCredential(library, macs, "SYNTHETIC-TOGGLE", permission: .allowed)
-        try library.vault.deleteTextCredential(id: id, using: .allow)
-        try library.vault.restoreRecycledTextCredential(id: id, using: .allow)
-        let restored = try intent(library, credential: id)
-        XCTAssertNil(restored.revision)
-        XCTAssertNil(restored.choosesPermission)
+        _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-TOGGLE", value: "synthetic-edit",
+                                                                 permission: .ask), using: .allow)
+        let edited = try intent(library, credential: id)
+        XCTAssertNotNil(edited.revision)
+        XCTAssertNil(edited.choosesPermission)
         try library.vault.updateCredentialPermission(id: id, permission: .allowed, using: .allow)
         XCTAssertEqual(try library.row(id), .allowed, "the local choice")
         let toggled = try intent(library, credential: id)
-        XCTAssertEqual(toggled.permission, restored.permission, "nothing new is published")
-        XCTAssertNil(toggled.choosesPermission, "the permission the restore carried is not the person's choice")
+        XCTAssertEqual(toggled.permission, edited.permission, "nothing new is published")
+        XCTAssertNil(toggled.choosesPermission, "the permission the edit carried is not the person's choice")
     }
 
     /// #455 Astra R1-3, at a new place: an eligible version that covers the last open hold fulfils a Hide intent

@@ -1,3 +1,4 @@
+import AskKeyDevices
 import Foundation
 
 /// The Hide intent (credential-sync spec → Permissions → Explicit Hide). A local Hide
@@ -28,5 +29,34 @@ extension SyncPermissionState {
         base = .hidden
         clearHideIntent()
         return true
+    }
+}
+
+extension SyncTables {
+    /// Fulfils the Hide intent of the credential bound to `itemID` once the item's confirmed current version carries
+    /// Hidden. Every site that closes a decision or records a change publishing nothing new fulfils through this one
+    /// guard (#467 verification, Astra R1-1 = Fable R1-2, Fable R2-1, R2-2, R1-6): a cleanup and a hold a cleanup
+    /// covers, once the applied version dominates the branch (`awaitResolution`); any other covered hold; a covered
+    /// branch at a departure; Discard of a held cleanup; a local-only Keep the Other's; and both capture exits. It
+    /// changes nothing while any of these holds:
+    /// - a version built here awaits confirmation, or an intent is pending: what this Mac publishes next is not the
+    ///   applied version;
+    /// - a decision is open, mirrored in the state or stored on the item (a conflict, a branch, a collision, a hold);
+    /// - a cleanup closed a branch before a version deciding it applied here (`SyncRecordPayload.awaitedResolution`);
+    /// - a dominating version's restriction applied alone while a freeze holds its content, so the applied version is
+    ///   not current.
+    /// An applied version whose content no longer validates leaves the intent as it is.
+    func fulfillHideIntentIfCurrent(_ itemID: SyncID) throws {
+        guard let record = try itemRecord(itemID), let id = record.credentialID, record.payload.awaitedResolution == nil,
+              var bound = try boundRecord(credentialID: id), var state = bound.payload.permission,
+              state.hasHideIntent, state.restricted == nil,
+              try builtVersion(itemID) == nil, try pendingIntent(itemID) == nil,
+              // A row that does not read counts as an open decision, so it never aborts a person's Hide (#467 Fable R2-1).
+              (try? hasOpenDecision(record)) == false,
+              let applied = try? record.payload.applied?.version(),
+              let current = try? Self.credential(of: applied),
+              state.fulfillHideIntent(confirmedCurrent: current.permission) else { return }
+        bound.payload.permission = state
+        try save(bound)
     }
 }

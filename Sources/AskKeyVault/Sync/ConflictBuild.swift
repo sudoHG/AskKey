@@ -97,7 +97,11 @@ extension SyncTables {
 
     func ownUnsentSide(_ record: SyncItemRecord) throws -> UnsentSide? {
         var side = try unsentSide(record)
-        if let intent = try pendingIntent(record.itemID)?.value {
+        if record.kind == .credential {
+            // The mark `waitingSend` derives, a built decision's carried onto a later change included (#466 Fable R1-4 =
+            // Astra R1-6).
+            side?.decision = try waitingSend(record)?.decision
+        } else if let intent = try pendingIntent(record.itemID)?.value {
             side?.decision = intent.decision
         } else {
             side?.decision = try builtVersion(record.itemID)?.value.decision

@@ -60,6 +60,17 @@ struct SyncItemRecord {
             payload.fallback = replaced
         }
         payload.applied = SyncStoredVersion(item)
+        _ = awaitsResolution(after: item.version.vector)
+    }
+
+    /// Whether a cleanup here closed a branch that a version with `vector` does not dominate
+    /// (`SyncRecordPayload.awaitedResolution`). One that dominates it clears it; one that does not read stays, so the
+    /// Hide intent waits.
+    mutating func awaitsResolution(after vector: SyncVersionVector) -> Bool {
+        guard let awaited = payload.awaitedResolution else { return false }
+        guard let branch = try? awaited.vector(), vector.compare(branch) == .dominates else { return true }
+        payload.awaitedResolution = nil
+        return false
     }
 }
 

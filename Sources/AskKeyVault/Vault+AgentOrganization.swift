@@ -20,7 +20,7 @@ extension Vault {
             let existing = agentOrganizations.entry(operationID: request.operationID)
             let frozen = try existing ?? freezeAgentOrganization(request, digest: digest, key: requireKey())
             guard frozen.digest == digest else { throw BrokerApprovalError.payloadMismatch }
-            try requireNoSyncDecision(credentialIDs: frozen.after.map(\.id))
+            try requireNoSyncDecision(credentialIDs: frozen.after.map(\.id), retransmitting: frozen.approvalRequest)
             try agentOrganizations.store(frozen)
             do {
                 let ticket = try approvalRequests.submit(frozen.approvalRequest,
@@ -68,7 +68,9 @@ extension Vault {
             guard let frozen = agentOrganizations.entry(operationID: request.operationID) else { throw BrokerApprovalError.requestNotFound }
             guard frozen.digest == digest else { throw BrokerApprovalError.payloadMismatch }
             var succeeded = false
-            defer { recordAgentOrganizationAccess(frozen.approvalRequest, result: succeeded ? .allowed : .failed) }
+            // A refusal whose cancellation recorded it records nothing more (#455 Astra R2-2).
+            var recorded = false
+            defer { if !recorded { recordAgentOrganizationAccess(frozen.approvalRequest, result: succeeded ? .allowed : .failed) } }
             let result: AgentTextWriteResult
             do {
                 result = try approvalRequests.consumeApproved(requestID: requestID, capability: capability,
@@ -77,9 +79,10 @@ extension Vault {
                         key: requireKey(), clock: { currentDate }, capture: syncCapture())
                 }
             } catch VaultError.credentialSyncDecisionPending {
-                // A sync decision opened after approval: this organization ends alone.
-                _ = try? approvalRequests.cancel(requestID: requestID, capability: capability,
-                                                 operationRequest: frozen.approvalRequest)
+                // A sync decision opened after approval: this organization ends alone, and its cancelled
+                // approval records the result.
+                recorded = (try? approvalRequests.cancel(requestID: requestID, capability: capability,
+                                                         operationRequest: frozen.approvalRequest)) == .cancelled
                 throw VaultError.credentialUnavailable
             }
             succeeded = true
