@@ -304,4 +304,135 @@ extension SyncHeldVersionTests {
         try withdraw(library, macs)
         XCTAssertEqual(try conflict(library).kind, .edit)
     }
+
+    // MARK: Round 4
+
+    /// Astra R1-1 = Fable R1-1 (round 4): the branch Keep released is published again after the kept version, with
+    /// a fresh counter on its own vector, so a second Mac shows the conflict and its cap whichever it takes first.
+    func testAReleasedBranchStaysAConflictOnEveryMacInEitherOrder() async throws {
+        let (library, macs) = try await makeMember()
+        let item = Macs.id("released branch")
+        let first = try macs.item("A", item, ["A": 3], content: Macs.credential("SYNTHETIC-RELEASED"))
+        XCTAssertEqual(try receive(library, macs, first), [.applied])
+        _ = try library.vault.updateTextCredential(id: try credentialID(library, item),
+                                                   .init(name: "SYNTHETIC-RELEASED", value: "synthetic-here"), using: .allow)
+        XCTAssertEqual(try receive(library, macs, try macs.item("B", item, ["A": 3, "B": 2], content: Macs.credential(
+            "SYNTHETIC-RELEASED", value: "synthetic-b", permission: .allowed))), [.conflict])
+        let branch = try XCTUnwrap(try send(library, macs).first { $0.kind == .branch })
+        try await macs.remove("B", by: "A")
+        try withdraw(library, macs)
+        try decide(library, try onlyHold(library), .keep)
+        XCTAssertFalse(try conflict(library).isReady, "until the branch is published again")
+        let built = try build(library, macs)
+        let kept = try XCTUnwrap(built.first { $0.itemID == item })
+        let republished = try XCTUnwrap(built.first { $0.itemID == branch.itemID })
+        XCTAssertEqual(republished.kind, .branch)
+        XCTAssertEqual(republished.vector.compare(kept.vector), .concurrent)
+        XCTAssertEqual(republished.vector.compare(branch.vector), .dominates)
+        XCTAssertEqual(try object(republished.content).components.first?.value, .text("synthetic-here"))
+        try confirm(library, built)
+        XCTAssertTrue(try conflict(library).isReady)
+
+        for order in [[first, arrival(kept), arrival(branch), arrival(republished)],
+                      [first, arrival(branch), arrival(kept), arrival(republished)]] {
+            let other = try secondMac(library)
+            for arrival in order {
+                _ = try other.vault.applySyncItems([arrival], context: macs.context(excluded: try other.vault.syncHeldDigests()))
+            }
+            XCTAssertEqual(try other.vault.syncConflicts().count, 1, "the conflict, whichever came first")
+            let id = try credentialID(other, item)
+            XCTAssertTrue(try other.state(id).reasons.contains { $0.kind == .conflict }, "with its cap")
+            XCTAssertEqual(try value(other, id), "synthetic-b")
+        }
+    }
+
+    /// Fable R1-8: a permission chosen in a built change stays the person's under a later recycle, so Discard to
+    /// an Allow fallback keeps the Ask. With Use Allow from other Macs on, the choice is Allow to Ask; with it off,
+    /// where B's Allow would already show as Ask, an unhide of B's Hidden version to Ask.
+    func testAChosenPermissionInABuiltChangeSurvivesALaterRecycle() async throws {
+        for (allowRemote, removed) in [(true, CredentialPermission.allowed), (false, .hidden)] {
+            let (library, macs) = try await makeMember(allowRemote: allowRemote)
+            let item = Macs.id("built choice \(allowRemote)")
+            XCTAssertEqual(try receive(library, macs,
+                                       try macs.item("A", item, ["A": 3], content: Macs.credential(
+                                           "SYNTHETIC-CHOICE", permission: .allowed)),
+                                       try macs.item("B", item, ["A": 3, "B": 2], content: Macs.credential(
+                                           "SYNTHETIC-CHOICE", value: "b", permission: removed))),
+                           [.applied, .applied])
+            let id = try credentialID(library, item)
+            try library.vault.updateCredentialPermission(id: id, permission: .ask, using: .allow)
+            XCTAssertEqual(try build(library, macs).count, 1, "built, unconfirmed")
+            try library.vault.deleteTextCredential(id: id, using: .allow)
+            try await macs.remove("B", by: "A")
+            try withdraw(library, macs)
+            try decide(library, try onlyHold(library), .discard)
+            XCTAssertEqual(try library.row(id), .ask, "allowRemote \(allowRemote)")
+            XCTAssertNotNil(try stored(library, id).deletedAt)
+            let covering = try XCTUnwrap(try build(library, macs).first)
+            XCTAssertEqual(try object(covering.content).permission, .ask, "the person's Ask, allowRemote \(allowRemote)")
+            XCTAssertNotNil(try object(covering.content).deletedAt)
+        }
+    }
+
+    /// Fable R1-2 = Astra R1-4: Discard of a held version this Mac never applied publishes an unhide made on eligible
+    /// content as chosen, so the row and the covering version agree.
+    func testDiscardKeepsAnUnhideMadeOnEligibleContent() async throws {
+        let (library, macs) = try await makeMember()
+        let item = Macs.id("unhidden")
+        XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 3], content: Macs.credential(
+            "SYNTHETIC-UNHIDDEN", permission: .hidden))), [.applied])
+        let id = try credentialID(library, item)
+        try library.vault.updateCredentialPermission(id: id, permission: .ask, using: .allow)
+        try await macs.remove("B", by: "A")
+        XCTAssertEqual(try receive(library, macs, try macs.item("B", item, ["A": 3, "B": 2], content: Macs.credential(
+            "SYNTHETIC-UNHIDDEN", value: "b", permission: .hidden))), [.held])
+        try decide(library, try onlyHold(library), .discard)
+        XCTAssertEqual(try library.row(id), .ask)
+        let covering = try XCTUnwrap(try build(library, macs).first)
+        XCTAssertEqual(try object(covering.content).permission, .ask, "as the row")
+    }
+
+    /// Fable R1-1, kept by round 4: a permission the person chose over a withdrawn version only makes its fallback's
+    /// stricter, so an Allow chosen there leaves a Hidden fallback Hidden, here and in the covering version.
+    func testAChoiceMadeOverAWithdrawnVersionNeverLoosensItsFallback() async throws {
+        let (library, macs) = try await makeMember()
+        let item = Macs.id("chosen over withdrawn")
+        XCTAssertEqual(try receive(library, macs,
+                                   try macs.item("A", item, ["A": 3], content: Macs.credential(
+                                       "SYNTHETIC-OVER", permission: .hidden)),
+                                   try macs.item("B", item, ["A": 3, "B": 2], content: Macs.credential(
+                                       "SYNTHETIC-OVER", value: "b"))),
+                       [.applied, .applied])
+        let id = try credentialID(library, item)
+        try library.vault.updateCredentialPermission(id: id, permission: .allowed, using: .allow)
+        try await macs.remove("B", by: "A")
+        try withdraw(library, macs)
+        try decide(library, try onlyHold(library), .discard)
+        XCTAssertEqual(try library.row(id), .hidden)
+        let covering = try XCTUnwrap(try build(library, macs).first)
+        XCTAssertEqual(try object(covering.content).permission, .hidden)
+    }
+
+    /// Astra R2-3: a recycle clock the row already had is the one it keeps when this Mac's recycle moves onto a
+    /// covering version.
+    func testACoveringVersionKeepsAnExistingRecycleClock() async throws {
+        let (library, macs) = try await makeMember()
+        let item = Macs.id("clocked")
+        XCTAssertEqual(try receive(library, macs,
+                                   try macs.item("A", item, ["A": 3], content: Macs.credential("SYNTHETIC-CLOCK")),
+                                   try macs.item("B", item, ["A": 3, "B": 2], content: Macs.credential(
+                                       "SYNTHETIC-CLOCK", value: "b"))),
+                       [.applied, .applied])
+        let id = try credentialID(library, item)
+        try library.vault.deleteTextCredential(id: id, using: .allow)
+        // A clock an earlier recycle from sync started, distinct from any this test's writes would start.
+        let started = sharedDateFormatter.string(from: Date(timeIntervalSince1970: 1_700_000_000))
+        try library.store.writeSyncTables { try $0.save(.recycle, [id, started], payload: Data()) }
+        try await macs.remove("B", by: "A")
+        try withdraw(library, macs)
+        XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 5, "B": 2], content: Macs.credential(
+            "SYNTHETIC-CLOCK", value: "c"))), [.applied])
+        XCTAssertNotNil(try stored(library, id).deletedAt, "this Mac's recycle stays")
+        XCTAssertEqual(try library.store.readSyncTables { try $0.recycleClock(credentialID: id) }, started)
+    }
 }

@@ -40,15 +40,25 @@ extension SyncTables {
     func foldingOpenDecisions(of record: SyncItemRecord, into base: SyncRowLimits, now: Date) throws -> SyncRowLimits {
         var limits = base
         var open: [SyncStoredVersion] = record.payload.conflicts ?? []
-        open += try openBranches(of: record).compactMap(\.payload.applied)
-        // A kept branch built here and unconfirmed, and one still queued, are open too (`HeldBuild.swift`); neither
-        // names its origin in a record until its version applies.
-        for built in try builtVersions().map(\.value) {
-            let version = try built.version()
-            guard version.kind == .branch, version.originID == record.itemID, let branch = try itemRecord(version.itemID),
-                  branch.payload.applied == nil, branch.payload.closed != true, branch.payload.withdrawn != true,
-                  branch.payload.createdHere != true else { continue }
-            open.append(SyncStoredVersion(SyncInboundItem(version: version, wrapEpoch: built.epoch)))
+        for branch in try itemRecords(kind: .branch) where branch.payload.closed != true && branch.payload.withdrawn != true {
+            if let applied = branch.payload.applied {
+                guard try applied.version().originID == record.itemID,
+                      branch.payload.createdHere != true || branch.itemID.rawValue == record.payload.ownBranch
+                else { continue }
+                open.append(applied)
+                continue
+            }
+            // A kept branch built here and unconfirmed, or still queued, is open too (`HeldBuild.swift`); neither
+            // names its origin in a record yet, so each is found by its keyed outbound row.
+            guard branch.payload.createdHere != true else { continue }
+            if let built = try builtVersion(branch.itemID)?.value {
+                let version = try built.version()
+                if version.originID == record.itemID {
+                    open.append(SyncStoredVersion(SyncInboundItem(version: version, wrapEpoch: built.epoch)))
+                }
+            } else if let queued = try heldPlan(branchID: branch.itemID), queued.value.originID == record.itemID.rawValue {
+                limits = try limits.folding(try intentLimits(queued.value.waiting, now: now))
+            }
         }
         open += try collisions(on: record.itemID)
         for stored in open {
@@ -56,9 +66,6 @@ extension SyncTables {
                 throw SyncStorageError.rowRefused(table: SyncTable.records.rawValue)
             }
             limits = try limits.folding(content.limits(now: now))
-        }
-        for queued in try heldPlans() where queued.value.originID == record.itemID.rawValue {
-            limits = try limits.folding(try intentLimits(queued.value.waiting, now: now))
         }
         return limits
     }

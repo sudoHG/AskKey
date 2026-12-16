@@ -109,18 +109,32 @@ extension VaultStore {
     /// When the departure moved the other side of this Mac's own branch into this hold, no conflict side is left on
     /// the original, yet the branch still stands for this Mac's side (Fable R1-2, Astra R1-1). Keep releases it to
     /// an ordinary open branch, shown here as elsewhere against the kept version, with its `conflict` reason.
+    ///
+    /// The kept version's covering vector dominates the branch as published, so a Mac that took the kept version
+    /// first would ignore it as covered. Its content is therefore queued again as a kept branch under the same
+    /// item, built after the kept version with a fresh counter on the branch's own vector: concurrent with the kept
+    /// version everywhere, and newer than the branch where it already stands (Astra R1-1 = Fable R1-1, round 4).
     private func releaseOrphanedOwnBranch(_ tables: SyncTables, _ record: inout SyncItemRecord) throws {
         guard try tables.isOrphanedOwnBranch(record), let raw = record.payload.ownBranch,
-              let branchID = SyncID(rawValue: raw), var branch = try tables.itemRecord(branchID) else { return }
-        let own = try tables.ownBranchVersion(record)
+              let branchID = SyncID(rawValue: raw), var branch = try tables.itemRecord(branchID),
+              let own = try tables.ownBranchVersion(record), let content = try? SyncItemContent(own) else { return }
         branch.payload.createdHere = nil
         try tables.save(branch)
         record.payload.ownBranch = nil
-        if let own, var state = record.payload.permission {
-            state.add(.conflict(source: raw, cap: (try? SyncItemContent(own))?.conflictCap ?? .allowed))
+        if var state = record.payload.permission {
+            state.add(.conflict(source: raw, cap: content.conflictCap))
             record.payload.permission = state
         }
         try tables.save(record)
+        var republish = SyncIntent(itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
+                                   credentialID: record.credentialID, base: SyncVersionReference(own), action: .delete)
+        if case .credential(let object) = content {
+            republish.action = .update
+            republish.revision = try SyncObjectCoding.encode(object)
+            republish.permission = object.permission
+            republish.recycledAt = object.deletedAt.map { sharedDateFormatter.string(from: $0) }
+        }
+        try tables.saveHeldPlan(SyncHeldPlan(originID: record.itemID.rawValue, branchID: raw, waiting: republish))
     }
 
     /// Discard where the departure moved the other side of this Mac's own branch into this hold: resolved as Keep

@@ -149,8 +149,12 @@ extension SyncTables {
            let stored = try branch.payload.applied ?? keptBranchVersion(branchID) {
             let other = try stored.version()
             let own = try ownVersion(record)
-            // A withdrawn version is not this Mac's side until its hold is decided ("held first").
-            let ready: Bool = try own.map { try !isUndecidedHeld($0) } ?? false
+            // A withdrawn version is not this Mac's side until its hold is decided ("held first"). A branch Keep
+            // released is decided once its republished version, queued or built, is confirmed (`HeldDecisionStore`).
+            var ready: Bool = try own.map { try !isUndecidedHeld($0) } ?? false
+            if branch.payload.applied != nil, try heldPlan(branchID: branchID) != nil || builtVersion(branchID) != nil {
+                ready = false
+            }
             // A pending covering version's base joins this Mac's side, so a resolution covers it too (Astra R2-3).
             var mineVector = own?.vector
             if let base = try pendingIntent(record.itemID)?.value.base?.vector() {

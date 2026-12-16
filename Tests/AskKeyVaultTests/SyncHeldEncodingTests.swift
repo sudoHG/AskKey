@@ -20,6 +20,11 @@ final class SyncHeldEncodingTests: XCTestCase {
 
         let built = try decode(SyncBuiltVersion.self, ["bytes": Data([4]), "epoch": 2, "restrictionOnly": false])
         XCTAssertNil(built.waiting)
+        XCTAssertNil(built.withoutRevision)
+        XCTAssertNil(built.choosesPermission)
+        let intent = try decode(SyncIntent.self, ["itemID": item, "kind": 1, "action": 2, "permission": "ask"])
+        XCTAssertNil(intent.choosesPermission)
+        XCTAssertNil(intent.decision)
         let payload = try SyncOutboundPayload(encoded: try plist(["built": ["bytes": Data([4]), "epoch": 2,
                                                                             "restrictionOnly": true]]))
         XCTAssertNil(payload.held)
@@ -64,13 +69,18 @@ final class SyncHeldEncodingTests: XCTestCase {
             try assertPinned(arrival, ["version": stored, "decided": true, "decision": raw])
         }
         let mark: [String: Any] = ["held": digest, "permission": "hidden", "recycledAt": "2026-12-16T00:00:00.000Z"]
-        let intent: [String: Any] = ["itemID": item, "kind": 1, "action": 2, "revision": Data([7]), "decision": mark]
+        let intent: [String: Any] = ["itemID": item, "kind": 1, "action": 2, "revision": Data([7]), "decision": mark,
+                                     "choosesPermission": true]
         try assertPinned(try decode(SyncIntent.self, intent), intent)
+        XCTAssertEqual(try decode(SyncIntent.self, intent).choosesPermission, true)
         var built = try decode(SyncBuiltVersion.self, ["bytes": Data([4]), "epoch": 2, "restrictionOnly": false])
         built.waiting = .held(digest: digest)
         built.decision = SyncIntentDecision(held: digest)
+        built.withoutRevision = true
+        built.choosesPermission = true
         let builtPlist: [String: Any] = ["bytes": Data([4]), "epoch": 2, "restrictionOnly": false,
-                                         "waiting": ["held": ["digest": digest]], "decision": ["held": digest]]
+                                         "waiting": ["held": ["digest": digest]], "decision": ["held": digest],
+                                         "withoutRevision": true, "choosesPermission": true]
         try assertPinned(built, builtPlist)
         let plan = SyncHeldPlan(originID: item, branchID: device, waiting: try decode(SyncIntent.self, intent))
         let outbound = SyncOutboundPayload(held: plan)

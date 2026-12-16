@@ -13,26 +13,30 @@ extension VaultStore {
     /// deletion marker. A version built here awaiting confirmation is part of the waiting send: it goes back to
     /// an intent, so the covering version replaces it and nothing waits on a send that can no longer be saved. A
     /// waiting send that changed only the permission or recycle state carries `own` as its content, never a held
-    /// version's: the eligible content as it stands, which a permission the person chose only makes stricter. Its
-    /// recycle state is the waiting change's, or, with `fallbackRecycle` (the row returns to its fallback), the
-    /// fallback's unless only the change recycles it, as `writeFallbackRow` writes the row (Astra R1-4). Returns
-    /// whether it records a tombstone.
+    /// version's: the eligible content as it stands, with the permission the person chose. Over a held version (with
+    /// `fallbackRecycle`, the row returns to its fallback) that choice only makes the content's stricter (Fable
+    /// R1-1); over eligible content it stands as chosen (Fable R1-2). Its recycle state is the waiting change's, or,
+    /// with `fallbackRecycle`, the fallback's unless only the change recycles it, as `writeFallbackRow` writes the
+    /// row (Astra R1-4). An outstanding Hide is published either way. Returns whether it records a tombstone.
     @discardableResult
     func publishDiscard(_ tables: SyncTables, record: inout SyncItemRecord, base: SyncVersionReference,
                         own: BackupSnapshot.Credential?, fallbackRecycle: Bool = false) throws -> Bool {
         let state = record.payload.permission
         let decided = base.digest
         if var intent = try tables.takeWaitingSend(record) {
+            // Whether the change was made over a held version, read before the covering base replaces its own.
+            let overHeld = try fallbackRecycle || tables.isBasedOnHeld(intent)
             intent.base = base
             if intent.action == .create { intent.action = .update }
             if intent.action != .delete, intent.revision == nil {
                 // The waiting change is out of the queue, so this is the eligible content without its overlay.
                 if own != nil, var object = try tables.ownCredentialObject(record) ?? own {
-                    // The eligible content's permission, which only a choice of the person's makes stricter (Fable
-                    // R1-1), and one recycle state for the row and the version (Astra R1-4).
+                    // The eligible content's permission with the person's choice, and one recycle state for the row
+                    // and the version (Astra R1-4).
                     let chosen = intent.choosesPermission == true ? intent.permission : nil
                     let recycle = intent.recycledAt
-                    if let chosen { object.permission = .strictest(object.permission, [chosen]) }
+                    if let chosen { object.permission = overHeld ? .strictest(object.permission, [chosen]) : chosen }
+                    object.permission = state?.publishing(object.permission) ?? object.permission
                     let recycled = try SyncTables.recycleTime(recycle)
                     object.deletedAt = fallbackRecycle ? object.deletedAt ?? recycled : recycled
                     intent.permission = object.permission
@@ -101,6 +105,12 @@ extension VaultStore {
 }
 
 extension SyncTables {
+    /// Whether the intent's change was made on a version held from an ended admission.
+    func isBasedOnHeld(_ intent: SyncIntent) throws -> Bool {
+        guard let raw = intent.base?.digest, let digest = SyncDigest(rawValue: raw) else { return false }
+        return try heldRow(itemID: try intent.item, digest: digest)?.reason == .endedAdmission
+    }
+
     /// This Mac's unsent change of a credential item as one intent, taken out of the queue (`waitingSend`).
     func takeWaitingSend(_ record: SyncItemRecord) throws -> SyncIntent? {
         let intent = try waitingSend(record)
@@ -130,6 +140,11 @@ extension SyncTables {
                 permission: object?.permission, recycledAt: object?.deletedAt.map { sharedDateFormatter.string(from: $0) },
                 resolves: version.resolves.isEmpty ? nil : version.resolves.map(\.rawValue), decision: built.value.decision,
                 choosesPermission: built.value.choosesPermission)
+        } else if revisionless, intent?.action != .delete, intent?.choosesPermission != true,
+                  built.value.choosesPermission == true, let object {
+            // A permission chosen in the built change stays the person's under a later recycle (Fable R1-8).
+            intent?.choosesPermission = true
+            intent?.permission = object.permission
         } else if !revisionless, intent?.action != .delete, intent?.revision == nil, let object {
             intent?.revision = try SyncObjectCoding.encode(object)
             // A decision's built content stays the decision's under a later change of the person's (Fable R1-4).
