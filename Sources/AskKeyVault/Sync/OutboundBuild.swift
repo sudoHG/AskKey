@@ -300,6 +300,7 @@ extension SyncTables {
         if let superseded = try builtVersion(plan.itemID) { try deleteOutbound(sequence: superseded.sequence) }
         try saveBuilt(built, itemID: plan.itemID)
         if let sequence = plan.clears { try deleteOutbound(sequence: sequence) }
+        try republishDominatedBranches(of: version)
         return built
     }
 }

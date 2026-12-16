@@ -36,6 +36,10 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
     /// original (credential-sync spec → Conflicts). It stands for this Mac's side until a version that
     /// dominates it or a resolution naming it applies, or this Mac resolves (`Conflict*`, `Resolution*`).
     package var ownBranch: Data?
+    /// On a branch record with no applied version: the original it belongs to, kept when the version built here
+    /// that named it retires as the branch closes, so the closed record still belongs to its original (R6 Astra
+    /// R2-1).
+    package var origin: Data?
 
     package init(permission: SyncPermissionState? = nil) {
         self.permission = permission

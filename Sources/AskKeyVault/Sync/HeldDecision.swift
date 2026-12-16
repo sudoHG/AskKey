@@ -144,7 +144,9 @@ extension SyncTables {
         case .credential:
             if choice == .keep { return SyncHoldPreparation(content: try Self.credential(of: version)) }
             guard open.hold.isWithdrawn, let record = try itemRecord(version.itemID), try !hasWaitingContent(record),
-                  let fallback = try eligibleFallback(record) else { return SyncHoldPreparation() }
+                  try !waitsWithKeptContent(record), let fallback = try eligibleFallback(record) else {
+                return SyncHoldPreparation()
+            }
             return SyncHoldPreparation(content: try Self.credential(of: try fallback.version()))
         case .branch:
             let theirs = try Self.credential(of: version)

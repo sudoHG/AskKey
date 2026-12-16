@@ -107,8 +107,12 @@ extension VaultStore {
             if published { try resolve(nil, credentialID: sides.mine == nil ? id : nil) } else { try dropOwnChange() }
             record.payload.deleted = true
             if let mine = mineOut, let id, let state {
-                // This Mac's edit moves to a new item, as a restore of a deleted item does.
-                if state.hasOpenDecision { throw VaultError.credentialSyncDecisionPending }
+                // This Mac's edit moves to a new item, as a restore of a deleted item does. Another decision on it still
+                // refuses the move; another branch of the original, arrived or held, is decided on the original, which
+                // keeps it (#464 Astra R1-3 = Fable R1-3).
+                if state.hasOpenDecision(besides: try tables.branchDecisionSources(of: record)) {
+                    throw VaultError.credentialSyncDecisionPending
+                }
                 let item = SyncID.random()
                 record.credentialID = nil
                 record.payload.permission = nil

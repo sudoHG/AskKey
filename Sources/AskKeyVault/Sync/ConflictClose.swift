@@ -6,23 +6,44 @@ import Foundation
 /// applies or meets a newer edit of the original as a conflict, or an eligible cleanup tombstone on the branch
 /// record. When the last decision closes, a Hide intent whose Hidden version is current is fulfilled.
 extension SyncApplyTransaction {
-    /// Closes every open branch of the original `record` whose current digest the arrival names in `resolves`,
-    /// including a branch this Mac built for its own side, which then no longer stands for it unless a pending
-    /// intent still builds on it. Returns the `conflict` sources to lift: the branches' item IDs.
+    /// Closes every open branch of the original `record` whose current digest, or applied digest, the arrival names
+    /// in `resolves`: the resolver decided on what CloudKit held, so a newer version built here and unconfirmed
+    /// retires with the branch (R6 Fable R1-2). That includes a branch this Mac built for its own side, which then
+    /// no longer stands for it unless a pending intent still builds on it; that intent takes the branch's content
+    /// first, since the version that carried it retires (R6 Fable R1-1 = Astra R1-1). Returns the `conflict`
+    /// sources to lift: the branches' item IDs.
     mutating func closeNamedBranches(_ record: inout SyncItemRecord) throws -> [Data] {
         guard !version.resolves.isEmpty else { return [] }
         var lifted: [Data] = []
         for var branch in try tables.branchRecords(origin: record.itemID) where branch.payload.closed != true {
-            guard let current = try tables.newestOwn(branch.itemID, applied: branch.payload.applied),
-                  version.resolves.contains(current.digest) else { continue }
+            guard let current = try namedVersion(of: branch) else { continue }
+            let own = record.payload.ownBranch == branch.itemID.rawValue
+            if own { try keepBranchContent(of: record, last: current) }
             branch.payload.closed = true
             try tables.retirePublications(ofClosed: &branch)
             lifted.append(branch.itemID.rawValue)
-            if record.payload.ownBranch == branch.itemID.rawValue, try tables.pendingIntent(record.itemID) == nil {
+            if own, try tables.pendingIntent(record.itemID) == nil {
                 record.payload.ownBranch = nil
             }
         }
         return lifted
+    }
+
+    /// The branch's newest version, built here or applied, when the arrival names it or the applied one.
+    private func namedVersion(of branch: SyncItemRecord) throws -> SyncItemVersion? {
+        guard let current = try tables.newestOwn(branch.itemID, applied: branch.payload.applied) else { return nil }
+        if version.resolves.contains(current.digest) { return current }
+        guard let applied = try branch.payload.applied?.version(), version.resolves.contains(applied.digest) else { return nil }
+        return current
+    }
+
+    /// A pending intent with no revision and no deletion takes the content of this Mac's branch, `last`, as its
+    /// revision, so the change it carries keeps this Mac's side once the branch's versions are gone.
+    private func keepBranchContent(of origin: SyncItemRecord, last: SyncItemVersion?) throws {
+        guard var intent = try tables.pendingIntent(origin.itemID)?.value, intent.revision == nil, intent.action != .delete,
+              let last, last.contentFormat == SyncItemVersion.contentFormat else { return }
+        intent.revision = last.content
+        try tables.saveIntent(intent)
     }
 
     /// An applied version of the original that dominates the branch carrying this Mac's side replaces that side,
@@ -37,13 +58,14 @@ extension SyncApplyTransaction {
     /// side; the original no longer names the branch; and its conflicting versions are offered again after the
     /// commit, so one that now dominates this Mac's side applies.
     mutating func releaseClosedOwnBranch(_ origin: inout SyncItemRecord, last: SyncItemVersion?) throws {
-        if var intent = try tables.pendingIntent(origin.itemID)?.value, intent.revision == nil, intent.action != .delete,
-           let last, last.contentFormat == SyncItemVersion.contentFormat {
-            intent.revision = last.content
-            try tables.saveIntent(intent)
-        }
+        try keepBranchContent(of: origin, last: last)
         origin.payload.ownBranch = nil
         try tables.save(origin)
+        try reofferConflicts(of: origin)
+    }
+
+    /// Offers the original's open conflicting versions again after the commit.
+    private mutating func reofferConflicts(of origin: SyncItemRecord) throws {
         for stored in origin.payload.conflicts ?? [] {
             reoffer.append(SyncInboundItem(version: try stored.version(), wrapEpoch: stored.wrapEpoch,
                                            systemFields: stored.systemFields))
@@ -54,8 +76,7 @@ extension SyncApplyTransaction {
     func namesOpenBranch(_ record: SyncItemRecord) throws -> Bool {
         guard !version.resolves.isEmpty else { return false }
         for branch in try tables.branchRecords(origin: record.itemID) where branch.payload.closed != true {
-            if let current = try tables.newestOwn(branch.itemID, applied: branch.payload.applied),
-               version.resolves.contains(current.digest) { return true }
+            if try namedVersion(of: branch) != nil { return true }
         }
         return false
     }
@@ -63,9 +84,13 @@ extension SyncApplyTransaction {
     /// A conflicting arrival that is a resolution still closes the branches it names (Astra R1-4): the
     /// resolution decided them, even though a newer edit of the original makes it a conflict here.
     mutating func closeBranchesNamedByConflict(_ record: inout SyncItemRecord) throws {
+        let own = record.payload.ownBranch
         let lifted = try closeNamedBranches(&record)
         guard !lifted.isEmpty else { return }
         try tables.save(record)
+        // This Mac's branch no longer stands for its side, so its conflicting versions, this one included, meet the
+        // original again after the commit, as when a cleanup closes the branch.
+        if own != nil, record.payload.ownBranch == nil { try reofferConflicts(of: record) }
         guard let id = record.credentialID else { return }
         try touch(id, .conflict)
         try updatePermission(id) { state in lifted.forEach { state.remove(.conflict, source: $0) } }

@@ -117,6 +117,21 @@ extension SyncTables {
         return order == .dominates || order == .equal
     }
 
+    /// The sources of the decisions other branches of `original` carry, each decided on the original by its own
+    /// resolution: an open branch's `conflict` reason, named by its item ID (a kept branch still queued included),
+    /// and a held branch's or held cleanup's undecided hold, named by its digest.
+    func branchDecisionSources(of original: SyncItemRecord) throws -> Set<Data> {
+        var sources = Set(try branchRecords(origin: original.itemID).map(\.itemID.rawValue))
+        for queued in try heldPlans() where queued.value.originID == original.itemID.rawValue {
+            sources.insert(queued.value.branchID)
+        }
+        for row in try heldRows(reason: .endedAdmission) where !row.arrival.decided {
+            let version = try row.version
+            if version.kind == .branch, version.originID == original.itemID { sources.insert(version.digest.rawValue) }
+        }
+        return sources
+    }
+
     private func newItemConfirmed(_ plan: SyncResolutionPlan) throws -> Bool {
         guard let newItem = try plan.id(plan.newItemID), let created = try itemRecord(newItem) else { return true }
         return created.payload.applied != nil

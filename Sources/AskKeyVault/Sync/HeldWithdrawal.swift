@@ -23,15 +23,13 @@ extension Vault {
     package func withdrawSyncVersions(context: SyncApplyContext) throws -> [SyncDigest] {
         guard try isSyncStorageAvailable else { throw SyncStorageError.unavailable }
         var withdrawn: [SyncDigest] = []
-        var reoffer: [SyncInboundItem] = []
         _ = try applySyncStep(context: context) { store, db, environment in
             guard let tables = try store.syncTables(in: db) else { throw SyncStorageError.unavailable }
             for exposure in environment.eligibility.state.exposures { try tables.recordExposure(exposure) }
             var changed = Set<String>()
             var groupsChanged = false
             for record in try tables.itemRecords(kind: .credential) {
-                withdrawn += try store.withdrawCredential(tables, record, environment: environment, changed: &changed,
-                                                          reoffer: &reoffer)
+                withdrawn += try store.withdrawCredential(tables, record, environment: environment, changed: &changed)
             }
             for record in try tables.itemRecords(kind: .branch) {
                 if let digest = try store.withdrawBranch(tables, record, environment: environment, changed: &changed) {
@@ -45,12 +43,22 @@ extension Vault {
         }
         // A covering side found stored applies over a permission or recycle change made on the withdrawn version,
         // through the same move as a covering arrival (Astra R1-2).
-        if !reoffer.isEmpty {
-            var local = context
-            local.isLocalReoffer = true
-            _ = try applySyncItems(reoffer, context: local)
-        }
+        try retrySyncCoveringMoves(context: context)
         return withdrawn
+    }
+
+    /// Offers again every stored conflict side that covers a version this Mac's unsent change of only the permission
+    /// or recycle state was made over (`SyncTables.coveringMoves`): each applies, and the change moves onto it. A
+    /// withdrawal calls it after its transaction; the thaw (T9c) calls it once the freeze lifts, since a frozen Mac
+    /// applies only restrictions, and a replayed withdrawal finds what an interruption left. Returns an outcome per
+    /// side offered.
+    @discardableResult
+    package func retrySyncCoveringMoves(context: SyncApplyContext) throws -> [SyncApplyOutcome] {
+        let offers = try store.readSyncTables { try $0.coveringMoves(eligibility: context.eligibility) }
+        guard !offers.isEmpty else { return [] }
+        var local = context
+        local.isLocalReoffer = true
+        return try applySyncItems(offers, context: local)
     }
 }
 
@@ -58,8 +66,7 @@ extension VaultStore {
     /// Holds `stored` when the chain view no longer makes it eligible: nil when it is eligible, or already decided.
     /// One an accepted conflict side of `record` covers is decided at once, as covered.
     private func withdrawnVersion(_ tables: SyncTables, _ stored: SyncStoredVersion?, of record: SyncItemRecord?,
-                                  environment: SyncApplyEnvironment)
-        throws -> (version: SyncItemVersion, covered: Bool, side: SyncStoredVersion?)? {
+                                  environment: SyncApplyEnvironment) throws -> (version: SyncItemVersion, covered: Bool)? {
         guard let stored else { return nil }
         let version = try stored.version()
         guard case .held = environment.eligibility.verdict(for: version, wrapEpoch: stored.wrapEpoch) else { return nil }
@@ -69,13 +76,15 @@ extension VaultStore {
             try tables.hold(SyncInboundItem(version: version, wrapEpoch: stored.wrapEpoch, systemFields: stored.systemFields),
                             reason: .endedAdmission)
         }
-        guard let side = try tables.coveringConflictSide(record, of: version, eligibility: environment.eligibility) else {
-            return (version, false, nil)
+        // A branch is covered by its original's eligible versions too, as on arrival (Astra R1-8).
+        var side = try tables.coveringConflictSide(record, of: version, eligibility: environment.eligibility)
+        if side == nil, version.kind == .branch {
+            side = try tables.coveringOwnVersion(record, of: version, eligibility: environment.eligibility)
         }
+        guard let side else { return (version, false) }
         try tables.decideHeld(itemID: version.itemID, digest: version.digest, decision: .covered,
                               covering: SyncVersionReference(side))
-        let covering = try record?.payload.conflicts?.first { try $0.version().digest == side.digest }
-        return (version, true, covering)
+        return (version, true)
     }
 
     /// Drops a fallback the chain view no longer makes eligible.
@@ -117,17 +126,13 @@ extension VaultStore {
     }
 
     fileprivate func withdrawCredential(_ tables: SyncTables, _ record: SyncItemRecord, environment: SyncApplyEnvironment,
-                                        changed: inout Set<String>, reoffer: inout [SyncInboundItem]) throws -> [SyncDigest] {
+                                        changed: inout Set<String>) throws -> [SyncDigest] {
         var record = record
         try dropIneligibleFallback(tables, &record, environment: environment)
         let sides = try withdrawConflictSides(tables, &record, environment: environment)
         var digests = sides.moved
         let applied = try withdrawnVersion(tables, record.payload.applied, of: record, environment: environment)
         if let applied { digests.append(applied.version.digest) }
-        if let applied, let side = applied.side, let intent = try tables.pendingIntent(record.itemID)?.value,
-           intent.revision == nil, intent.action == .update, intent.base?.digest == applied.version.digest.rawValue {
-            reoffer.append(SyncInboundItem(version: try side.version(), wrapEpoch: side.wrapEpoch, systemFields: side.systemFields))
-        }
         guard let id = record.credentialID, !digests.isEmpty else { return digests }
         let lifted = sides.moved.map(\.rawValue)
         let change = try updateSyncPermission(tables.db, credentialID: id) { state in
@@ -147,21 +152,23 @@ extension VaultStore {
 
     /// An open branch from the departing admission: held and withdrawn, so it is no conflict while it is, its
     /// `conflict` reason lifted from its original's credential and its recycle and shorter expiry taken out of that
-    /// row.
+    /// row. One that an eligible version of its original, or a conflict side of it, already covers opens no hold, as
+    /// it would be ignored on arrival (Astra R1-8).
     fileprivate func withdrawBranch(_ tables: SyncTables, _ record: SyncItemRecord, environment: SyncApplyEnvironment,
                                     changed: inout Set<String>) throws -> SyncDigest? {
         guard record.payload.closed != true, record.payload.withdrawn != true, record.payload.createdHere != true,
-              let version = try withdrawnVersion(tables, record.payload.applied, of: nil, environment: environment)?.version
-        else { return nil }
+              let stored = record.payload.applied else { return nil }
+        let origin = try stored.version().originID.flatMap { try tables.itemRecord($0) }
+        guard let withdrawn = try withdrawnVersion(tables, stored, of: origin, environment: environment) else { return nil }
+        let version = withdrawn.version
         var branch = record
         branch.payload.withdrawn = true
         try tables.save(branch)
-        guard let originID = version.originID, let origin = try tables.itemRecord(originID),
-              let id = origin.credentialID else { return version.digest }
+        guard let origin, let id = origin.credentialID else { return version.digest }
         let source = record.itemID.rawValue, held = version.digest.rawValue
         let change = try updateSyncPermission(tables.db, credentialID: id) { state in
             state.remove(.conflict, source: source)
-            state.openHold(source: held)
+            if !withdrawn.covered { state.openHold(source: held) }
         }
         if change?.changed == true { changed.insert(id) }
         if try recomputeSyncLimits(tables, credentialID: id, original: origin, now: environment.now) { changed.insert(id) }

@@ -39,6 +39,10 @@ package struct SyncPermissionState: Codable, Equatable, Sendable {
     /// has no cap: it limits local changes and keeps a Hide intent outstanding, whether or
     /// not this Mac had applied the held version (which `withdrawn` caps separately).
     package private(set) var holds: [Data]
+    /// The strictest permission a dominating version carried whose restriction applied alone, while a freeze held
+    /// its content: turning Use Allow from other Macs on keeps the base at least this strict, since `synced` is
+    /// still the version it did not replace yet (#455 Fable R1-5). A version that applies in full ends it.
+    package private(set) var restricted: CredentialPermission?
 
     package init(base: CredentialPermission, synced: CredentialPermission,
                  reasons: [SyncRestrictionReason] = [], hasHideIntent: Bool = false, holds: [Data] = []) {
@@ -91,6 +95,12 @@ package struct SyncPermissionState: Codable, Equatable, Sendable {
         !holds.isEmpty || reasons.contains { $0.kind != .freeze }
     }
 
+    /// Whether a hold, conflict or collision other than those `sources` name is open.
+    func hasOpenDecision(besides sources: Set<Data>) -> Bool {
+        holds.contains { !sources.contains($0) }
+            || reasons.contains { $0.kind != .freeze && !($0.kind == .conflict && sources.contains($0.source)) }
+    }
+
     package var localChangeLimit: SyncLocalChangeLimit {
         let open = reasons.filter { $0.kind != .freeze }
         if open.isEmpty, holds.isEmpty { return .none }
@@ -131,18 +141,21 @@ package struct SyncPermissionState: Codable, Equatable, Sendable {
     package mutating func applyVersion(permission: CredentialPermission, allowRemote: Bool) {
         synced = permission
         base = SyncPermissionTable.appliedBase(permission, allowRemote: allowRemote)
+        restricted = nil
     }
 
     /// A version's restriction applies alone, while a freeze holds its content: it only
     /// lowers the base.
     package mutating func applyRestriction(permission: CredentialPermission, allowRemote: Bool) {
         base = .strictest(base, [SyncPermissionTable.appliedBase(permission, allowRemote: allowRemote)])
+        restricted = .strictest(permission, [restricted].compactMap { $0 })
     }
 
     /// Turning Use Allow from other Macs on: the base becomes the applied version's
-    /// synced permission. An outstanding Hide intent keeps the row Hidden.
+    /// synced permission, never looser than a restriction that applied alone. An
+    /// outstanding Hide intent keeps the row Hidden.
     package mutating func adoptSyncedPermission() {
-        base = synced
+        base = .strictest(synced, [restricted].compactMap { $0 })
     }
 
     /// Turning it off while frozen: an Allow base first becomes Ask every time, so the
@@ -155,9 +168,9 @@ package struct SyncPermissionState: Codable, Equatable, Sendable {
         hasHideIntent = false
     }
 
-    private enum CodingKeys: String, CodingKey { case base, synced, reasons, hasHideIntent, holds }
+    private enum CodingKeys: String, CodingKey { case base, synced, reasons, hasHideIntent, holds, restricted }
 
-    /// A state stored before holds were recorded reads as having none.
+    /// A state stored before holds or a restriction alone were recorded reads as having none.
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         base = try container.decode(CredentialPermission.self, forKey: .base)
@@ -165,5 +178,6 @@ package struct SyncPermissionState: Codable, Equatable, Sendable {
         reasons = try container.decode([SyncRestrictionReason].self, forKey: .reasons)
         hasHideIntent = try container.decode(Bool.self, forKey: .hasHideIntent)
         holds = try container.decodeIfPresent([Data].self, forKey: .holds) ?? []
+        restricted = try container.decodeIfPresent(CredentialPermission.self, forKey: .restricted)
     }
 }
