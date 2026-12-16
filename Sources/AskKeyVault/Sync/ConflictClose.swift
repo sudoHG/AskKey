@@ -97,9 +97,13 @@ extension SyncApplyTransaction {
         try recomputeLimits(id, original: record)
     }
 
-    /// Fulfils the credential's Hide intent once the last decision on it closed and the original's applied
-    /// version, the confirmed current one, carries Hidden (Astra R1-3).
-    mutating func fulfillHideIntent(_ id: String, original record: SyncItemRecord) throws {
-        try tables.fulfillHideIntentIfCurrent(record.itemID)
+    /// After a cleanup closed a branch whose last version here is `branchVersion`: the Hide intent is fulfilled only
+    /// once the original's applied version dominates that version, that is, once the resolution that closed the
+    /// branch, or a successor of it, has applied here. A cleanup is built only after its resolution is confirmed, so
+    /// until then the applied version is not current, and the resolution decides at its apply (#467 Fable R1-1).
+    func fulfillHideIntentAfterCleanup(_ origin: SyncItemRecord, branchVersion: SyncItemVersion?) throws {
+        guard let branchVersion, let applied = try? tables.itemRecord(origin.itemID)?.payload.applied?.version(),
+              applied.vector.compare(branchVersion.vector) == .dominates else { return }
+        try tables.fulfillHideIntentIfCurrent(origin.itemID)
     }
 }

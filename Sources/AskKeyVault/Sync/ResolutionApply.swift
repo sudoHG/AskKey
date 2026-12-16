@@ -148,6 +148,9 @@ extension VaultStore {
             throw SyncResolutionError.choiceNotOffered
         }
         try tables.save(record)
+        // A local-only Keep the Other's publishes nothing: the other side, which may be this Mac's confirmed Hidden
+        // stand-in, is the current version now (#467 Astra R1-3 = Fable R1-5).
+        if !published, choice == .keepTheOthers { try tables.fulfillHideIntentIfCurrent(record.itemID) }
         if published, sides.branch != nil || newItem != nil, let resolves {
             try tables.saveResolutionPlan(SyncResolutionPlan(originID: record.itemID.rawValue,
                                                              branchID: sides.branch?.rawValue, resolves: resolves,

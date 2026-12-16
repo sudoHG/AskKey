@@ -83,8 +83,10 @@ extension SyncHeldVersionTests {
         XCTAssertEqual(try library.row(id), .hidden, "the later Hide stays")
     }
 
-    /// Astra R1-2: a binding that a collision's Rename creates takes the undecided hold of a branch held before it, so
-    /// no Hide is fulfilled while that hold is open.
+    /// Astra R1-2, with #467's verification (Fable R1-4, Astra R1-4): a binding that a collision's Rename creates takes
+    /// the undecided hold of a branch held before it. The rename itself is built and confirmed; an edit is refused
+    /// while the hold is open; and a Hide stays outstanding through the confirmation of its restriction-only version,
+    /// the site that reads only the binding's own state.
     func testABindingACollisionChoiceCreatesTakesTheItemsHolds() async throws {
         let (library, macs) = try await makeMember()
         let item = Macs.id("collision binding hold")
@@ -95,17 +97,111 @@ extension SyncHeldVersionTests {
                                                             permission: .allowed))
         XCTAssertEqual(try receive(library, macs, branch), [.held])
         XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 2], content: Macs.credential(
-            "SYNTHETIC-TAKEN-BINDING", permission: .hidden))), [.collision])
+            "SYNTHETIC-TAKEN-BINDING"))), [.collision])
         let collision = try XCTUnwrap(try library.vault.syncCollisions().first)
         try library.vault.resolveSyncCollision(itemID: item, digest: collision.digest,
                                                choice: .rename("SYNTHETIC-RENAMED-BINDING"),
                                                renameSuffix: { "(from A \($0))" }, using: .allow)
         let id = try credentialID(library, item)
         XCTAssertEqual(try library.state(id).holds, [branch.version.digest.rawValue], "the branch's hold")
-        try send(library, macs)
+        XCTAssertTrue(try send(library, macs).contains { $0.itemID == item }, "the rename, built and confirmed")
+        XCTAssertFalse(try intents(library).contains { $0.credentialID == id })
         XCTAssertEqual(try library.vault.syncHolds().count, 1, "still open")
+        assertRefused(_ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-RENAMED-BINDING",
+                                                                               value: "synthetic-edit"), using: .allow),
+                      "an edit while the hold is open")
         try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+        let hidden = try XCTUnwrap(try send(library, macs).first { $0.itemID == item }, "a restriction-only Hide")
+        XCTAssertEqual(try object(hidden.content).permission, .hidden)
         XCTAssertTrue(try library.state(id).hasHideIntent, "a hold is open")
+    }
+
+    /// #467 Fable R1-1, at the covered-hold site: a cleanup that covers a branch version held from B closes the last
+    /// decision before its resolution has applied here. The applied Hidden version does not dominate that branch, so
+    /// the intent is left for the resolution, and a non-Hidden resolution gets Hidden published over it.
+    func testACleanupCoveringAHeldBranchLeavesTheHideIntentForTheResolution() async throws {
+        let (library, macs) = try await makeMember()
+        let item = Macs.id("cleanup covers held branch")
+        XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 1], content: Macs.credential(
+            "SYNTHETIC-COVERED-BY-CLEANUP"))), [.applied])
+        let id = try credentialID(library, item)
+        try await macs.remove("B", by: "A")
+        let branch = try macs.item("B", Macs.id("held branch covered by cleanup"), ["A": 1, "B": 1], kind: .branch,
+                                   origin: item, content: Macs.credential("SYNTHETIC-COVERED-BY-CLEANUP", value: "synthetic-b",
+                                                                          permission: .allowed))
+        XCTAssertEqual(try receive(library, macs, branch), [.held])
+        try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+        let restriction = try XCTUnwrap(try send(library, macs).first { $0.itemID == item })
+        XCTAssertTrue(try library.state(id).hasHideIntent, "the held branch is open")
+        let here = restriction.vector.counter(for: try self.here(macs))
+        let resolves = [restriction.digest, branch.version.digest]
+        let resolution = try macs.item("A", item, ["A": 2, "B": 1, "Here": here], resolves: resolves,
+                                       content: Macs.credential("SYNTHETIC-COVERED-BY-CLEANUP", value: "synthetic-b",
+                                                                permission: .allowed))
+        let cleanup = try macs.item("A", branch.version.itemID, ["A": 3, "B": 1, "Here": here], kind: .branch,
+                                    origin: item, resolves: resolves, content: nil)
+        XCTAssertEqual(try receive(library, macs, cleanup), [.closedBranch])
+        XCTAssertEqual(try library.vault.syncHolds(), [], "covered by the cleanup")
+        XCTAssertTrue(try library.state(id).hasHideIntent, "left for the resolution")
+        XCTAssertEqual(try receive(library, macs, resolution), [.applied])
+        XCTAssertEqual(try library.row(id), .hidden)
+        let hidden = try XCTUnwrap(try build(library, macs).first { $0.itemID == item })
+        XCTAssertEqual(try object(hidden.content).permission, .hidden, "Hidden published over the resolution")
+    }
+
+    /// #467 Fable R1-6: a binding that a collision's Rename creates takes the `collision` reason of another collision
+    /// of its item that stays open, as a row an apply creates does.
+    func testABindingACollisionChoiceCreatesTakesTheItemsOtherCollisions() async throws {
+        let (library, macs) = try await makeMember()
+        let item = Macs.id("two collisions")
+        _ = try library.create("SYNTHETIC-TAKEN-TWICE", .ask)
+        let first = try macs.item("A", item, ["A": 1], content: Macs.credential("SYNTHETIC-TAKEN-TWICE"))
+        let second = try macs.item("B", item, ["B": 1], content: Macs.credential("SYNTHETIC-TAKEN-TWICE", value: "synthetic-b",
+                                                                                 permission: .hidden))
+        XCTAssertEqual(try receive(library, macs, first, second), [.collision, .collision])
+        try library.vault.resolveSyncCollision(itemID: item, digest: first.version.digest,
+                                               choice: .rename("SYNTHETIC-RENAMED-ONE"),
+                                               renameSuffix: { "(from A \($0))" }, using: .allow)
+        let id = try credentialID(library, item)
+        XCTAssertEqual(try library.state(id).reasons, [.collision(source: second.version.digest.rawValue, cap: .hidden)])
+        XCTAssertEqual(try library.row(id), .hidden, "the other collision's cap")
+    }
+
+    /// #467 Fable R2-1: Hidden chosen again while an unrelated held row does not read. The row counts as an open
+    /// decision, so the person's Hide is taken and stays outstanding instead of failing.
+    func testARepeatedHideSurvivesAnUnrelatedRowThatDoesNotRead() async throws {
+        let (library, macs) = try await makeMember()
+        let (_, id) = try remoteCredential(library, macs, "SYNTHETIC-UNREAD-ROW", permission: .hidden)
+        try await macs.remove("B", by: "A")
+        XCTAssertEqual(try receive(library, macs, try macs.item("B", Macs.id("unrelated held"), ["B": 3],
+                                                               content: Macs.credential("SYNTHETIC-UNRELATED"))), [.held])
+        try await library.store.db.write { try $0.execute(sql: #"UPDATE "sync_held" SET "sealed" = x'00'"#) }
+        try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+        XCTAssertTrue(try library.state(id).hasHideIntent, "taken, and left outstanding")
+    }
+
+    /// #467 Astra R1-2 = Fable R1-5: Discard of a held cleanup, for a branch this Mac never received, closes the last
+    /// decision over a confirmed Hidden version, so the Hide intent is fulfilled and a later unhide stays.
+    func testDiscardingAHeldCleanupFulfilsTheHideIntent() async throws {
+        let (library, macs) = try await makeMember()
+        let item = Macs.id("held cleanup hide")
+        let first = try macs.item("A", item, ["A": 1], content: Macs.credential("SYNTHETIC-CLEANUP-HIDE", permission: .hidden))
+        XCTAssertEqual(try receive(library, macs, first), [.applied])
+        let id = try credentialID(library, item)
+        try await macs.remove("B", by: "A")
+        XCTAssertEqual(try receive(library, macs, try macs.item(
+            "B", Macs.id("never received"), ["A": 1, "B": 2], kind: .branch, origin: item,
+            resolves: [first.version.digest, Macs.digest("unseen branch version")], content: nil)), [.held])
+        try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+        XCTAssertTrue(try library.state(id).hasHideIntent, "the cleanup's hold is open")
+        let hold = try onlyHold(library)
+        XCTAssertEqual(hold.kind, .cleanup)
+        try decide(library, hold, .discard)
+        XCTAssertFalse(try library.state(id).hasHideIntent, "the hold was the last decision")
+        XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 2], content: Macs.credential(
+            "SYNTHETIC-CLEANUP-HIDE"))), [.applied])
+        XCTAssertEqual(try library.row(id), .ask, "a later unhide stays")
+        XCTAssertEqual(try build(library, macs), [])
     }
 
     // MARK: Helpers

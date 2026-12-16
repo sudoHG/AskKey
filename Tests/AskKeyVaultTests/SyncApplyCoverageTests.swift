@@ -136,6 +136,44 @@ final class SyncApplyCoverageTests: SyncConflictTestCase {
         XCTAssertEqual(try library.state(id).holds, [collision.version.digest.rawValue])
     }
 
+    /// #467 Astra R2-2: Rename and Keep Both of a collision write the arriving row with every other decision still
+    /// open on the item. An independent deletion branch keeps it recycled, and another branch keeps its earlier
+    /// expiry, each until it is resolved.
+    func testACollisionChoiceKeepsTheLimitsOfTheItemsOtherOpenDecisions() async throws {
+        for choice in [SyncCollisionChoice.rename("SYNTHETIC-LIMITS-RENAMED"), .keepBoth] {
+            let (library, macs) = try await makeMember()
+            let item = Macs.id("collision limits \(choice)")
+            let first = try macs.item("A", item, ["A": 1], content: Macs.credential("SYNTHETIC-LIMITS"))
+            XCTAssertEqual(try receive(library, macs, first), [.applied])
+            let id = try credentialID(library, item)
+            let expiry = Date(timeIntervalSince1970: 1_900_000_000)
+            let deleting = try macs.item("B", Macs.id("deleting branch \(choice)"), ["A": 1, "B": 1], kind: .branch,
+                                         origin: item, content: nil)
+            let expiring = try macs.item("B", Macs.id("expiring branch \(choice)"), ["A": 1, "B": 2], kind: .branch,
+                                         origin: item, content: Macs.credential("SYNTHETIC-LIMITS", value: "synthetic-b",
+                                                                                expiresAt: expiry))
+            XCTAssertEqual(try receive(library, macs, deleting, expiring), [.conflict, .conflict])
+            XCTAssertNotNil(try stored(library, id).deletedAt)
+            _ = try library.create("SYNTHETIC-LIMITS-TAKEN", .ask)
+            XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 2], content: Macs.credential(
+                "SYNTHETIC-LIMITS-TAKEN", value: "synthetic-a2"))), [.collision])
+            let collision = try XCTUnwrap(try library.vault.syncCollisions().first)
+            try library.vault.resolveSyncCollision(itemID: item, digest: collision.digest, choice: choice,
+                                                   renameSuffix: { "(from A \($0))" }, using: .allow)
+            XCTAssertEqual(try record(library, item)?.payload.applied?.version().digest, collision.digest, "\(choice)")
+            XCTAssertNotNil(try stored(library, id).deletedAt, "\(choice): the deletion branch keeps it recycled")
+            XCTAssertEqual(try stored(library, id).expiresAt, sharedDateFormatter.string(from: expiry),
+                           "\(choice): the other branch's earlier expiry")
+            let cleanup = try macs.item("A", deleting.version.itemID, ["A": 3, "B": 1], kind: .branch, origin: item,
+                                        resolves: [first.version.digest, deleting.version.digest], content: nil)
+            XCTAssertEqual(try receive(library, macs, cleanup), [.closedBranch])
+            XCTAssertNil(try stored(library, id).deletedAt, "\(choice): restored once the deletion is resolved")
+            XCTAssertEqual(try value(library, id), "synthetic-a2", "\(choice)")
+            XCTAssertEqual(try stored(library, id).expiresAt, sharedDateFormatter.string(from: expiry),
+                           "\(choice): the other branch is still open")
+        }
+    }
+
     // MARK: Helpers
 
     private func snapshot(_ library: SyncPermissionLibrary, _ id: String) throws -> BackupSnapshot.Credential {

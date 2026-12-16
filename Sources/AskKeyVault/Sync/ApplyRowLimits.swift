@@ -70,6 +70,20 @@ extension SyncTables {
         return limits
     }
 
+    /// The decisions still open on `itemID` that a credential row created for it takes at once: its undecided holds,
+    /// a branch's included, and the `collision` reason of each collision of it still open (Fable R2-1). An apply's new
+    /// row and a collision choice's new binding take them alike (#467 Astra R1-2, Fable R1-6).
+    func attachOpenDecisions(of itemID: SyncID, to state: inout SyncPermissionState) throws {
+        for source in try undecidedHolds(on: itemID) { state.openHold(source: source) }
+        for stored in try collisions(on: itemID) {
+            let version = try stored.version()
+            guard let content = try? SyncItemContent(version) else {
+                throw SyncStorageError.rowRefused(table: SyncTable.records.rawValue)
+            }
+            state.add(.collision(source: version.digest.rawValue, cap: content.conflictCap))
+        }
+    }
+
     /// The open branches of the original `record`. A branch this Mac built no longer counts once it stopped
     /// standing for this Mac's side (Fable R1-11): a version that took it in applied, and only its cleanup,
     /// which other Macs need, is still to come.

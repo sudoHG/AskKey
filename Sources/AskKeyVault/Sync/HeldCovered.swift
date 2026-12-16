@@ -177,8 +177,15 @@ extension SyncApplyTransaction {
                     state.closeHold(source: source)
                     state.remove(.withdrawn, source: source)
                 }
-                // A covered hold may have been the last decision, as a cleanup's branch may (#455 Astra R1-3).
-                if let record = try tables.itemRecord(credentialID: id) { try fulfillHideIntent(id, original: record) }
+                // A covered hold may have been the last decision, as a cleanup's branch may (#455 Astra R1-3). One a
+                // cleanup covers waits for the original's applied version to dominate it, as the cleanup's branch does.
+                guard let record = try tables.itemRecord(credentialID: id) else { continue }
+                if outcome == .closedBranch {
+                    let held = try SyncDigest(rawValue: source).flatMap { try tables.heldRow(itemID: version.itemID, digest: $0) }
+                    try fulfillHideIntentAfterCleanup(record, branchVersion: try held?.version)
+                } else {
+                    try tables.fulfillHideIntentIfCurrent(record.itemID)
+                }
             }
         default:
             break

@@ -42,12 +42,14 @@ extension SyncTables {
     /// - a decision is open, mirrored in the state or stored on the item (a conflict, a branch, a collision, a hold);
     /// - a dominating version's restriction applied alone while a freeze holds its content, so the applied version is
     ///   not current.
-    /// An applied version that no longer reads leaves the intent as it is.
+    /// An applied version whose content no longer validates leaves the intent as it is.
     func fulfillHideIntentIfCurrent(_ itemID: SyncID) throws {
         guard let record = try itemRecord(itemID), let id = record.credentialID,
               var bound = try boundRecord(credentialID: id), var state = bound.payload.permission,
               state.hasHideIntent, state.restricted == nil,
-              try builtVersion(itemID) == nil, try pendingIntent(itemID) == nil, try !hasOpenDecision(record),
+              try builtVersion(itemID) == nil, try pendingIntent(itemID) == nil,
+              // A row that does not read counts as an open decision, so it never aborts a person's Hide (#467 Fable R2-1).
+              (try? hasOpenDecision(record)) == false,
               let applied = try? record.payload.applied?.version(),
               let current = try? Self.credential(of: applied),
               state.fulfillHideIntent(confirmedCurrent: current.permission) else { return }

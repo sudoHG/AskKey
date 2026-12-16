@@ -308,6 +308,8 @@ extension VaultStore {
         try tables.decideHeld(itemID: version.itemID, digest: version.digest, decision: .discard)
         guard let originID = version.originID, let id = try tables.itemRecord(originID)?.credentialID else { return [] }
         let change = try updateSyncPermission(tables.db, credentialID: id) { $0.closeHold(source: version.digest.rawValue) }
+        // The hold may have been the last decision (#467 Astra R1-2 = Fable R1-5).
+        try tables.fulfillHideIntentIfCurrent(originID)
         return change == nil ? [] : [id]
     }
 }

@@ -125,7 +125,7 @@ extension SyncApplyTransaction {
             let source = version.itemID.rawValue
             try updatePermission(id) { $0.remove(.conflict, source: source) }
             try recomputeLimits(id, original: origin)
-            try fulfillHideIntent(id, original: origin)
+            try fulfillHideIntentAfterCleanup(origin, branchVersion: last)
         }
         return .closedBranch
     }

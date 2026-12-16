@@ -128,15 +128,20 @@ extension VaultStore {
                                            allowRemote: rows.allowRemote)
         if id == nil {
             state.applyVersion(permission: arriving.permission, allowRemote: rows.allowRemote)
-            // The item's undecided holds, a held branch's included, as a binding an apply creates takes them (#467
-            // Astra R1-2).
-            for source in try tables.undecidedHolds(on: itemID) { state.openHold(source: source) }
+            // The item's undecided holds and other open collisions, as a binding an apply creates takes them.
+            try tables.attachOpenDecisions(of: itemID, to: &state)
             // A row created while frozen takes the freeze, read before it is bound (Fable R1-8).
             if try tables.boundRowsAreFrozen() { state.add(.freeze) }
         }
         let previous = try id.flatMap { try CredentialRecord.fetchOne(tables.db, key: $0).map(authenticatedCredential) }
         row.id = id ?? UUID().uuidString
         row.permission = state.effective.rawValue
+        // Every other decision still open on the item keeps its recycle and shorter expiry in the row, as an apply's
+        // row does; the version published below stays the arriving one (#467 Astra R2-2).
+        let limits = try tables.foldingOpenDecisions(
+            of: record, into: SyncRowLimits(deletedAt: row.deletedAt, expiresAt: row.expiresAt), now: rows.now)
+        row.deletedAt = limits.deletedAt
+        row.expiresAt = limits.expiresAt
         try recycleClock(tables, &row, previous: previous, now: rows.now)
         if previous == nil {
             try credentialForPersistence(row).insert(tables.db)

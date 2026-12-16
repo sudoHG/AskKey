@@ -53,13 +53,7 @@ extension SyncApplyTransaction {
         for source in try closeCollisions(of: record.itemID, liftingReasons: false, where: version.supersedes) {
             state.remove(.collision, source: source)
         }
-        if previous == nil {
-            for source in try tables.undecidedHolds(on: version.itemID) { state.openHold(source: source) }
-            // A row created while a collision of its item stays open takes that collision's reason (Fable R2-1).
-            for stored in try tables.collisions(on: version.itemID) {
-                state.add(.collision(source: try stored.version().digest.rawValue, cap: try storedContent(stored).conflictCap))
-            }
-        }
+        if previous == nil { try tables.attachOpenDecisions(of: version.itemID, to: &state) }
         state.fulfillHideIntent(confirmedCurrent: content.permission)
         row.id = id
         // Same-named groups are one group, in the spelling this Mac already uses.

@@ -180,7 +180,9 @@ extension SyncTables {
         // A decision's covering version stays even once a content edit cleared its mark (#467 Fable R1-1 = Astra R1-2),
         // and so does the side of a local-only conflict, which no other Mac holds (#467 Astra R1-3).
         guard intent.action == .update, intent.resolves == nil, intent.decision == nil, try !isCoveringIntent(intent),
-              record.payload.permission?.reasons.contains(where: \.isLocalOnly) != true, let base = intent.base,
+              record.payload.permission?.reasons.contains(where: \.isLocalOnly) != true,
+              // Nor the pending side of an open conflict on the original, which its build resolves (#467 Astra R2-1).
+              (record.payload.conflicts ?? []).isEmpty, let base = intent.base,
               let own = try ownVersion(record), own.digest.rawValue == base.digest,
               case .credential(let published)? = try? SyncItemContent(own),
               let encoded = try encodedContent(intent, record: record) else { return false }

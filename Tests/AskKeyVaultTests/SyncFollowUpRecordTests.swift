@@ -126,6 +126,30 @@ final class SyncFollowUpRecordTests: SyncConflictTestCase {
         XCTAssertEqual(try build(library, macs), [])
     }
 
+    /// #467 Astra R2-1: an unhide here meets B's identical unhide as a conflict, and Hidden is chosen again before the
+    /// conflict builds (here, while frozen). The change is back at its base, but it is this Mac's side of an open
+    /// conflict, so it stays, and the next build after the thaw resolves the conflict automatically with Hidden.
+    func testAnUpdateBackToItsBaseKeepsThePendingSideOfAnOpenConflict() async throws {
+        let (library, macs) = try await makeMember()
+        let item = Macs.id("conflict side kept")
+        XCTAssertEqual(try receive(library, macs, try macs.item("B", item, ["B": 1], content: Macs.credential(
+            "SYNTHETIC-SIDE-KEPT", permission: .hidden))), [.applied])
+        let id = try credentialID(library, item)
+        try library.vault.updateCredentialPermission(id: id, permission: .ask, using: .allow)
+        let other = try macs.item("B", item, ["B": 2], content: Macs.credential("SYNTHETIC-SIDE-KEPT"))
+        XCTAssertEqual(try receive(library, macs, other), [.conflict])
+        XCTAssertEqual(try build(library, macs, frozen: true), [])
+        try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+        XCTAssertEqual(try intents(library).count, 1, "this Mac's side of the conflict")
+        XCTAssertEqual(try build(library, macs, frozen: true), [])
+        let built = try build(library, macs)
+        XCTAssertEqual(built.map(\.itemID), [item], "one automatic resolution")
+        let resolution = try XCTUnwrap(built.first)
+        XCTAssertEqual(try object(resolution.content).permission, .hidden)
+        XCTAssertEqual(resolution.vector.compare(other.version.vector), .dominates)
+        XCTAssertNil(try record(library, item)?.payload.conflicts)
+    }
+
     /// #457 Astra R1-4: a swap of two names, with a third item claiming one of them under a lower record name. The
     /// swap is a cycle that can always apply, so it is reserved first, and only the outside claimant is held.
     func testARenameCycleIsReservedBeforeALowerOutsideClaimant() async throws {
