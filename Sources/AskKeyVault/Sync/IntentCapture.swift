@@ -104,10 +104,13 @@ extension VaultStore {
         // version's, built or applied; the synced permission only when it has neither, since that one
         // moves only once a build is confirmed.
         let outbound = existing?.permission ?? (existing == nil ? mine?.permission : nil)
-        var permission = choice.flatMap {
+        // A choice that publishes nothing (a toggle with the setting off) stays local, and never marks the permission
+        // the intent already carries as chosen (R4 Astra R2-1).
+        let chosen = choice.flatMap {
             SyncPermissionTable.published(Self.localChange(choosing: $0, before: before),
                                           allowRemote: capture.allowRemote, state: after, outbound: outbound)
         }
+        var permission = chosen
         if permission == nil, contentChanged || recycledAt != ownRecycle || unknown {
             permission = SyncPermissionTable.published(.contentEdit, allowRemote: capture.allowRemote, state: after,
                                                        outbound: outbound)
@@ -119,7 +122,7 @@ extension VaultStore {
         }
         let change = SyncIntentChange.update(revision: revision, permission: permission, recycledAt: recycledAt)
         var outcome = SyncIntentReducer.reduce(existing, change, item: try tables.intentItem(record))
-        if choice != nil, case .save(var intent) = outcome {
+        if chosen != nil, case .save(var intent) = outcome {
             intent.choosesPermission = true
             if intent.decision != nil { intent.decision?.permission = permission }
             outcome = .save(intent)

@@ -49,7 +49,9 @@ extension SyncTables {
                                  contentFormat: resolution.content == nil ? SyncItemVersion.tombstoneFormat
                                      : SyncItemVersion.contentFormat,
                                  content: resolution.content ?? Data(), restrictionOnly: false, clears: side.intent,
-                                 resolves: resolves, effect: .automatic(stricter: resolution.stricter))
+                                 resolves: resolves, effect: .automatic(stricter: resolution.stricter),
+                                 // A decision's content stays the decision's (R4 Astra R1-5).
+                                 decision: side.decision)
         }
         guard record.kind == .credential, let content = try branchContent(side, writer: writer) else { return nil }
         return SyncBuildPlan(itemID: .random(), kind: .branch, base: side.base,
@@ -89,9 +91,21 @@ extension SyncTables {
         let intent: Int64?
         let built: Int64?
         let encoded: Data?
+        /// The decision mark of the intent or built version, which a version that consumes it keeps.
+        var decision: SyncIntentDecision?
     }
 
     func ownUnsentSide(_ record: SyncItemRecord) throws -> UnsentSide? {
+        var side = try unsentSide(record)
+        if let intent = try pendingIntent(record.itemID)?.value {
+            side?.decision = intent.decision
+        } else {
+            side?.decision = try builtVersion(record.itemID)?.value.decision
+        }
+        return side
+    }
+
+    private func unsentSide(_ record: SyncItemRecord) throws -> UnsentSide? {
         if let queued = try pendingIntent(record.itemID) {
             let intent = queued.value
             if intent.action == .delete {

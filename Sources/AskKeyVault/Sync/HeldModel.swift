@@ -161,6 +161,26 @@ extension SyncTables {
         return nil
     }
 
+    /// This Mac's newest eligible version of `record` that dominates `version`, as covered arrivals are judged: a
+    /// version it built that stands for its side, its applied version or its fallback, each only while eligible.
+    func coveringOwnVersion(_ record: SyncItemRecord?, of version: SyncItemVersion,
+                            eligibility: SyncEligibility) throws -> SyncItemVersion? {
+        guard let record else { return nil }
+        var candidates: [(version: SyncItemVersion, epoch: UInt32)] = []
+        if let built = try builtVersion(record.itemID)?.value, try ownVersion(record)?.digest == built.version().digest {
+            candidates.append((try built.version(), built.epoch))
+        }
+        for stored in [record.payload.applied, record.payload.fallback].compactMap({ $0 }) {
+            candidates.append((try stored.version(), stored.wrapEpoch))
+        }
+        for candidate in candidates where candidate.version.vector.compare(version.vector) == .dominates {
+            if case .eligible = eligibility.verdict(for: candidate.version, wrapEpoch: candidate.epoch) {
+                return candidate.version
+            }
+        }
+        return nil
+    }
+
     /// The undecided holds from ended admissions on the item itself, not on its branches.
     func undecidedHeld(on itemID: SyncID) throws -> [SyncHeldRow] {
         try rows(.held, where: ["item_id": itemID.rawValue, "reason": SyncHeldReason.endedAdmission.rawValue])

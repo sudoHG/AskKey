@@ -25,15 +25,26 @@ extension SyncApplyTransaction {
         let replaced = try closeCollisions(of: arriving.itemID, liftingReasons: false) {
             $0.digest != arriving.digest && arriving.vector.compare($0.vector) == .dominates
         }
+        // A stored conflict side offered again, which now applies but meets a held name, is a collision instead: it
+        // leaves the conflict, so the same arrival is never both (R4 Astra R2-2).
+        var record = record
+        let sides = record.payload.conflicts ?? []
+        let remaining = try sides.filter { try $0.version().digest != arriving.digest }
+        let leftConflict = remaining.count != sides.count
+        if leftConflict {
+            record.payload.conflicts = remaining.isEmpty ? nil : remaining
+            try tables.save(record)
+        }
         if isNew { try tables.hold(item, reason: .collision) }
-        if let id = record.credentialID, try currentRow(id) != nil, isNew || !replaced.isEmpty {
+        if let id = record.credentialID, try currentRow(id) != nil, isNew || !replaced.isEmpty || leftConflict {
             try touch(id, .collision)
             let source = version.digest.rawValue, cap = arrival.content.conflictCap
             try updatePermission(id) { state in
                 replaced.forEach { state.remove(.collision, source: $0) }
+                if leftConflict { state.remove(.conflict, source: source) }
                 state.add(.collision(source: source, cap: cap))
             }
-            if replaced.isEmpty { try restrictRow(id) } else { try recomputeLimits(id, original: record) }
+            if replaced.isEmpty, !leftConflict { try restrictRow(id) } else { try recomputeLimits(id, original: record) }
         }
         return .collision
     }

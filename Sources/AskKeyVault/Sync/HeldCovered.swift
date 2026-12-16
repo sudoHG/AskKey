@@ -48,10 +48,55 @@ extension VaultStore {
 /// This Mac's unsent change of only the permission or recycle state, made over a withdrawn version, with the row's
 /// recycle state and clock from before a covering version applies over it.
 struct SyncLocalChangeOverWithdrawal {
+    /// The change as an intent on the withdrawn version, queued as a pending intent or, when `built`, as a version
+    /// built here.
     let intent: SyncQueued<SyncIntent>
+    let built: Bool
     let credentialID: String?
     let deletedAt: String?
     let clock: String?
+}
+
+extension SyncTables {
+    /// This Mac's unsent change of only the permission or recycle state made over a version held from an ended
+    /// admission: its pending intent, or, with none, a version built here from such a change before the departure
+    /// and not confirmed, taken as the change it is, on that held version (R4 Astra R1-2 = Fable R1-4). Nil
+    /// otherwise.
+    func withdrawnPermissionChange(_ record: SyncItemRecord) throws -> (intent: SyncQueued<SyncIntent>, built: Bool)? {
+        if let queued = try pendingIntent(record.itemID) {
+            let intent = queued.value
+            guard intent.revision == nil, intent.action == .update, intent.resolves == nil, let base = intent.base,
+                  let digest = SyncDigest(rawValue: base.digest),
+                  try heldRow(itemID: record.itemID, digest: digest)?.reason == .endedAdmission else { return nil }
+            return (queued, false)
+        }
+        guard let queued = try builtVersion(record.itemID), queued.value.restrictionOnly || queued.value.withoutRevision == true,
+              let applied = try record.payload.applied?.version(), try isHeldFromEndedAdmission(applied) else { return nil }
+        let built = try queued.value.version()
+        guard built.resolves.isEmpty, built.vector.compare(applied.vector) == .dominates,
+              case .credential? = try? SyncItemContent(built), var intent = try waitingSend(record) else { return nil }
+        intent.base = SyncVersionReference(applied)
+        return (SyncQueued(sequence: queued.sequence, value: intent), true)
+    }
+
+    /// The covering moves still due (R4 Fable R1-3 = Astra R1-3): for each credential whose unsent change of only
+    /// the permission or recycle state was made over a held version, every stored conflict side, still eligible,
+    /// that dominates that version. Offered again, each applies and the change moves onto it. They are derived from
+    /// stored state, so a replayed withdrawal, or a thaw, finds what an interruption or a freeze left.
+    func coveringMoves(eligibility: SyncEligibility) throws -> [SyncInboundItem] {
+        var offers: [SyncInboundItem] = []
+        for record in try itemRecords(kind: .credential) {
+            guard let conflicts = record.payload.conflicts, !conflicts.isEmpty,
+                  let base = try withdrawnPermissionChange(record)?.intent.value.base?.vector() else { continue }
+            for stored in conflicts {
+                let side = try stored.version()
+                guard side.vector.compare(base) == .dominates,
+                      case .eligible = eligibility.verdict(for: side, wrapEpoch: stored.wrapEpoch) else { continue }
+                offers.append(SyncInboundItem(version: side, wrapEpoch: stored.wrapEpoch, systemFields: stored.systemFields))
+            }
+        }
+        return offers
+    }
 }
 
 extension SyncApplyTransaction {
@@ -71,25 +116,16 @@ extension SyncApplyTransaction {
     /// withdrawn version the arrival dominates. That change carries no content of this Mac's: the arrival
     /// applies, and the change moves onto it, so withdrawn content never reaches a branch (Astra R2-1).
     func coversWithdrawnPermissionChange(_ record: SyncItemRecord) throws -> Bool {
-        guard let intent = try tables.pendingIntent(record.itemID)?.value, try isWithdrawnPermissionChange(intent),
-              let base = try intent.base?.vector() else { return false }
+        guard let base = try tables.withdrawnPermissionChange(record)?.intent.value.base?.vector() else { return false }
         return version.vector.compare(base) == .dominates
-    }
-
-    /// A pending change of only the permission or recycle state whose base is a version held from an ended
-    /// admission.
-    func isWithdrawnPermissionChange(_ intent: SyncIntent) throws -> Bool {
-        guard intent.revision == nil, intent.action == .update, intent.resolves == nil, let base = intent.base,
-              let digest = SyncDigest(rawValue: base.digest) else { return false }
-        return try tables.heldRow(itemID: version.itemID, digest: digest)?.reason == .endedAdmission
     }
 
     /// The change `coversWithdrawnPermissionChange` lets the arrival apply over, read before it applies.
     func localChangeOverWithdrawal(_ route: SyncApplyRoute) throws -> SyncLocalChangeOverWithdrawal? {
         guard case .dominate(let found) = route, let record = found, try coversWithdrawnPermissionChange(record),
-              let queued = try tables.pendingIntent(record.itemID) else { return nil }
+              let change = try tables.withdrawnPermissionChange(record) else { return nil }
         let id = record.credentialID
-        return SyncLocalChangeOverWithdrawal(intent: queued, credentialID: id,
+        return SyncLocalChangeOverWithdrawal(intent: change.intent, built: change.built, credentialID: id,
                                              deletedAt: try id.flatMap { try currentRow($0) }?.deletedAt,
                                              clock: try id.flatMap { try tables.recycleClock(credentialID: $0) })
     }
@@ -104,6 +140,8 @@ extension SyncApplyTransaction {
             return
         }
         var intent = local.intent.value
+        // A version built from the change goes back to being the change, a pending intent on the covering version.
+        if local.built { try tables.deleteOutbound(sequence: local.intent.sequence) }
         intent.base = SyncVersionReference(version)
         if intent.recycledAt == nil { intent.recycledAt = arrival.content.limits(now: environment.now).deletedAt }
         // Only a permission the person chose stays, and only to make the version's stricter; one a recycle carried
@@ -122,7 +160,8 @@ extension SyncApplyTransaction {
         }
     }
 
-    /// After the route: an eligible version accepted here closes the holds it covers; a value a departed Mac could
+    /// After the route: an eligible version accepted here closes the holds it covers, and when that closes the last
+    /// decision a Hide intent whose Hidden version is current is fulfilled; a value a departed Mac could
     /// read joins Credentials to Change in the same transaction (Astra R1-11); a newer-format hold this reader now
     /// understands goes once its version is processed (#455 Fable R2-2), and a record set aside under this name is
     /// not any more once a version fetched under it opens and verifies.
@@ -134,6 +173,8 @@ extension SyncApplyTransaction {
                     state.closeHold(source: source)
                     state.remove(.withdrawn, source: source)
                 }
+                // A covered hold may have been the last decision, as a cleanup's branch may (#455 Astra R1-3).
+                if let record = try tables.itemRecord(credentialID: id) { try fulfillHideIntent(id, original: record) }
             }
         default:
             break

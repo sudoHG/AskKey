@@ -119,23 +119,13 @@ extension VaultStore {
               let branchID = SyncID(rawValue: raw), var branch = try tables.itemRecord(branchID),
               let own = try tables.ownBranchVersion(record), let content = try? SyncItemContent(own) else { return }
         branch.payload.createdHere = nil
-        branch.payload.republishing = true
-        try tables.save(branch)
         record.payload.ownBranch = nil
         if var state = record.payload.permission {
             state.add(.conflict(source: raw, cap: content.conflictCap))
             record.payload.permission = state
         }
         try tables.save(record)
-        var republish = SyncIntent(itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
-                                   credentialID: record.credentialID, base: SyncVersionReference(own), action: .delete)
-        if case .credential(let object) = content {
-            republish.action = .update
-            republish.revision = try SyncObjectCoding.encode(object)
-            republish.permission = object.permission
-            republish.recycledAt = object.deletedAt.map { sharedDateFormatter.string(from: $0) }
-        }
-        try tables.saveHeldPlan(SyncHeldPlan(originID: record.itemID.rawValue, branchID: raw, waiting: republish))
+        try tables.queueRepublish(&branch, origin: record, own: own)
     }
 
     /// Discard where the departure moved the other side of this Mac's own branch into this hold: resolved as Keep
@@ -206,6 +196,7 @@ extension VaultStore {
         let base = try tables.coveringBase([version], record: record)
         try tables.decideHeld(itemID: version.itemID, digest: version.digest, decision: .discard, covering: base)
         let withdrawn: Bool = try record.payload.applied?.version().digest == version.digest
+        if withdrawn { try tables.yieldDecidedContent(record) }
         let waiting = try tables.waitingSend(record)
         let local = waiting.map {
             $0.decision ?? SyncIntentDecision(held: Data(), permission: $0.choosesPermission == true ? $0.permission : nil,
@@ -326,6 +317,30 @@ extension SyncTables {
     static func fallbackContent(_ record: SyncItemRecord) throws -> BackupSnapshot.Credential? {
         guard let applied = record.payload.applied else { return nil }
         return try credential(of: try applied.version())
+    }
+
+    /// Whether this Mac's waiting send is content a Keep decided and CloudKit has not confirmed yet: a hold's kept
+    /// version, or a collision kept under its own name. Discard of a withdrawn version publishes it, and the row stays
+    /// as that Keep wrote it (R4 Fable R2-1).
+    func waitsWithKeptContent(_ record: SyncItemRecord) throws -> Bool {
+        guard let decision = try waitingSend(record)?.decision, let digest = SyncDigest(rawValue: decision.held) else {
+            return false
+        }
+        return try heldRow(itemID: record.itemID, digest: digest)?.arrival.decision == .keep
+    }
+
+    /// Before Discard of a withdrawn version: an earlier decision's content not confirmed yet, other than a Keep's,
+    /// gives way, as it does to a Keep (Astra R1-1), and only the person's change of the permission or recycle state in
+    /// it stays. That content was this Mac's eligible content when decided, which the departure may since have
+    /// withdrawn; the row returns to the fallback, and the covering version publishes the same (R4 Fable R2-1).
+    func yieldDecidedContent(_ record: SyncItemRecord) throws {
+        guard let waiting = try waitingSend(record), let decision = waiting.decision,
+              try !waitsWithKeptContent(record) else { return }
+        _ = try takeWaitingSend(record)
+        try saveIntent(SyncIntent(itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
+                                  credentialID: record.credentialID, base: waiting.base, action: .update,
+                                  permission: decision.permission, recycledAt: decision.recycledAt,
+                                  choosesPermission: decision.permission == nil ? nil : true))
     }
 
     /// Whether this Mac's own branch still stands for its side of a conflict on `record` that has no conflict side
