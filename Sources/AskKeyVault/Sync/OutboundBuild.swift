@@ -96,6 +96,8 @@ struct SyncBuildPlan {
     var vector: SyncVersionVector?
     /// What the build changes beside the version it stores (`ConflictBuild.swift`).
     var effect: SyncBuildEffect = .none
+    /// The decision mark of the intent it builds (`HeldModel.swift`).
+    var decision: SyncIntentDecision?
 }
 
 /// Building at send time (credential-sync spec → Sending → Intents, Counters; Restriction-only
@@ -214,7 +216,7 @@ extension SyncTables {
                                   contentCount: content.count) {
                 return SyncBuildPlan(itemID: itemID, kind: .credential, base: base,
                                      contentFormat: SyncItemVersion.contentFormat, content: content, restrictionOnly: false,
-                                     clears: queued.sequence, resolves: resolves)
+                                     clears: queued.sequence, resolves: resolves, decision: intent.decision)
             }
         }
         return try restriction(record, intent: intent, now: now)
@@ -280,7 +282,8 @@ extension SyncTables {
             writerAdmission: context.writerAdmission, firstEpoch: context.epoch, writtenAt: now, vector: vector,
             resolves: plan.resolves.sorted(), contentFormat: plan.contentFormat, content: plan.content,
             identity: context.identity)
-        let built = SyncBuiltVersion(bytes: version.bytes, epoch: context.epoch, restrictionOnly: plan.restrictionOnly)
+        let built = SyncBuiltVersion(bytes: version.bytes, epoch: context.epoch, restrictionOnly: plan.restrictionOnly,
+                                     decision: plan.decision)
         if let superseded = try builtVersion(plan.itemID) { try deleteOutbound(sequence: superseded.sequence) }
         try saveBuilt(built, itemID: plan.itemID)
         if let sequence = plan.clears { try deleteOutbound(sequence: sequence) }

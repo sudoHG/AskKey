@@ -29,10 +29,11 @@ extension SyncTables {
     func blocksResolution(_ record: SyncItemRecord) throws -> Bool {
         if !(record.payload.conflicts ?? []).isEmpty { return true }
         if let state = record.payload.permission,
-           !state.holds.isEmpty || state.reasons.contains(where: { $0.kind == .withdrawn || $0.kind == .collision }) {
+           state.reasons.contains(where: { $0.kind == .withdrawn || $0.kind == .collision }) {
             return true
         }
-        return try !collisions(on: record.itemID).isEmpty || !undecidedHolds(on: record.itemID).isEmpty
+        // The item's own holds; a held branch is decided by its own resolution, serialized behind this one.
+        return try !collisions(on: record.itemID).isEmpty || !undecidedHeld(on: record.itemID).isEmpty
     }
 
     /// Whether an undecided hold stops every build for the item, its intent kept: a version of the

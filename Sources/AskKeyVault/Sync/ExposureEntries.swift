@@ -122,26 +122,45 @@ extension SyncTables {
                 payload.entries[index].credentialID = record?.credentialID
             }
             for version in versions where exposure.covers(version) {
-                guard let credential = try Self.credential(of: version) else { continue }
-                for component in credential.components {
-                    let value = Self.fingerprint(component.value)
-                    if let index = payload.entries.firstIndex(where: {
-                        $0.itemID == itemID.rawValue && $0.component == component.name
-                    }) {
-                        // A value newly found readable reopens a revoked entry (Astra R1-10, Fable R1-9).
-                        if !payload.entries[index].values.contains(value) {
-                            payload.entries[index].values.append(value)
-                            payload.entries[index].revoked = false
-                        }
-                    } else {
-                        payload.entries.append(.init(itemID: itemID.rawValue, credentialID: record?.credentialID,
-                                                     name: credential.name, component: component.name, values: [value],
-                                                     revoked: false))
-                    }
-                }
+                Self.add(version, item: itemID, credentialID: record?.credentialID, name: current, to: &payload)
             }
         }
         try saveExposure(payload, admission: exposure.admission)
+    }
+
+    /// Adds a version this Mac just accepted or held to every departure already recorded that could read it, in
+    /// the transaction that stores it, so a value first seen in the fetch that carries the departure is listed
+    /// at once (Astra R1-11).
+    func recordExposureValues(of version: SyncItemVersion, exposures: [SyncExposure]) throws {
+        guard version.kind != .group, let itemID = version.kind == .branch ? version.originID : version.itemID else { return }
+        let record = try itemRecord(itemID)
+        let name = try currentName(record)
+        for exposure in exposures where exposure.covers(version) {
+            guard var payload = try self.exposure(exposure.admission) else { continue }
+            let before = payload
+            Self.add(version, item: itemID, credentialID: record?.credentialID, name: name, to: &payload)
+            if payload != before { try saveExposure(payload, admission: exposure.admission) }
+        }
+    }
+
+    /// Adds every component value of `version` to the item's entries. A value newly found readable reopens a revoked
+    /// entry (Astra R1-10, Fable R1-9); a new entry takes the credential's current name when there is one.
+    private static func add(_ version: SyncItemVersion, item itemID: SyncID, credentialID: String?, name: String?,
+                            to payload: inout SyncExposurePayload) {
+        guard let credential = try? credential(of: version) else { return }
+        for component in credential.components {
+            let value = fingerprint(component.value)
+            if let index = payload.entries.firstIndex(where: { $0.itemID == itemID.rawValue && $0.component == component.name }) {
+                if !payload.entries[index].values.contains(value) {
+                    payload.entries[index].values.append(value)
+                    payload.entries[index].revoked = false
+                }
+            } else {
+                payload.entries.append(.init(itemID: itemID.rawValue, credentialID: credentialID,
+                                             name: name ?? credential.name, component: component.name, values: [value],
+                                             revoked: false))
+            }
+        }
     }
 
     func departureExposures() throws -> [SyncDepartureExposure] {
@@ -194,7 +213,7 @@ extension SyncTables {
             let stored = [record.payload.applied, record.payload.fallback].compactMap { $0 } + (record.payload.conflicts ?? [])
             for version in stored { add(try version.version()) }
         }
-        for branch in try itemRecords(kind: .branch) where branch.payload.closed != true {
+        for branch in try itemRecords(kind: .branch) where branch.payload.closed != true && branch.payload.withdrawn != true {
             if let applied = try branch.payload.applied?.version() { add(applied) }
         }
         for row in try heldRows() where row.reason != .newerFormat { add(try row.version) }

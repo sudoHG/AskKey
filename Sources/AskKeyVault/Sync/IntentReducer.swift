@@ -47,11 +47,19 @@ enum SyncIntentReducer {
             intent.revision = nil
             intent.permission = nil
             intent.recycledAt = nil
+            intent.decision = nil
             return .save(intent)
         }
         // A credential deleted for good takes no later change; its item is done here.
         guard intent.action != .delete else { return .unchanged }
-        if let revision = later.revision { intent.revision = revision }
+        if let revision = later.revision {
+            intent.revision = revision
+            intent.decision = nil
+        } else if intent.decision != nil {
+            // A decision's content stays the decision's; this change of the permission or recycle state is the person's.
+            if let permission = later.permission { intent.decision?.permission = permission }
+            intent.decision?.recycledAt = later.recycledAt
+        }
         if let permission = later.permission { intent.permission = permission }
         intent.recycledAt = later.recycledAt
         return .save(intent)

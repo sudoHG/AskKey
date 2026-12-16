@@ -40,6 +40,10 @@ extension VaultStore {
             // A pending resolution keeps the pointwise maximum it was chosen on (Astra R1-6).
             if intent.resolves != nil, let base = try intent.base?.vector() {
                 intent.base = SyncVersionReference(digest: version.digest, vector: try base.merged(with: version.vector))
+            } else if try tables.isCoveringIntent(intent), let reference = intent.base {
+                // A decision's covering base keeps its vector and the held version it names (Astra R2-3).
+                let digest = SyncDigest(rawValue: reference.digest) ?? version.digest
+                intent.base = SyncVersionReference(digest: digest, vector: try reference.vector().merged(with: version.vector))
             } else {
                 intent.base = SyncVersionReference(version)
             }

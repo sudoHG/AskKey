@@ -105,8 +105,7 @@ extension SyncHeldVersionTests {
                                                renameSuffix: { _ in "(from B)" }, using: .allow)
         XCTAssertFalse(try library.vault.syncBuiltVersions().contains { $0.bytes == own.bytes })
         let built = try XCTUnwrap(try build(library, macs).first { $0.itemID == own.itemID })
-        XCTAssertEqual(built.vector.compare(renamed.version.vector), .dominates)
-        XCTAssertEqual(built.vector.compare(own.vector), .dominates)
+        try assertFresh(built, over: [renamed.version.vector, own.vector], macs)
         XCTAssertEqual(try object(built.content).name, "SYNTHETIC-OWN")
         XCTAssertEqual(try value(library, ownID), "synthetic-SYNTHETIC-OWN")
     }

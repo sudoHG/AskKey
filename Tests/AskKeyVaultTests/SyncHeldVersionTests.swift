@@ -293,7 +293,9 @@ final class SyncHeldVersionTests: SyncConflictTestCase {
         for cleanup in cleanups { XCTAssertEqual(cleanup.meaning, .cleanup) }
         let keptCleanup = try XCTUnwrap(cleanups.first { $0.itemID == keptBranch })
         XCTAssertEqual(Set(keptCleanup.resolves), Set(keptResolution.resolves))
-        XCTAssertEqual(keptCleanup.vector.compare(keptHeld.version.vector), .dominates)
+        try assertFresh(keptCleanup, over: [keptHeld.version.vector, keptResolution.vector], macs)
+        let droppedCleanup = try XCTUnwrap(cleanups.first { $0.itemID == droppedBranch })
+        try assertFresh(droppedCleanup, over: [droppedHeld.version.vector, droppedResolution.vector], macs)
     }
 
     // MARK: Helpers

@@ -52,6 +52,30 @@ final class SyncHeldEncodingTests: XCTestCase {
         try assertPinned(exposure, ["statement": digest, "lastEpoch": 4, "answer": 1,
                                     "entries": [["itemID": item, "credentialID": "credential", "name": "SYNTHETIC",
                                                  "component": "VALUE", "values": [digest], "revoked": false]]])
+        let answered = SyncExposurePayload(statement: digest, lastEpoch: 4, answer: nil, localAnswer: 2, entries: [])
+        try assertPinned(answered, ["statement": digest, "lastEpoch": 4, "localAnswer": 2, "entries": [] as [Any]])
+    }
+
+    func testEveryDecisionAndTheOuterPayloadsArePinned() throws {
+        let stored: [String: Any] = ["bytes": Data([9]), "wrapEpoch": 3]
+        for (decision, raw) in [(SyncHeldDecision.keep, 1), (.discard, 2), (.covered, 3)] {
+            var arrival = SyncHeldArrival(version: try decode(SyncStoredVersion.self, stored), decided: true)
+            arrival.decision = decision
+            try assertPinned(arrival, ["version": stored, "decided": true, "decision": raw])
+        }
+        let mark: [String: Any] = ["held": digest, "permission": "hidden", "recycledAt": "2026-12-16T00:00:00.000Z"]
+        let intent: [String: Any] = ["itemID": item, "kind": 1, "action": 2, "revision": Data([7]), "decision": mark]
+        try assertPinned(try decode(SyncIntent.self, intent), intent)
+        var built = try decode(SyncBuiltVersion.self, ["bytes": Data([4]), "epoch": 2, "restrictionOnly": false])
+        built.waiting = .held(digest: digest)
+        built.decision = SyncIntentDecision(held: digest)
+        let builtPlist: [String: Any] = ["bytes": Data([4]), "epoch": 2, "restrictionOnly": false,
+                                         "waiting": ["held": ["digest": digest]], "decision": ["held": digest]]
+        try assertPinned(built, builtPlist)
+        let plan = SyncHeldPlan(originID: item, branchID: device, waiting: try decode(SyncIntent.self, intent))
+        let outbound = SyncOutboundPayload(held: plan)
+        try assertPinned(outbound, ["held": ["originID": item, "branchID": device, "waiting": intent]])
+        try assertPinned(SyncOutboundPayload(built: built), ["built": builtPlist])
     }
 
     // MARK: Helpers

@@ -99,7 +99,7 @@ extension SyncTables {
         for record in try itemRecords(kind: .credential) {
             var sources: [Data] = try (record.payload.conflicts ?? []).map { try $0.version().digest.rawValue }
             for branch in try branchRecords(origin: record.itemID)
-            where branch.payload.closed != true && branch.payload.createdHere != true {
+            where branch.payload.closed != true && branch.payload.withdrawn != true && branch.payload.createdHere != true {
                 sources.append(branch.itemID.rawValue)
             }
             all += try sources.compactMap { try conflictSides(record, source: $0) }
@@ -136,7 +136,8 @@ extension SyncTables {
     private func bareSides(_ record: SyncItemRecord, source: Data) throws -> SyncConflictSides? {
         let mine = try ownContent(record)
         if let branchID = SyncID(rawValue: source), let branch = try itemRecord(branchID), branch.kind == .branch,
-           branch.payload.closed != true, branch.payload.createdHere != true, try branchOrigin(branch) == record.itemID,
+           branch.payload.closed != true, branch.payload.withdrawn != true, branch.payload.createdHere != true,
+           try branchOrigin(branch) == record.itemID,
            let stored = try branch.payload.applied ?? keptBranchVersion(branchID) {
             let other = try stored.version()
             let own = try ownVersion(record)
@@ -164,7 +165,9 @@ extension SyncTables {
         }
         if try hasOpenOwnBranch(record), let raw = record.payload.ownBranch, let branchID = SyncID(rawValue: raw),
            let own = try ownBranchVersion(record) {
-            return sides(own.vector, branch: branchID, resolves: [other.digest, own.digest])
+            var vector = own.vector
+            if let base = try pendingIntent(record.itemID)?.value.base?.vector() { vector = try vector.merged(with: base) }
+            return sides(vector, branch: branchID, resolves: [other.digest, own.digest])
         }
         let reason = record.payload.permission?.reasons.first { $0.names(.conflict, source: source) }
         if let intent = try pendingIntent(record.itemID)?.value {

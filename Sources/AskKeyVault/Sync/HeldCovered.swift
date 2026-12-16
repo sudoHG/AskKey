@@ -2,142 +2,12 @@ import AskKeyDevices
 import Foundation
 import GRDB
 
-/// Withdrawal and covered holds (credential-sync spec → Receiving, step 2; Holds).
-///
-/// - **Withdrawal.** A Remove, or the Rotate that lists a Leave, adds the `withdrawn` reason to every credential
-///   whose applied version the departing admission wrote and that is not eligible: that version is held, as an
-///   arrival from an ended admission is, with an undecided hold and the reason, Hidden, until the person keeps or
-///   discards it. A fallback that is no longer eligible is dropped, so Discard never returns to it. An applied
-///   branch it wrote is held too and its restrictions leave its original, since a held branch's never apply; an
-///   applied group returns to its eligible fallback, or to none, and its automatic Discard follows at the next
-///   build (Astra R2-4).
-/// - **Covered holds.** Any eligible version this Mac accepts (applied, kept as a conflict side or a branch, a
-///   cleanup, or its own version confirmed) that dominates a held one closes that hold as decided, whatever the
-///   arrival order, for credentials, groups and branches alike, removing `withdrawn` and releasing the sends
-///   waiting on it. A version arriving after one that covers it is ignored as covered, never held, and the same
-///   accepted versions count, conflict sides included (Astra R1-5).
-extension Vault {
-    /// Withdraws, under the background exclusive change and in one transaction, what the chain view in `context`
-    /// no longer makes eligible; the receiver calls it at the chain step, after a Remove or the Rotate that lists a
-    /// Leave and before the fetch's items apply. It records Credentials to Change for every departure first, while
-    /// the versions current at the departure are still current here (Fable R1-5). Every credential it restricts
-    /// is revalidated. Replayed, it finds the same versions held and changes nothing. Returns the withdrawn
-    /// versions' digests.
-    @discardableResult
-    package func withdrawSyncVersions(context: SyncApplyContext) throws -> [SyncDigest] {
-        guard try isSyncStorageAvailable else { throw SyncStorageError.unavailable }
-        var withdrawn: [SyncDigest] = []
-        _ = try applySyncStep(context: context) { store, db, environment in
-            guard let tables = try store.syncTables(in: db) else { throw SyncStorageError.unavailable }
-            for exposure in environment.eligibility.state.exposures { try tables.recordExposure(exposure) }
-            var changed = Set<String>()
-            var groupsChanged = false
-            for record in try tables.itemRecords(kind: .credential) {
-                if let digest = try store.withdrawCredential(tables, record, environment: environment, changed: &changed) {
-                    withdrawn.append(digest)
-                }
-            }
-            for record in try tables.itemRecords(kind: .branch) {
-                if let digest = try store.withdrawBranch(tables, record, environment: environment, changed: &changed) {
-                    withdrawn.append(digest)
-                }
-            }
-            for record in try tables.itemRecords(kind: .group) {
-                if let digest = try store.withdrawGroup(tables, record, environment: environment,
-                                                        groupsChanged: &groupsChanged) {
-                    withdrawn.append(digest)
-                }
-            }
-            return SyncApplyStep(outcomes: [], changed: changed, groupsChanged: groupsChanged)
-        }
-        return withdrawn
-    }
-}
-
-extension VaultStore {
-    /// The record's applied version when the chain view no longer makes it eligible, held from an ended admission
-    /// here; nil when it is eligible, or already decided.
-    private func withdrawnVersion(_ tables: SyncTables, _ record: SyncItemRecord,
-                                  environment: SyncApplyEnvironment) throws -> SyncItemVersion? {
-        guard let applied = record.payload.applied else { return nil }
-        let version = try applied.version()
-        guard case .held = environment.eligibility.verdict(for: version, wrapEpoch: applied.wrapEpoch) else { return nil }
-        let existing = try tables.heldRow(itemID: version.itemID, digest: version.digest)
-        if existing?.arrival.decided == true { return nil }
-        if existing?.reason != .endedAdmission {
-            try tables.hold(SyncInboundItem(version: version, wrapEpoch: applied.wrapEpoch, systemFields: applied.systemFields),
-                            reason: .endedAdmission)
-        }
-        return version
-    }
-
-    /// Drops a fallback the chain view no longer makes eligible.
-    private func dropIneligibleFallback(_ tables: SyncTables, _ record: inout SyncItemRecord,
-                                        environment: SyncApplyEnvironment) throws {
-        guard let fallback = record.payload.fallback,
-              case .held = environment.eligibility.verdict(for: try fallback.version(), wrapEpoch: fallback.wrapEpoch)
-        else { return }
-        record.payload.fallback = nil
-        try tables.save(record)
-    }
-
-    fileprivate func withdrawCredential(_ tables: SyncTables, _ record: SyncItemRecord, environment: SyncApplyEnvironment,
-                                        changed: inout Set<String>) throws -> SyncDigest? {
-        var record = record
-        try dropIneligibleFallback(tables, &record, environment: environment)
-        guard let version = try withdrawnVersion(tables, record, environment: environment) else { return nil }
-        guard let id = record.credentialID else { return version.digest }
-        let source = version.digest.rawValue
-        let change = try updateSyncPermission(tables.db, credentialID: id) { state in
-            state.openHold(source: source)
-            state.add(.withdrawn(source: source))
-        }
-        if change?.changed == true { changed.insert(id) }
-        return version.digest
-    }
-
-    /// An open branch from the departing admission: held, closed here so it is no conflict, its `conflict` reason
-    /// lifted from its original's credential and its recycle and shorter expiry taken out of that row.
-    fileprivate func withdrawBranch(_ tables: SyncTables, _ record: SyncItemRecord, environment: SyncApplyEnvironment,
-                                    changed: inout Set<String>) throws -> SyncDigest? {
-        guard record.payload.closed != true, record.payload.createdHere != true,
-              let version = try withdrawnVersion(tables, record, environment: environment) else { return nil }
-        var branch = record
-        branch.payload.closed = true
-        try tables.save(branch)
-        guard let originID = version.originID, let origin = try tables.itemRecord(originID),
-              let id = origin.credentialID else { return version.digest }
-        let source = record.itemID.rawValue, held = version.digest.rawValue
-        let change = try updateSyncPermission(tables.db, credentialID: id) { state in
-            state.remove(.conflict, source: source)
-            state.openHold(source: held)
-        }
-        if change?.changed == true { changed.insert(id) }
-        if let own = try tables.ownCredentialObject(origin) {
-            try writeLimits(tables, id, of: own, original: origin, now: environment.now)
-            changed.insert(id)
-        }
-        return version.digest
-    }
-
-    /// An applied group from the departing admission returns to its eligible fallback, or to none, in the stored
-    /// group list too; its automatic Discard publishes that at the next build (`HeldBuild.swift`).
-    fileprivate func withdrawGroup(_ tables: SyncTables, _ record: SyncItemRecord, environment: SyncApplyEnvironment,
-                                   groupsChanged: inout Bool) throws -> SyncDigest? {
-        var record = record
-        try dropIneligibleFallback(tables, &record, environment: environment)
-        let before = try tables.groupNames(record)
-        guard let version = try withdrawnVersion(tables, record, environment: environment) else { return nil }
-        record.payload.applied = try tables.eligibleFallback(record)
-        record.payload.fallback = nil
-        try tables.save(record)
-        if try updateSyncStoredGroups(tables, removing: before, adding: try tables.groupNames(record), of: record.itemID) {
-            groupsChanged = true
-        }
-        return version.digest
-    }
-}
-
+/// Covered holds (credential-sync spec → Holds). Any eligible version this Mac accepts (applied, kept as a
+/// conflict side or a branch, a cleanup, or its own version confirmed) that dominates a held one closes that hold
+/// as decided, whatever the arrival order, for credentials, groups and branches alike, removing `withdrawn` and
+/// releasing the sends waiting on it. A version arriving after one that covers it is ignored as covered, never
+/// held, and the same accepted versions count, conflict sides included, here and at a departure (Astra R1-5,
+/// R1-8). Withdrawal is in `HeldWithdrawal.swift`.
 extension SyncTables {
     /// Marks decided, as covered, every undecided hold from an ended admission that `accepted` dominates: a held
     /// version of its own record and, for an original's version, a held branch of that original. Returns, for
@@ -175,6 +45,15 @@ extension VaultStore {
     }
 }
 
+/// This Mac's unsent change of only the permission or recycle state, made over a withdrawn version, with the row's
+/// recycle state and clock from before a covering version applies over it.
+struct SyncLocalChangeOverWithdrawal {
+    let intent: SyncQueued<SyncIntent>
+    let credentialID: String?
+    let deletedAt: String?
+    let clock: String?
+}
+
 extension SyncApplyTransaction {
     /// Before classifying: a held arrival offered again takes a newer wrap epoch and system fields (#457 Fable
     /// R1-6).
@@ -185,12 +64,7 @@ extension SyncApplyTransaction {
     /// Whether a conflict side this Mac accepted on `record`, still eligible, dominates this held arrival: it is
     /// covered, as one the applied version dominates is, so either arrival order ends the same (Astra R1-5).
     func isCoveredByConflictSide(_ record: SyncItemRecord?) throws -> Bool {
-        for stored in record?.payload.conflicts ?? [] {
-            let side = try stored.version()
-            guard side.vector.compare(version.vector) == .dominates else { continue }
-            if case .eligible = environment.eligibility.verdict(for: side, wrapEpoch: stored.wrapEpoch) { return true }
-        }
-        return false
+        try tables.coveringConflictSide(record, of: version, eligibility: environment.eligibility) != nil
     }
 
     /// Whether this Mac's only unsent change of `record` is of the permission or recycle state, made over a
@@ -210,17 +84,45 @@ extension SyncApplyTransaction {
         return try tables.heldRow(itemID: version.itemID, digest: digest)?.reason == .endedAdmission
     }
 
-    /// After the route: an eligible version accepted here closes the holds it covers; a newer-format hold this
-    /// reader now understands goes once its version is processed (#455 Fable R2-2), and a record set aside under
-    /// this name is not any more once a version under it opens and verifies.
-    mutating func settleHolds(after outcome: SyncApplyOutcome) throws {
-        // The permission or recycle change made over a withdrawn version moves onto the version that covered it.
-        if outcome == .applied, var intent = try tables.pendingIntent(version.itemID)?.value,
-           try isWithdrawnPermissionChange(intent), let base = try intent.base?.vector(),
-           version.vector.compare(base) == .dominates {
-            intent.base = SyncVersionReference(version)
-            try tables.saveIntent(intent)
+    /// The change `coversWithdrawnPermissionChange` lets the arrival apply over, read before it applies.
+    func localChangeOverWithdrawal(_ route: SyncApplyRoute) throws -> SyncLocalChangeOverWithdrawal? {
+        guard case .dominate(let found) = route, let record = found, try coversWithdrawnPermissionChange(record),
+              let queued = try tables.pendingIntent(record.itemID) else { return nil }
+        let id = record.credentialID
+        return SyncLocalChangeOverWithdrawal(intent: queued, credentialID: id,
+                                             deletedAt: try id.flatMap { try currentRow($0) }?.deletedAt,
+                                             clock: try id.flatMap { try tables.recycleClock(credentialID: $0) })
+    }
+
+    /// After the covering version applied. A deletion retires the change, whose state (the base and any Hide
+    /// intent) stays for a restore (Astra R2-4). Otherwise the change moves onto the version: the published
+    /// permission is the base again, a recycle is kept, and an unrecycled change takes the version's recycle, so the
+    /// row and what is published agree, and a recycle this Mac made keeps its time and clock (Astra R1-3).
+    mutating func moveLocalChange(_ local: SyncLocalChangeOverWithdrawal) throws {
+        guard version.contentFormat != SyncItemVersion.tombstoneFormat else {
+            try tables.deleteOutbound(sequence: local.intent.sequence)
+            return
         }
+        var intent = local.intent.value
+        intent.base = SyncVersionReference(version)
+        if intent.recycledAt == nil { intent.recycledAt = arrival.content.limits(now: environment.now).deletedAt }
+        try tables.saveIntent(intent)
+        guard let id = local.credentialID, let record = try tables.itemRecord(version.itemID) else { return }
+        if let permission = intent.permission { try updatePermission(id) { $0.base = permission } }
+        try recomputeLimits(id, original: record)
+        guard let deletedAt = local.deletedAt, try currentRow(id)?.deletedAt == deletedAt else { return }
+        if let clock = local.clock {
+            try tables.save(.recycle, [id, clock], payload: Data())
+        } else {
+            try tables.deleteRecycleClocks(credentialIDs: [id])
+        }
+    }
+
+    /// After the route: an eligible version accepted here closes the holds it covers; a value a departed Mac could
+    /// read joins Credentials to Change in the same transaction (Astra R1-11); a newer-format hold this reader now
+    /// understands goes once its version is processed (#455 Fable R2-2), and a record set aside under this name is
+    /// not any more once a version fetched under it opens and verifies.
+    mutating func settleHolds(after outcome: SyncApplyOutcome) throws {
         switch outcome {
         case .applied, .conflict, .closedBranch:
             for (id, source) in try tables.closeCoveredHolds(by: version) {
@@ -231,6 +133,10 @@ extension SyncApplyTransaction {
             }
         default:
             break
+        }
+        let stored: [SyncApplyOutcome] = [.applied, .conflict, .held, .collision]
+        if stored.contains(outcome) {
+            try tables.recordExposureValues(of: version, exposures: environment.eligibility.state.exposures)
         }
         let waits: [SyncApplyOutcome] = [.staged, .restricted, .awaitingOrigin, .newer, .setAside]
         if !waits.contains(outcome), let held = try tables.heldRow(itemID: version.itemID, digest: version.digest),

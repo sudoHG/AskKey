@@ -97,6 +97,20 @@ final class SyncExposureTests: SyncConflictTestCase {
         XCTAssertEqual(try library.vault.syncCredentialsToChange().first?.answer, .lostOrOutOfControl)
     }
 
+    /// R1-11: the documented receiver sequence, the chain step then the fetch's items, lists a value first seen in
+    /// the fetch that carries the departure, with no later scan.
+    func testAValueFirstSeenInTheDepartingFetchIsListedAtOnce() async throws {
+        let (library, macs) = try await makeMember()
+        let item = Macs.id("first seen late")
+        try await macs.remove("B", by: "A")
+        try library.vault.withdrawSyncVersions(context: macs.context(excluded: try library.vault.syncHeldDigests(),
+                                                                     here: "Here"))
+        XCTAssertEqual(try library.vault.syncCredentialsToChange().first?.entries, [])
+        XCTAssertEqual(try receive(library, macs, try macs.item("B", item, ["B": 2], content: Macs.credential(
+            "SYNTHETIC-FIRST-SEEN", value: "synthetic-b"))), [.held])
+        XCTAssertEqual(try entry(library, item)?.name, "SYNTHETIC-FIRST-SEEN")
+    }
+
     private func entry(_ library: SyncPermissionLibrary, _ itemID: SyncID) throws -> SyncExposureEntry? {
         try library.vault.syncCredentialsToChange().first?.entries.first { $0.itemID == itemID }
     }

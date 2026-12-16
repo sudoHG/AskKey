@@ -205,5 +205,6 @@ extension SyncHeldVersionTests {
         let cleanup = try XCTUnwrap(try build(library, macs).first { $0.itemID == branchID })
         XCTAssertEqual(cleanup.meaning, .cleanup)
         XCTAssertEqual(Set(cleanup.resolves), [origin.version.digest, branch.version.digest])
+        try assertFresh(cleanup, over: [branch.version.vector, resolution.vector], macs)
     }
 }

@@ -18,13 +18,18 @@ extension VaultStore {
     func publishDiscard(_ tables: SyncTables, record: inout SyncItemRecord, base: SyncVersionReference,
                         own: BackupSnapshot.Credential?) throws -> Bool {
         let state = record.payload.permission
+        let decided = base.digest
         if var intent = try tables.takeWaitingSend(record) {
             intent.base = base
             if intent.action == .create { intent.action = .update }
             if intent.action != .delete, intent.revision == nil {
                 if var object = own {
                     if let permission = intent.permission { object.permission = permission }
+                    if let recycled = try SyncTables.recycleTime(intent.recycledAt) { object.deletedAt = recycled }
                     intent.revision = try SyncObjectCoding.encode(object)
+                    // The content is the decision's; the change of the permission or recycle state stays the person's.
+                    intent.decision = SyncIntentDecision(held: decided, permission: intent.permission,
+                                                         recycledAt: intent.recycledAt)
                 } else {
                     intent.action = .delete
                 }
@@ -44,24 +49,28 @@ extension VaultStore {
             try tables.saveIntent(SyncIntent(itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
                                              credentialID: record.credentialID, base: base, action: .update,
                                              revision: try SyncObjectCoding.encode(object), permission: object.permission,
-                                             recycledAt: object.deletedAt.map { sharedDateFormatter.string(from: $0) }))
+                                             recycledAt: object.deletedAt.map { sharedDateFormatter.string(from: $0) },
+                                             decision: SyncIntentDecision(held: decided)))
             return false
         }
         record.payload.deleted = true
         try tables.save(record)
         try tables.saveIntent(SyncIntent(itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
-                                         credentialID: record.credentialID, base: base, action: .delete))
+                                         credentialID: record.credentialID, base: base, action: .delete,
+                                         decision: SyncIntentDecision(held: decided)))
         return true
     }
 
     /// The content Discard publishes when no waiting change carries its own: this Mac's newest eligible content
     /// of the item, never a held version's (`eligibleOwnVersion`); or, for a credential bound here with no known
-    /// version, its row's content, since unknown is never absent (Fable R1-6). Nil for a pending deletion, or
-    /// when this Mac has no eligible version: a tombstone.
+    /// version, its row's content, since unknown is never absent (Fable R1-6). Nil for a pending deletion, when
+    /// this Mac has no eligible version, or when its copy is gone (deleted for good, or restored as a new item),
+    /// since content published then would bring back an item this Mac no longer has: a tombstone (Astra R1-10).
     func syncDiscardContent(_ tables: SyncTables, _ record: SyncItemRecord) throws -> BackupSnapshot.Credential? {
+        guard let id = record.credentialID, try CredentialRecord.exists(tables.db, key: id) else { return nil }
         if let own = try tables.ownContent(record) { return own }
         if try tables.pendingIntent(record.itemID)?.value.action == .delete { return nil }
-        guard record.kind == .credential, record.payload.deleted != true, let id = record.credentialID,
+        guard record.kind == .credential, record.payload.deleted != true,
               try tables.ownVersion(record) == nil, try tables.builtVersion(record.itemID) == nil,
               let row = try CredentialRecord.fetchOne(tables.db, key: id).map(authenticatedCredential) else { return nil }
         return try row.snapshotCredential(key: try requireCredentialAuthenticationKey(), validating: false)
@@ -107,7 +116,7 @@ extension SyncTables {
                 action: object == nil ? .delete : .update,
                 revision: restrictionOnly ? nil : try object.map(SyncObjectCoding.encode),
                 permission: object?.permission, recycledAt: object?.deletedAt.map { sharedDateFormatter.string(from: $0) },
-                resolves: version.resolves.isEmpty ? nil : version.resolves.map(\.rawValue))
+                resolves: version.resolves.isEmpty ? nil : version.resolves.map(\.rawValue), decision: built.value.decision)
         } else if !restrictionOnly, intent?.action != .delete, intent?.revision == nil, let object {
             intent?.revision = try SyncObjectCoding.encode(object)
         }
@@ -117,14 +126,15 @@ extension SyncTables {
     /// Whether this Mac's waiting send changes content: a revision or deletion, pending or built. A waiting change
     /// of only the permission or recycle state carries the content Discard publishes instead.
     func hasWaitingContent(_ record: SyncItemRecord) throws -> Bool {
-        guard let intent = try waitingSend(record) else { return false }
+        guard let intent = try waitingSend(record), intent.decision == nil else { return false }
         return intent.revision != nil || intent.action == .delete
     }
 
     /// Whether a waiting change of content would build: a deletion does, and a revision a reader takes within the
     /// writer's cap. One that would not is never turned into a branch (Astra R1-11, Fable R1-8).
     func waitingChangeBuilds(_ record: SyncItemRecord) throws -> Bool {
-        guard let intent = try waitingSend(record), intent.revision != nil, intent.action != .delete else { return true }
+        guard let intent = try waitingSend(record), intent.decision == nil, intent.revision != nil,
+              intent.action != .delete else { return true }
         guard let content = try encodedContent(intent, record: record) else { return false }
         let base = try intent.base?.vector()
         return Self.isValidContent(content)

@@ -173,6 +173,7 @@ struct SyncApplyTransaction {
                 route = try self.route()
             }
         }
+        let local = try localChangeOverWithdrawal(route)
         let outcome: SyncApplyOutcome
         switch route {
         case .done(let done): outcome = done
@@ -189,6 +190,7 @@ struct SyncApplyTransaction {
             try recomputeLimits(id, original: record)
         }
         if outcome == .applied { try retireSupersededBuilt() }
+        if outcome == .applied, let local { try moveLocalChange(local) }
         try settleHolds(after: outcome)
         return outcome
     }

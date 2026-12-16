@@ -151,7 +151,8 @@ extension VaultStore {
         try tables.saveIntent(SyncIntent(itemID: itemID.rawValue, kind: SyncItemKind.credential.rawValue,
                                          credentialID: row.id, base: base, action: .update,
                                          revision: try SyncObjectCoding.encode(object), permission: published,
-                                         recycledAt: arriving.deletedAt.map { sharedDateFormatter.string(from: $0) }))
+                                         recycledAt: arriving.deletedAt.map { sharedDateFormatter.string(from: $0) },
+                                         decision: SyncIntentDecision(held: held.version.digest.rawValue)))
         if !changed.contains(row.id) { changed.append(row.id) }
         return changed
     }

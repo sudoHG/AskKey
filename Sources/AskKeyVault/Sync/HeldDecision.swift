@@ -186,8 +186,13 @@ extension SyncTables {
         }
         var keepable: Bool = content != nil
         if version.kind == .branch {
+            // As for a branch that arrived: never over an unsent resolution, and after a conflict on the original.
             var ready = false
-            if let record, record.kind == .credential { ready = try ownVersion(record) != nil }
+            if let record, record.kind == .credential {
+                let unsent: Bool = try pendingIntent(record.itemID)?.value.resolves != nil
+                let conflicted: Bool = !(record.payload.conflicts ?? []).isEmpty
+                ready = try ownVersion(record) != nil && !unsent && !conflicted
+            }
             return SyncHold(itemID: version.itemID, digest: version.digest, kind: .branch, originID: version.originID,
                             credentialID: record?.credentialID, name: name, otherWriter: version.writerDevice,
                             isWithdrawn: false, hasWaitingSend: waiting, isReady: ready && !behind,

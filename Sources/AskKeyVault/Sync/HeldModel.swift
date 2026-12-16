@@ -111,7 +111,13 @@ extension SyncTables {
     /// lookup of this Mac's own goes through it (`ownCredentialObject`, `ownGroup`).
     func eligibleOwnVersion(_ record: SyncItemRecord) throws -> SyncItemVersion? {
         guard let own = try ownVersion(record) else { return nil }
-        guard try isHeldFromEndedAdmission(own) else { return own }
+        // A restriction-only version built here carries its applied version's content, so that one decides.
+        var source = own
+        if let built = try builtVersion(record.itemID)?.value, built.restrictionOnly, try built.version().digest == own.digest,
+           let applied = try record.payload.applied?.version() {
+            source = applied
+        }
+        guard try isHeldFromEndedAdmission(source) else { return own }
         return try eligibleFallback(record)?.version()
     }
 
@@ -130,12 +136,25 @@ extension SyncTables {
         return try isUndecidedHeld(applied)
     }
 
-    /// Whether the intent is a decision's covering version: its base names a held version decided by Keep or
-    /// Discard, on that decision's covering base.
+    /// Whether the intent is a decision's covering version, which waits only for what `blocksCovering` names: a
+    /// decision wrote it, or Discard moved a waiting change onto the covering base of the version it decided.
     func isCoveringIntent(_ intent: SyncIntent) throws -> Bool {
+        if intent.decision != nil { return true }
         guard let base = intent.base, let item = SyncID(rawValue: intent.itemID), let digest = SyncDigest(rawValue: base.digest),
               let row = try heldRow(itemID: item, digest: digest), row.arrival.decided else { return false }
         return row.arrival.decision == .keep || row.arrival.decision == .discard
+    }
+
+    /// The accepted conflict side of `record`, still eligible, that dominates `version`, if any: a held version it
+    /// dominates is covered, on arrival and at a departure alike (Astra R1-5, R1-8).
+    func coveringConflictSide(_ record: SyncItemRecord?, of version: SyncItemVersion,
+                              eligibility: SyncEligibility) throws -> SyncItemVersion? {
+        for stored in record?.payload.conflicts ?? [] {
+            let side = try stored.version()
+            guard side.digest != version.digest, side.vector.compare(version.vector) == .dominates else { continue }
+            if case .eligible = eligibility.verdict(for: side, wrapEpoch: stored.wrapEpoch) { return side }
+        }
+        return nil
     }
 
     /// The undecided holds from ended admissions on the item itself, not on its branches.

@@ -74,6 +74,8 @@ extension SyncApplyTransaction {
         }
         var branch = record ?? SyncItemRecord(itemID: version.itemID, kind: .branch)
         try branch.apply(item)
+        // A newer eligible version of a withdrawn branch makes it a conflict again (`HeldCovered.swift`).
+        branch.payload.withdrawn = nil
         try tables.save(branch)
         if let id = origin.credentialID {
             try touch(id, .conflict)

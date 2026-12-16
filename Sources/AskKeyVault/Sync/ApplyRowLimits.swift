@@ -56,7 +56,7 @@ extension SyncTables {
     /// which other Macs need, is still to come.
     func openBranches(of record: SyncItemRecord) throws -> [SyncItemRecord] {
         try branchRecords(origin: record.itemID).filter { branch in
-            guard branch.payload.closed != true else { return false }
+            guard branch.payload.closed != true, branch.payload.withdrawn != true else { return false }
             return branch.payload.createdHere != true || branch.itemID.rawValue == record.payload.ownBranch
         }
     }

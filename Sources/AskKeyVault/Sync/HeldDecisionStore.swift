@@ -26,16 +26,22 @@ extension VaultStore {
         let source = version.digest.rawValue
         var record = try tables.itemRecord(version.itemID) ?? SyncItemRecord(itemID: version.itemID, kind: .credential)
         let base = try tables.coveringBase([version], record: record)
-        try tables.decideHeld(itemID: version.itemID, digest: version.digest, decision: .keep, covering: base)
-        let kept = try SyncTables.credential(of: version)
+        // The waiting change is classified before anything is decided, by the mark a decision leaves (Astra R1-1):
+        // an earlier decision's intent gives way to this one, whose base covers it, and only the person's change in
+        // it stays (Fable N-2); a change of only the permission or recycle state folds in; a local edit or deletion,
+        // whatever version it was made on, becomes a branch.
         var waiting = try tables.takeWaitingSend(record)
-        // An earlier decision's covering version is replaced by this one, whose base covers it (Fable N-2).
-        if let change = waiting, try tables.isCoveringIntent(change) { waiting = nil }
-        var folded: SyncIntent?
-        if let change = waiting, change.revision == nil, change.action != .delete {
-            folded = change
+        var folded: SyncIntentDecision?
+        if let decision = waiting?.decision {
+            folded = decision
+            waiting = nil
+        } else if let change = waiting, change.revision == nil, change.action != .delete {
+            folded = SyncIntentDecision(held: version.digest.rawValue, permission: change.permission,
+                                        recycledAt: change.recycledAt)
             waiting = nil
         }
+        try tables.decideHeld(itemID: version.itemID, digest: version.digest, decision: .keep, covering: base)
+        let kept = try SyncTables.credential(of: version)
         var changed: [String] = []
         var state = record.payload.permission
         if let kept, var row = rows.other {
@@ -58,7 +64,7 @@ extension VaultStore {
             row.id = record.credentialID ?? UUID().uuidString
             row.permission = updated.effective.rawValue
             var limits = SyncRowLimits(deletedAt: row.deletedAt ?? folded?.recycledAt, expiresAt: row.expiresAt)
-            if let waiting { limits = try limits.folding(try tables.intentLimits(waiting)) }
+            if let waiting { limits = try limits.folding(try tables.intentLimits(waiting, now: rows.now)) }
             limits = try tables.foldingOpenDecisions(of: record, into: limits, now: rows.now)
             row.deletedAt = limits.deletedAt
             row.expiresAt = limits.expiresAt
@@ -95,10 +101,11 @@ extension VaultStore {
     /// The kept version's intent: the held content unchanged, Hidden while a Hide intent is outstanding, with a
     /// folded change's stricter permission and recycle state; or a deletion.
     private func keptIntent(_ record: SyncItemRecord, kept: BackupSnapshot.Credential?, base: SyncVersionReference,
-                            folded: SyncIntent?, state: SyncPermissionState?) throws -> SyncIntent {
+                            folded: SyncIntentDecision?, state: SyncPermissionState?) throws -> SyncIntent {
+        let decision = SyncIntentDecision(held: base.digest, permission: folded?.permission, recycledAt: folded?.recycledAt)
         guard var object = kept else {
             return SyncIntent(itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
-                              credentialID: record.credentialID, base: base, action: .delete)
+                              credentialID: record.credentialID, base: base, action: .delete, decision: decision)
         }
         let published = state?.publishing(object.permission) ?? object.permission
         object.permission = .strictest(published, [folded?.permission].compactMap { $0 })
@@ -107,7 +114,7 @@ extension VaultStore {
         return SyncIntent(itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
                           credentialID: record.credentialID, base: base, action: .update,
                           revision: try SyncObjectCoding.encode(object), permission: object.permission,
-                          recycledAt: recycledAt)
+                          recycledAt: recycledAt, decision: decision)
     }
 
     /// Queues the branch a Keep turns the waiting change into, under a new branch item.
@@ -130,6 +137,8 @@ extension VaultStore {
         try tables.decideHeld(itemID: version.itemID, digest: version.digest, decision: .discard, covering: base)
         let withdrawn: Bool = try record.payload.applied?.version().digest == version.digest
         let waiting = try tables.waitingSend(record)
+        let local = waiting.map { $0.decision ?? SyncIntentDecision(held: Data(), permission: $0.permission,
+                                                                     recycledAt: $0.recycledAt) }
         let own = try syncDiscardContent(tables, record)
         if withdrawn {
             // The withdrawn version is no longer this Mac's: its eligible fallback, if any, is again.
@@ -151,7 +160,7 @@ extension VaultStore {
                 // Live content again: the deletion marker of a withdrawn deletion goes (Astra R1-3).
                 record.payload.deleted = nil
                 if let content = try SyncTables.fallbackContent(record), var row = rows.other {
-                    try writeFallbackRow(tables, &row, id: id, content: content, original: record, waiting: waiting,
+                    try writeFallbackRow(tables, &row, id: id, content: content, original: record, local: local,
                                          state: &state, rows: rows)
                     changed.append(id)
                 }
@@ -172,17 +181,17 @@ extension VaultStore {
     /// A withdrawn credential's row returns to its fallback's content. A waiting change of the permission or
     /// recycle state stays here: the base keeps the person's choice and the row its recycle.
     private func writeFallbackRow(_ tables: SyncTables, _ row: inout CredentialRecord, id: String,
-                                  content: BackupSnapshot.Credential, original: SyncItemRecord, waiting: SyncIntent?,
+                                  content: BackupSnapshot.Credential, original: SyncItemRecord, local: SyncIntentDecision?,
                                   state: inout SyncPermissionState?, rows: SyncResolutionRows) throws {
         if let holder = try CredentialRecord.filter(Column("name_index") == row.nameIndex).fetchOne(tables.db),
            holder.id != id {
             throw VaultError.credentialNameConflict(content.name)
         }
         let previous = try CredentialRecord.fetchOne(tables.db, key: id).map(authenticatedCredential)
-        if waiting?.permission == nil { state?.applyVersion(permission: content.permission, allowRemote: rows.allowRemote) }
+        if local?.permission == nil { state?.applyVersion(permission: content.permission, allowRemote: rows.allowRemote) }
         row.id = id
         row.permission = (state?.effective ?? content.permission).rawValue
-        var limits = SyncRowLimits(deletedAt: row.deletedAt ?? waiting?.recycledAt, expiresAt: row.expiresAt)
+        var limits = SyncRowLimits(deletedAt: row.deletedAt ?? local?.recycledAt, expiresAt: row.expiresAt)
         limits = try tables.foldingOpenDecisions(of: original, into: limits, now: rows.now)
         row.deletedAt = limits.deletedAt
         row.expiresAt = limits.expiresAt
@@ -215,6 +224,7 @@ extension VaultStore {
         var branch = try tables.itemRecord(version.itemID) ?? SyncItemRecord(itemID: version.itemID, kind: .branch)
         branch.payload.applied = SyncStoredVersion(held)
         branch.payload.closed = true
+        branch.payload.withdrawn = nil
         try tables.save(branch)
         guard let current = try tables.itemRecord(originID) else { throw SyncResolutionError.notOpen }
         let sides = SyncConflictSides(record: current, source: version.itemID.rawValue, other: SyncStoredVersion(held),
@@ -244,8 +254,10 @@ extension SyncTables {
         return try credential(of: try applied.version())
     }
 
-    /// The recycle state and expiry a change of this Mac's imposes: its recycle and its revision's expiry.
-    func intentLimits(_ intent: SyncIntent) throws -> SyncRowLimits {
+    /// The recycle state and expiry a change of this Mac's imposes: its recycle and its revision's expiry; a
+    /// deletion, as a tombstone does, a recycle at `now` (Astra R1-9).
+    func intentLimits(_ intent: SyncIntent, now: Date) throws -> SyncRowLimits {
+        if intent.action == .delete { return SyncItemContent.tombstone.limits(now: now) }
         let expiry = try intent.revision.map { try SyncObjectCoding.storedCredential($0) }?.expiresAt
         return SyncRowLimits(deletedAt: intent.recycledAt, expiresAt: expiry.map { sharedDateFormatter.string(from: $0) })
     }
