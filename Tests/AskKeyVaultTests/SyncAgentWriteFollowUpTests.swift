@@ -21,11 +21,12 @@ final class SyncAgentWriteFollowUpTests: SyncOutboundTestCase {
         for organize in [false, true] {
             let request = agentWrite("synthetic-refused-\(organize)", organize: organize)
             let ticket = try approve(vault, request)
-            let before = try records(vault, id)
+            let before = try records(vault, id), deniedBefore = try records(vault, id, .denied)
             try vault.addSyncRestriction(.collision(source: source, cap: .ask), credentialIDs: [id])
             assertRefused(_ = try vault.commitAgentTextWrite(request, requestID: ticket.requestID, capability: ticket.capability),
                           "organize \(organize)", as: .credentialUnavailable)
             XCTAssertEqual(try records(vault, id) - before, 1, "organize \(organize): one result")
+            XCTAssertEqual(try records(vault, id, .denied) - deniedBefore, 1, "organize \(organize): the cancelled approval's")
             try vault.removeSyncRestriction(.collision, source: source, credentialIDs: [id])
         }
     }
@@ -38,12 +39,13 @@ final class SyncAgentWriteFollowUpTests: SyncOutboundTestCase {
         let ticket = try library.vault.approvalRequests.submit(approval(created, frozen(nil)), trustedCredentialDeadline: .none)
         _ = try library.vault.approvalRequests.decide(requestID: ticket.requestID, capability: ticket.capability,
                                                       decision: .once)
-        let before = try records(library.vault, created.id)
+        let before = try records(library.vault, created.id), deniedBefore = try records(library.vault, created.id, .denied)
         try library.vault.addSyncRestriction(.collision(source: source, cap: .ask), credentialIDs: [created.id])
         XCTAssertThrowsError(try library.vault.commitAgentFileWrite(frozen(ticket))) {
             guard case VaultError.credentialUnavailable = $0 else { return XCTFail("\($0)") }
         }
         XCTAssertEqual(try records(library.vault, created.id) - before, 1)
+        XCTAssertEqual(try records(library.vault, created.id, .denied) - deniedBefore, 1, "the cancelled approval's")
     }
 
     /// #455 Fable R1-10: a retransmitted write refused before approval because a decision opened since its first
@@ -100,10 +102,12 @@ final class SyncAgentWriteFollowUpTests: SyncOutboundTestCase {
         return ticket
     }
 
-    /// The access records for the credential.
-    private func records(_ vault: Vault, _ id: String) throws -> Int {
+    /// The access records for the credential, or those with `result`.
+    private func records(_ vault: Vault, _ id: String, _ result: CredentialAccessEvent.Result? = nil) throws -> Int {
         let all: [CredentialAccessEvent] = try vault.listCredentialAccessRecords()
-        return all.filter { (event: CredentialAccessEvent) -> Bool in event.credentialID == id }.count
+        return all.filter { (event: CredentialAccessEvent) -> Bool in
+            event.credentialID == id && (result == nil || event.result == result)
+        }.count
     }
 
     /// A file credential and the frozen rotation of its bytes an agent asks for.

@@ -166,9 +166,15 @@ extension VaultStore {
         try tables.save(branch)
         guard let origin, let id = origin.credentialID else { return version.digest }
         let source = record.itemID.rawValue, held = version.digest.rawValue
+        let current = try origin.payload.applied.flatMap { try SyncTables.credential(of: try $0.version()) }?.permission
         let change = try updateSyncPermission(tables.db, credentialID: id) { state in
             state.remove(.conflict, source: source)
-            if !withdrawn.covered { state.openHold(source: held) }
+            if !withdrawn.covered {
+                state.openHold(source: held)
+            } else if let current {
+                // The covered branch may have been the last decision (#466 Astra R1-5).
+                state.fulfillHideIntent(confirmedCurrent: current)
+            }
         }
         if change?.changed == true { changed.insert(id) }
         if try recomputeSyncLimits(tables, credentialID: id, original: origin, now: environment.now) { changed.insert(id) }

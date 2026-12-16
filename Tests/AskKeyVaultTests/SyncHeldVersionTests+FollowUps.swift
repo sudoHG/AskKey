@@ -99,25 +99,29 @@ extension SyncHeldVersionTests {
     }
 
     /// Astra R1-11: a group's automatic Discard of a held version also takes in an eligible version open as a
-    /// conflict on the group, so one version disposes of the hold and settles the conflict.
+    /// conflict on the group, so one version disposes of the hold and settles the conflict. The group stays present
+    /// when either side has it: this Mac's eligible version, or the conflict side (#466 Astra R1-7).
     func testAGroupsAutomaticDiscardAlsoSettlesItsConflict() async throws {
-        let (library, macs) = try await makeMember()
-        let item = Macs.id("group held and conflicted")
-        XCTAssertEqual(try receive(library, macs, try group(macs, "A", item, ["A": 1], "SYNTHETIC-GROUP")), [.applied])
-        let removed = try group(macs, "B", item, ["A": 1, "B": 1], "SYNTHETIC-GROUP")
-        XCTAssertEqual(try receive(library, macs, removed), [.applied])
-        let side = try group(macs, "A", item, ["A": 2], "SYNTHETIC-GROUP")
-        XCTAssertEqual(try receive(library, macs, side), [.conflict])
-        try await macs.remove("B", by: "A")
-        XCTAssertEqual(try withdraw(library, macs), [removed.version.digest])
-        let built = try build(library, macs)
-        XCTAssertEqual(built.map(\.itemID), [item])
-        let discard = try XCTUnwrap(built.first)
-        XCTAssertEqual(discard.vector.compare(removed.version.vector), .dominates)
-        XCTAssertEqual(discard.vector.compare(side.version.vector), .dominates, "the conflict's automatic resolution")
-        XCTAssertTrue(try groupObject(discard.content).present)
-        XCTAssertNil(try record(library, item)?.payload.conflicts)
-        try confirm(library, built)
-        XCTAssertEqual(try build(library, macs), [], "nothing more for the group")
+        for (own, other) in [(false, true), (true, false)] {
+            let (library, macs) = try await makeMember()
+            let item = Macs.id("group held and conflicted \(own)")
+            XCTAssertEqual(try receive(library, macs, try group(macs, "A", item, ["A": 1], "SYNTHETIC-GROUP", present: own)),
+                           [.applied])
+            let removed = try group(macs, "B", item, ["A": 1, "B": 1], "SYNTHETIC-GROUP")
+            XCTAssertEqual(try receive(library, macs, removed), [.applied])
+            let side = try group(macs, "A", item, ["A": 2], "SYNTHETIC-GROUP", present: other)
+            XCTAssertEqual(try receive(library, macs, side), [.conflict])
+            try await macs.remove("B", by: "A")
+            XCTAssertEqual(try withdraw(library, macs), [removed.version.digest])
+            let built = try build(library, macs)
+            XCTAssertEqual(built.map(\.itemID), [item])
+            let discard = try XCTUnwrap(built.first)
+            XCTAssertEqual(discard.vector.compare(removed.version.vector), .dominates)
+            XCTAssertEqual(discard.vector.compare(side.version.vector), .dominates, "the conflict's automatic resolution")
+            XCTAssertTrue(try groupObject(discard.content).present, "present on this Mac: \(own), on the side: \(other)")
+            XCTAssertNil(try record(library, item)?.payload.conflicts)
+            try confirm(library, built)
+            XCTAssertEqual(try build(library, macs), [], "nothing more for the group")
+        }
     }
 }

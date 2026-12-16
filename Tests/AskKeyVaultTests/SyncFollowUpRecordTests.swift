@@ -36,6 +36,27 @@ final class SyncFollowUpRecordTests: SyncConflictTestCase {
         }
     }
 
+    /// #467 Fable R1-3: an edit built under epoch 1 whose confirmation was lost, then retired by A's later version
+    /// that took it in, joins what B could read too: CloudKit held it.
+    func testABuiltVersionThatADominatingArrivalRetiresJoinsTheDepartures() async throws {
+        let (library, macs) = try await makeMember()
+        let item = Macs.id("retired after departure")
+        XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 1], content: Macs.credential(
+            "SYNTHETIC-RETIRED", value: "synthetic-old"))), [.applied])
+        let id = try credentialID(library, item)
+        _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-RETIRED", value: "synthetic-edit"),
+                                                   using: .allow)
+        let edit = try XCTUnwrap(try build(library, macs).first, "built under epoch 1, its confirmation lost")
+        try await macs.remove("B", by: "A")
+        try withdraw(library, macs)
+        let later = try macs.item("A", item, ["A": 2, "Here": edit.vector.counter(for: try here(macs))],
+                                  content: Macs.credential("SYNTHETIC-RETIRED", value: "synthetic-edit"),
+                                  firstEpoch: 2, wrapEpoch: 2)
+        XCTAssertEqual(try receive(library, macs, later), [.applied])
+        XCTAssertEqual(try library.vault.syncBuiltVersions(), [], "retired")
+        XCTAssertEqual(try entry(library, item)?.replacementSaved, false, "B could read the retired edit")
+    }
+
     /// #464 Astra R1-10: a rename that applies above the departure's last epoch shows in Credentials to Change.
     func testCredentialsToChangeShowTheNameOfARenameOutsideTheDeparturesEpochs() async throws {
         let (library, macs) = try await makeMember()

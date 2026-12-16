@@ -93,6 +93,8 @@ extension SyncApplyTransaction {
     func retireSupersededBuilt() throws {
         guard let built = try tables.builtVersion(version.itemID),
               version.vector.compare(try built.value.version().vector) == .dominates else { return }
+        // CloudKit held it, so a departure that could read it lists its values (#467 Fable R1-3).
+        try tables.recordConfirmedExposureValues(of: try built.value.version())
         try tables.deleteOutbound(sequence: built.sequence)
     }
 

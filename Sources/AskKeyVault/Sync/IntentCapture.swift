@@ -118,7 +118,7 @@ extension VaultStore {
         if existing == nil, let mine {
             let publishes = contentChanged || permission.map { $0 != mine.permission } == true
                 || (recycledAt != nil) != (mine.deletedAt != nil)
-            guard publishes else { return }
+            guard publishes else { return try tables.fulfillHideIntentPublishingNothing(record) }
         }
         let change = SyncIntentChange.update(revision: revision, permission: permission, recycledAt: recycledAt)
         var outcome = SyncIntentReducer.reduce(existing, change, item: try tables.intentItem(record))
@@ -130,7 +130,7 @@ extension VaultStore {
         // A change back to the version the intent builds on publishes nothing new (#459 Fable R1-4).
         if case .save(let intent) = outcome, try tables.returnsToBase(intent, record: record) {
             if let pending = try tables.pendingIntent(record.itemID) { try tables.deleteOutbound(sequence: pending.sequence) }
-            return
+            return try tables.fulfillHideIntentPublishingNothing(record)
         }
         try tables.record(outcome, for: record)
     }
@@ -177,11 +177,28 @@ extension SyncTables {
     /// permission and recycle state. A resolution, a decision's covering version, a create or a deletion always
     /// publishes something, and so does an update on a version this Mac no longer stands on.
     func returnsToBase(_ intent: SyncIntent, record: SyncItemRecord) throws -> Bool {
-        guard intent.action == .update, intent.resolves == nil, intent.decision == nil, let base = intent.base,
+        // A decision's covering version stays even once a content edit cleared its mark (#467 Fable R1-1 = Astra R1-2),
+        // and so does the side of a local-only conflict, which no other Mac holds (#467 Astra R1-3).
+        guard intent.action == .update, intent.resolves == nil, intent.decision == nil, try !isCoveringIntent(intent),
+              record.payload.permission?.reasons.contains(where: \.isLocalOnly) != true, let base = intent.base,
               let own = try ownVersion(record), own.digest.rawValue == base.digest,
               case .credential(let published)? = try? SyncItemContent(own),
               let encoded = try encodedContent(intent, record: record) else { return false }
         return try SyncObjectCoding.storedCredential(encoded).isIdentical(to: published)
+    }
+
+    /// A local change that publishes nothing new, with a Hide intent it may have just recorded (a Hide over a Hidden
+    /// version, or an unhide undone before its build): the intent is fulfilled in the change's transaction when the
+    /// item's confirmed current version carries Hidden, since no build will confirm one (#467 Astra R1-1 = Fable
+    /// R1-2, Fable R2-1). Nothing changes while a version built here awaits confirmation or a decision is open.
+    func fulfillHideIntentPublishingNothing(_ record: SyncItemRecord) throws {
+        guard try builtVersion(record.itemID) == nil, try pendingIntent(record.itemID) == nil,
+              let id = record.credentialID, var bound = try boundRecord(credentialID: id),
+              var state = bound.payload.permission, state.hasHideIntent,
+              case .credential(let current)? = try record.payload.applied.map({ try SyncItemContent(try $0.version()) }),
+              state.fulfillHideIntent(confirmedCurrent: current.permission) else { return }
+        bound.payload.permission = state
+        try save(bound)
     }
 
     /// Whether the bound rows carry the `freeze` reason. A freeze gives it to every bound row at once

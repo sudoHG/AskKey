@@ -124,6 +124,10 @@ extension SyncApplyTransaction {
     func localChangeOverWithdrawal(_ route: SyncApplyRoute) throws -> SyncLocalChangeOverWithdrawal? {
         guard case .dominate(let found) = route, let record = found, try coversWithdrawnPermissionChange(record),
               let change = try tables.withdrawnPermissionChange(record) else { return nil }
+        // An arrival that already dominates the built change took it in: it retires the change, which is not queued
+        // again (#466 Fable R1-3 = Astra R1-1).
+        if change.built, let built = try tables.builtVersion(record.itemID)?.value.version(),
+           version.vector.compare(built.vector) == .dominates { return nil }
         let id = record.credentialID
         return SyncLocalChangeOverWithdrawal(intent: change.intent, built: change.built, credentialID: id,
                                              deletedAt: try id.flatMap { try currentRow($0) }?.deletedAt,

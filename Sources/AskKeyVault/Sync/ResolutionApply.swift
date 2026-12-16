@@ -122,6 +122,9 @@ extension VaultStore {
                                                 hasHideIntent: state.hasHideIntent)
                 try tables.save(SyncItemRecord(itemID: item, kind: .credential, credentialID: id,
                                                payload: SyncRecordPayload(permission: moved)))
+                // The row takes the moved state's effective permission in the same transaction (#466 Fable R1-1 =
+                // Astra R1-4).
+                _ = try updateSyncPermission(tables.db, credentialID: id) { $0 = moved }
                 try writeLimits(tables, id, of: sides.mine ?? mine, original: nil, now: rows.now)
                 if let row = try CredentialRecord.fetchOne(tables.db, key: id).map(authenticatedCredential) {
                     try recordSyncCreate(tables, itemID: item, row: row, publishing: mine.permission)
