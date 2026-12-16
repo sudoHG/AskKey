@@ -37,8 +37,8 @@ package struct SyncConflict: Equatable, Sendable {
     /// The Mac whose version meets this Mac's.
     package let otherWriter: DeviceID
     /// False until a build carries this Mac's unsent side onto a branch (or finds it local-only), while an
-    /// earlier resolution of the same original is unsent, and for an arrived branch while a conflict on the
-    /// original is open, which is decided first.
+    /// earlier resolution of the same original is unsent, for an arrived branch while a conflict on the original
+    /// is open, which is decided first, and for a branch Keep released until its republished version is confirmed.
     package let isReady: Bool
     /// What the person decides on: both displayed sides and this Mac's unsent change, if any. A choice passes it
     /// back, and is refused if it changed (Astra R1-7).
@@ -72,8 +72,12 @@ struct SyncConflictSides: Equatable {
     var isReady: Bool
     var token = Data()
 
+    /// This Mac's side is a deletion: a pending one, or its own version a tombstone. Nil derives it from `mine`.
+    var mineDeleted: Bool?
+
     var conflict: SyncConflict {
-        let kind: SyncConflict.Kind = theirs == nil ? .deletedThere : mine == nil ? .deletedHere : .edit
+        let deletedHere: Bool = mineDeleted ?? (mine == nil)
+        let kind: SyncConflict.Kind = theirs == nil ? .deletedThere : deletedHere ? .deletedHere : .edit
         return SyncConflict(itemID: record.itemID, credentialID: record.credentialID, source: source, kind: kind,
                             isLocalOnly: isLocalOnly, otherWriter: otherVersion.writerDevice, isReady: isReady,
                             token: token)
@@ -99,7 +103,7 @@ extension SyncTables {
         for record in try itemRecords(kind: .credential) {
             var sources: [Data] = try (record.payload.conflicts ?? []).map { try $0.version().digest.rawValue }
             for branch in try branchRecords(origin: record.itemID)
-            where branch.payload.closed != true && branch.payload.createdHere != true {
+            where branch.payload.closed != true && branch.payload.withdrawn != true && branch.payload.createdHere != true {
                 sources.append(branch.itemID.rawValue)
             }
             all += try sources.compactMap { try conflictSides(record, source: $0) }
@@ -116,6 +120,10 @@ extension SyncTables {
     func conflictSides(_ record: SyncItemRecord, source: Data) throws -> SyncConflictSides? {
         guard var sides = try bareSides(record, source: source) else { return nil }
         let pending = try pendingIntent(record.itemID)?.value
+        if sides.mine == nil {
+            let tombstone: Bool = try ownVersion(record)?.contentFormat == SyncItemVersion.tombstoneFormat
+            sides.mineDeleted = pending.map { $0.action == .delete } ?? tombstone
+        }
         if pending?.resolves != nil { sides.isReady = false }
         if sides.branch != nil, sides.resolves != nil, record.payload.ownBranch != sides.branch?.rawValue,
            !(record.payload.conflicts ?? []).isEmpty {
@@ -136,14 +144,23 @@ extension SyncTables {
     private func bareSides(_ record: SyncItemRecord, source: Data) throws -> SyncConflictSides? {
         let mine = try ownContent(record)
         if let branchID = SyncID(rawValue: source), let branch = try itemRecord(branchID), branch.kind == .branch,
-           branch.payload.closed != true, branch.payload.createdHere != true, try branchOrigin(branch) == record.itemID,
-           let stored = branch.payload.applied {
+           branch.payload.closed != true, branch.payload.withdrawn != true, branch.payload.createdHere != true,
+           try branchOrigin(branch) == record.itemID,
+           let stored = try branch.payload.applied ?? keptBranchVersion(branchID) {
             let other = try stored.version()
             let own = try ownVersion(record)
+            // A withdrawn version is not this Mac's side until its hold is decided ("held first"), and a branch
+            // Keep released not until its republished version is confirmed (`SyncRecordPayload.republishing`).
+            let ready: Bool = try branch.payload.republishing != true && own.map { try !isUndecidedHeld($0) } ?? false
+            // A pending covering version's base joins this Mac's side, so a resolution covers it too (Astra R2-3).
+            var mineVector = own?.vector
+            if let base = try pendingIntent(record.itemID)?.value.base?.vector() {
+                mineVector = try mineVector.map { try $0.merged(with: base) }
+            }
             return SyncConflictSides(record: record, source: source, other: stored, otherVersion: other,
-                                     theirs: try Self.credential(other), mine: mine, mineVector: own?.vector,
+                                     theirs: try Self.credential(other), mine: mine, mineVector: mineVector,
                                      branch: branchID, resolves: own.map { [$0.digest, other.digest] },
-                                     isLocalOnly: false, isReady: own != nil)
+                                     isLocalOnly: false, isReady: ready)
         }
         guard let stored = try record.payload.conflicts?.first(where: { try $0.version().digest.rawValue == source })
         else { return nil }
@@ -157,7 +174,9 @@ extension SyncTables {
         }
         if try hasOpenOwnBranch(record), let raw = record.payload.ownBranch, let branchID = SyncID(rawValue: raw),
            let own = try ownBranchVersion(record) {
-            return sides(own.vector, branch: branchID, resolves: [other.digest, own.digest])
+            var vector = own.vector
+            if let base = try pendingIntent(record.itemID)?.value.base?.vector() { vector = try vector.merged(with: base) }
+            return sides(vector, branch: branchID, resolves: [other.digest, own.digest])
         }
         let reason = record.payload.permission?.reasons.first { $0.names(.conflict, source: source) }
         if let intent = try pendingIntent(record.itemID)?.value {
@@ -167,7 +186,14 @@ extension SyncTables {
         guard try builtVersion(record.itemID) == nil, let applied = try record.payload.applied?.version() else {
             return sides(nil, resolves: nil, ready: false)
         }
-        return sides(applied.vector, resolves: [other.digest, applied.digest])
+        return sides(applied.vector, resolves: [other.digest, applied.digest], ready: try !isUndecidedHeld(applied))
+    }
+
+    /// The branch a Keep turned this Mac's waiting change into, built here and awaiting confirmation: it is shown
+    /// as the other side, as a branch that arrived is (`HeldBuild.swift`).
+    private func keptBranchVersion(_ branchID: SyncID) throws -> SyncStoredVersion? {
+        guard let built = try builtVersion(branchID)?.value else { return nil }
+        return SyncStoredVersion(SyncInboundItem(version: try built.version(), wrapEpoch: built.epoch))
     }
 
     /// A version's credential object; nil for a tombstone.

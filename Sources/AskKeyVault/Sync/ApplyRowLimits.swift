@@ -40,7 +40,26 @@ extension SyncTables {
     func foldingOpenDecisions(of record: SyncItemRecord, into base: SyncRowLimits, now: Date) throws -> SyncRowLimits {
         var limits = base
         var open: [SyncStoredVersion] = record.payload.conflicts ?? []
-        open += try openBranches(of: record).compactMap(\.payload.applied)
+        for branch in try itemRecords(kind: .branch) where branch.payload.closed != true && branch.payload.withdrawn != true {
+            if let applied = branch.payload.applied {
+                guard try applied.version().originID == record.itemID,
+                      branch.payload.createdHere != true || branch.itemID.rawValue == record.payload.ownBranch
+                else { continue }
+                open.append(applied)
+                continue
+            }
+            // A kept branch built here and unconfirmed, or still queued, is open too (`HeldBuild.swift`); neither
+            // names its origin in a record yet, so each is found by its keyed outbound row.
+            guard branch.payload.createdHere != true else { continue }
+            if let built = try builtVersion(branch.itemID)?.value {
+                let version = try built.version()
+                if version.originID == record.itemID {
+                    open.append(SyncStoredVersion(SyncInboundItem(version: version, wrapEpoch: built.epoch)))
+                }
+            } else if let queued = try heldPlan(branchID: branch.itemID), queued.value.originID == record.itemID.rawValue {
+                limits = try limits.folding(try intentLimits(queued.value.waiting, now: now))
+            }
+        }
         open += try collisions(on: record.itemID)
         for stored in open {
             guard let content = try? SyncItemContent(try stored.version()) else {
@@ -56,7 +75,7 @@ extension SyncTables {
     /// which other Macs need, is still to come.
     func openBranches(of record: SyncItemRecord) throws -> [SyncItemRecord] {
         try branchRecords(origin: record.itemID).filter { branch in
-            guard branch.payload.closed != true else { return false }
+            guard branch.payload.closed != true, branch.payload.withdrawn != true else { return false }
             return branch.payload.createdHere != true || branch.itemID.rawValue == record.payload.ownBranch
         }
     }

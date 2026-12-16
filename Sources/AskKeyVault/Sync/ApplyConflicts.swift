@@ -74,6 +74,8 @@ extension SyncApplyTransaction {
         }
         var branch = record ?? SyncItemRecord(itemID: version.itemID, kind: .branch)
         try branch.apply(item)
+        // A newer eligible version of a withdrawn branch makes it a conflict again (`HeldCovered.swift`).
+        branch.payload.withdrawn = nil
         try tables.save(branch)
         if let id = origin.credentialID {
             try touch(id, .conflict)
@@ -114,7 +116,7 @@ extension SyncApplyTransaction {
         let last = try record.flatMap { try tables.newestOwn($0.itemID, applied: $0.payload.applied) }
         try branch.apply(item)
         branch.payload.closed = true
-        try tables.save(branch)
+        try tables.retirePublications(ofClosed: &branch)
         if var mine = origin, mine.payload.ownBranch == version.itemID.rawValue {
             try releaseClosedOwnBranch(&mine, last: last)
             origin = mine

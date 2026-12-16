@@ -17,6 +17,12 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
     package var conflicts: [SyncStoredVersion]?
     /// A branch closed by a resolution naming it or by its cleanup tombstone.
     package var closed: Bool?
+    /// A branch whose applied version a departure held (`HeldCovered.swift`): no conflict while it is, but a newer
+    /// eligible version of it still applies and ends this.
+    package var withdrawn: Bool?
+    /// A branch Keep released and queued to publish again (`HeldDecisionStore.swift`): its conflict is not ready
+    /// until that version is confirmed here, and the marker goes then or when the branch closes.
+    package var republishing: Bool?
     /// The deletion marker (credential-sync spec → Receiving → Tombstones and recycling): the
     /// item's credential is deleted here for good, by a tombstone that applied or by a permanent
     /// deletion or purge on this Mac. It stays when no copy is left, and clears when a credential

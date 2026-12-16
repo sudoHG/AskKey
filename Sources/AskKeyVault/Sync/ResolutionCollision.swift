@@ -54,6 +54,10 @@ extension Vault {
               case .credential(var arriving)? = try? SyncItemContent(held.version) else {
             throw SyncResolutionError.notOpen
         }
+        // A withdrawn version of the item is decided first, so Discard never takes its content (Fable R1-1).
+        guard try !store.readSyncTables({ try $0.isBehindWithdrawal(held.version) }) else {
+            throw SyncResolutionError.notReady
+        }
         var rows = SyncResolutionRows(allowRemote: syncCapture().allowRemote, now: currentDate)
         switch choice {
         case .rename(let name): arriving.name = try CredentialName.displayName(from: name)
@@ -84,15 +88,6 @@ extension SyncTables {
         let stored = held.arrival.version
         return SyncInboundItem(version: try stored.version(), wrapEpoch: stored.wrapEpoch, systemFields: stored.systemFields)
     }
-
-    /// Marks a held arrival decided: the same digest arriving again is ignored.
-    func decideHeld(itemID: SyncID, digest: SyncDigest) throws {
-        guard let found = try heldArrival(itemID: itemID, digest: digest) else { return }
-        let (reason, held) = (found.reason, SyncHeldArrival(version: found.arrival.version, decided: true))
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        try save(.held, [itemID.rawValue, digest.rawValue, reason.rawValue], payload: try encoder.encode(held))
-    }
 }
 
 extension VaultStore {
@@ -102,12 +97,9 @@ extension VaultStore {
                               rows: SyncResolutionRows) throws -> [String] {
         let itemID = held.version.itemID
         var record = try tables.itemRecord(itemID) ?? SyncItemRecord(itemID: itemID, kind: .credential)
-        try tables.decideHeld(itemID: itemID, digest: held.version.digest)
-        let pending = try tables.pendingIntent(itemID)?.value
-        var covering: SyncVersionVector = held.version.vector
-        if let own = try tables.ownVersion(record) { covering = try covering.merged(with: own.vector) }
-        if let base = try pending?.base?.vector() { covering = try covering.merged(with: base) }
-        let base = SyncVersionReference(digest: held.version.digest, vector: covering)
+        let base = try tables.coveringBase([held.version], record: record)
+        try tables.decideHeld(itemID: itemID, digest: held.version.digest, decision: arriving == nil ? .discard : .keep,
+                              covering: base)
         var changed: [String] = []
         let id = try record.credentialID.flatMap { try CredentialRecord.exists(tables.db, key: $0) ? $0 : nil }
         if let id {
@@ -119,25 +111,11 @@ extension VaultStore {
             changed.append(id)
         }
         guard let arriving, var row = rows.other else {
-            // Discard: this Mac's newest version of the item, its waiting send if any, else a tombstone. The row
-            // takes back the kept version's recycle state and expiry, with what stays open (Astra R1-2, Fable R1-9).
-            if let id, let own = try tables.ownContent(record) {
-                try writeLimits(tables, id, of: own, original: record, now: rows.now)
-            }
-            if var intent = pending {
-                intent.base = base
-                try tables.saveIntent(intent)
-            } else if let id, let own = try tables.ownContent(record) {
-                try tables.saveIntent(SyncIntent(itemID: itemID.rawValue, kind: SyncItemKind.credential.rawValue,
-                                                 credentialID: id, base: base, action: .update,
-                                                 revision: try SyncObjectCoding.encode(own), permission: own.permission,
-                                                 recycledAt: own.deletedAt.map { sharedDateFormatter.string(from: $0) }))
-            } else {
-                record.payload.deleted = true
-                try tables.save(record)
-                try tables.saveIntent(SyncIntent(itemID: itemID.rawValue, kind: SyncItemKind.credential.rawValue,
-                                                 credentialID: record.credentialID, base: base, action: .delete))
-            }
+            // Discard, with a hold's semantics and implementation (`HeldDiscard.swift`). The row takes back the kept
+            // version's recycle state and expiry, with what stays open (Astra R1-2, Fable R1-9).
+            let own = try syncDiscardContent(tables, record)
+            if let id, let own { try writeLimits(tables, id, of: own, original: record, now: rows.now) }
+            try publishDiscard(tables, record: &record, base: base, own: own)
             return changed
         }
         // Rename or Keep Both: the held version applies here under its new name, as Keep the Other's would.
@@ -173,7 +151,8 @@ extension VaultStore {
         try tables.saveIntent(SyncIntent(itemID: itemID.rawValue, kind: SyncItemKind.credential.rawValue,
                                          credentialID: row.id, base: base, action: .update,
                                          revision: try SyncObjectCoding.encode(object), permission: published,
-                                         recycledAt: arriving.deletedAt.map { sharedDateFormatter.string(from: $0) }))
+                                         recycledAt: arriving.deletedAt.map { sharedDateFormatter.string(from: $0) },
+                                         decision: SyncIntentDecision(held: held.version.digest.rawValue)))
         if !changed.contains(row.id) { changed.append(row.id) }
         return changed
     }

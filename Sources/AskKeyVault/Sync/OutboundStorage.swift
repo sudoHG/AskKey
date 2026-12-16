@@ -11,11 +11,15 @@ package struct SyncOutboundPayload: Codable, Equatable, Sendable {
     package var built: SyncBuiltVersion?
     /// A resolution plan's remaining steps (`ResolutionPlan.swift`).
     package var plan: SyncResolutionPlan?
+    /// The branch a Keep turns this Mac's waiting change into (`HeldModel.swift`).
+    package var held: SyncHeldPlan?
 
-    init(intent: SyncIntent? = nil, built: SyncBuiltVersion? = nil, plan: SyncResolutionPlan? = nil) {
+    init(intent: SyncIntent? = nil, built: SyncBuiltVersion? = nil, plan: SyncResolutionPlan? = nil,
+         held: SyncHeldPlan? = nil) {
         self.intent = intent
         self.built = built
         self.plan = plan
+        self.held = held
     }
 
     init(encoded: Data) throws {

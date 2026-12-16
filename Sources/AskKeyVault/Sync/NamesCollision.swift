@@ -109,6 +109,8 @@ extension Vault {
     /// Returns an outcome per collision, in key order.
     @discardableResult
     package func retrySyncCollisions(context: SyncApplyContext) throws -> [SyncApplyOutcome] {
-        try applySyncItems(try store.readSyncTables { try $0.collisionArrivals() }, context: context)
+        var local = context
+        local.isLocalReoffer = true
+        return try applySyncItems(try store.readSyncTables { try $0.collisionArrivals() }, context: local)
     }
 }

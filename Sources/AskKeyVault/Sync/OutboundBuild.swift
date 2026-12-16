@@ -96,6 +96,12 @@ struct SyncBuildPlan {
     var vector: SyncVersionVector?
     /// What the build changes beside the version it stores (`ConflictBuild.swift`).
     var effect: SyncBuildEffect = .none
+    /// The decision mark of the intent it builds (`HeldModel.swift`).
+    var decision: SyncIntentDecision?
+    /// Whether the intent it builds changed only the permission or recycle state, and whether it chose its
+    /// permission.
+    var withoutRevision = false
+    var choosesPermission = false
 }
 
 /// Building at send time (credential-sync spec → Sending → Intents, Counters; Restriction-only
@@ -118,6 +124,7 @@ extension Vault {
         try prepareSyncConflicts(writer: writer)
         let candidates = try store.readSyncTables { tables in
             var candidates: [SyncID] = try tables.pendingIntents().map { try $0.value.item }
+            candidates += try tables.heldCandidates()
             candidates += try tables.hiddenRepublishCandidates(now: now)
             candidates += try tables.conflictCandidates()
             var seen = Set<SyncID>()
@@ -171,12 +178,17 @@ extension Vault {
 extension SyncTables {
     /// What to build for the item now, or nil.
     func buildPlan(_ itemID: SyncID, writer: DeviceID, frozen: Bool, now: Date) throws -> SyncBuildPlan? {
-        guard let record = try itemRecord(itemID), try !holdStopsBuilds(record) else { return nil }
+        guard let record = try itemRecord(itemID) ?? heldGroupRecord(itemID), try !holdStopsBuilds(record) else { return nil }
+        if let plan = try heldBuildPlan(record, writer: writer, frozen: frozen) { return plan }
         // A version awaiting confirmation that a conflict on the original meets is never confirmed: CloudKit
         // holds the other side, so it becomes this Mac's branch first (`ConflictBuild.swift`).
         if let plan = try conflictPlan(record, writer: writer, frozen: frozen) { return plan }
         guard try !awaitsConfirmation(record) else { return nil }
-        guard let queued = try pendingIntent(itemID) else { return try hiddenRepublish(record, now: now) }
+        guard let queued = try pendingIntent(itemID) else {
+            var republish = try hiddenRepublish(record, now: now)
+            republish?.choosesPermission = true
+            return republish
+        }
         let intent = queued.value
         // Keep Both saves the new item before the resolution (`ResolutionPlan.swift`).
         if try waitsForNewItem(record, intent: intent) { return nil }
@@ -193,22 +205,33 @@ extension SyncTables {
         // A resolution builds while other branches of its original stay open, each decided by its own
         // resolution on top of it (Fable R1-7, Astra R1-5); a hold, a collision or a conflict on the original
         // still waits.
-        let waits = try intent.resolves == nil ? hasOpenDecision(record) : blocksResolution(record)
+        let waits: Bool
+        if intent.resolves != nil {
+            waits = try blocksResolution(record)
+        } else if try isCoveringIntent(intent) {
+            waits = try blocksCovering(record)
+        } else {
+            waits = try hasOpenDecision(record)
+        }
         if !frozen, !waits {
             if intent.action == .delete {
                 return SyncBuildPlan(itemID: itemID, kind: .credential, base: base,
                                      contentFormat: SyncItemVersion.tombstoneFormat, content: Data(), restrictionOnly: false,
-                                     clears: queued.sequence, resolves: resolves)
+                                     clears: queued.sequence, resolves: resolves, decision: intent.decision)
             }
             if let content = try encodedContent(intent, record: record), Self.isValidContent(content),
                SyncWriterCap.fits(vectorCount: SyncWriterCap.vectorCount(base: base, writer: writer),
                                   contentCount: content.count) {
                 return SyncBuildPlan(itemID: itemID, kind: .credential, base: base,
                                      contentFormat: SyncItemVersion.contentFormat, content: content, restrictionOnly: false,
-                                     clears: queued.sequence, resolves: resolves)
+                                     clears: queued.sequence, resolves: resolves, decision: intent.decision,
+                                     withoutRevision: intent.revision == nil,
+                                     choosesPermission: intent.choosesPermission == true)
             }
         }
-        return try restriction(record, intent: intent, now: now)
+        var restricted = try restriction(record, intent: intent, now: now)
+        restricted?.choosesPermission = intent.choosesPermission == true
+        return restricted
     }
 
     /// The content a full build of a credential intent carries: its revision, or its base version's
@@ -271,7 +294,9 @@ extension SyncTables {
             writerAdmission: context.writerAdmission, firstEpoch: context.epoch, writtenAt: now, vector: vector,
             resolves: plan.resolves.sorted(), contentFormat: plan.contentFormat, content: plan.content,
             identity: context.identity)
-        let built = SyncBuiltVersion(bytes: version.bytes, epoch: context.epoch, restrictionOnly: plan.restrictionOnly)
+        let built = SyncBuiltVersion(bytes: version.bytes, epoch: context.epoch, restrictionOnly: plan.restrictionOnly,
+                                     decision: plan.decision, withoutRevision: plan.withoutRevision ? true : nil,
+                                     choosesPermission: plan.choosesPermission ? true : nil)
         if let superseded = try builtVersion(plan.itemID) { try deleteOutbound(sequence: superseded.sequence) }
         try saveBuilt(built, itemID: plan.itemID)
         if let sequence = plan.clears { try deleteOutbound(sequence: sequence) }

@@ -74,7 +74,8 @@ extension VaultStore {
         if existing == nil, try tables.ownVersion(record)?.contentFormat == SyncItemVersion.tombstoneFormat { return }
         let key = try requireCredentialAuthenticationKey()
         let mine = try tables.ownCredentialObject(record)
-        let unknown = existing == nil && mine == nil
+        // A withdrawn version is known, though not this Mac's content: a change over it publishes no revision.
+        let unknown = try existing == nil && mine == nil && tables.ownVersion(record) == nil
         // A write that leaves every content column as it was (a permission, a recycle, a restore) needs
         // no plaintext; any other is compared as content, since the editor encrypts every field again.
         var proposedObject: BackupSnapshot.Credential?
@@ -117,7 +118,13 @@ extension VaultStore {
             guard publishes else { return }
         }
         let change = SyncIntentChange.update(revision: revision, permission: permission, recycledAt: recycledAt)
-        try tables.record(SyncIntentReducer.reduce(existing, change, item: try tables.intentItem(record)), for: record)
+        var outcome = SyncIntentReducer.reduce(existing, change, item: try tables.intentItem(record))
+        if choice != nil, case .save(var intent) = outcome {
+            intent.choosesPermission = true
+            if intent.decision != nil { intent.decision?.permission = permission }
+            outcome = .save(intent)
+        }
+        try tables.record(outcome, for: record)
     }
 
     /// Whether every column that holds the person's content is the same in both rows.

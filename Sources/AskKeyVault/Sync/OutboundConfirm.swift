@@ -12,21 +12,42 @@ extension VaultStore {
     /// item has none awaiting confirmation with it.
     func confirmSyncBuilt(_ db: Database, _ tables: SyncTables, itemID: SyncID, digest: SyncDigest,
                           wrapEpoch: UInt32, systemFields: Data?) throws -> Bool {
-        guard let built = try tables.builtVersion(itemID), try built.value.version().digest == digest else { return false }
+        try confirmSyncBuiltClosingHolds(db, tables, itemID: itemID, digest: digest, wrapEpoch: wrapEpoch,
+                                         systemFields: systemFields).confirmed
+    }
+
+    /// `confirmSyncBuilt`, also closing the holds the confirmed version covers (`HeldCovered.swift`); returns
+    /// the credentials whose row that changed.
+    func confirmSyncBuiltClosingHolds(_ db: Database, _ tables: SyncTables, itemID: SyncID, digest: SyncDigest,
+                                      wrapEpoch: UInt32, systemFields: Data?) throws -> (confirmed: Bool, changed: [String]) {
+        guard let built = try tables.builtVersion(itemID), try built.value.version().digest == digest else {
+            return (false, [])
+        }
         let version = try built.value.version()
         try tables.deleteOutbound(sequence: built.sequence)
-        guard var record = try tables.itemRecord(itemID) else { return true }
+        let changed = try closeCoveredSyncHolds(tables, by: version)
+        guard var record = try tables.itemRecord(itemID) else { return (true, changed) }
         let item = SyncInboundItem(version: version, wrapEpoch: wrapEpoch, systemFields: systemFields)
-        if built.value.restrictionOnly, try standInForLocalOnlyConflict(db, tables, &record, item) { return true }
+        if built.value.restrictionOnly, try standInForLocalOnlyConflict(db, tables, &record, item) {
+            return (true, changed)
+        }
         if let applied = try record.payload.applied?.version(), version.vector.compare(applied.vector) != .dominates {
-            return true
+            return (true, changed)
         }
         try record.apply(item)
+        // A released branch's republished version, once its plan is built, is the one confirmed here.
+        if record.payload.republishing == true, try tables.heldPlan(branchID: itemID) == nil {
+            record.payload.republishing = nil
+        }
         try tables.save(record)
         if built.value.restrictionOnly, var intent = try tables.pendingIntent(itemID)?.value {
             // A pending resolution keeps the pointwise maximum it was chosen on (Astra R1-6).
             if intent.resolves != nil, let base = try intent.base?.vector() {
                 intent.base = SyncVersionReference(digest: version.digest, vector: try base.merged(with: version.vector))
+            } else if try tables.isCoveringIntent(intent), let reference = intent.base {
+                // A decision's covering base keeps its vector and the held version it names (Astra R2-3).
+                let digest = SyncDigest(rawValue: reference.digest) ?? version.digest
+                intent.base = SyncVersionReference(digest: digest, vector: try reference.vector().merged(with: version.vector))
             } else {
                 intent.base = SyncVersionReference(version)
             }
@@ -38,7 +59,7 @@ extension VaultStore {
                 state.fulfillHideIntent(confirmedCurrent: content.permission)
             }
         }
-        return true
+        return (true, changed)
     }
 }
 
@@ -89,10 +110,13 @@ extension Vault {
     @discardableResult
     package func confirmSyncVersion(itemID: SyncID, digest: SyncDigest, wrapEpoch: UInt32,
                                     systemFields: Data?) throws -> Bool {
-        let store = try store
-        return try store.writeSyncTables { tables in
-            try store.confirmSyncBuilt(tables.db, tables, itemID: itemID, digest: digest, wrapEpoch: wrapEpoch,
-                                       systemFields: systemFields)
+        // A covered hold it closes lifts `withdrawn`, a change of reasons, so it runs under the background change.
+        try withSyncBackgroundChange { store in
+            try store.writeSyncTables { tables in
+                let result = try store.confirmSyncBuiltClosingHolds(tables.db, tables, itemID: itemID, digest: digest,
+                                                                    wrapEpoch: wrapEpoch, systemFields: systemFields)
+                return (result.confirmed, result.changed)
+            }
         }
     }
 

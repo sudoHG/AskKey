@@ -21,7 +21,7 @@ extension VaultStore {
         if record.payload.conflicts?.isEmpty == true { record.payload.conflicts = nil }
         if let branchID = sides.branch, var branch = try tables.itemRecord(branchID) {
             branch.payload.closed = true
-            try tables.save(branch)
+            try tables.retirePublications(ofClosed: &branch, keepingBuilt: true)
             if record.payload.ownBranch == branchID.rawValue { record.payload.ownBranch = nil }
         }
         if !published {

@@ -84,6 +84,14 @@ package struct SyncIntent: Codable, Equatable, Sendable {
     /// A resolution's two version digests in ascending byte order (credential-sync spec → Conflicts →
     /// Resolution plans): its base is the pointwise maximum of both sides. Nil for any other intent.
     package var resolves: [Data]?
+    /// Set when a hold's or collision's decision wrote this intent's content (`HeldModel.swift`), so a later
+    /// decision never takes that content for a local edit. Nil for a local change, which every content edit
+    /// makes this intent again.
+    package var decision: SyncIntentDecision?
+    /// The person chose `permission` (a Hide, an unhide or a toggle), as opposed to its following a change of
+    /// content or recycle state. Only a choice is the person's to keep over a version a decision or a covering
+    /// version brings (`HeldDecisionStore.swift`, `HeldCovered.swift`).
+    package var choosesPermission: Bool?
 
     package var item: SyncID {
         get throws {
@@ -102,6 +110,20 @@ package struct SyncIntent: Codable, Equatable, Sendable {
     }
 }
 
+/// What a decision wrote into an intent, kept apart from the person's own change: the held version it decided,
+/// and the person's waiting change of the permission or recycle state it folded in, which stays theirs.
+package struct SyncIntentDecision: Codable, Equatable, Sendable {
+    package let held: Data
+    package var permission: CredentialPermission?
+    package var recycledAt: String?
+
+    package init(held: Data, permission: CredentialPermission? = nil, recycledAt: String? = nil) {
+        self.held = held
+        self.permission = permission
+        self.recycledAt = recycledAt
+    }
+}
+
 /// A version this Mac built and signed, awaiting confirmation that CloudKit saved it (credential-sync spec
 /// → Local storage, `sync_outbound`). An item has at most one.
 package struct SyncBuiltVersion: Codable, Equatable, Sendable {
@@ -110,6 +132,15 @@ package struct SyncBuiltVersion: Codable, Equatable, Sendable {
     package let epoch: UInt32
     /// A restriction-only version: its intent stays, and moves its base to it once it is confirmed.
     package let restrictionOnly: Bool
+    /// What its send met on the server and waits on, if anything (`HeldWaiting.swift`).
+    package var waiting: SyncSendWait? = nil
+    /// The decision mark of the intent it was built from, if any.
+    package var decision: SyncIntentDecision? = nil
+    /// Built from a change of only the permission or recycle state, its content its base's: recovered, it is that
+    /// change again, never content of its own (`HeldDiscard.swift`).
+    package var withoutRevision: Bool? = nil
+    /// Whether the intent it was built from chose its permission.
+    package var choosesPermission: Bool? = nil
 
     package func version() throws -> SyncItemVersion {
         guard let version = try? SyncItemVersion(bytes: bytes) else {

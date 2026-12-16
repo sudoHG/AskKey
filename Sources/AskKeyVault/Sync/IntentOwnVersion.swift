@@ -84,7 +84,8 @@ extension SyncTables {
         if let revision = try pendingIntent(record.itemID)?.value.revision {
             return try SyncObjectCoding.storedCredential(revision)
         }
-        guard let version = try ownVersion(record), version.contentFormat == SyncItemVersion.contentFormat,
+        // Only Keep re-signs withdrawn content: a held version is never this Mac's content (`HeldModel.swift`).
+        guard let version = try eligibleOwnVersion(record), version.contentFormat == SyncItemVersion.contentFormat,
               version.kind != .group else { return nil }
         return try SyncObjectCoding.storedCredential(version.content)
     }
@@ -113,7 +114,7 @@ extension SyncTables {
     /// its newest version's.
     func ownGroup(_ record: SyncItemRecord) throws -> (name: String, present: Bool)? {
         if let revision = try pendingIntent(record.itemID)?.value.revision { return try SyncObjectCoding.group(revision) }
-        guard let version = try ownVersion(record), version.kind == .group,
+        guard let version = try eligibleOwnVersion(record), version.kind == .group,
               version.contentFormat == SyncItemVersion.contentFormat else { return nil }
         return try SyncObjectCoding.group(version.content)
     }

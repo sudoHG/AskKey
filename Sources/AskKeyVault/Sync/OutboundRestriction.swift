@@ -16,20 +16,29 @@ extension SyncTables {
         return try !collisions(on: record.itemID).isEmpty || !undecidedHolds(on: record.itemID).isEmpty
     }
 
+    /// What a decision's covering version waits for: a conflict on the original, a collision, or another
+    /// undecided hold of the item itself. Open branches, and holds of branches, are decided on their own and do
+    /// not stop it (Astra R2-2).
+    func blocksCovering(_ record: SyncItemRecord) throws -> Bool {
+        if !(record.payload.conflicts ?? []).isEmpty { return true }
+        return try !collisions(on: record.itemID).isEmpty || !undecidedHeld(on: record.itemID).isEmpty
+    }
+
     /// What a resolution waits for: a hold, a collision or a conflict on the original. Other open branches do not
     /// stop it; the resolution leaves them open.
     func blocksResolution(_ record: SyncItemRecord) throws -> Bool {
         if !(record.payload.conflicts ?? []).isEmpty { return true }
         if let state = record.payload.permission,
-           !state.holds.isEmpty || state.reasons.contains(where: { $0.kind == .withdrawn || $0.kind == .collision }) {
+           state.reasons.contains(where: { $0.kind == .withdrawn || $0.kind == .collision }) {
             return true
         }
-        return try !collisions(on: record.itemID).isEmpty || !undecidedHolds(on: record.itemID).isEmpty
+        // The item's own holds; a held branch is decided by its own resolution, serialized behind this one.
+        return try !collisions(on: record.itemID).isEmpty || !undecidedHeld(on: record.itemID).isEmpty
     }
 
     /// Whether an undecided hold stops every build for the item, its intent kept: a version of the
-    /// item, or of a branch of it, in a newer content format, held unapplied, for any kind; and for a
-    /// group, a version from an ended admission too, whose covering version T8b builds.
+    /// item, or of a branch of it, in a newer content format, held unapplied, for any kind. A group's
+    /// hold from an ended admission builds its automatic Discard instead (`HeldBuild.swift`).
     func holdStopsBuilds(_ record: SyncItemRecord) throws -> Bool {
         for row in try rows(.held) {
             guard case .int64(let raw) = row.columns[2].storage, let reason = SyncHeldReason(rawValue: raw),
@@ -37,12 +46,11 @@ extension SyncTables {
                 throw SyncStorageError.rowRefused(table: SyncTable.held.rawValue)
             }
             guard !held.decided else { continue }
-            switch reason {
-            case .collision: continue
-            case .endedAdmission: guard record.kind == .group else { continue }
-            case .newerFormat: break
-            }
             let version = try held.version.version()
+            // A newer content format stops builds whatever its writer's admission (Astra R1-4).
+            guard reason == .newerFormat || (reason == .endedAdmission && version.meaning == .newerContent) else {
+                continue
+            }
             if version.itemID == record.itemID || version.originID == record.itemID { return true }
         }
         return false
@@ -121,6 +129,8 @@ extension SyncTables {
         }
         guard (record.payload.conflicts ?? []).isEmpty, let applied = try record.payload.applied?.version(),
               applied.kind == .credential else { return nil }
+        // Only Keep re-signs withdrawn content (credential-sync spec → Holds).
+        guard try !isHeldFromEndedAdmission(applied) else { return nil }
         return applied
     }
 
