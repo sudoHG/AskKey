@@ -109,4 +109,28 @@ extension SyncHeldVersionTests {
         XCTAssertEqual(try object(built.content).name, "SYNTHETIC-OWN")
         XCTAssertEqual(try value(library, ownID), "synthetic-SYNTHETIC-OWN")
     }
+
+    /// #467 Astra R2-2: Rename and Keep Both apply the held arrival, which dominates the waiting version built here.
+    /// That version retires at once, as at an apply, so no send carries it, and the covering version dominates the
+    /// arrival.
+    func testACollisionRenameOrKeepBothRetiresAWaitingSendItsArrivalDominates() async throws {
+        for choice in [SyncCollisionChoice.rename("SYNTHETIC-WAITING-RENAMED"), .keepBoth] {
+            let (library, macs) = try await makeMember()
+            try library.create("SYNTHETIC-HOLDER", .ask)
+            try library.create("SYNTHETIC-OWN", .ask)
+            let own = try XCTUnwrap(try build(library, macs).first { try object($0.content).name == "SYNTHETIC-OWN" })
+            let renamed = try macs.item("B", own.itemID, ["Here": own.vector.counter(for: try here(macs)), "B": 1],
+                                        content: Macs.credential("SYNTHETIC-HOLDER", value: "synthetic-b"))
+            XCTAssertEqual(try receive(library, macs, renamed), [.collision], "\(choice)")
+            XCTAssertTrue(try library.vault.waitSyncSend(itemID: own.itemID, digest: own.digest,
+                                                         on: .held(digest: renamed.version.digest.rawValue)))
+            try library.vault.resolveSyncCollision(itemID: own.itemID, digest: renamed.version.digest, choice: choice,
+                                                   renameSuffix: { _ in "(from B)" }, using: .allow)
+            XCTAssertFalse(try library.vault.syncBuiltVersions().contains { $0.bytes == own.bytes }, "\(choice)")
+            XCTAssertFalse(try library.vault.syncSendsDue().contains { $0.bytes == own.bytes }, "\(choice)")
+            let built = try XCTUnwrap(try build(library, macs).first { $0.itemID == own.itemID }, "\(choice)")
+            try assertFresh(built, over: [renamed.version.vector], macs)
+            XCTAssertEqual(try object(built.content).components.first?.value, .text("synthetic-b"), "\(choice)")
+        }
+    }
 }

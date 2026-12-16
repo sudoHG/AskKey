@@ -55,9 +55,12 @@ extension VaultStore {
             try tables.saveIntent(intent)
         }
         if let id = record.credentialID, case .credential(let content)? = try? SyncItemContent(version) {
+            // Unless a branch a cleanup closed still awaits a version deciding it (`awaitResolution`), which this one,
+            // applied above, did not dominate.
+            let awaits = record.payload.awaitedResolution != nil
             _ = try updateSyncPermission(db, credentialID: id) { state in
                 state.synced = content.permission
-                state.fulfillHideIntent(confirmedCurrent: content.permission)
+                if !awaits { state.fulfillHideIntent(confirmedCurrent: content.permission) }
             }
         }
         return (true, changed)
@@ -87,16 +90,20 @@ extension VaultStore {
     }
 }
 
-extension SyncApplyTransaction {
-    /// An applied version that dominates this Mac's version awaiting confirmation retires it in the
-    /// same transaction: its writer built on it, so CloudKit held it, and it is never sent again.
-    func retireSupersededBuilt() throws {
-        guard let built = try tables.builtVersion(version.itemID),
+extension SyncTables {
+    /// A version that applies here, by an arrival or by a collision's Rename or Keep Both (#467 Astra R2-2), and
+    /// dominates this Mac's version awaiting confirmation retires it in the same transaction: its writer built on it,
+    /// so CloudKit held it, and it is never sent again, a send waiting on the collision included.
+    func retireBuilt(supersededBy version: SyncItemVersion) throws {
+        guard let built = try builtVersion(version.itemID),
               version.vector.compare(try built.value.version().vector) == .dominates else { return }
         // CloudKit held it, so a departure that could read it lists its values (#467 Fable R1-3).
-        try tables.recordConfirmedExposureValues(of: try built.value.version())
-        try tables.deleteOutbound(sequence: built.sequence)
+        try recordConfirmedExposureValues(of: try built.value.version())
+        try deleteOutbound(sequence: built.sequence)
     }
+}
+
+extension SyncApplyTransaction {
 
     /// The fetched copy of this Mac's own version awaiting confirmation: CloudKit holds it.
     mutating func confirm(_ record: SyncItemRecord) throws -> SyncApplyOutcome {

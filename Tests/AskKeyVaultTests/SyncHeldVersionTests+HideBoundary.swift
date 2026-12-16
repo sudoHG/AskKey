@@ -4,15 +4,16 @@ import Foundation
 import XCTest
 @testable import AskKeyVault
 
-/// The Hide intent's fulfilment boundary, from the verification of #467's fix round: no site fulfils it while a
-/// version built here awaits confirmation, an intent is pending, a decision is open or a frozen successor waits, and
-/// a binding a collision's choice creates takes the item's holds. Synthetic values only.
+/// The Hide intent's fulfilment boundary, from the verification of #467's fix rounds: no site fulfils it while a
+/// version built here awaits confirmation, an intent is pending, a decision is open, a cleanup's resolution has not
+/// applied or a frozen successor waits, and a binding a collision's choice creates takes the item's holds. Synthetic
+/// values only.
 extension SyncHeldVersionTests {
     /// Astra R1-1 = Fable R1-2: an automatic resolution publishing Allow is built and not confirmed when the person
     /// hides the credential. B's branch, covered by that resolution, leaves at B's removal: the Hide stays to publish,
     /// and is fulfilled only once its own version is confirmed.
     func testACoveredBranchWithdrawalKeepsAHideAnUnconfirmedResolutionWouldLose() async throws {
-        let (library, macs, item, id, _, _, resolution) = try await unconfirmedAllowResolution("SYNTHETIC-WITHDRAWN-HIDE")
+        let (library, macs, item, id, resolution) = try await unconfirmedAllowResolution("SYNTHETIC-WITHDRAWN-HIDE")
         try await macs.remove("B", by: "A")
         try withdraw(library, macs)
         XCTAssertEqual(try library.vault.syncHolds(), [], "covered by the unconfirmed resolution")
@@ -24,35 +25,27 @@ extension SyncHeldVersionTests {
         XCTAssertFalse(try library.state(id).hasHideIntent, "fulfilled once the Hide is confirmed")
     }
 
-    /// Fable R2-2: the same sequence, with the branch's cleanup arriving before any resolution naming it. The cleanup
-    /// closes the last decision, and the Hide still stays to publish.
-    func testACleanupClosingTheLastDecisionKeepsAHideAnUnconfirmedResolutionWouldLose() async throws {
-        let (library, macs, item, id, first, branch, _) = try await unconfirmedAllowResolution("SYNTHETIC-CLEANED-HIDE")
-        let cleanup = try macs.item("A", branch.version.itemID, ["A": 5, "B": 1], kind: .branch, origin: item,
-                                    resolves: [first.version.digest, branch.version.digest], content: nil)
-        XCTAssertEqual(try receive(library, macs, cleanup), [.closedBranch])
-        XCTAssertTrue(try library.state(id).hasHideIntent, "the Hide is still to publish")
-    }
-
-    /// A pending edit keeps the Hide outstanding when a cleanup closes the last decision over a Hidden applied version:
-    /// what this Mac publishes next is that edit, not the applied version.
-    func testAPendingEditKeepsTheHideOutstandingThroughACleanup() async throws {
+    /// #467 Fable R1-4 = Astra R1-3: a pending edit is all that keeps the Hide outstanding when Discard of a held
+    /// cleanup closes the last decision over a confirmed Hidden version; the edit's confirmation then fulfils it.
+    func testAPendingEditKeepsTheHideOutstandingThroughAHeldCleanupsDiscard() async throws {
         let (library, macs) = try await makeMember()
         let item = Macs.id("pending edit hide")
-        let first = try macs.item("A", item, ["A": 2], content: Macs.credential("SYNTHETIC-PENDING-HIDE", permission: .hidden))
+        let first = try macs.item("A", item, ["A": 1], content: Macs.credential("SYNTHETIC-PENDING-HIDE", permission: .hidden))
         XCTAssertEqual(try receive(library, macs, first), [.applied])
         let id = try credentialID(library, item)
         _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-PENDING-HIDE", value: "synthetic-edit",
                                                                  permission: .hidden), using: .allow)
-        let branch = try macs.item("B", Macs.id("pending edit branch"), ["A": 1, "B": 1], kind: .branch, origin: item,
-                                   content: Macs.credential("SYNTHETIC-PENDING-HIDE", value: "synthetic-b"))
-        XCTAssertEqual(try receive(library, macs, branch), [.conflict])
+        try await macs.remove("B", by: "A")
+        XCTAssertEqual(try receive(library, macs, try macs.item(
+            "B", Macs.id("pending edit cleanup"), ["A": 1, "B": 2], kind: .branch, origin: item,
+            resolves: [first.version.digest, Macs.digest("unseen pending edit branch")], content: nil)), [.held])
         try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
         XCTAssertEqual(try intents(library).count, 1, "the edit, pending")
-        let cleanup = try macs.item("A", branch.version.itemID, ["A": 5, "B": 1], kind: .branch, origin: item,
-                                    resolves: [first.version.digest, branch.version.digest], content: nil)
-        XCTAssertEqual(try receive(library, macs, cleanup), [.closedBranch])
+        try decide(library, try onlyHold(library), .discard)
         XCTAssertTrue(try library.state(id).hasHideIntent, "an intent is pending")
+        let edit = try XCTUnwrap(try send(library, macs).first { $0.itemID == item })
+        XCTAssertEqual(try object(edit.content).permission, .hidden)
+        XCTAssertFalse(try library.state(id).hasHideIntent, "fulfilled once the edit is confirmed")
     }
 
     /// Fable R1-1: Hidden chosen again over a Hidden edit built here and not confirmed publishes nothing new, and the
@@ -143,6 +136,8 @@ extension SyncHeldVersionTests {
         XCTAssertEqual(try receive(library, macs, cleanup), [.closedBranch])
         XCTAssertEqual(try library.vault.syncHolds(), [], "covered by the cleanup")
         XCTAssertTrue(try library.state(id).hasHideIntent, "left for the resolution")
+        try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+        XCTAssertTrue(try library.state(id).hasHideIntent, "a Hide chosen again waits for it too (#467 Fable R1-2)")
         XCTAssertEqual(try receive(library, macs, resolution), [.applied])
         XCTAssertEqual(try library.row(id), .hidden)
         let hidden = try XCTUnwrap(try build(library, macs).first { $0.itemID == item })
@@ -209,7 +204,7 @@ extension SyncHeldVersionTests {
     /// Hidden `{A:2}` applied, an unsent Allow, B's branch, and A's identical Allow version, which builds as an
     /// automatic resolution left unconfirmed; then the person hides the credential.
     private func unconfirmedAllowResolution(_ name: String) async throws
-        -> (SyncPermissionLibrary, Macs, SyncID, String, SyncInboundItem, SyncInboundItem, SyncItemVersion) {
+        -> (SyncPermissionLibrary, Macs, SyncID, String, SyncItemVersion) {
         let (library, macs) = try await makeMember()
         let item = Macs.id(name)
         let first = try macs.item("A", item, ["A": 2], content: Macs.credential(name, permission: .hidden))
@@ -226,6 +221,6 @@ extension SyncHeldVersionTests {
         XCTAssertEqual(try object(resolution.content).permission, .allowed)
         try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
         XCTAssertEqual(try intents(library).count, 1, "the Hide, pending")
-        return (library, macs, item, id, first, branch, resolution)
+        return (library, macs, item, id, resolution)
     }
 }

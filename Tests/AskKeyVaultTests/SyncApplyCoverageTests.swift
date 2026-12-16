@@ -136,9 +136,10 @@ final class SyncApplyCoverageTests: SyncConflictTestCase {
         XCTAssertEqual(try library.state(id).holds, [collision.version.digest.rawValue])
     }
 
-    /// #467 Astra R2-2: Rename and Keep Both of a collision write the arriving row with every other decision still
-    /// open on the item. An independent deletion branch keeps it recycled, and another branch keeps its earlier
-    /// expiry, each until it is resolved.
+    /// #467 Astra R2-2, with Fable R1-5 = Astra R1-4: Rename and Keep Both of a collision write the arriving row with
+    /// every other decision still open on the item. An independent deletion branch keeps it recycled, and another
+    /// branch keeps its earlier expiry, each until it is resolved. The version published is the arriving one under
+    /// its new name: its own expiry, not recycled.
     func testACollisionChoiceKeepsTheLimitsOfTheItemsOtherOpenDecisions() async throws {
         for choice in [SyncCollisionChoice.rename("SYNTHETIC-LIMITS-RENAMED"), .keepBoth] {
             let (library, macs) = try await makeMember()
@@ -155,8 +156,9 @@ final class SyncApplyCoverageTests: SyncConflictTestCase {
             XCTAssertEqual(try receive(library, macs, deleting, expiring), [.conflict, .conflict])
             XCTAssertNotNil(try stored(library, id).deletedAt)
             _ = try library.create("SYNTHETIC-LIMITS-TAKEN", .ask)
+            let arrivingExpiry = Date(timeIntervalSince1970: 2_000_000_000)
             XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 2], content: Macs.credential(
-                "SYNTHETIC-LIMITS-TAKEN", value: "synthetic-a2"))), [.collision])
+                "SYNTHETIC-LIMITS-TAKEN", value: "synthetic-a2", expiresAt: arrivingExpiry))), [.collision])
             let collision = try XCTUnwrap(try library.vault.syncCollisions().first)
             try library.vault.resolveSyncCollision(itemID: item, digest: collision.digest, choice: choice,
                                                    renameSuffix: { "(from A \($0))" }, using: .allow)
@@ -164,6 +166,14 @@ final class SyncApplyCoverageTests: SyncConflictTestCase {
             XCTAssertNotNil(try stored(library, id).deletedAt, "\(choice): the deletion branch keeps it recycled")
             XCTAssertEqual(try stored(library, id).expiresAt, sharedDateFormatter.string(from: expiry),
                            "\(choice): the other branch's earlier expiry")
+            let published = try XCTUnwrap(try build(library, macs).first { $0.itemID == item }, "\(choice)")
+            let arriving = try object(published.content)
+            XCTAssertEqual(arriving.name, try snapshot(library, id).name, "\(choice): under its new name")
+            XCTAssertNotEqual(arriving.name, "SYNTHETIC-LIMITS-TAKEN", "\(choice)")
+            XCTAssertEqual(arriving.components.first?.value, .text("synthetic-a2"), "\(choice)")
+            XCTAssertNil(arriving.deletedAt, "\(choice): not recycled")
+            XCTAssertEqual(arriving.expiresAt, arrivingExpiry, "\(choice): the arriving expiry")
+            try confirm(library, [published])
             let cleanup = try macs.item("A", deleting.version.itemID, ["A": 3, "B": 1], kind: .branch, origin: item,
                                         resolves: [first.version.digest, deleting.version.digest], content: nil)
             XCTAssertEqual(try receive(library, macs, cleanup), [.closedBranch])
@@ -171,6 +181,11 @@ final class SyncApplyCoverageTests: SyncConflictTestCase {
             XCTAssertEqual(try value(library, id), "synthetic-a2", "\(choice)")
             XCTAssertEqual(try stored(library, id).expiresAt, sharedDateFormatter.string(from: expiry),
                            "\(choice): the other branch is still open")
+            let expired = try macs.item("A", expiring.version.itemID, ["A": 4, "B": 2], kind: .branch, origin: item,
+                                        resolves: [first.version.digest, expiring.version.digest], content: nil)
+            XCTAssertEqual(try receive(library, macs, expired), [.closedBranch])
+            XCTAssertEqual(try stored(library, id).expiresAt, sharedDateFormatter.string(from: arrivingExpiry),
+                           "\(choice): the arriving expiry once the other branch is resolved")
         }
     }
 

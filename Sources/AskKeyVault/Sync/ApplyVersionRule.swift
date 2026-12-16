@@ -49,12 +49,16 @@ extension SyncApplyTransaction {
         let previous = try currentRow(id)
         try touch(id, previous == nil ? [] : .updated)
         state.applyVersion(permission: content.permission, allowRemote: environment.allowRemote)
-        for source in try closeDecided(&record) { state.remove(.conflict, source: source) }
+        for source in try tables.closeDecided(&record, by: version) { state.remove(.conflict, source: source) }
         for source in try closeCollisions(of: record.itemID, liftingReasons: false, where: version.supersedes) {
             state.remove(.collision, source: source)
         }
         if previous == nil { try tables.attachOpenDecisions(of: version.itemID, to: &state) }
-        state.fulfillHideIntent(confirmedCurrent: content.permission)
+        // A branch a cleanup closed before what decides it applied here leaves the intent to that version (#467 Fable
+        // R1-1): a conflicting side offered again after the cleanup never fulfils it.
+        if !record.awaitsResolution(after: version.vector) {
+            state.fulfillHideIntent(confirmedCurrent: content.permission)
+        }
         row.id = id
         // Same-named groups are one group, in the spelling this Mac already uses.
         if let group = content.groupName, let spelling = try existingGroupSpelling(group, excluding: id), spelling != group {
@@ -86,7 +90,7 @@ extension SyncApplyTransaction {
     private mutating func applyDeletion(_ record: SyncItemRecord?) throws -> SyncApplyOutcome {
         var record = record ?? SyncItemRecord(itemID: version.itemID, kind: .credential)
         let replaced = record.payload.applied
-        let lifted = try closeDecided(&record)
+        let lifted = try tables.closeDecided(&record, by: version)
         let collisions = try closeCollisions(of: record.itemID, liftingReasons: false, where: version.supersedes)
         try record.apply(item)
         record.payload.deleted = true
@@ -119,28 +123,6 @@ extension SyncApplyTransaction {
             try updatePermission(id) { $0.applyRestriction(permission: permission, allowRemote: allowRemote) }
         }
         try restrictRow(id)
-    }
-
-    /// Closes what an applied version of the original decides: every open conflicting version
-    /// it dominates or names in `resolves`, and every open branch of the record whose current
-    /// digest it names. Returns the `conflict` sources to lift.
-    private mutating func closeDecided(_ record: inout SyncItemRecord) throws -> [Data] {
-        var lifted: [Data] = []
-        var open: [SyncStoredVersion] = []
-        for stored in record.payload.conflicts ?? [] {
-            let conflicting = try stored.version()
-            // The conflicting version itself applying, offered again once this Mac's side gave way, closes it too.
-            let decided: Bool = conflicting.digest == version.digest || version.resolves.contains(conflicting.digest)
-            if decided || version.vector.compare(conflicting.vector) == .dominates {
-                lifted.append(conflicting.digest.rawValue)
-            } else {
-                open.append(stored)
-            }
-        }
-        record.payload.conflicts = open.isEmpty ? nil : open
-        lifted += try closeNamedBranches(&record)
-        try releaseOwnBranch(&record)
-        return lifted
     }
 }
 

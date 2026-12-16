@@ -182,7 +182,7 @@ extension SyncApplyTransaction {
                 guard let record = try tables.itemRecord(credentialID: id) else { continue }
                 if outcome == .closedBranch {
                     let held = try SyncDigest(rawValue: source).flatMap { try tables.heldRow(itemID: version.itemID, digest: $0) }
-                    try fulfillHideIntentAfterCleanup(record, branchVersion: try held?.version)
+                    try awaitResolution(of: record, branchVersion: try held?.version)
                 } else {
                     try tables.fulfillHideIntentIfCurrent(record.itemID)
                 }

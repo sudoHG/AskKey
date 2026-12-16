@@ -190,7 +190,7 @@ struct SyncApplyTransaction {
         if closed, let record = try tables.itemRecord(version.itemID), let id = record.credentialID {
             try recomputeLimits(id, original: record)
         }
-        if outcome == .applied { try retireSupersededBuilt() }
+        if outcome == .applied { try tables.retireBuilt(supersededBy: version) }
         if outcome == .applied, let local { try moveLocalChange(local) }
         try settleHolds(after: outcome)
         return outcome

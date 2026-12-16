@@ -50,14 +50,14 @@ extension SyncConflictTests {
         XCTAssertEqual(try library.state(try credentialID(library, other)).reasons, [])
     }
 
-    /// Astra R1-3, corrected by #467's verification (Fable R1-1). A cleanup is built only after its resolution is
-    /// confirmed, so one that closes the last decision before the resolution has applied here leaves the Hide intent
-    /// for that resolution. A non-Hidden resolution then gets Hidden published over it, and a Hidden one fulfils the
-    /// intent at its apply. Either arrival order ends the same. The cleanup and the resolution are B's, with the
-    /// vectors B builds them on.
+    /// Astra R1-3, corrected by #467's verification (Fable R1-1, R1-2). A cleanup is built only after its resolution
+    /// is confirmed, so one that closes the last decision before the resolution has applied here leaves the Hide
+    /// intent for that resolution, a Hide chosen again meanwhile included. An Allow resolution then gets Hidden
+    /// published over it, and a Hidden one fulfils the intent at its apply. Either arrival order ends the same. The
+    /// cleanup and the resolution are B's, with the vectors B builds them on.
     func testACleanupBeforeItsResolutionLeavesTheHideIntentForTheResolution() async throws {
-        let cases: [(cleanupFirst: Bool, resolved: CredentialPermission)] = [(true, .ask), (false, .ask), (true, .hidden),
-                                                                             (false, .hidden)]
+        let cases: [(cleanupFirst: Bool, resolved: CredentialPermission)] = [(true, .allowed), (false, .allowed),
+                                                                             (true, .hidden), (false, .hidden)]
         for (index, test) in cases.enumerated() {
             let (library, macs, id, item, versions) = try await hiddenBranch("SYNTHETIC-HIDDEN-CLEANUP-\(index)",
                                                                              resolved: test.resolved)
@@ -65,6 +65,8 @@ extension SyncConflictTests {
             XCTAssertEqual(try receive(library, macs, order[0]), test.cleanupFirst ? [.closedBranch] : [.applied])
             if test.cleanupFirst {
                 XCTAssertTrue(try library.state(id).hasHideIntent, "case \(index): left for the resolution")
+                try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+                XCTAssertTrue(try library.state(id).hasHideIntent, "case \(index): a Hide chosen again waits too")
             }
             XCTAssertEqual(try receive(library, macs, order[1]), test.cleanupFirst ? [.applied] : [.closedBranch])
             XCTAssertEqual(try library.row(id), .hidden, "case \(index)")
@@ -87,7 +89,7 @@ extension SyncConflictTests {
     /// open then, so its apply fulfils nothing; the cleanup closes the last decision over an applied version that
     /// dominates the branch, and fulfils the intent.
     func testACleanupAfterASuccessorOfItsResolutionFulfilsTheHideIntent() async throws {
-        let (library, macs, id, item, versions) = try await hiddenBranch("SYNTHETIC-HIDDEN-SUCCESSOR", resolved: .ask)
+        let (library, macs, id, item, versions) = try await hiddenBranch("SYNTHETIC-HIDDEN-SUCCESSOR", resolved: .allowed)
         let successor = try macs.item("B", item, ["A": 1, "B": 4, "Here": versions.here], content: Macs.credential(
             "SYNTHETIC-HIDDEN-SUCCESSOR", value: "synthetic-a", permission: .hidden))
         XCTAssertEqual(try receive(library, macs, successor), [.applied])
@@ -97,9 +99,37 @@ extension SyncConflictTests {
         XCTAssertEqual(try library.state(id), SyncPermissionState(base: .hidden, synced: .hidden))
     }
 
-    /// B's credential, A's branch of it, and a Hide here confirmed as a restriction-only version while the branch is
-    /// open. On B, which applied that version, Keep the Other's publishes a resolution carrying `resolved`, then the
-    /// branch's cleanup.
+    /// #467 Fable R1-1, with Astra R1-5: a successor of the resolution, written by A, concurrent with the cleanup and
+    /// carrying Hidden, applies after the cleanup. It dominates the branch the cleanup closed, so it decides what the
+    /// cleanup left to the resolution and fulfils the intent; the resolution then is a stale replay.
+    func testASuccessorOfTheResolutionAfterItsCleanupFulfilsTheHideIntent() async throws {
+        let (library, macs, id, item, versions) = try await hiddenBranch("SYNTHETIC-HIDDEN-LATER", resolved: .allowed)
+        XCTAssertEqual(try receive(library, macs, versions.cleanup), [.closedBranch])
+        XCTAssertNotNil(try record(library, item)?.payload.awaitedResolution, "the resolution has not applied")
+        let successor = try macs.item("A", item, ["A": 2, "B": 2, "Here": versions.here], content: Macs.credential(
+            "SYNTHETIC-HIDDEN-LATER", value: "synthetic-a", permission: .hidden))
+        XCTAssertEqual(try receive(library, macs, successor), [.applied])
+        XCTAssertNil(try record(library, item)?.payload.awaitedResolution)
+        XCTAssertFalse(try library.state(id).hasHideIntent, "fulfilled at the successor's apply")
+        XCTAssertEqual(try receive(library, macs, versions.resolution), [.ignored])
+    }
+
+    /// #467 Fable R1-2: an edit confirmed after the cleanup does not dominate the branch the cleanup closed, so it is
+    /// not what decides it, and the Hide intent still waits for the resolution.
+    func testAnEditConfirmedAfterTheCleanupLeavesTheHideIntentForTheResolution() async throws {
+        let (library, macs, id, item, versions) = try await hiddenBranch("SYNTHETIC-HIDDEN-EDIT", resolved: .allowed)
+        XCTAssertEqual(try receive(library, macs, versions.cleanup), [.closedBranch])
+        _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-HIDDEN-EDIT", value: "synthetic-edit",
+                                                                 permission: .hidden), using: .allow)
+        let edit = try XCTUnwrap(try send(library, macs).first { $0.itemID == item })
+        XCTAssertEqual(try object(edit.content).permission, .hidden)
+        XCTAssertTrue(try library.state(id).hasHideIntent, "the resolution has not applied")
+        XCTAssertNotNil(try record(library, item)?.payload.awaitedResolution)
+    }
+
+    /// B's credential, A's Allow branch of it, and a Hide here confirmed as a restriction-only version while the branch
+    /// is open. On B, which applied that version, Keep the Other's publishes a resolution carrying `resolved`: the
+    /// branch's Allow, or Hidden while B has a Hide intent of its own. Then the branch's cleanup.
     private func hiddenBranch(_ name: String, resolved: CredentialPermission) async throws
         -> (SyncPermissionLibrary, Macs, String, SyncID,
             (resolution: SyncInboundItem, cleanup: SyncInboundItem, here: UInt64)) {
