@@ -127,6 +127,11 @@ extension VaultStore {
             if intent.decision != nil { intent.decision?.permission = permission }
             outcome = .save(intent)
         }
+        // A change back to the version the intent builds on publishes nothing new (#459 Fable R1-4).
+        if case .save(let intent) = outcome, try tables.returnsToBase(intent, record: record) {
+            if let pending = try tables.pendingIntent(record.itemID) { try tables.deleteOutbound(sequence: pending.sequence) }
+            return
+        }
         try tables.record(outcome, for: record)
     }
 
@@ -168,6 +173,17 @@ extension VaultStore {
 }
 
 extension SyncTables {
+    /// Whether an update would publish exactly the version it builds on, this Mac's newest: the same content,
+    /// permission and recycle state. A resolution, a decision's covering version, a create or a deletion always
+    /// publishes something, and so does an update on a version this Mac no longer stands on.
+    func returnsToBase(_ intent: SyncIntent, record: SyncItemRecord) throws -> Bool {
+        guard intent.action == .update, intent.resolves == nil, intent.decision == nil, let base = intent.base,
+              let own = try ownVersion(record), own.digest.rawValue == base.digest,
+              case .credential(let published)? = try? SyncItemContent(own),
+              let encoded = try encodedContent(intent, record: record) else { return false }
+        return try SyncObjectCoding.storedCredential(encoded).isIdentical(to: published)
+    }
+
     /// Whether the bound rows carry the `freeze` reason. A freeze gives it to every bound row at once
     /// (`Vault.setSyncFreeze`), so the first one, opened before it is read, tells.
     func boundRowsAreFrozen() throws -> Bool {

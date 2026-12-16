@@ -2,6 +2,11 @@ import CryptoKit
 import Foundation
 import AskKeyBroker
 
+/// A commit refused for a sync decision whose cancelled approval already recorded the result.
+private enum AgentWriteRefusal: Error {
+    case recordedByCancellation
+}
+
 extension Vault {
     public func commitAgentTextWrite(
         _ request: AgentTextWriteRequest,
@@ -21,27 +26,35 @@ extension Vault {
         var credentialID = agentTextWrites.entry(operationID: request.operationID)?
             .approvalRequest.credentialID
         var succeeded = false
+        // A refusal whose cancellation recorded it records nothing more (#455 Astra R2-2).
+        var recorded = false
         defer {
-            recordCredentialAccess(.init(
+            if !recorded { recordCredentialAccess(.init(
                 timestamp: currentDate,
                 credentialID: credentialID,
                 operation: operation,
                 result: succeeded ? .allowed : .failed,
                 callerHint: request.callerName,
                 declaredPurpose: request.callerPurpose
-            ))
+            )) }
         }
         var wasPaused = try agentAccessGate.beginExclusiveAgentChange()
         var changed = false
         defer { finishCredentialChange(wasPaused: wasPaused, snapshotChanged: changed) }
         try revalidateExclusiveAgentAccess(paused: &wasPaused)
-        let result = try agentTextWrites.synchronized {
-            try commitAgentTextWriteSynchronized(
-                request,
-                requestID: requestID,
-                capability: capability,
-                snapshotChanged: &changed
-            )
+        let result: AgentTextWriteResult
+        do {
+            result = try agentTextWrites.synchronized {
+                try commitAgentTextWriteSynchronized(
+                    request,
+                    requestID: requestID,
+                    capability: capability,
+                    snapshotChanged: &changed
+                )
+            }
+        } catch AgentWriteRefusal.recordedByCancellation {
+            recorded = true
+            throw VaultError.credentialUnavailable
         }
         credentialID = result.credentialID
         fileDeliveryManager.revoke(credentialID: result.credentialID)
@@ -99,11 +112,12 @@ extension Vault {
             return result
         } catch VaultError.credentialSyncDecisionPending {
             // A sync decision opened after approval: this write ends alone. Unlike expiry, it
-            // leaves every other request and approval for the credential in place.
-            _ = try? approvalRequests.cancel(requestID: requestID, capability: capability,
-                                             operationRequest: frozen.approvalRequest)
+            // leaves every other request and approval for the credential in place. Its cancelled
+            // approval records the result.
+            let state = try? approvalRequests.cancel(requestID: requestID, capability: capability,
+                                                     operationRequest: frozen.approvalRequest)
             agentTextWrites.remove(operationID: request.operationID)
-            throw VaultError.credentialUnavailable
+            throw state == .cancelled ? AgentWriteRefusal.recordedByCancellation : VaultError.credentialUnavailable
         } catch VaultError.credentialUnavailable {
             cancelAgentWritesForExpiry(credentialID: frozen.approvalRequest.credentialID)
             throw VaultError.credentialUnavailable

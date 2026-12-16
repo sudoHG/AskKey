@@ -112,7 +112,8 @@ struct SyncBuildPlan {
 /// a reader publish only a restriction (`OutboundRestriction.swift`), and their intent stays. An item
 /// with a version awaiting confirmation, or with a hold that stops every build, builds nothing.
 extension Vault {
-    /// Builds every version due, in queue order, and returns them for the send.
+    /// Builds every version due, in queue order, and returns them for the send. When an item fails, the others
+    /// still build, and the first failure is thrown at the end; `syncSendsDue()` then lists what was built.
     @discardableResult
     package func buildSyncVersions(_ context: SyncBuildContext) throws -> [SyncBuiltVersion] {
         let store = try store
@@ -131,10 +132,19 @@ extension Vault {
             return candidates.filter { seen.insert($0).inserted }
         }
         var built: [SyncBuiltVersion] = []
+        // One item that fails to build stops only itself (#459 Fable R1-6): every other item still builds, each in
+        // its own transaction, and the first failure is thrown once the pass ends. What was built stays committed,
+        // and `syncSendsDue()` lists it. The counter source failing stops the pass, as nothing can be signed.
+        var failure: Error?
         for itemID in candidates {
-            guard let first = try store.readSyncTables({
-                try $0.buildPlan(itemID, writer: writer, frozen: context.frozen, now: now)
-            }) else { continue }
+            let first: SyncBuildPlan?
+            do {
+                first = try store.readSyncTables { try $0.buildPlan(itemID, writer: writer, frozen: context.frozen, now: now) }
+            } catch {
+                failure = failure ?? error
+                continue
+            }
+            guard let first else { continue }
             let counter = try context.nextCounter()
             let step = { (store: VaultStore) throws -> (SyncBuiltVersion?, [String]) in
                 try store.writeSyncTables { tables in
@@ -145,10 +155,15 @@ extension Vault {
                     return (version, try store.applySyncBuildEffect(tables, plan))
                 }
             }
-            // An effect that changes a credential's reasons runs under the background exclusive change.
-            let version = first.effect.changesReasons ? try withSyncBackgroundChange(step) : try step(store).0
-            if let version { built.append(version) }
+            do {
+                // An effect that changes a credential's reasons runs under the background exclusive change.
+                let version = first.effect.changesReasons ? try withSyncBackgroundChange(step) : try step(store).0
+                if let version { built.append(version) }
+            } catch {
+                failure = failure ?? error
+            }
         }
+        if let failure { throw failure }
         return built
     }
 

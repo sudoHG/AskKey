@@ -25,6 +25,7 @@ extension VaultStore {
         }
         let version = try built.value.version()
         try tables.deleteOutbound(sequence: built.sequence)
+        try tables.recordConfirmedExposureValues(of: version)
         let changed = try closeCoveredSyncHolds(tables, by: version)
         guard var record = try tables.itemRecord(itemID) else { return (true, changed) }
         let item = SyncInboundItem(version: version, wrapEpoch: wrapEpoch, systemFields: systemFields)

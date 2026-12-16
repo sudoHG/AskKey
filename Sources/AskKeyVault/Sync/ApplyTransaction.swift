@@ -56,7 +56,8 @@ package struct SyncApplyContext: Sendable {
     /// not records just fetched: they never clear a record set aside under their name (`HeldCovered.swift`).
     var isLocalReoffer = false
 
-    package init(eligibility: SyncEligibility, frozen: Bool = false, ownDevice: DeviceID?) {
+    /// `frozen` has no default, so no caller applies content while a freeze holds by omission (#455 Fable R2-3).
+    package init(eligibility: SyncEligibility, frozen: Bool, ownDevice: DeviceID?) {
         self.eligibility = eligibility
         self.frozen = frozen
         self.ownDevice = ownDevice

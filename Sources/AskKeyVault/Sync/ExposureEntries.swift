@@ -143,6 +143,25 @@ extension SyncTables {
         }
     }
 
+    /// Adds a version this Mac built, confirmed now, to every departure recorded here that could read it: one first
+    /// written at or below the departure's `L`, which CloudKit then held. It runs in the confirmation's
+    /// transaction, whether a send or a fetched copy confirmed it (#464 Astra R1-7).
+    func recordConfirmedExposureValues(of version: SyncItemVersion) throws {
+        guard version.kind != .group, let itemID = version.kind == .branch ? version.originID : version.itemID else { return }
+        let record = try itemRecord(itemID)
+        let name = try currentName(record)
+        for row in try rows(.exposures) {
+            guard case .blob(let raw) = row.columns[0].storage, let admission = SyncDigest(rawValue: raw) else {
+                throw SyncStorageError.rowRefused(table: SyncTable.exposures.rawValue)
+            }
+            var payload = try Self.exposurePayload(row.payload)
+            guard version.firstEpoch <= payload.lastEpoch || version.writerAdmission == admission else { continue }
+            let before = payload
+            Self.add(version, item: itemID, credentialID: record?.credentialID, name: name, to: &payload)
+            if payload != before { try saveExposure(payload, admission: admission) }
+        }
+    }
+
     /// Adds every component value of `version` to the item's entries. A value newly found readable reopens a revoked
     /// entry (Astra R1-10, Fable R1-9); a new entry takes the credential's current name when there is one.
     private static func add(_ version: SyncItemVersion, item itemID: SyncID, credentialID: String?, name: String?,
@@ -174,7 +193,10 @@ extension SyncTables {
                 guard let itemID = SyncID(rawValue: entry.itemID) else {
                     throw SyncStorageError.rowRefused(table: SyncTable.exposures.rawValue)
                 }
-                return SyncExposureEntry(itemID: itemID, credentialID: entry.credentialID, name: entry.name,
+                // The credential's current name, resolved when listed, so a rename that applied outside the
+                // departure's epochs shows too (#464 Astra R1-10); the stored name when it has none here.
+                let name = try currentName(try itemRecord(itemID)) ?? entry.name
+                return SyncExposureEntry(itemID: itemID, credentialID: entry.credentialID, name: name,
                                          component: entry.component,
                                          replacementSaved: try replacementSaved(entry, item: itemID, after: payload.lastEpoch))
             }

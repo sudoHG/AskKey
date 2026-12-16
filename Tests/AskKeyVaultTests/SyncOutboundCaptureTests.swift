@@ -141,7 +141,7 @@ final class SyncOutboundCaptureTests: SyncOutboundTestCase {
         try vault.deleteTextCredential(id: id, using: .allow)
         XCTAssertNotNil(try intent(library, credential: id).recycledAt, "a recycle publishes the recycle state")
         try vault.restoreRecycledTextCredential(id: id, using: .allow)
-        XCTAssertNil(try intent(library, credential: id).recycledAt)
+        XCTAssertEqual(try intents(library), [], "restored, it is back to its base")
         try vault.deleteTextCredential(id: id, using: .allow)
         try vault.permanentlyDeleteRecycledTextCredential(id: id, using: .allow)
         let deletion = try intent(library, credential: id)
@@ -263,7 +263,7 @@ final class SyncOutboundCaptureTests: SyncOutboundTestCase {
         XCTAssertEqual(groups.map(\.name).sorted(), ["SYNTHETIC-CREW", "SYNTHETIC-TEAM"])
         XCTAssertEqual(groups.first { $0.name == "SYNTHETIC-TEAM" }?.present, false, "the old name is removed")
         try agentCommit(vault, .organize([.deleteGroup("SYNTHETIC-CREW")]))
-        XCTAssertNil(try object(intent(library, credential: id).revision).groupName)
+        XCTAssertTrue(try intents(library).allSatisfy { $0.credentialID != id }, "ungrouped, it is back to its base")
     }
 
     func testBackupImportCapturesEachNewCredentialAndGroup() async throws {
