@@ -191,21 +191,32 @@ extension SyncHeldVersionTests {
     }
 
     /// A's covering version that took the built Hide in, with a recycle made after that build: only the recycle moves.
+    /// Where A unhid the credential too, the Hide, never confirmed, is still outstanding, so the version that publishes
+    /// the recycle carries Hidden, a frozen Mac's restriction-only one included (#477 Neon R1-1).
     func testAnArrivalThatTookInTheBuiltChangeMovesOnlyWhatFollowedIt() async throws {
-        let (library, macs) = try await makeMember()
-        let item = Macs.id("split change taken in")
-        let (_, id) = try hiddenOverB(library, macs, item, "SYNTHETIC-SPLIT-TAKEN")
-        let hide = try XCTUnwrap(try build(library, macs).first)
-        try library.vault.deleteTextCredential(id: id, using: .allow)
-        try await macs.remove("B", by: "A")
-        try withdraw(library, macs)
-        let covering = try macs.item("A", item, ["A": 5, "B": 2, "Here": hide.vector.counter(for: try here(macs))],
-                                     content: Macs.credential("SYNTHETIC-SPLIT-TAKEN", value: "synthetic-c", permission: .hidden))
-        XCTAssertEqual(try receive(library, macs, covering), [.applied])
-        XCTAssertEqual(try library.vault.syncBuiltVersions(), [])
-        XCTAssertNotNil(try stored(library, id).deletedAt)
-        XCTAssertEqual(try intent(library, credential: id).base?.digest, covering.version.digest.rawValue)
-        XCTAssertEqual(try library.row(id), .hidden)
+        for (permission, frozen) in [(CredentialPermission.hidden, false), (.allowed, false), (.allowed, true)] {
+            let label = "\(permission), frozen \(frozen)"
+            let (library, macs) = try await makeMember()
+            let item = Macs.id("split change taken in")
+            let (_, id) = try hiddenOverB(library, macs, item, "SYNTHETIC-SPLIT-TAKEN")
+            let hide = try XCTUnwrap(try build(library, macs).first, label)
+            try library.vault.deleteTextCredential(id: id, using: .allow)
+            try await macs.remove("B", by: "A")
+            try withdraw(library, macs)
+            let covering = try macs.item(
+                "A", item, ["A": 5, "B": 2, "Here": hide.vector.counter(for: try here(macs))],
+                content: Macs.credential("SYNTHETIC-SPLIT-TAKEN", value: "synthetic-c", permission: permission))
+            XCTAssertEqual(try receive(library, macs, covering), [.applied], label)
+            XCTAssertEqual(try library.vault.syncBuiltVersions(), [], label)
+            XCTAssertNotNil(try stored(library, id).deletedAt, label)
+            XCTAssertEqual(try intent(library, credential: id).base?.digest, covering.version.digest.rawValue, label)
+            XCTAssertEqual(try library.row(id), .hidden, label)
+            XCTAssertTrue(try library.state(id).hasHideIntent, label)
+            let built = try build(library, macs, frozen: frozen)
+            XCTAssertEqual(built.map(\.itemID), [item], label)
+            XCTAssertEqual(try object(built.first?.content).permission, .hidden, label)
+            XCTAssertNotNil(try object(built.first?.content).deletedAt, label)
+        }
     }
 
     /// #466 Fable R1-2: after a withdrawal while frozen, a build before the covering move is due signs no branch: it

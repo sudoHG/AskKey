@@ -261,10 +261,14 @@ final class SyncApplyBatchTests: SyncConflictTestCase {
     /// The deletion that a Mac since removed published was applied here and its copy then deleted for good. Another Mac
     /// discards that deletion, so its covering version brings the credential back (`HeldDiscard.swift`): this member
     /// drops it, with nothing recreated and nothing queued, keeps the server's record, and closes the deletion's hold
-    /// as that Mac decided (#459 Fable R1-8a, #477 Fable R1-1).
+    /// as that Mac decided (#459 Fable R1-8a, #477 Fable R1-1). A freeze only keeps it staged, so the thaw offers it
+    /// again.
     func testAMemberDropsAVersionOfACredentialItDeletedForGood() async throws {
         let (library, macs, item, deletion) = try await deletedForGood("SYNTHETIC-KEPT-ELSEWHERE")
         let kept = try macs.item("A", item, ["A": 2, "B": 1], content: Macs.credential("SYNTHETIC-KEPT-ELSEWHERE"))
+        XCTAssertEqual(try receive(library, macs, fetched(kept.version, 1), frozen: true), [.restricted])
+        XCTAssertEqual(try library.vault.syncHolds().map(\.digest), [deletion.version.digest], "a freeze closes nothing")
+        try assertStaysDeleted(library, item, deletion)
         XCTAssertEqual(try receive(library, macs, fetched(kept.version, 1)), [.deletedHere])
         try assertServer(library, fetched(kept.version, 1), "deletedHere")
         XCTAssertEqual(try library.vault.syncHolds(), [])
@@ -287,6 +291,51 @@ final class SyncApplyBatchTests: SyncConflictTestCase {
         XCTAssertEqual(try receive(library, macs, kept), [.deletedHere])
         XCTAssertEqual(try library.vault.syncHolds(), [])
         try assertStaysDeleted(library, item, deletion)
+    }
+
+    /// #477 Neon R1-4: this Mac deleted a credential for good, and A's concurrent edit of it arrived as a conflict, on the
+    /// original or on a branch. B keeps the edit and publishes over both sides. That version recreates nothing here, but
+    /// it closes the conflict as it does everywhere; a choice here would reopen what B decided.
+    func testAVersionOfACredentialDeletedForGoodClosesTheConflictItDecides() async throws {
+        enum Side { case original, branch, originalAgainstOwnBranch }
+        for side in [Side.original, .branch, .originalAgainstOwnBranch] {
+            let (library, macs) = try await makeMember(), label = "\(side)", name = "SYNTHETIC-DECIDED-ELSEWHERE"
+            let (item, id) = try remoteCredential(library, macs, name: name)
+            try library.vault.deleteTextCredential(id: id, using: .allow)
+            try library.vault.permanentlyDeleteRecycledTextCredential(id: id, using: .allow)
+            var mine = try XCTUnwrap(try build(library, macs).first, label)
+            if side != .originalAgainstOwnBranch { try confirm(library, [mine]) }
+            let edit = try Macs.credential(name, value: "synthetic-edit")
+            let other = side == .branch
+                ? try macs.item("A", Macs.id("edited branch"), ["A": 2], kind: .branch, origin: item, content: edit)
+                : try macs.item("A", item, ["A": 2], content: edit)
+            XCTAssertEqual(try receive(library, macs, other), [.conflict], label)
+            if side == .originalAgainstOwnBranch {
+                mine = try XCTUnwrap(try send(library, macs).first { $0.kind == .branch }, label)
+            }
+            let before = try XCTUnwrap(try record(library, item)?.payload, label)
+            XCTAssertEqual(before.permission?.reasons.map(\.kind), [.conflict], label)
+
+            let kept = try macs.item("B", item, ["A": 2, "B": 1, "Here": mine.vector.counter(for: try here(macs))],
+                                     resolves: [mine.digest, other.version.digest], content: edit)
+            XCTAssertEqual(try receive(library, macs, kept, frozen: true), [.restricted], label)
+            XCTAssertEqual(try library.vault.syncConflicts().map(\.kind), [.deletedHere], "\(label): a freeze closes nothing")
+            XCTAssertEqual(try receive(library, macs, kept), [.deletedHere], label)
+            XCTAssertEqual(try library.vault.syncConflicts(), [], label)
+            let after = try XCTUnwrap(try record(library, item)?.payload, label)
+            XCTAssertNil(after.conflicts, label)
+            XCTAssertNil(after.ownBranch, label)
+            XCTAssertEqual(after.permission?.reasons, [], label)
+            XCTAssertEqual(after.applied, before.applied, "\(label): what this Mac applied last stays")
+            XCTAssertEqual(after.deleted, true, label)
+            if side != .original {
+                let branch = side == .branch ? other.version.itemID : mine.itemID
+                XCTAssertEqual(try record(library, branch)?.payload.closed, true, label)
+            }
+            let rows = try library.vault.listTextCredentials() + library.vault.listRecycledTextCredentials()
+            XCTAssertEqual(rows.map(\.id), [], "\(label): nothing is recreated")
+            XCTAssertEqual(try build(library, macs), [], "\(label): nothing to publish")
+        }
     }
 
     // MARK: Helpers

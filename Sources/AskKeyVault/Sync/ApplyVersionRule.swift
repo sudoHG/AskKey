@@ -114,6 +114,20 @@ extension SyncApplyTransaction {
         return .applied
     }
 
+    /// A dominating version of a credential this Mac deleted for good. Its content is dropped, and the applied version
+    /// and the deletion marker stay, but what it decides closes as when it applies: a choice here for a conflict it
+    /// settled would reopen it (#477 Neon R1-4). A freeze keeps it staged and closes nothing (#477 Fable R1-1).
+    mutating func dropDeletedHere(_ record: SyncItemRecord) throws -> SyncApplyOutcome {
+        if environment.frozen { return .restricted }
+        var record = record
+        let lifted = try tables.closeDecided(&record, by: version)
+        try tables.save(record)
+        if let id = record.credentialID, !lifted.isEmpty {
+            try updatePermission(id) { state in lifted.forEach { state.remove(.conflict, source: $0) } }
+        }
+        return .deletedHere
+    }
+
     /// A dominating version's restrictions alone, while its content waits: the base lowers by
     /// the permission table (Hidden hides; with the setting off an Allow lowers nothing below
     /// Ask every time), the credential is recycled, and a shorter expiry applies.

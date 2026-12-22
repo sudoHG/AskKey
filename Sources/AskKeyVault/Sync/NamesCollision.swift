@@ -140,4 +140,16 @@ extension Vault {
         local.isLocalReoffer = true
         return try applySyncItems(try store.readSyncTables { try $0.collisionArrivals() }, context: local)
     }
+
+    /// After a withdrawal: offers again only the collisions whose admission ended and that are not eligible, which
+    /// become holds, frozen or not. One that fails stays a collision, and the next retry or replay offers it again.
+    func holdEndedSyncCollisions(context: SyncApplyContext) throws {
+        let ended = try store.readSyncTables { try $0.collisionArrivals() }.filter {
+            context.eligibility.verdict(for: $0.version, wrapEpoch: $0.wrapEpoch) == .held
+        }
+        guard !ended.isEmpty else { return }
+        var local = context
+        local.isLocalReoffer = true
+        _ = try applySyncItems(ended, context: local)
+    }
 }

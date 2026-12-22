@@ -210,11 +210,15 @@ extension SyncApplyTransaction {
         intent.base = SyncVersionReference(version)
         if intent.recycledAt == nil { intent.recycledAt = arrival.content.limits(now: environment.now).deletedAt }
         // Only a permission the person chose stays, and only to make the version's stricter; one a recycle carried
-        // came from the withdrawn version and goes (Fable R1-1).
+        // came from the withdrawn version and gives way to the arrival's (Fable R1-1). Either carries Hidden while a
+        // Hide is outstanding, whose own version the arrival may have taken in and undone (#477 Neon R1-1).
         let chosen = intent.choosesPermission == true ? intent.permission : nil
-        intent.permission = chosen.map { CredentialPermission.strictest(arrival.content.permission ?? $0, [$0]) }
+        let record = try tables.itemRecord(version.itemID), state = record?.payload.permission
+        let permission = chosen.map { CredentialPermission.strictest(arrival.content.permission ?? $0, [$0]) }
+            ?? arrival.content.permission
+        intent.permission = permission.map { state?.publishing($0) ?? $0 }
         try tables.saveIntent(intent)
-        guard let id = local.credentialID, let record = try tables.itemRecord(version.itemID) else { return }
+        guard let id = local.credentialID, let record else { return }
         if let chosen { try updatePermission(id) { $0.base = .strictest($0.base, [chosen]) } }
         try recomputeLimits(id, original: record)
         guard let deletedAt = local.deletedAt, try currentRow(id)?.deletedAt == deletedAt else { return }

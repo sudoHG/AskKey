@@ -1,6 +1,7 @@
 import AskKeyBroker
 import AskKeyDevices
 import Foundation
+import GRDB
 import XCTest
 @testable import AskKeyVault
 
@@ -95,6 +96,62 @@ extension SyncResolutionTests {
             let published = try XCTUnwrap(try build(library, macs).first { $0.itemID == item }, "\(choice): it publishes")
             XCTAssertEqual(try object(published.content).components.first?.value, .text("synthetic-a"), "\(choice)")
             try assertFresh(published, over: [covering.version.vector], macs)
+        }
+    }
+
+    /// #477 Neon R1-2, Fable R2-2: B's collisions, on a credential of this Mac's and on an item new to it, are holds as
+    /// soon as B's departure is processed, frozen or not, so no choice for a collision applies them. A's stays a
+    /// collision, though its name is free by then: only the retry decides it, and a freeze keeps it.
+    func testADepartureTurnsItsMacsCollisionsIntoHolds() async throws {
+        for frozen in [false, true] {
+            let (library, macs) = try await makeMember()
+            let label = "frozen: \(frozen)", taken = "SYNTHETIC-DEPARTED-TAKEN"
+            let item = Macs.id("departed collision"), staying = Macs.id("staying collision")
+            XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 1], content: Macs.credential(
+                "SYNTHETIC-DEPARTED-OWN"))), [.applied])
+            let id = try credentialID(library, item), holder = try library.create(taken, .ask)
+            let ending: [SyncInboundItem] = [
+                try macs.item("B", item, ["A": 1, "B": 1], content: Macs.credential(taken, value: "synthetic-b")),
+                try macs.item("B", Macs.id("departed new item"), ["B": 2], content: Macs.credential(taken)),
+            ]
+            let eligible = try macs.item("A", staying, ["A": 2], content: Macs.credential(taken, value: "synthetic-a"))
+            XCTAssertEqual(try receive(library, macs, ending[0], ending[1], eligible), [.collision, .collision, .collision])
+            _ = try library.vault.updateTextCredential(id: holder, .init(name: "SYNTHETIC-DEPARTED-FREED",
+                                                                         value: "synthetic-value"), using: .allow)
+
+            try await macs.remove("B", by: "A")
+            let withdraw: () throws -> [SyncDigest] = {
+                try library.vault.withdrawSyncVersions(context: macs.context(
+                    frozen: frozen, excluded: try library.vault.syncHeldDigests(), here: "Here"))
+            }
+            XCTAssertEqual(try withdraw(), [], "\(label): neither was accepted here")
+            XCTAssertEqual(try Set(library.vault.syncHolds().map(\.digest)), Set(ending.map(\.version.digest)), label)
+            XCTAssertEqual(try library.vault.syncCollisions().map(\.digest), [eligible.version.digest], label)
+            XCTAssertEqual(try library.state(id).holds, [ending[0].version.digest.rawValue], label)
+            XCTAssertFalse(try library.state(id).contains(.collision), label)
+            for held in ending {
+                for choice in [SyncCollisionChoice.rename("SYNTHETIC-DEPARTED-RENAMED"), .keepBoth, .discard] {
+                    XCTAssertThrowsError(try collisionChoice(library, held, choice), label) {
+                        XCTAssertEqual($0 as? SyncResolutionError, .notOpen)
+                    }
+                }
+            }
+
+            let before = try syncRows(library)
+            XCTAssertEqual(try withdraw(), [], label)
+            XCTAssertEqual(try syncRows(library), before, "\(label): replayed, nothing is written")
+            let retried = try library.vault.retrySyncCollisions(context: macs.context(
+                frozen: frozen, excluded: try library.vault.syncHeldDigests(), here: "Here"))
+            XCTAssertEqual(retried, [frozen ? .collision : .applied], label)
+        }
+    }
+
+    /// The sealed rows of the items and the holds: each save seals them again.
+    private func syncRows(_ library: SyncPermissionLibrary) throws -> [Data] {
+        try library.store.db.read { db in
+            let records: [Data] = try Data.fetchAll(db, sql: #"SELECT "sealed" FROM "sync_records" ORDER BY "item_id""#)
+            let holds: [Data] = try Data.fetchAll(db, sql: #"SELECT "sealed" FROM "sync_held" ORDER BY "item_id", "digest""#)
+            return records + holds
         }
     }
 

@@ -22,9 +22,9 @@ package enum SyncApplyOutcome: Equatable, Sendable {
     /// A leaver's version its final head does not name, until the Rotate decides it.
     case staged
     /// An eligible version of a credential this Mac deleted for good that dominates what it knows of the
-    /// item. The credential stays deleted, whatever arrives: the version only closes the holds it covers.
-    /// Processed: the receiver drops the staged record, since nothing here would ever end the wait of a
-    /// kept one.
+    /// item. The credential stays deleted, whatever arrives: the version only closes what it decides and the
+    /// holds it covers. Processed: the receiver drops the staged record, since nothing here would ever end
+    /// the wait of a kept one. While frozen it is `restricted` instead, and closes nothing.
     case deletedHere
     /// Applying it threw, or its rename cycle did, and nothing was written. Not processed: the receiver
     /// keeps it staged and offers it again, and the fetch is not applied until another outcome.
@@ -130,6 +130,7 @@ enum SyncApplyRoute {
     case group(SyncItemRecord?)
     case branch(SyncItemRecord?, origin: SyncItemRecord?)
     case dominate(SyncItemRecord?)
+    case deletedHere(SyncItemRecord)
     case conflict(SyncItemRecord)
 }
 
@@ -166,17 +167,18 @@ struct SyncApplyTransaction {
     /// then covered, staged, held, newer, and only eligible versions go on to the vectors. A
     /// held collision offered again goes on too, so name ownership decides it again; a route
     /// that processes it otherwise first closes it, and one that waits keeps it held, as a
-    /// freeze does whatever the route.
+    /// freeze does whatever the route, unless its admission ended: a departure makes it a hold,
+    /// frozen or not (#477 Neon R1-2).
     mutating func run() throws -> SyncApplyOutcome {
         try refreshHeldWrapping()
-        if environment.frozen, try isOpenCollision() {
+        if environment.frozen, arrival.verdict != .held, try isOpenCollision() {
             try keepServerRecord()
             return .collision
         }
         var route = try self.route()
         var closed = false
         switch route {
-        case .dominate, .done(.staged), .done(.deletedHere), .done(.setAside): break
+        case .dominate, .deletedHere, .done(.staged), .done(.setAside): break
         default:
             // Closing rewrites the record, so the arrival is classified again against it, and the
             // row's recycle state and expiry are computed once, after the route, from the row as
@@ -198,6 +200,7 @@ struct SyncApplyTransaction {
         case .group(let record): outcome = try group(record)
         case .branch(let record, let origin): outcome = try branch(record, origin: origin)
         case .dominate(let record): outcome = try dominate(record)
+        case .deletedHere(let record): outcome = try dropDeletedHere(record)
         case .conflict(let record): outcome = try conflict(record)
         }
         if closed, let record = try tables.itemRecord(version.itemID), let id = record.credentialID {
@@ -272,7 +275,7 @@ struct SyncApplyTransaction {
                 // never recreates the row or clears the deletion marker. A tombstone recreates nothing, so
                 // it applies.
                 if version.contentFormat != SyncItemVersion.tombstoneFormat, let id = record.credentialID,
-                   try !CredentialRecord.exists(db, key: id) { return .done(.deletedHere) }
+                   try !CredentialRecord.exists(db, key: id) { return .deletedHere(record) }
                 return .dominate(record)
             }
         }

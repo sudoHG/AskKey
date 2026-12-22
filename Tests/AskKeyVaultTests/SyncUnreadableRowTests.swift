@@ -80,6 +80,30 @@ final class SyncUnreadableRowTests: SyncConflictTestCase {
         XCTAssertEqual(try library.vault.syncSendsDue(), [])
     }
 
+    /// A stored append shares the queue under its statement's name (`ChainStorage.swift`). It is no item's row: a build
+    /// passes it over and reports nothing, whether it opens or not.
+    func testAStoredAppendIsNoItemsRow() async throws {
+        let (library, macs) = try await makeMember()
+        let (remote, id) = try remoteCredential(library, macs, "SYNTHETIC-BESIDE-AN-APPEND")
+        let store = try library.store, bindingID = SyncID.random().rawValue, statement = macs.statements[0]
+        try store.writeSyncTables { tables in
+            var binding = try XCTUnwrap(tables.binding())
+            binding.id = bindingID
+            try tables.setState(.binding, binding.encoded())
+        }
+        let append = SyncPendingAppend(statement: statement.bytes, envelopes: nil, enrollmentTag: nil, recoveryEnvelope: nil)
+        try library.vault.storeSyncAppend(append, binding: bindingID)
+        for opens in [true, false] {
+            if !opens { try breakRow(library, "sync_outbound", "record_name", statement.recordName.text) }
+            _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-BESIDE-AN-APPEND",
+                                                                     value: "synthetic-\(opens)"), using: .allow)
+            XCTAssertEqual(try send(library, macs).map(\.itemID), [remote.version.itemID], "opens: \(opens)")
+            XCTAssertEqual(try library.vault.syncSendsDue(), [], "opens: \(opens)")
+            XCTAssertEqual(try store.readSyncTables { try $0.refusedOutboundItems() }, [], "opens: \(opens)")
+            if opens { XCTAssertEqual(try store.readSyncTables { try $0.pendingAppend() }, append) }
+        }
+    }
+
     /// The pass before a build fails for one credential that is no candidate itself: the others still build, and the
     /// failure is thrown all the same.
     func testAFailureOfThePassBeforeABuildIsReported() async throws {
