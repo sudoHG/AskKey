@@ -5,24 +5,30 @@ import Foundation
 enum SyncEngineEvent {
     /// The state as the sink stores it, or why it could not be encoded.
     case stateUpdate(Result<Data, any Error>)
-    /// The user who is signed in now, nil after a sign-out.
-    case accountChange(CKRecord.ID?)
+    case accountChange(AccountChange)
     case databaseChanges(modified: [CKRecordZone.ID], deleted: [CKRecordZone.ID])
     case page(records: [CKRecord], deletions: [CKRecord.ID])
     case zoneFetched(CKRecordZone.ID, (any Error)?)
     case didFetch
     case sent(saves: [(CKRecord.ID, Result<CKRecord, any Error>)], deletions: [(CKRecord.ID, Result<Void, any Error>)])
+
+    enum AccountChange {
+        case signIn(CKRecord.ID)
+        case switchAccounts(CKRecord.ID)
+        case signOut
+    }
 }
 
-/// Where the engines of one transport go on from, and who commits for them. Under the gate lock.
+/// Where the engines of one transport go on from in one library, and who commits for them. Under
+/// the gate lock.
 final class SyncEnginePosition: @unchecked Sendable {
     /// The last committed transport state.
     var state: Data?
-    /// The sink of the last fetch, or before one the sink the transport was made with. Weak,
-    /// because a sink usually owns its transport.
+    /// The sink of the last fetch. Before one, the sink the transport was made with, if it was made
+    /// with a state of this library. Weak, because a sink usually owns its transport.
     private weak var lastSink: AnyObject?
 
-    init(state: Data?, sink: any SyncInboundSink & AnyObject) {
+    init(state: Data? = nil, sink: (any SyncInboundSink & AnyObject)? = nil) {
         self.state = state
         lastSink = sink
     }
@@ -65,6 +71,7 @@ final class SyncEngineDelegate: @unchecked Sendable {
     private var send: SyncSendReport?
     /// Whether the committed state, or this engine, has read the zone. Until then no state is
     /// committed: the next engine would find no changes and take a missing zone for an empty one.
+    /// An empty page names no zone, so it does not count.
     private var hasSeenZone: Bool
 
     /// Called under the gate lock, by the engine slot.
@@ -91,8 +98,7 @@ final class SyncEngineDelegate: @unchecked Sendable {
     /// `result` is what the call returned or threw. Throws why the fetch was incomplete.
     func end(_ report: SyncFetchReport, _ result: Result<Void, any Error>) throws -> SyncEngineFetchEnd {
         try delivery.checked { fetch = nil }
-        var callError: (any Error)?
-        if case .failure(let error) = result { callError = error }
+        let callError = result.failure
         if report.isTokenExpired || callError.map(SyncErrorMapping.isTokenExpired) == true {
             try delivery.checked {
                 position.state = nil
@@ -100,15 +106,23 @@ final class SyncEngineDelegate: @unchecked Sendable {
             }
             return .tokenExpired
         }
-        let mapped = callError.map { SyncErrorMapping.transportError(for: $0, permit: permit) }
-        if let failure = report.completion.failure(callError: mapped) { throw failure }
+        if let failure = report.completion.failure(callError: callError.map(SyncErrorMapping.transportError)) { throw failure }
         // Without an account the engine can return at once, having fetched nothing.
         guard report.didFetch else { throw SyncTransportError.other }
         return try delivery.checked { hasSeenZone } ? .complete : .zoneNotSeen
     }
 
-    func begin(_ report: SyncSendReport) throws { try delivery.checked { send = report } }
+    func begin(_ report: SyncSendReport, _ batch: CKSyncEngine.RecordZoneChangeBatch) throws {
+        try delivery.checked {
+            report.batch = batch
+            send = report
+        }
+    }
+
     func endSend() throws { try delivery.checked { send = nil } }
+
+    /// For what a call throws, before anything else is made of it.
+    func observe(_ error: (any Error)?) { delivery.observe(error, permit) }
 
     // MARK: Engine
 
@@ -122,20 +136,26 @@ final class SyncEngineDelegate: @unchecked Sendable {
                 try sink.saveTransportState(state)
                 position.state = state
             }
-        case .accountChange(let user):
+        case .accountChange(let change):
             // Every engine without a state reports the sign-in of the user it finds.
-            guard user?.recordName != permit.userRecordName, user?.recordName != CKCurrentUserDefaultName else { return }
-            commit { throw SyncErrorMapping.transportError(for: CKError(.notAuthenticated), permit: permit) }
-        case .databaseChanges(let modified, let deleted):
-            // The state that covers the deletion is not committed: the next fetch reports it again.
-            guard deleted.contains(where: isLibrary), !modified.contains(where: isLibrary) else { return }
+            if case .signIn(let user) = change, user.recordName == permit.userRecordName { return }
+            permit.send.access.serialized {
+                // Also when the gate closed over the change before the engine reported it.
+                position.state = nil
+                observe(CKError(.notAuthenticated))
+            }
+        case .databaseChanges(_, let deleted):
+            // Also of a zone that exists again. The state that covers the deletion is not committed:
+            // the next fetch reports it again.
+            guard deleted.contains(where: isLibrary) else { return }
             commit { throw SyncTransportError.zoneMissing }
         case .page(let records, let deletions):
             handlePage(records, deletions)
         case .zoneFetched(let zone, let error):
+            observe(error)
             guard isLibrary(zone) else { return }
             commit {
-                let failure = error.map { SyncErrorMapping.transportError(for: $0, permit: permit) }
+                let failure = error.map(SyncErrorMapping.transportError)
                 if failure == .zoneMissing { throw SyncTransportError.zoneMissing }
                 if let error, SyncErrorMapping.isTokenExpired(error) { fetch?.isTokenExpired = true }
                 if failure == nil { hasSeenZone = true }
@@ -145,6 +165,7 @@ final class SyncEngineDelegate: @unchecked Sendable {
             commit { fetch?.didFetch = true }
         case .sent(let saves, let deletions):
             commit { send?.record(saves: saves, deletions: deletions) }
+            for error in saves.map(\.1.failure) + deletions.map(\.1.failure) { observe(error) }
         }
     }
 
@@ -160,8 +181,8 @@ final class SyncEngineDelegate: @unchecked Sendable {
             if !page.records.isEmpty || !page.deletions.isEmpty {
                 guard let sink = fetch?.sink ?? position.sink else { throw SyncTransportError.other }
                 try sink.stage(page)
+                hasSeenZone = true
             }
-            hasSeenZone = true
             fetch?.completion.record(.page(nil))
         }
     }
@@ -203,9 +224,10 @@ private extension SyncEngineEvent {
             self = .stateUpdate(Result { try JSONEncoder().encode(update.stateSerialization) })
         case .accountChange(let change):
             switch change.changeType {
-            case .signIn(let user), .switchAccounts(_, let user): self = .accountChange(user)
-            case .signOut: self = .accountChange(nil)
-            @unknown default: self = .accountChange(nil)
+            case .signIn(let user): self = .accountChange(.signIn(user))
+            case .switchAccounts(_, let user): self = .accountChange(.switchAccounts(user))
+            case .signOut: self = .accountChange(.signOut)
+            @unknown default: self = .accountChange(.signOut)
             }
         case .fetchedDatabaseChanges(let changes):
             self = .databaseChanges(modified: changes.modifications.map(\.zoneID), deleted: changes.deletions.map(\.zoneID))

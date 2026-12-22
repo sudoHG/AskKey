@@ -21,7 +21,10 @@ final class SyncEngineHandle: Sendable {
             result = .success(try await withTaskCancellationHandler { try await body(engine) } onCancel: { [engine] in
                 cancel.withLock { $0 = Task { await engine.cancelOperations() } }
             })
-        } catch { result = .failure(error) }
+        } catch {
+            delegate.observe(error)
+            result = .failure(error)
+        }
         await cancel.withLock { $0 }?.value
         return result
     }
@@ -37,27 +40,39 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     private let uploads: URL
     private let slot: SyncEngineSlot<SyncEngineHandle>
     private let deadline: SyncTransportDeadline
-    private let position: SyncEnginePosition
     private let lock = NSLock()
-    private var hasFetched = false
+    // Under the lock.
+    private var positions: [SyncID: SyncEnginePosition] = [:]
+    private var fetchedLibraries = Set<SyncID>()
     private var cancels: [UUID: @Sendable () -> Void] = [:]
     /// The engine whose subscription was looked for, or is being looked for now.
     private weak var subscribedEngine: SyncEngineDelegate?
 
-    /// `state` is what `sink` last committed. `sink` is held weakly, and takes the states that come
-    /// outside a fetch until the first fetch names its own. `uploads` is a directory for the files
-    /// that assets are uploaded from; the App deletes what is left in it at launch.
-    public convenience init(containerIdentifier: String, state: Data?, sink: any SyncInboundSink & AnyObject, uploads: URL) {
+    /// `state` is what `sink` last committed for that library. Any other library starts without one.
+    /// `sink` is held weakly, and takes the library's states that come outside a fetch until the
+    /// first fetch names its own. `uploads` is a directory for the files that assets are uploaded
+    /// from; the App deletes what is left in it at launch.
+    public convenience init(containerIdentifier: String, state: (library: SyncID, data: Data)?,
+                            sink: any SyncInboundSink & AnyObject, uploads: URL) {
         self.init(cloudKit: SyncCloudKitContainer(containerIdentifier: containerIdentifier), state: state, sink: sink, uploads: uploads)
     }
 
-    init(cloudKit: any SyncCloudKit, state: Data?, sink: any SyncInboundSink & AnyObject, uploads: URL,
+    init(cloudKit: any SyncCloudKit, state: (library: SyncID, data: Data)?, sink: any SyncInboundSink & AnyObject, uploads: URL,
          slot: SyncEngineSlot<SyncEngineHandle> = processSlot, deadline: SyncTransportDeadline = SyncTransportDeadline()) {
         self.cloudKit = cloudKit
         self.uploads = uploads
         self.slot = slot
         self.deadline = deadline
-        position = SyncEnginePosition(state: state, sink: sink)
+        if let state { positions[state.library] = SyncEnginePosition(state: state.data, sink: sink) }
+    }
+
+    private func position(in library: SyncID) -> SyncEnginePosition {
+        lock.withLock {
+            if let position = positions[library] { return position }
+            let position = SyncEnginePosition()
+            positions[library] = position
+            return position
+        }
     }
 
     // MARK: Engine calls
@@ -65,8 +80,8 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     public func fetch(zone: SyncID, permit: SyncPermit, limit: Duration,
                       sink: any SyncInboundSink) async throws(SyncTransportError) {
         let account = try permit.accountPermit(for: zone)
-        lock.withLock { hasFetched = true }
-        try await call(account) {
+        lock.withLock { _ = fetchedLibraries.insert(zone) }
+        try await call {
             let (end, engine) = try await self.onEngine(permit, limit: limit) { handle in
                 let report = SyncFetchReport(sink: sink)
                 try handle.delegate.begin(report)
@@ -86,26 +101,15 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
 
     public func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome] {
         guard !batch.saves.isEmpty || !batch.deletions.isEmpty else { return [:] }
-        let zoneID = CKRecordZone.ID(library: permit.libraryID)
-        let files = SyncUploadFiles(in: uploads)
-        defer { files.remove() }
-        let saves: [CKRecord]
+        let report = SyncSendReport()
+        let isPlain = batch.atomic && !lock.withLock { fetchedLibraries.contains(permit.libraryID) }
         do {
-            saves = try batch.saves.map { record in
-                let asset = SyncSealing.usesAsset(sealedCount: record.body.count) ? try files.write(record.body) : nil
-                return SyncRecordMapping.record(for: record, in: zoneID, asset: asset)
-            }
-        } catch { return batch.outcomes(reported: [:], otherwise: .other) }
-        let request = CKSyncEngine.RecordZoneChangeBatch(
-            recordsToSave: saves,
-            recordIDsToDelete: batch.deletions.map { CKRecord.ID(recordName: $0.text, zoneID: zoneID) },
-            atomicByZone: batch.atomic
-        )
-        let report = SyncSendReport(request, permit: permit.accountPermit)
-        let isPlain = batch.atomic && !lock.withLock { hasFetched }
-        do {
-            try await call(permit.accountPermit) {
-                try await isPlain ? self.sendPlain(request, report, permit) : self.sendOnEngine(report, permit)
+            try await call {
+                // Whoever takes the batch checks first whether the call was cancelled meanwhile.
+                let files = SyncUploadFiles(in: self.uploads)
+                defer { files.remove() }
+                let request = try Self.request(batch, files, in: CKRecordZone.ID(library: permit.libraryID))
+                try await isPlain ? self.sendPlain(request, report, permit) : self.sendOnEngine(request, report, permit)
             }
             return batch.outcomes(reported: report.outcomes, otherwise: .other)
         } catch {
@@ -113,10 +117,22 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
         }
     }
 
-    private func sendOnEngine(_ report: SyncSendReport, _ permit: SyncPermit) async throws {
+    private static func request(_ batch: SyncOutboundBatch, _ files: SyncUploadFiles,
+                                in zoneID: CKRecordZone.ID) throws -> CKSyncEngine.RecordZoneChangeBatch {
+        CKSyncEngine.RecordZoneChangeBatch(
+            recordsToSave: try batch.saves.map { record in
+                let asset = SyncSealing.usesAsset(sealedCount: record.body.count) ? try files.write(record.body) : nil
+                return SyncRecordMapping.record(for: record, in: zoneID, asset: asset)
+            },
+            recordIDsToDelete: batch.deletions.map { CKRecord.ID(recordName: $0.text, zoneID: zoneID) },
+            atomicByZone: batch.atomic
+        )
+    }
+
+    private func sendOnEngine(_ request: CKSyncEngine.RecordZoneChangeBatch, _ report: SyncSendReport, _ permit: SyncPermit) async throws {
         let limit = SyncTransportDeadline.standard
         _ = try await onEngine(permit, limit: limit) { handle in
-            try handle.delegate.begin(report)
+            try handle.delegate.begin(report, request)
             let options = CKSyncEngine.SendChangesOptions(scope: .zoneIDs([CKRecordZone.ID(library: permit.libraryID)]),
                                                           operationGroup: .sync(limit: limit))
             // Only this makes the engine ask for a batch: its own list of changes stays empty.
@@ -132,16 +148,20 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     /// Before the first fetch there may be no member yet, and so no engine.
     private func sendPlain(_ request: CKSyncEngine.RecordZoneChangeBatch, _ report: SyncSendReport, _ permit: SyncPermit) async throws {
         try await plain(permit.accountPermit) { attempt in
-            let operation = CKModifyRecordsOperation(recordsToSave: request.recordsToSave, recordIDsToDelete: request.recordIDsToDelete)
+            // A statement batch, the only one that is sent plainly, deletes nothing.
+            let operation = CKModifyRecordsOperation(recordsToSave: request.recordsToSave)
             operation.savePolicy = .ifServerRecordUnchanged
             operation.isAtomic = request.atomicByZone
-            let saves: [CKRecord.ID: Result<CKRecord, any Error>] = try await self.cloudKit.results(
-                of: operation, under: attempt, limit: SyncTransportDeadline.standard
+            let _: [CKRecord.ID: Result<CKRecord, any Error>] = try await self.cloudKit.results(
+                of: operation, under: attempt, permit.accountPermit
             ) { item, done in
-                operation.perRecordSaveBlock = item
+                operation.perRecordSaveBlock = { id, result in
+                    // Now, because the operation can still fail or be given up.
+                    try? attempt.checked { report.record(saves: [(id, result)], deletions: []) }
+                    item(id, result)
+                }
                 operation.modifyRecordsResultBlock = done
             }
-            try attempt.checked { report.record(saves: saves.map { ($0.key, $0.value) }, deletions: []) }
             try await self.readConflicts(of: report, permit, under: attempt)
         }
     }
@@ -149,7 +169,7 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     /// Part of the send, within its deadline.
     private func readConflicts(of report: SyncSendReport, _ permit: SyncPermit, under authority: any SyncTransportAuthority) async throws {
         guard !report.unread.isEmpty else { return }
-        let answers = try await records(Array(report.unread), in: permit.libraryID, under: authority)
+        let answers = try await records(Array(report.unread), in: permit.libraryID, under: authority, permit.accountPermit)
         try authority.checked { report.resolve(answers) }
     }
 
@@ -158,8 +178,9 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     private func onEngine<Value: Sendable>(
         _ permit: SyncPermit, limit: Duration, _ work: @escaping @Sendable (SyncEngineHandle) async throws -> Value?
     ) async throws -> (Value, SyncEngineDelegate) {
+        let position = self.position(in: permit.libraryID)
         for _ in 0..<2 {
-            let (value, delegate) = try await slot.run(permit, limit: limit, make: { try makeEngine($0, permit) }) { [position] handle in
+            let (value, delegate) = try await slot.run(permit, limit: limit, make: { try makeEngine(at: position, $0, permit) }) { handle in
                 (handle.delegate.position === position ? try await work(handle) : nil, handle.delegate)
             }
             if let value { return (value, delegate) }
@@ -168,7 +189,7 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
         throw SyncTransportError.other
     }
 
-    private func makeEngine(_ delivery: SyncEngineDelivery, _ permit: SyncPermit) throws -> SyncEngineHandle {
+    private func makeEngine(at position: SyncEnginePosition, _ delivery: SyncEngineDelivery, _ permit: SyncPermit) throws -> SyncEngineHandle {
         func make() throws -> SyncEngineHandle {
             let delegate = SyncEngineDelegate(position: position, delivery: delivery, permit: permit)
             return SyncEngineHandle(engine: try cloudKit.makeEngine(state: position.state, delegate: delegate), delegate: delegate)
@@ -185,14 +206,14 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     public func fetchRecords(named names: [SyncRecordName], zone: SyncID,
                              permit: SyncPermit) async throws(SyncTransportError) -> [SyncRecordName: SyncFetchedRecord] {
         let account = try permit.accountPermit(for: zone)
-        return try await call(account) {
+        return try await call {
             var seen = Set<SyncRecordName>()
             var rest = names.filter { seen.insert($0).inserted }[...]
             var records: [SyncRecordName: SyncFetchedRecord] = [:]
             while !rest.isEmpty {
                 let next = Array(rest.prefix(SyncOutboundBatch.maximumRecordCount))
                 rest = rest.dropFirst(next.count)
-                let answers = try await self.plain(account) { try await self.records(next, in: zone, under: $0) }
+                let answers = try await self.plain(account) { try await self.records(next, in: zone, under: $0, account) }
                 for (name, answer) in answers { records[name] = try answer.get() }
             }
             return records
@@ -200,13 +221,12 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     }
 
     /// One operation. A name that CloudKit says has no record is nil; every name has an answer.
-    private func records(_ names: [SyncRecordName], in library: SyncID,
-                         under authority: any SyncTransportAuthority) async throws -> [SyncRecordName: Result<SyncFetchedRecord?, any Error>] {
+    private func records(
+        _ names: [SyncRecordName], in library: SyncID, under authority: any SyncTransportAuthority, _ permit: SyncAccountPermit
+    ) async throws -> [SyncRecordName: Result<SyncFetchedRecord?, any Error>] {
         let zoneID = CKRecordZone.ID(library: library)
         let operation = CKFetchRecordsOperation(recordIDs: names.map { CKRecord.ID(recordName: $0.text, zoneID: zoneID) })
-        let results: [CKRecord.ID: Result<CKRecord, any Error>] = try await cloudKit.results(
-            of: operation, under: authority, limit: SyncTransportDeadline.standard
-        ) { item, done in
+        let results: [CKRecord.ID: Result<CKRecord, any Error>] = try await cloudKit.results(of: operation, under: authority, permit) { item, done in
             operation.perRecordResultBlock = item
             operation.fetchRecordsResultBlock = done
         }
@@ -221,10 +241,11 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
 
     public func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration,
                          sink: any SyncInboundSink) async throws(SyncTransportError) {
-        try await call(permit) {
+        try await call {
             var completion = SyncFetchCompletion(.scan)
             var token: CKServerChangeToken?
             var moreComing = true
+            var hasRestarted = false
             // One operation, with its own deadline, for each page. A scan keeps no position, so
             // under one deadline for all of it a large library could never be read on a slow link.
             while moreComing {
@@ -236,7 +257,8 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
                     completion.record(.page(nil))
                     token = page.token
                     moreComing = page.moreComing
-                } catch where token != nil && SyncErrorMapping.isTokenExpired(error) {
+                } catch where token != nil && !hasRestarted && SyncErrorMapping.isTokenExpired(error) {
+                    hasRestarted = true
                     token = nil
                     completion = SyncFetchCompletion(.scan)
                 }
@@ -262,10 +284,13 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
         operation.fetchAllChanges = false
         let records = OSAllocatedUnfairLock(initialState: [Result<CKRecord, any Error>]())
         let deletions = OSAllocatedUnfairLock(initialState: [String]())
-        operation.recordWasChangedBlock = { _, result in records.withLock { $0.append(result) } }
+        operation.recordWasChangedBlock = { _, result in
+            attempt.observe(result.failure, permit)
+            records.withLock { $0.append(result) }
+        }
         operation.recordWithIDWasDeletedBlock = { id, _ in deletions.withLock { $0.append(id.recordName) } }
         let zones: [CKRecordZone.ID: Result<(serverChangeToken: CKServerChangeToken, clientChangeTokenData: Data?, moreComing: Bool), any Error>]
-            = try await cloudKit.results(of: operation, under: attempt, limit: limit) { item, done in
+            = try await cloudKit.results(of: operation, under: attempt, permit, limit: limit) { item, done in
                 operation.recordZoneFetchResultBlock = item
                 operation.fetchRecordZoneChangesResultBlock = done
             }
@@ -275,7 +300,7 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
         var failures: [SyncTransportError] = []
         for result in records.withLock({ $0 }) {
             do { page.records.append(try SyncRecordMapping.fetched(try result.get())) }
-            catch { failures.append(SyncErrorMapping.transportError(for: error, permit: permit)) }
+            catch { failures.append(SyncErrorMapping.transportError(for: error)) }
         }
         try attempt.checked {
             if !page.records.isEmpty || !page.deletions.isEmpty { try sink.stage(page) }
@@ -285,7 +310,7 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
 
     public func createZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) {
         let account = try permit.accountPermit(for: zone)
-        try await call(account) {
+        try await call {
             let operation = CKModifyRecordZonesOperation(recordZonesToSave: [CKRecordZone(zoneID: CKRecordZone.ID(library: zone))])
             let _: CKRecordZone = try await self.single(operation, account) { item, done in
                 operation.perRecordZoneSaveBlock = item
@@ -296,7 +321,7 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
 
     public func deleteZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) {
         let account = try permit.accountPermit(for: zone)
-        try await call(account) {
+        try await call {
             let operation = CKModifyRecordZonesOperation(recordZoneIDsToDelete: [CKRecordZone.ID(library: zone)])
             do {
                 try await self.single(operation, account) { item, done in
@@ -308,13 +333,13 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     }
 
     public func libraryZones(permit: SyncAccountPermit) async throws(SyncTransportError) -> [SyncID] {
-        try await call(permit) { try await self.zones(permit) }
+        try await call { try await self.zones(permit) }
     }
 
     private func zones(_ permit: SyncAccountPermit) async throws -> [SyncID] {
         let operation = CKFetchRecordZonesOperation.fetchAllRecordZonesOperation()
         let zones: [CKRecordZone.ID: Result<CKRecordZone, any Error>] = try await plain(permit) { attempt in
-            try await self.cloudKit.results(of: operation, under: attempt, limit: SyncTransportDeadline.standard) { item, done in
+            try await self.cloudKit.results(of: operation, under: attempt, permit) { item, done in
                 operation.perRecordZoneResultBlock = item
                 operation.fetchRecordZonesResultBlock = done
             }
@@ -336,7 +361,7 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
         guard subscribedEngine !== engine else { return }
         subscribedEngine = engine
         Task {
-            do { try await call(permit) { try await self.ensureSubscription(permit) } } catch {
+            do { try await call { try await self.ensureSubscription(permit) } } catch {
                 lock.withLock { if subscribedEngine === engine { subscribedEngine = nil } }
             }
         }
@@ -367,17 +392,19 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     }
 
     /// Runs one call of the seam in a task of its own, which `cancelAll` and the caller's
-    /// cancellation reach whichever of its operations runs.
-    private func call<Value: Sendable>(_ permit: SyncAccountPermit,
-                                       _ work: @escaping @Sendable () async throws -> Value) async throws(SyncTransportError) -> Value {
+    /// cancellation reach from its first step on, whatever it is doing.
+    private func call<Value: Sendable>(_ work: @escaping @Sendable () async throws -> Value) async throws(SyncTransportError) -> Value {
         guard !Task.isCancelled else { throw .cancelled }
-        let task = Task { try await work() }
         let id = UUID()
-        lock.withLock { cancels[id] = { task.cancel() } }
+        let task = lock.withLock {
+            let task = Task { try await work() }
+            cancels[id] = { task.cancel() }
+            return task
+        }
         defer { lock.withLock { cancels[id] = nil } }
         do {
             return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
-        } catch { throw SyncErrorMapping.transportError(for: error, permit: permit) }
+        } catch { throw SyncErrorMapping.transportError(for: error) }
     }
 
     /// One plain operation as one attempt.
@@ -402,7 +429,7 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
                                         @escaping @Sendable (Result<Void, any Error>) -> Void) -> Void
     ) async throws -> Value {
         try await plain(permit) { attempt in
-            let results = try await self.cloudKit.results(of: operation, under: attempt, limit: SyncTransportDeadline.standard, connect)
+            let results = try await self.cloudKit.results(of: operation, under: attempt, permit, connect)
             guard let result = results.values.first else { throw SyncTransportError.other }
             return try result.get()
         }

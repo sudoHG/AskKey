@@ -47,6 +47,8 @@ final class SyncTransportCloudKitTests: SyncTransportCloudKitTestCase {
                                                             Self.state("2"), Self.zoneRead, .didFetch) }),
             ("state", .other, true, "0", { $0.deliver(.stateUpdate(.failure(CocoaError(.coderInvalidValue))), Self.state("1"), .didFetch) }),
             ("zone deleted", .zoneMissing, true, "0", { $0.deliver(.databaseChanges(modified: [], deleted: [SyncSample.zone]), Self.state("1"), .didFetch) }),
+            ("zone made again", .zoneMissing, true, "0", { $0.deliver(.databaseChanges(modified: [SyncSample.zone], deleted: [SyncSample.zone]), Self.page(items[0]),
+                                                                       Self.state("1"), Self.zoneRead, .didFetch) }),
             ("zone not found", .zoneMissing, true, "0", { $0.deliver(.zoneFetched(SyncSample.zone, CKError(.zoneNotFound)), Self.state("1"), .didFetch) }),
             ("zone error", .networkUnavailable, false, "1", { $0.deliver(Self.page(items[0]), Self.state("1"), .zoneFetched(SyncSample.zone, CKError(.networkFailure)), .didFetch) }),
             ("no zone result", .other, false, "1", { $0.deliver(Self.page(items[0]), Self.state("1"), .didFetch) }),
@@ -107,15 +109,32 @@ final class SyncTransportCloudKitTests: SyncTransportCloudKitTestCase {
         XCTAssertEqual(cloudKit.engineStates.last, Data("2".utf8))
     }
 
-    func testAnotherAccountClosesTheGate() async throws {
-        for user in [nil, CKRecord.ID(recordName: "another-account")] {
-            mac = makeMac()
-            cloudKit.onFetch = { $0.deliver(.accountChange(user), Self.state("1"), .didFetch) }
-            let failure = try await mac.fetch()
-            XCTAssertEqual(failure, .accountUnavailable)
-            XCTAssertEqual(mac.sink.log, [])
-            XCTAssertThrowsError(try mac.permit())
-        }
+    func testAStateForASinkThatIsGoneRetiresTheEngine() async throws {
+        var sink: Sink? = Sink()
+        weak var gone = sink
+        try await mac.transport.fetch(zone: SyncSample.library, permit: mac.permit(), sink: XCTUnwrap(sink))
+        sink = nil
+        XCTAssertNil(gone)
+        cloudKit.onSend = { $0.deliver(Self.state("1")) }
+        _ = try await mac.send(.records(from: [SyncSample.outbound(items[0])]))
+        XCTAssertNil(cloudKit.engine)
+        XCTAssertEqual(mac.sink.log, [])
+        _ = try await mac.fetch()
+        XCTAssertEqual(cloudKit.engineStates, [Data("0".utf8), Data("0".utf8)])
+    }
+
+    /// The engine has one also for a zone it says nothing about.
+    func testAnEmptyPageDoesNotSayThatTheZoneExists() async throws {
+        let empty = SyncEngineEvent.page(records: [], deletions: [])
+        mac = makeMac(state: nil)
+        cloudKit.onFetch = { $0.deliver(empty, Self.state("1"), .zoneFetched(SyncSample.zone, CKError(.networkFailure)), Self.state("2"), .didFetch) }
+        let failure = try await mac.fetch()
+        XCTAssertEqual(failure, .networkUnavailable)
+        XCTAssertEqual(mac.sink.log, [])
+        cloudKit.onFetch = { $0.deliver(empty, Self.state("3"), Self.zoneRead, Self.state("4"), .didFetch) }
+        let next = try await mac.fetch()
+        XCTAssertNil(next)
+        XCTAssertEqual(mac.sink.log, ["state 4"])
     }
 
     /// CKSyncEngine lists the zones there are, and says nothing of one that is not.
@@ -152,6 +171,31 @@ final class SyncTransportCloudKitTests: SyncTransportCloudKitTestCase {
     }
 
     // MARK: Engines
+
+    func testALibraryStartsWithoutTheStateOfAnother() async throws {
+        let mac = mac, other = SyncID(rawValue: Data(repeating: 1, count: 16))!
+        cloudKit.onFetch = { $0.deliver(Self.state("1"), .didFetch) }
+        _ = try await mac.fetch()
+        cloudKit.onOperation = { operation in
+            if Self.answerSubscription(operation, .success(SyncSubscription.make())) { return }
+            guard let operation = operation as? CKModifyRecordsOperation else { return Self.answerZones(operation, [SyncSample.zone]) }
+            for record in operation.recordsToSave ?? [] {
+                XCTAssertEqual(record.recordID.zoneID, CKRecordZone.ID(library: other))
+                operation.perRecordSaveBlock?(record.recordID, .success(record))
+            }
+            operation.modifyRecordsResultBlock?(.success(()))
+        }
+        let batch = SyncOutboundBatch.statement(SyncSample.outbound(SyncSample.statement), tip: SyncSample.outbound(.tip))
+        let sent = try await mac.send(batch, other)
+        for name in [SyncRecordName.tip, SyncSample.statement] { guard case .saved = sent[name] else { return XCTFail("\(sent)") } }
+        XCTAssertEqual(cloudKit.engineStates, [Data("0".utf8)], "its first statement goes out without an engine")
+
+        let failure = try await mac.fetch(other)
+        XCTAssertEqual(failure, .zoneMissing, "no engine has seen its zone")
+        XCTAssertEqual(mac.sink.log, ["state 1"])
+        _ = try await mac.fetch()
+        XCTAssertEqual(cloudKit.engineStates, [Data("0".utf8), nil, Data("1".utf8)])
+    }
 
     func testAStateThatNoEngineCanStartFromIsAsGoodAsNone() async throws {
         let items = items

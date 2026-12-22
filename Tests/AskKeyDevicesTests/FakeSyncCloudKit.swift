@@ -94,6 +94,18 @@ final class ServerChangeTokenStandIn: NSObject, NSSecureCoding {
     func encode(with coder: NSCoder) {}
 }
 
+/// Archived in the place of a record ID's class, and replaced by it when the ID is decoded.
+final class RecordIDStandIn: NSObject, NSSecureCoding {
+    nonisolated(unsafe) static var onDecode: () -> Void = {}
+    static let supportsSecureCoding = true
+    override class func classForKeyedUnarchiver() -> AnyClass {
+        onDecode()
+        return CKRecord.ID.self
+    }
+    init?(coder: NSCoder) { nil }
+    func encode(with coder: NSCoder) {}
+}
+
 /// Synthetic records of one library. Nothing opens their bodies.
 enum SyncSample {
     static let library = SyncID(rawValue: Data(repeating: 7, count: 16))!
@@ -113,6 +125,22 @@ enum SyncSample {
         record["body"] = body
         record["bodyAsset"] = asset.map(CKAsset.init(fileURL:))
         return record
+    }
+
+    /// The system fields of a record with this change tag, which only the server gives out.
+    static func systemFields(_ name: SyncRecordName, changeTag: String) -> Data {
+        let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+        record(name).encodeSystemFields(with: archiver)
+        archiver.encode(changeTag as NSString, forKey: "ETag")
+        return archiver.encodedData
+    }
+
+    /// System fields that call `RecordIDStandIn.onDecode` when a send prepares the record.
+    static func systemFieldsThatCallBack(_ name: SyncRecordName) -> Data {
+        let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+        archiver.setClassName(NSStringFromClass(RecordIDStandIn.self), for: CKRecord.ID.self)
+        record(name).encodeSystemFields(with: archiver)
+        return archiver.encodedData
     }
 
     static func outbound(_ name: SyncRecordName, count: Int = 8, over systemFields: Data? = nil) -> SyncOutboundRecord {

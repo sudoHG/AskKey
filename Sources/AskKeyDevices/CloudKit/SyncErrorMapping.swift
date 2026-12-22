@@ -3,14 +3,10 @@ import Foundation
 
 /// Maps CloudKit's errors to `SyncTransportError`, one item's error as well as a whole operation's.
 enum SyncErrorMapping {
-    /// An error that says nobody is signed in also closes the gate, as it does for the inbox.
-    static func transportError(for error: any Error, permit: SyncAccountPermit) -> SyncTransportError {
+    static func transportError(for error: any Error) -> SyncTransportError {
         if let error = error as? SyncTransportError { return error }
         if error is CancellationError { return .cancelled }
-        if CloudKitErrorMapping.isAuthenticationFailure(error) {
-            permit.send.access.reportAuthenticationFailure(in: permit.send.epoch)
-            return .accountUnavailable
-        }
+        if CloudKitErrorMapping.isAuthenticationFailure(error) { return .accountUnavailable }
         guard let error = CloudKitErrorMapping.cloudKitError(error) else {
             return (error as NSError).domain == NSURLErrorDomain ? .networkUnavailable : .other
         }
@@ -36,5 +32,35 @@ enum SyncErrorMapping {
 
     static func isTokenExpired(_ error: any Error) -> Bool {
         CloudKitErrorMapping.cloudKitError(error)?.code == .changeTokenExpired
+    }
+}
+
+/// The right of a plain operation, or of an engine's call, to have an effect.
+protocol SyncTransportAuthority: Sendable {
+    func checked<T>(_ body: () throws -> T) throws -> T
+}
+
+extension SyncTransportAttempt: SyncTransportAuthority {}
+extension SyncEngineDelivery: SyncTransportAuthority {}
+
+extension SyncTransportAuthority {
+    /// For every error CloudKit reports, as soon as it arrives. One that says nobody is signed in
+    /// closes the gate, whatever the call ends with (ADR 0015 → Device-state gate).
+    func observe(_ error: (any Error)?, _ permit: SyncAccountPermit) {
+        guard let error, CloudKitErrorMapping.isAuthenticationFailure(error) else { return }
+        func close() { permit.send.access.reportAuthenticationFailure(in: permit.send.epoch) }
+        // The call ends for this reason, not with the permit that the closed gate makes stale.
+        try? checked {
+            close()
+            throw SyncTransportError.accountUnavailable
+        }
+        // The call may have ended before. An epoch that is over stays as it is.
+        close()
+    }
+}
+
+extension Result {
+    var failure: Failure? {
+        if case .failure(let error) = self { error } else { nil }
     }
 }

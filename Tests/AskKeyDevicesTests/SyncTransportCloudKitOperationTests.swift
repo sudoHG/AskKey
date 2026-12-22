@@ -8,6 +8,10 @@ import XCTest
 final class SyncTransportCloudKitOperationTests: SyncTransportCloudKitTestCase {
     private func saved(_ record: CKRecord) -> SyncSendOutcome { .saved(systemFields: SyncRecordMapping.systemFields(of: record)) }
 
+    private var statement: SyncOutboundBatch {
+        .statement(SyncSample.outbound(SyncSample.statement), tip: SyncSample.outbound(.tip), recoveryEnvelope: SyncSample.outbound(SyncSample.envelope))
+    }
+
     private func assertThrows<T>(_ expected: SyncTransportError, line: UInt = #line, _ body: () async throws -> T) async {
         do {
             _ = try await body()
@@ -121,17 +125,26 @@ final class SyncTransportCloudKitOperationTests: SyncTransportCloudKitTestCase {
         cloudKit.onOperation = { ($0 as? CKFetchRecordsOperation)?.fetchRecordsResultBlock?(.failure(CKError(.zoneBusy))) }
         let unread = try await mac.send(.records(from: [SyncSample.outbound(items[0])]))
         XCTAssertEqual(unread, [items[0]: .failed(.rateLimited(retryAfter: nil))])
+
+        let tip = SyncSample.record(.tip)
+        cloudKit.onOperation = { operation in
+            guard let operation = operation as? CKModifyRecordsOperation else { return Self.answerRead(operation) { _ in .success(tip) } }
+            operation.perRecordSaveBlock?(tip.recordID, .failure(CKError(.serverRecordChanged, record: SyncSample.record(.tip, body: nil))))
+            operation.modifyRecordsResultBlock?(.success(()))
+        }
+        let plain = try await makeMac(state: nil).send(statement)
+        XCTAssertEqual(plain[.tip], .changedOnServer(try SyncRecordMapping.fetched(tip)), "without an engine too")
     }
 
     /// Before the first fetch there is no engine, and after it the engine sends.
     func testAStatementGoesOutWholeWithAndWithoutAnEngine() async throws {
-        let batch = SyncOutboundBatch.statement(SyncSample.outbound(SyncSample.statement), tip: SyncSample.outbound(.tip),
-                                                recoveryEnvelope: SyncSample.outbound(SyncSample.envelope))
-        let names: [SyncRecordName] = [.tip, SyncSample.statement, SyncSample.envelope]
+        let batch = statement, names: [SyncRecordName] = [.tip, SyncSample.statement, SyncSample.envelope]
         let newer = SyncSample.record(.tip, body: Data("newer".utf8))
         cloudKit.onOperation = { operation in
-            guard let operation = operation as? CKModifyRecordsOperation else { return }
+            if Self.answerSubscription(operation, .success(SyncSubscription.make())) { return }
+            guard let operation = operation as? CKModifyRecordsOperation else { return XCTFail("\(operation)") }
             XCTAssertTrue(operation.isAtomic)
+            XCTAssertNil(operation.recordIDsToDelete)
             XCTAssertEqual(operation.savePolicy, .ifServerRecordUnchanged)
             XCTAssertEqual(operation.recordsToSave?.map(\.recordID), names.map(SyncSample.id))
             XCTAssertEqual(operation.configuration?.timeoutIntervalForRequest, 30)
@@ -161,6 +174,59 @@ final class SyncTransportCloudKitOperationTests: SyncTransportCloudKitTestCase {
         let sent = try await mac.send(batch)
         for name in names { guard case .saved = sent[name] else { return XCTFail("\(name)") } }
         XCTAssertEqual(cloudKit.operations(CKModifyRecordsOperation.self).count, 1)
+        await settle(1)
+    }
+
+    func testAPlainSendKeepsEachOutcomeAsItArrived() async throws {
+        let batch = statement, clock = clock, arrived = AsyncStream<CKModifyRecordsOperation>.makeStream()
+        cloudKit.onOperation = { arrived.continuation.yield($0 as! CKModifyRecordsOperation) }
+        var operations = arrived.stream.makeAsyncIterator()
+        let ends: [(SyncTransportError, isStopped: Bool, (Mac) -> Void)] = [
+            (.cancelled, true, { $0.transport.cancelAll() }), (.timedOut, true, { _ in clock.advance(by: .seconds(600)) }), (.networkUnavailable, false, { _ in }),
+        ]
+        for (expected, isStopped, end) in ends {
+            let mac = makeMac(state: nil)
+            let sending = Task { try await mac.send(batch) }
+            let next = await operations.next()
+            let operation = try XCTUnwrap(next), records = try XCTUnwrap(operation.recordsToSave)
+            operation.perRecordSaveBlock?(records[0].recordID, .success(records[0]))
+            end(mac)
+            if isStopped {
+                while !operation.isCancelled { await Task.yield() }
+                operation.perRecordSaveBlock?(records[1].recordID, .success(records[1]))
+            }
+            operation.modifyRecordsResultBlock?(.failure(CKError(.networkFailure)))
+            let outcomes = try await sending.value
+            XCTAssertEqual(outcomes, [.tip: saved(records[0]), SyncSample.statement: .failed(expected), SyncSample.envelope: .failed(expected)])
+        }
+    }
+
+    /// The batch, with its files, is made inside the call. The cancel comes while a record is made.
+    func testACancelReachesASendThatIsStillPreparing() async throws {
+        let mac = mac, sending = Box<Task<[SyncRecordName: SyncSendOutcome], any Error>>()
+        defer { RecordIDStandIn.onDecode = {} }
+        let fields = SyncSample.systemFieldsThatCallBack
+        for batch in [SyncOutboundBatch.records(from: [SyncSample.outbound(items[0], count: 900_001, over: fields(items[0]))]),
+                      .statement(SyncSample.outbound(SyncSample.statement), tip: SyncSample.outbound(.tip, over: fields(.tip)))] {
+            for cancel in [{ mac.transport.cancelAll() }, { sending.value?.cancel() }] {
+                let decoded = Box<Bool>(), (ready, start) = AsyncStream<Void>.makeStream()
+                RecordIDStandIn.onDecode = {
+                    decoded.value = true
+                    cancel()
+                }
+                sending.value = Task {
+                    for await _ in ready {}
+                    return try await mac.send(batch)
+                }
+                start.finish()
+                let outcomes = try await sending.value?.value
+                XCTAssertEqual(outcomes, self.outcomes(batch.saves.map(\.name), .failed(.cancelled)))
+                XCTAssertEqual(decoded.value, true)
+            }
+        }
+        XCTAssertEqual(cloudKit.engineStates.count, 0)
+        XCTAssertEqual(cloudKit.operations.count, 0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: uploads.path), [])
     }
 
     func testABodyOverTheThresholdGoesIntoAPrivateFileForAsLongAsTheSend() async throws {
@@ -230,6 +296,32 @@ final class SyncTransportCloudKitOperationTests: SyncTransportCloudKitTestCase {
         }
     }
 
+    func testAScanStartsOverOnceAfterAnExpiredToken() async throws {
+        let mac = mac, items = items
+        for (expiries, expected) in [(1, nil), (2, SyncTransportError.other)] {
+            let left = Box<Int>(), starts = Box<Int>()
+            (left.value, starts.value, mac.sink.log) = (expiries, 0, [])
+            cloudKit.onOperation = { operation in
+                guard let operation = operation as? CKFetchRecordZoneChangesOperation else { return XCTFail("\(operation)") }
+                let isFirst = operation.configurationsByRecordZoneID?[SyncSample.zone]?.previousServerChangeToken == nil
+                defer { operation.fetchRecordZoneChangesResultBlock?(.success(())) }
+                if isFirst { starts.value! += 1 } else if left.value! > 0 {
+                    left.value! -= 1
+                    operation.recordZoneFetchResultBlock?(SyncSample.zone, .failure(CKError(.changeTokenExpired)))
+                    return
+                }
+                let name = items[isFirst ? 0 : 1]
+                operation.recordWasChangedBlock?(SyncSample.id(name), .success(SyncSample.record(name)))
+                operation.recordZoneFetchResultBlock?(SyncSample.zone, .success((serverChangeToken: .synthetic(), clientChangeTokenData: nil, moreComing: isFirst)))
+            }
+            var failure: SyncTransportError?
+            do { try await mac.transport.scanZone(zone: SyncSample.library, permit: mac.permit().accountPermit, sink: mac.sink) } catch { failure = error as? SyncTransportError }
+            XCTAssertEqual(failure, expected)
+            XCTAssertEqual(starts.value, 2)
+            XCTAssertEqual(mac.sink.log, [items[0], items[0], items[1]].prefix(expected == nil ? 3 : 2).map(\.text))
+        }
+    }
+
     func testAPlainOperationThatIsCancelledOrOutlivesItsPermitHasNoEffect() async throws {
         let mac = mac, arrived = AsyncStream<CKFetchRecordZoneChangesOperation>.makeStream()
         cloudKit.onOperation = { arrived.continuation.yield($0 as! CKFetchRecordZoneChangesOperation) }
@@ -259,12 +351,12 @@ final class SyncTransportCloudKitOperationTests: SyncTransportCloudKitTestCase {
 
     /// The permit is checked where the operation is submitted, not only when its call begins.
     func testAnOperationIsSubmittedOnlyUnderItsAttempt() async throws {
-        let attempt = SyncTransportAttempt(try mac.permit().accountPermit)
+        let permit = try mac.permit().accountPermit, attempt = SyncTransportAttempt(permit)
         let operation = CKFetchRecordsOperation(recordIDs: [SyncSample.id(.tip)])
         cloudKit.onOperation = { Self.answerRead($0) { _ in .success(SyncSample.record(.tip)) } }
         mac.access.setAvailable(false)
         await assertThrows(.stalePermit) {
-            try await self.cloudKit.results(of: operation, under: attempt, limit: .seconds(1)) { item, done in
+            try await self.cloudKit.results(of: operation, under: attempt, permit) { item, done in
                 operation.perRecordResultBlock = item
                 operation.fetchRecordsResultBlock = done
             } as [CKRecord.ID: Result<CKRecord, any Error>]

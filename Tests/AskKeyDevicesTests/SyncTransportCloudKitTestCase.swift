@@ -21,24 +21,26 @@ class SyncTransportCloudKitTestCase: XCTestCase {
         let sink = Sink()
 
         init(_ cloudKit: FakeSyncCloudKit, _ slot: SyncEngineSlot<SyncEngineHandle>, _ clock: ManualAwakeClock, uploads: URL, state: String?) {
-            transport = CKSyncEngineSyncTransport(cloudKit: cloudKit, state: state.map { Data($0.utf8) }, sink: sink, uploads: uploads,
-                                                  slot: slot, deadline: SyncTransportDeadline(clock: clock))
+            transport = CKSyncEngineSyncTransport(cloudKit: cloudKit, state: state.map { (SyncSample.library, Data($0.utf8)) }, sink: sink,
+                                                  uploads: uploads, slot: slot, deadline: SyncTransportDeadline(clock: clock))
         }
 
-        func permit() throws -> SyncPermit {
-            SyncPermit(try access.permit(), libraryID: SyncSample.library, userRecordName: "synthetic-account")
+        func permit(_ library: SyncID = SyncSample.library) throws -> SyncPermit {
+            SyncPermit(try access.permit(), libraryID: library, userRecordName: "synthetic-account")
         }
+
+        var isGateOpen: Bool { (try? permit()) != nil }
 
         /// Nil when the fetch was complete.
-        func fetch() async throws -> SyncTransportError? {
+        func fetch(_ library: SyncID = SyncSample.library) async throws -> SyncTransportError? {
             do {
-                try await transport.fetch(zone: SyncSample.library, permit: permit(), sink: sink)
+                try await transport.fetch(zone: library, permit: permit(library), sink: sink)
                 return nil
             } catch { return error as? SyncTransportError ?? .other }
         }
 
-        func send(_ batch: SyncOutboundBatch) async throws -> [SyncRecordName: SyncSendOutcome] {
-            await transport.send(batch, permit: try permit())
+        func send(_ batch: SyncOutboundBatch, _ library: SyncID = SyncSample.library) async throws -> [SyncRecordName: SyncSendOutcome] {
+            await transport.send(batch, permit: try permit(library))
         }
     }
 
@@ -68,7 +70,7 @@ class SyncTransportCloudKitTestCase: XCTestCase {
         .page(records: names.map { SyncSample.record($0) }, deletions: [])
     }
     static let zoneRead = SyncEngineEvent.zoneFetched(SyncSample.zone, nil)
-    static let signedIn = SyncEngineEvent.accountChange(CKRecord.ID(recordName: "synthetic-account"))
+    static let signedIn = SyncEngineEvent.accountChange(.signIn(CKRecord.ID(recordName: "synthetic-account")))
     static func untilCancelled() async { while !Task.isCancelled { await Task.yield() } }
 
     @discardableResult

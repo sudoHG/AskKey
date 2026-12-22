@@ -7,13 +7,8 @@ final class SyncSendReport: @unchecked Sendable {
     /// Records refused over a version with an asset, which CloudKit leaves out of the refusal. They
     /// have no outcome until they are read by name.
     private(set) var unread = Set<SyncRecordName>()
-    private let permit: SyncAccountPermit
-    private var batch: CKSyncEngine.RecordZoneChangeBatch?
-
-    init(_ batch: CKSyncEngine.RecordZoneChangeBatch, permit: SyncAccountPermit) {
-        self.batch = batch
-        self.permit = permit
-    }
+    /// For the engine, until it has taken it.
+    var batch: CKSyncEngine.RecordZoneChangeBatch?
 
     func takeBatch() -> CKSyncEngine.RecordZoneChangeBatch? {
         defer { batch = nil }
@@ -32,7 +27,7 @@ final class SyncSendReport: @unchecked Sendable {
         for (id, result) in deletions {
             guard let name = SyncRecordName(text: id.recordName) else { continue }
             if case .failure(let error) = result, !CloudKitErrorMapping.isUnknownItem(error) {
-                outcomes[name] = .failed(SyncErrorMapping.transportError(for: error, permit: permit))
+                outcomes[name] = .failed(SyncErrorMapping.transportError(for: error))
             } else {
                 outcomes[name] = .deleted
             }
@@ -41,7 +36,7 @@ final class SyncSendReport: @unchecked Sendable {
 
     private func refuse(_ name: SyncRecordName, _ error: any Error) {
         guard let conflict = CloudKitErrorMapping.cloudKitError(error), conflict.code == .serverRecordChanged else {
-            outcomes[name] = .failed(SyncErrorMapping.transportError(for: error, permit: permit))
+            outcomes[name] = .failed(SyncErrorMapping.transportError(for: error))
             return
         }
         if let record = conflict.serverRecord, record.recordID.recordName == name.text,
@@ -58,7 +53,7 @@ final class SyncSendReport: @unchecked Sendable {
             switch answer {
             case .success(let record?): outcomes[name] = .changedOnServer(record)
             case .success(nil): outcomes[name] = .failed(.recordMissing)
-            case .failure(let error): outcomes[name] = .failed(SyncErrorMapping.transportError(for: error, permit: permit))
+            case .failure(let error): outcomes[name] = .failed(SyncErrorMapping.transportError(for: error))
             }
         }
     }

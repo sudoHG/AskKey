@@ -63,6 +63,15 @@ final class CloudKitSyncMappingTests: XCTestCase {
         XCTAssertEqual((large["bodyAsset"] as? CKAsset)?.fileURL, url)
     }
 
+    /// The change tag says which version the save replaces.
+    func testASaveOverARecordKeepsItsChangeTag() throws {
+        let fields = SyncSample.systemFields(SyncSample.items[0], changeTag: "tag 7")
+        let record = SyncRecordMapping.record(for: SyncSample.outbound(SyncSample.items[0], over: fields), in: SyncSample.zone, asset: nil)
+        XCTAssertEqual(record.recordChangeTag, "tag 7")
+        let again = SyncOutboundRecord(name: SyncSample.items[0], epoch: 3, body: Data([1]), systemFields: try SyncRecordMapping.fetched(record).systemFields)
+        XCTAssertEqual(SyncRecordMapping.record(for: again, in: SyncSample.zone, asset: nil).recordChangeTag, "tag 7", "through a fetch")
+    }
+
     /// The save then creates, which the server refuses if the record exists.
     func testSystemFieldsOfAnotherRecordAreNotUsed() {
         let name = SyncSample.items[0]
@@ -112,9 +121,7 @@ final class CloudKitSyncMappingTests: XCTestCase {
         XCTAssertThrowsError(try SyncRecordMapping.fetched(gone), "not the same as a record without a body")
     }
 
-    func testErrorsSayWhatTheCoordinatorActsOn() throws {
-        let access = DeviceUpgradeAccess(enabled: true)
-        let permit = SyncAccountPermit(try access.permit(), userRecordName: "synthetic-account")
+    func testErrorsSayWhatTheCoordinatorActsOn() {
         let retryAfter = [CKErrorRetryAfterKey: 12.0]
         let limited = NSError(domain: CKErrorDomain, code: CKError.requestRateLimited.rawValue, userInfo: retryAfter)
         let unavailable = NSError(domain: CKErrorDomain, code: CKError.serviceUnavailable.rawValue, userInfo: retryAfter)
@@ -127,13 +134,12 @@ final class CloudKitSyncMappingTests: XCTestCase {
             (CKError(.partialFailure, items: ["one": CKError(.quotaExceeded)]), .quotaExceeded),
             (CKError(.partialFailure, items: ["one": CKError(.quotaExceeded), "two": CKError(.batchRequestFailed)]), .other),
             (SyncTransportError.timedOut, .timedOut), (CocoaError(.fileNoSuchFile), .other),
+            (CKError(.notAuthenticated), .accountUnavailable), (CKError(.accountTemporarilyUnavailable), .accountUnavailable),
+            (CKError(.partialFailure, items: ["one": CKError(.notAuthenticated), "two": CKError(.batchRequestFailed)]), .accountUnavailable),
         ]
         for (error, mapped) in expected {
-            XCTAssertEqual(SyncErrorMapping.transportError(for: error, permit: permit), mapped, "\(error)")
+            XCTAssertEqual(SyncErrorMapping.transportError(for: error), mapped, "\(error)")
         }
-        XCTAssertNoThrow(try access.permit())
-        XCTAssertEqual(SyncErrorMapping.transportError(for: CKError(.notAuthenticated), permit: permit), .accountUnavailable)
-        XCTAssertThrowsError(try access.permit(), "the gate closes until the account is checked again")
     }
 
     func testASyncPushIsToldApartFromAnInboxPush() throws {

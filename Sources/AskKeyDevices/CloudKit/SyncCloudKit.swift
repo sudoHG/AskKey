@@ -68,19 +68,12 @@ extension CKRecordZone.ID {
     }
 }
 
-/// The right of a plain operation, or of an engine's call, to have an effect.
-protocol SyncTransportAuthority: Sendable {
-    func checked<T>(_ body: () throws -> T) throws -> T
-}
-
-extension SyncTransportAttempt: SyncTransportAuthority {}
-extension SyncEngineDelivery: SyncTransportAuthority {}
-
 extension SyncCloudKit {
     /// Runs one operation, which starts only under `authority` and is cancelled with its task.
-    /// Returns what it reported for each item, and throws if it failed as a whole.
+    /// Returns what it reported for each item, and throws if it failed as a whole. Observes both.
     func results<Key: Hashable & Sendable, Value: Sendable>(
-        of operation: CKDatabaseOperation, under authority: any SyncTransportAuthority, limit: Duration,
+        of operation: CKDatabaseOperation, under authority: any SyncTransportAuthority, _ permit: SyncAccountPermit,
+        limit: Duration = SyncTransportDeadline.standard,
         _ connect: (@escaping @Sendable (Key, Result<Value, any Error>) -> Void,
                     @escaping @Sendable (Result<Void, any Error>) -> Void) -> Void
     ) async throws -> [Key: Result<Value, any Error>] {
@@ -89,7 +82,11 @@ extension SyncCloudKit {
         let items = OSAllocatedUnfairLock(initialState: [Key: Result<Value, any Error>]())
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                connect({ key, result in items.withLock { $0[key] = result } }, { result in
+                connect({ key, result in
+                    authority.observe(result.failure, permit)
+                    items.withLock { $0[key] = result }
+                }, { result in
+                    authority.observe(result.failure, permit)
                     // A partial failure is in the items.
                     if case .failure(let error) = result, (error as? CKError)?.code != .partialFailure {
                         continuation.resume(throwing: error)
