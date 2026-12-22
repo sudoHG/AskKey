@@ -1,14 +1,14 @@
 /// One engine call's or plain operation's right to have an effect: its permit, until the attempt
-/// is stopped by its deadline or a cancel (credential-sync spec → Transport seam → Timeouts).
-/// Every sink call, every recorded outcome and every batch handed out runs inside `checked`, so
-/// what arrives after the stop is dropped, even while the permit still holds.
+/// is stopped by its deadline, a cancel or a dropped event (credential-sync spec → Transport seam →
+/// Timeouts). Every sink call, every recorded outcome and every batch handed out runs inside
+/// `checked`, so what arrives after the stop is dropped, even while the permit still holds.
 package final class SyncTransportAttempt: @unchecked Sendable {
     /// What `SyncTransportDeadline.run` throws for a stopped attempt.
     package struct Stopped: Error {
-        /// `timedOut` or `cancelled`.
+        /// `timedOut`, `cancelled`, or why an event was dropped.
         package let reason: SyncTransportError
         /// Nil when the call has returned. Otherwise it has not, 10 s after its cancel, and this
-        /// ends when it does; until then no other engine may be created on the database.
+        /// ends when it does.
         package let stillRunning: Task<Void, Never>?
     }
 
@@ -19,11 +19,23 @@ package final class SyncTransportAttempt: @unchecked Sendable {
 
     package init(_ permit: SyncAccountPermit) { self.permit = permit }
 
-    /// Runs `body` under the gate lock while the permit holds and the attempt is not stopped.
+    var gate: DeviceUpgradeAccess { permit.send.access }
+    var hasEnded: Bool { gate.serialized { stopped != nil } }
+
+    /// Runs `body` under the gate lock while the permit holds and the attempt is not stopped. If it
+    /// cannot run, or throws, the attempt stops there, so that no transport state is committed over
+    /// a page that was dropped.
     package func checked<T>(_ body: () throws -> T) throws -> T {
-        try permit.checked {
-            if let stopped { throw stopped }
-            return try body()
+        try gate.serialized {
+            do {
+                return try permit.checked {
+                    if let stopped { throw stopped }
+                    return try body()
+                }
+            } catch {
+                stop(error as? SyncTransportError ?? .other)
+                throw error
+            }
         }
     }
 
@@ -31,7 +43,7 @@ package final class SyncTransportAttempt: @unchecked Sendable {
     package func cancel() { stop(.cancelled) }
 
     fileprivate func stop(_ reason: SyncTransportError) {
-        permit.send.access.serialized {
+        gate.serialized {
             guard stopped == nil else { return }
             stopped = reason
             onStop?(reason)
@@ -39,7 +51,7 @@ package final class SyncTransportAttempt: @unchecked Sendable {
     }
 
     fileprivate func whenStopped(_ handler: @escaping @Sendable (SyncTransportError) -> Void) {
-        permit.send.access.serialized {
+        gate.serialized {
             if let stopped { handler(stopped) } else { onStop = handler }
         }
     }
@@ -65,9 +77,9 @@ package struct SyncTransportDeadline: Sendable {
     }
 
     /// Runs `call` and returns its result, or throws its error. The attempt is stopped after
-    /// `limit`, or when the calling task is cancelled. The call is then cancelled, its result no
-    /// longer counts, and this throws `SyncTransportAttempt.Stopped` once the call has returned,
-    /// or after 10 s if it has not.
+    /// `limit`, when the calling task is cancelled, or when an event is dropped. The call is then
+    /// cancelled, its result no longer counts, and this throws `SyncTransportAttempt.Stopped` once
+    /// the call has returned, or after 10 s if it has not.
     package func run<Value: Sendable>(_ attempt: SyncTransportAttempt, limit: Duration = standard,
                                       _ call: @escaping @Sendable () async throws -> Value) async throws -> Value {
         let (events, signal) = AsyncStream<Event<Value>>.makeStream()
@@ -87,6 +99,8 @@ package struct SyncTransportDeadline: Sendable {
             for await event in events {
                 switch event {
                 case .returned(let result):
+                    // The task still holds what the call used, the engine included, until it ends.
+                    await work.value
                     if let stopped { throw SyncTransportAttempt.Stopped(reason: stopped, stillRunning: nil) }
                     return try result.get()
                 case .stopped(let reason):

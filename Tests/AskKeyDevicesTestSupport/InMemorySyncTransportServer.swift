@@ -153,8 +153,7 @@ public final class InMemorySyncServer: @unchecked Sendable {
     private func refusal(of save: SyncOutboundRecord, in zone: Zone) -> SyncSendOutcome? {
         let current = zone.records[save.name.text]
         if overwrites || current?.systemFields == save.systemFields { return nil }
-        // Without a current record, the one this save was to replace is gone.
-        return current.map(SyncSendOutcome.changedOnServer) ?? .failed(.other)
+        return current.map(SyncSendOutcome.changedOnServer) ?? .failed(.recordMissing)
     }
 
     private func store(_ record: SyncFetchedRecord, in zone: inout Zone) -> Data {

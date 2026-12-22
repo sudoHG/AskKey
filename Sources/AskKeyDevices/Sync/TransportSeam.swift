@@ -14,8 +14,8 @@ public protocol SyncTransport: Sendable {
     /// complete fetch: every page up to the server's current state staged, and the last transport
     /// state committed. Any error means an incomplete fetch, which keeps the pages it committed.
     /// An expired change token restarts inside the call and reads the whole zone, which reports no
-    /// deletions from before the restart. `limit` replaces the standard deadline, for a fetch that
-    /// timed out before without committing a page.
+    /// deletions from before the restart. `limit` is the deadline, longer than the standard one
+    /// after a fetch that timed out without committing a page.
     func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError)
 
     /// Sends one batch, in one call with one deadline. Returns one outcome for every record the
@@ -28,9 +28,11 @@ public protocol SyncTransport: Sendable {
                       permit: SyncPermit) async throws(SyncTransportError) -> [SyncRecordName: SyncFetchedRecord]
 
     /// Stages the whole zone page by page, without a transport state. Returns only once all of it
-    /// was read; a record that could not be read is left out of its page, and the scan throws. A
-    /// caller with a `SyncPermit` passes its `accountPermit`.
-    func scanZone(zone: SyncID, permit: SyncAccountPermit, sink: any SyncInboundSink) async throws(SyncTransportError)
+    /// was read; a record that could not be read is left out of its page, and the scan throws.
+    /// `limit` is as for `fetch`, for each of the scan's operations. A caller with a `SyncPermit`
+    /// passes its `accountPermit`.
+    func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration,
+                  sink: any SyncInboundSink) async throws(SyncTransportError)
 
     /// Succeeds, changing nothing, when the zone exists.
     func createZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError)
@@ -50,15 +52,19 @@ public extension SyncTransport {
     func fetch(zone: SyncID, permit: SyncPermit, sink: any SyncInboundSink) async throws(SyncTransportError) {
         try await fetch(zone: zone, permit: permit, limit: SyncTransportDeadline.standard, sink: sink)
     }
+
+    func scanZone(zone: SyncID, permit: SyncAccountPermit, sink: any SyncInboundSink) async throws(SyncTransportError) {
+        try await scanZone(zone: zone, permit: permit, limit: SyncTransportDeadline.standard, sink: sink)
+    }
 }
 
-/// Takes what a fetch or scan reads. The transport makes each call under the permit's gate lock,
-/// and never after the fetch has returned, so both are synchronous and keep to local storage. If one
-/// throws, the transport drops the rest of the fetch, and the next fetch delivers it again from the
-/// last committed state.
+/// Takes what a fetch or scan reads. The transport makes each call under the permit's gate lock, so
+/// both are synchronous and keep to local storage. If one throws, the transport drops the rest of
+/// the fetch, and the next fetch delivers it again from the last committed state. A transport state
+/// can also come between calls, unless the last call ended early.
 public protocol SyncInboundSink: Sendable {
-    /// Commits the page, with its transport state if it has one, in one transaction. A page can
-    /// arrive again if its transport state was not committed.
+    /// Commits the page in one transaction. A page arrives again if the transport state that covers
+    /// it was not committed.
     func stage(_ page: SyncInboundPage) throws
     /// Commits a transport state that covers only pages already staged.
     func saveTransportState(_ state: Data) throws
@@ -68,12 +74,10 @@ public struct SyncInboundPage: Equatable, Sendable {
     public var records: [SyncFetchedRecord]
     /// The names of deleted records, as received.
     public var deletions: [String]
-    public var transportState: Data?
 
-    public init(records: [SyncFetchedRecord], deletions: [String] = [], transportState: Data? = nil) {
+    public init(records: [SyncFetchedRecord], deletions: [String] = []) {
         self.records = records
         self.deletions = deletions
-        self.transportState = transportState
     }
 }
 
@@ -135,8 +139,12 @@ public struct SyncOutboundRecord: Equatable, Sendable {
     }
 }
 
-/// What one send carries. A batch names each record once.
+/// What one send carries. A batch names each record once, and cannot be built over its bounds.
 public struct SyncOutboundBatch: Equatable, Sendable {
+    public static let maximumRecordCount = 200
+    /// The most `body` bytes that a batch holds outside assets.
+    public static let maximumInlineByteCount = 1_000_000
+
     public let saves: [SyncOutboundRecord]
     public let deletions: [SyncRecordName]
     /// Saved whole or not at all, and never split.
@@ -148,9 +156,20 @@ public struct SyncOutboundBatch: Equatable, Sendable {
         self.atomic = atomic
     }
 
-    /// Records that are each saved or refused on their own.
-    public static func records(_ saves: [SyncOutboundRecord]) -> SyncOutboundBatch {
-        SyncOutboundBatch(saves: saves)
+    /// The next batch of `queue`, in its order: as many records as fit the bounds, or one whose
+    /// body goes into an asset, alone. Each is saved or refused on its own. `saves` says which were
+    /// taken; it is empty only for an empty queue.
+    public static func records(from queue: some Sequence<SyncOutboundRecord>) -> SyncOutboundBatch {
+        var saves: [SyncOutboundRecord] = []
+        var inlineByteCount = 0
+        for record in queue {
+            let usesAsset = SyncSealing.usesAsset(sealedCount: record.body.count)
+            if usesAsset, saves.isEmpty { return SyncOutboundBatch(saves: [record]) }
+            inlineByteCount += record.body.count
+            guard !usesAsset, saves.count < maximumRecordCount, inlineByteCount <= maximumInlineByteCount else { break }
+            saves.append(record)
+        }
+        return SyncOutboundBatch(saves: saves)
     }
 
     /// An append, atomic. When it is refused, the record at fault says why and the others are
@@ -160,9 +179,9 @@ public struct SyncOutboundBatch: Equatable, Sendable {
         SyncOutboundBatch(saves: [tip, statement] + (recoveryEnvelope.map { [$0] } ?? []), atomic: true)
     }
 
-    /// Superseded recovery envelopes, the only records a member deletes.
-    public static func deletion(ofRecoveryEnvelopes digests: [SyncDigest]) -> SyncOutboundBatch {
-        SyncOutboundBatch(deletions: digests.map(SyncRecordName.recoveryEnvelope))
+    /// The next batch of superseded recovery envelopes, the only records a member deletes.
+    public static func deletions(from digests: [SyncDigest]) -> SyncOutboundBatch {
+        SyncOutboundBatch(deletions: digests.prefix(maximumRecordCount).map(SyncRecordName.recoveryEnvelope))
     }
 
     /// The outcomes of a call that ended with `error`: records already reported keep theirs, and
@@ -191,7 +210,7 @@ public enum SyncTransportError: Error, Equatable, Sendable {
     /// The transport's own deadline passed.
     case timedOut
     /// Nothing was tried: an earlier fetch or send has still not returned, although it was
-    /// cancelled, and the engine cannot be used or replaced until it does.
+    /// cancelled, and its engine cannot be replaced until it does.
     case notResponding
     /// `cancelAll()` or the calling task's cancellation.
     case cancelled
@@ -201,6 +220,9 @@ public enum SyncTransportError: Error, Equatable, Sendable {
     case rateLimited(retryAfter: TimeInterval?)
     /// The library's zone does not exist, or no longer does.
     case zoneMissing
+    /// The record that a save was to replace is gone. It can be saved again as a new one, without
+    /// system fields.
+    case recordMissing
     /// CloudKit refused the request for its size.
     case tooLarge
     /// The permit no longer holds, or is for another account or library.

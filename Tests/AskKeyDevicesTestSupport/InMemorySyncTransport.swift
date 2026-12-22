@@ -1,10 +1,10 @@
 import AskKeyDevices
 import Foundation
 
-/// One device's `SyncTransport` on an `InMemorySyncServer`, under the same attempts and deadline as
-/// the CloudKit one. Like the engine, a fetch commits each page first and the transport state that
-/// covers it after. To restart a device, create another transport with the same device name and the
-/// state its sink committed.
+/// One device's `SyncTransport` on an `InMemorySyncServer`, under the same attempts, deadline and
+/// engine slot as the CloudKit one. A fetch commits each page first and the transport state that
+/// covers it after. A scan is one operation. To restart a device, create another transport with the
+/// same device name and the state its sink committed.
 public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     public enum Call: Hashable, Sendable {
         case fetch, send, fetchRecords, scanZone, createZone, deleteZone, libraryZones
@@ -25,10 +25,12 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         private let cancel = AsyncStream<Void>.makeStream()
         private let gate = AsyncStream<Void>.makeStream()
         private let end = AsyncStream<Void>.makeStream()
+        private let engineIsStuck: @Sendable () -> Bool
 
-        fileprivate init(_ point: Point, ignoresCancel: Bool) {
+        fileprivate init(_ point: Point, ignoresCancel: Bool, engineIsStuck: @escaping @Sendable () -> Bool) {
             self.point = point
             self.ignoresCancel = ignoresCancel
+            self.engineIsStuck = engineIsStuck
         }
 
         /// Returns once the call waits here.
@@ -39,6 +41,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         public func release() async {
             gate.continuation.finish()
             for await _ in end.stream {}
+            while engineIsStuck() { await Task.yield() }
         }
 
         fileprivate func wait() async {
@@ -60,42 +63,56 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     }
 
     private struct Run: Sendable {
-        let attempt: SyncTransportAttempt
+        let authority: any Authority
         let failure: Failure?
         let hold: Hold?
 
-        /// One round trip: the server does its work under the permit and attempt check, and its
-        /// answer is dropped if either has ended by the time it arrives.
+        /// One round trip: the server does its work only while the call has its authority, and its
+        /// answer is dropped if that has ended by the time it arrives.
         func roundTrip<T>(_ work: () throws -> T) async throws -> T {
             if let hold, hold.point == .request { await hold.wait() }
-            let result = try attempt.checked(work)
+            let result = try authority.checked { Result(catching: work) }
             if let hold, hold.point == .reply { await hold.wait() }
-            return try attempt.checked { result }
+            return try authority.checked { result }.get()
         }
 
         func stage(_ page: SyncInboundPage, in sink: any SyncInboundSink) throws {
             guard !page.records.isEmpty || !page.deletions.isEmpty else { return }
-            try attempt.checked { try sink.stage(page) }
+            try authority.checked { try sink.stage(page) }
+        }
+    }
+
+    /// Like CKSyncEngine, it remembers what it delivered, whether or not that was committed.
+    private final class Engine: @unchecked Sendable {
+        let delivery: SyncEngineDelivery
+        var position: Data?
+        var sink: (any SyncInboundSink)?
+
+        init(_ delivery: SyncEngineDelivery, position: Data?) {
+            self.delivery = delivery
+            self.position = position
         }
     }
 
     private let server: InMemorySyncServer
     private let device: String
     private let deadline: SyncTransportDeadline
+    private let slot: SyncEngineSlot<Engine>
     private let lock = NSLock()
-    private var state: Data?
+    private var committed: Data?
+    private var lastEngine: Engine?
     private var limit: Int?
     private var unreadable: [String: SyncTransportError] = [:]
     private var failures: [Call: [Failure]] = [:]
     private var holds: [Call: Hold] = [:]
-    private var running: [ObjectIdentifier: SyncTransportAttempt] = [:]
-    private var engineIsStuck = false
+    private var operations: [ObjectIdentifier: SyncTransportAttempt] = [:]
 
     public init(server: InMemorySyncServer, device: String, state: Data? = nil, clock: any Clock<Duration> = SuspendingClock()) {
         self.server = server
         self.device = device
-        self.state = state
+        committed = state
         deadline = SyncTransportDeadline(clock: clock)
+        slot = SyncEngineSlot(deadline: deadline)
     }
 
     /// The most changes in one page; nil puts them all in one.
@@ -122,30 +139,38 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
 
     /// Makes the next such call wait, a fetch or scan at its first page.
     public func holdNext(_ call: Call, at point: Hold.Point = .reply, ignoringCancel: Bool = false) -> Hold {
-        let hold = Hold(point, ignoresCancel: ignoringCancel)
+        let hold = Hold(point, ignoresCancel: ignoringCancel) { [slot] in slot.isStuck }
         lock.withLock { holds[call] = hold }
         return hold
+    }
+
+    /// The last engine that fetched, retired or not, reports its state between calls.
+    public func reportEngineState() {
+        guard let engine = lock.withLock({ lastEngine }) else { return }
+        try? saveState(of: engine)
     }
 
     // MARK: SyncTransport
 
     public func fetch(zone: SyncID, permit: SyncPermit, limit: Duration,
                       sink: any SyncInboundSink) async throws(SyncTransportError) {
-        let from = lock.withLock { state }
-        try await perform(.fetch, permit.accountPermit(for: zone), limit: limit) { run in
-            try await self.read(run, zone: zone, from: from) { page, token in
+        _ = try permit.accountPermit(for: zone)
+        try await onEngine(.fetch, permit, limit: limit) { run, engine in
+            engine.sink = sink
+            self.lock.withLock { self.lastEngine = engine }
+            try await self.read(run, zone: zone, engine: engine) { page in
                 try run.stage(page, in: sink)
-                try run.attempt.checked { try sink.saveTransportState(token) }
-                self.lock.withLock { self.state = token }
+                try self.saveState(of: engine)
             }
         }
     }
 
-    public func scanZone(zone: SyncID, permit: SyncAccountPermit, sink: any SyncInboundSink) async throws(SyncTransportError) {
+    public func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration,
+                         sink: any SyncInboundSink) async throws(SyncTransportError) {
         let unreadable = unreadableRecords
-        try await perform(.scanZone, permit) { run in
+        try await plain(.scanZone, permit, limit: limit) { run in
             var failed: SyncTransportError?
-            try await self.read(run, zone: zone, from: nil) { page, _ in
+            try await self.read(run, zone: zone) { page in
                 var page = page
                 failed = failed ?? page.records.lazy.compactMap { unreadable[$0.name] }.first
                 page.records.removeAll { unreadable[$0.name] != nil }
@@ -158,7 +183,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     public func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome] {
         let unreadable = unreadableRecords
         do {
-            return try await perform(.send, permit.accountPermit) { run in
+            return try await onEngine(.send, permit) { run, _ in
                 let count = run.failure?.progress ?? .max
                 let done = count == 0 ? [] : try await run.roundTrip { try self.server.apply(batch, first: count, in: permit.libraryID) }
                 let reported = done.prefix(run.failure?.reported ?? .max).map { name, outcome in
@@ -176,33 +201,61 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     public func fetchRecords(named names: [SyncRecordName], zone: SyncID,
                              permit: SyncPermit) async throws(SyncTransportError) -> [SyncRecordName: SyncFetchedRecord] {
         let unreadable = unreadableRecords
-        return try await plain(.fetchRecords, permit.accountPermit(for: zone)) {
+        return try await request(.fetchRecords, permit.accountPermit(for: zone)) {
             if let error = names.lazy.compactMap({ unreadable[$0.text] }).first { throw error }
             return try self.server.records(named: names, in: zone, for: self.device)
         }
     }
 
     public func createZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) {
-        try await plain(.createZone, permit.accountPermit(for: zone)) { self.server.createZone(zone) }
+        try await request(.createZone, permit.accountPermit(for: zone)) { self.server.createZone(zone) }
     }
 
     public func deleteZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) {
-        try await plain(.deleteZone, permit.accountPermit(for: zone)) { self.server.deleteZone(zone) }
+        try await request(.deleteZone, permit.accountPermit(for: zone)) { self.server.deleteZone(zone) }
     }
 
     public func libraryZones(permit: SyncAccountPermit) async throws(SyncTransportError) -> [SyncID] {
-        try await plain(.libraryZones, permit) { self.server.libraries }
+        try await request(.libraryZones, permit) { self.server.libraries }
     }
 
     public func cancelAll() {
-        for attempt in lock.withLock({ Array(running.values) }) { attempt.cancel() }
+        slot.cancel()
+        for attempt in lock.withLock({ Array(operations.values) }) { attempt.cancel() }
     }
 
     // MARK: Calls
 
-    private func plain<T: Sendable>(_ call: Call, _ permit: SyncAccountPermit,
-                                    _ work: @escaping @Sendable () throws -> T) async throws(SyncTransportError) -> T {
-        try await perform(call, permit) { run in
+    private func onEngine<T: Sendable>(
+        _ call: Call, _ permit: SyncPermit, limit: Duration = SyncTransportDeadline.standard,
+        _ work: @escaping @Sendable (Run, Engine) async throws -> T
+    ) async throws(SyncTransportError) -> T {
+        do {
+            return try await slot.run(permit, limit: limit, make: { Engine($0, position: lock.withLock { committed }) }) { engine in
+                try await self.start(call, under: engine.delivery) { try await work($0, engine) }
+            }
+        } catch { throw error as? SyncTransportError ?? .other }
+    }
+
+    private func plain<T: Sendable>(
+        _ call: Call, _ permit: SyncAccountPermit, limit: Duration = SyncTransportDeadline.standard,
+        _ work: @escaping @Sendable (Run) async throws -> T
+    ) async throws(SyncTransportError) -> T {
+        guard !slot.isStuck else { throw .notResponding }
+        let attempt = SyncTransportAttempt(permit)
+        lock.withLock { operations[ObjectIdentifier(attempt)] = attempt }
+        defer { lock.withLock { _ = operations.removeValue(forKey: ObjectIdentifier(attempt)) } }
+        do {
+            return try await deadline.run(attempt, limit: limit) { try await self.start(call, under: attempt, work) }
+        } catch let stop as SyncTransportAttempt.Stopped {
+            throw stop.reason
+        } catch { throw error as? SyncTransportError ?? .other }
+    }
+
+    /// A plain operation of one round trip.
+    private func request<T: Sendable>(_ call: Call, _ permit: SyncAccountPermit,
+                                      _ work: @escaping @Sendable () throws -> T) async throws(SyncTransportError) -> T {
+        try await plain(call, permit) { run in
             if let failure = run.failure, failure.progress == 0 { throw failure.error }
             let result = try await run.roundTrip(work)
             if let failure = run.failure { throw failure.error }
@@ -210,55 +263,40 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         }
     }
 
-    /// Runs one call as one attempt. Only a fetch or send, which use the engine, can leave it stuck.
-    private func perform<T: Sendable>(_ call: Call, _ permit: SyncAccountPermit, limit: Duration = SyncTransportDeadline.standard,
-                                      _ work: @escaping @Sendable (Run) async throws -> T) async throws(SyncTransportError) -> T {
-        let usesEngine = call == .fetch || call == .send
-        let attempt = SyncTransportAttempt(permit)
-        let run: Run? = lock.withLock {
-            guard !usesEngine || !engineIsStuck else { return nil }
-            running[ObjectIdentifier(attempt)] = attempt
-            let failure = failures[call]?.isEmpty == false ? failures[call]!.removeFirst() : nil
-            return Run(attempt: attempt, failure: failure, hold: holds.removeValue(forKey: call))
+    private func start<T>(_ call: Call, under authority: any Authority, _ work: (Run) async throws -> T) async throws -> T {
+        let run = lock.withLock {
+            Run(authority: authority, failure: failures[call]?.isEmpty == false ? failures[call]!.removeFirst() : nil,
+                hold: holds.removeValue(forKey: call))
         }
-        guard let run else { throw .notResponding }
-        defer { lock.withLock { _ = running.removeValue(forKey: ObjectIdentifier(attempt)) } }
-        do {
-            let result = try await deadline.run(attempt, limit: limit) { try await work(run) }
-            run.hold?.callEnded()
-            return result
-        } catch let stop as SyncTransportAttempt.Stopped {
-            guard let stillRunning = stop.stillRunning else {
-                run.hold?.callEnded()
-                throw stop.reason
-            }
-            if usesEngine { lock.withLock { engineIsStuck = true } }
-            Task {
-                await stillRunning.value
-                if usesEngine { self.lock.withLock { self.engineIsStuck = false } }
-                run.hold?.callEnded()
-            }
-            throw stop.reason
-        } catch {
-            run.hold?.callEnded()
-            throw error as? SyncTransportError ?? .other
+        defer { run.hold?.callEnded() }
+        return try await work(run)
+    }
+
+    private func saveState(of engine: Engine) throws {
+        try engine.delivery.checked {
+            guard let sink = engine.sink, let position = engine.position else { return }
+            try sink.saveTransportState(position)
+            lock.withLock { committed = position }
         }
     }
 
-    /// Reads the zone's changes since `from`, page by page, starting over when that token expired.
-    private func read(_ run: Run, zone: SyncID, from: Data?, commit: (SyncInboundPage, Data) throws -> Void) async throws {
-        var token = from
+    /// Reads the zone's changes since the engine's position, page by page, starting over when that
+    /// token expired. Without an engine it reads the whole zone.
+    private func read(_ run: Run, zone: SyncID, engine: Engine? = nil, commit: (SyncInboundPage) throws -> Void) async throws {
+        var token = engine?.position
         var pages = 0
         var moreComing = true
         while moreComing {
             if let failure = run.failure, failure.progress == pages { throw failure.error }
             guard let changes = try await run.roundTrip({
-                try server.changes(in: zone, for: device, since: token, limit: pageSize)
+                let changes = try server.changes(in: zone, for: device, since: token, limit: pageSize)
+                if let changes { engine?.position = changes.token }
+                return changes
             }) else {
                 token = nil
                 continue
             }
-            try commit(changes.page, changes.token)
+            try commit(changes.page)
             token = changes.token
             pages += 1
             moreComing = changes.moreComing
@@ -266,3 +304,10 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         if let failure = run.failure { throw failure.error }
     }
 }
+
+private protocol Authority: Sendable {
+    func checked<T>(_ body: () throws -> T) throws -> T
+}
+
+extension SyncTransportAttempt: Authority {}
+extension SyncEngineDelivery: Authority {}
