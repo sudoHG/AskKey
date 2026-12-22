@@ -8,7 +8,7 @@ It amends [ADR 0001](0001-domain-storage-and-schema.md) (storage), [ADR 0002](00
 
 [Maintainer decisions](#maintainer-decisions) records the choices the maintainer made on 2026-12-11, and the Decision sections follow them. Byte layouts, domain labels and test vectors are fixed in the [implementation specification](../specs/credential-sync.md), as [#282](https://github.com/sudoHG/AskKey/issues/282) did for ADR 0013.
 
-Corrected on 2026-12-15 with the implementation specification ([#434](https://github.com/sudoHG/AskKey/issues/434)): C1–C5, A1–A8.
+Corrected on 2026-12-15 with the implementation specification ([#434](https://github.com/sudoHG/AskKey/issues/434)): C1–C5, A1–A8. Updated on 2026-12-22 with the result of the real-Mac check of CKSyncEngine, T1 ([report](https://github.com/sudoHG/AskKey/issues/434#issuecomment-7935030513)).
 
 ## Context
 
@@ -24,7 +24,7 @@ Today every Mac holds an independent library:
 CloudKit facts measured on the maintainer's devices ([#281](https://github.com/sudoHG/AskKey/issues/281#issuecomment-6744230914), [#290](https://github.com/sudoHG/AskKey/issues/290#issuecomment-6869315778), ADR 0015):
 
 - Pushes to a Mac app idling in the background were lost or late. A fetch of a known record took about 0.23 s.
-- Re-saving a subscription lost about a minute of pushes. Production accepts a subscription only after it exists in Development.
+- Re-saving a subscription lost about a minute of pushes. Production accepts a query subscription only after it exists in Development; T1 found that a database subscription needs no such step.
 - At the default quality of service, an operation once stalled the Mac's device traffic for 20 minutes.
 
 ADR 0004 constrains any sync. ADR 0012 left its upload and sync requirements binding on later stages.
@@ -62,6 +62,7 @@ ADR 0004 constrains any sync. ADR 0012 left its upload and sync requirements bin
 - **A departed Mac that is still signed in.** It can fork the membership chain, which freezes sync on every Mac that sees the fork. If it also deletes the real statement, a member that has not yet fetched its departure follows its branch until a member saves that statement again, or until the person compares the Devices lists.
 - **Metadata.** Apple sees counts, padded sizes, change times and which device saved each record.
 - **Delay.** A restriction made on another Mac takes effect at the next fetch.
+- **Slow links.** Below about 0.5 Mbit/s, a credential of the largest size (32 MiB sealed) cannot be uploaded, so no change to it leaves that Mac, a Hide included, until the link is faster; only a deletion does. Other credentials are not held up (decision 11).
 
 ## Decision
 
@@ -222,11 +223,11 @@ The joining Mac must be in no library. Both Macs need macOS 26, a Secure Enclave
   - the record name, vector and digest of its newest version of each record that CloudKit has confirmed saved;
   - its open conflict branches.
 
-  A leaving Mac saves a **final head** once its sends are confirmed, and its Leave names it. A head whose counter is not above the last one seen from that member is ignored. A listed version counts as present when this Mac's version dominates it, or equals it with the same digest. If one is still missing 10 minutes after a fetch, the Mac says that changes from that member have not arrived, and treats nothing as deleted.
+  A leaving Mac saves a **final head** once its sends are confirmed, or once the person chooses to leave without them, and its Leave names it. A head whose counter is not above the last one seen from that member is ignored. A listed version counts as present when this Mac's version dominates it, or equals it with the same digest. If one is still missing 10 minutes after a fetch, the Mac says that changes from that member have not arrived, and treats nothing as deleted.
 - **Delivery.** Sync is not latency-critical, and push is only a hint (#281).
   - A Mac fetches at launch, wake and screen unlock, when the management window opens, on a push, before every send, and every 5 minutes while it runs. It sends a local change at once.
   - The engine is CKSyncEngine, with automatic sync off; the App calls `fetchChanges` and `sendChanges` itself (decision 11).
-  - The delegate's `nextFetchChangesOptions` limits fetches to the library zone. An operation group asks for ADR 0015's user-initiated quality of service, with its 30 s request timeout and a resource timeout long enough for an asset.
+  - The delegate's `nextFetchChangesOptions` limits fetches to the library zone. An operation group asks for ADR 0015's user-initiated quality of service, with its 30 s request timeout. CloudKit ignores the resource timeout while a large asset uploads (T1), so the App cancels a call that has run for 600 s and tries again later (longer only for a fetch that made no progress).
   - The engine's state serialization arrives as a separate `stateUpdate` event, and is saved only after every change it covers has been applied, or staged as ciphertext, in the vault.
   - When ADR 0015's device-state gate closes, the App cancels the engine's operations. Apple allows a cancelled operation to complete anyway, so every completion is checked against the originating account, library and gate generation before it stages, applies, saves engine state or marks a send done; a stale completion is dropped and fetched again.
   - On an account change the engine clears its pending changes. The outbound queue in the sync tables remains the source, and is queued again after sign-in.
@@ -277,7 +278,7 @@ While a conflict is open, the restrictions in step 4 hold, and everything else s
   - The Remove rotates the key. It also lists the departed Mac's versions that the remover applied and that were eligible (see Departed entries under Membership).
   - The person is asked whether that Mac is lost or out of their control. **Yes** puts every credential it could read on **Credentials to Change**. **No** (the Mac was replaced or reset) adds one collapsed entry, which expands to the full list.
   - The screen says that versions the departed Mac wrote, and that the remover listed, stay in force: removal does not undo its edits.
-- **Leave.** On the departing Mac, with system authentication, the person chooses **Leave Sync**. The Mac sends what is queued, saves its final head and appends a Leave that names it. The other members add an entry that asks the same "lost or out of control?" question as a Remove. Every member that applies the Leave appends the Rotate that lists it, once it has processed the versions the final head names or after 10 minutes (see Pending Leaves under Membership); the leaver's versions that head names apply without a prompt. If the leaver was the last member, no Rotate follows, and a recovery key it set stays set for a restore. Cancelling a join is a Leave.
+- **Leave.** On the departing Mac, with system authentication, the person chooses **Leave Sync**. The Mac sends what is queued, or leaves without it if the person chooses so after a send that could not be confirmed, saves its final head and appends a Leave that names it. The other members add an entry that asks the same "lost or out of control?" question as a Remove. Every member that applies the Leave appends the Rotate that lists it, once it has processed the versions the final head names or after 10 minutes (see Pending Leaves under Membership); the leaver's versions that head names apply without a prompt. If the leaver was the last member, no Rotate follows, and a recovery key it set stays set for a restore. Cancelling a join is a Leave.
 - **Local erase and identity reset.** Each tries to publish a Leave for at most 10 seconds, then proceeds without waiting, as ADR 0013 requires. Erase deletes the envelopes, sync tables and engine state with the rest of the library. A reset stops sync and keeps the local credentials, even when the old identity cannot sign a Leave, and says that another member must remove the old admission and that returning needs a fresh pairing. A Mac erased or reset offline stays a member until it is removed from another member.
 - **Re-encryption.** After a rotation, the rotating Mac re-encrypts every item from its own stored signed bytes, never from what CloudKit holds at that moment. Other members re-encrypt only versions they hold that it lacks and that are eligible (Receiving a version, step 3). The inner bytes stay the same, header included, so the signatures, the admission and the original epoch stay intact.
 - **Protection is per member.** A member stops exposing its new writes only once it holds the new epoch.
@@ -419,6 +420,7 @@ The README and its translation:
 - what syncs and what stays on each Mac; that Allow applies on every Mac that uses Allow from other Macs, and that a Mac with this off keeps its own Allow, which any change from another Mac resets;
 - that removing a Mac rotates the key, but that Mac keeps everything it received, and other Macs stay exposed until they switch, so the person should change and revoke those credentials;
 - the optional recovery key: shown once, it opens the library with the iCloud data alone, and restoring founds a new library;
+- that a very large credential, and a Hide of it, does not sync over a very slow connection;
 - that sync is not backup, and that it uses iCloud storage; the iPhone never stores credentials.
 
 SECURITY.md:
@@ -448,6 +450,7 @@ The maintainer decided these on 2026-12-11. The numbers are those of revision 4,
 10. **A Mac that learns it was removed.** It keeps its library and offers Erase Local Data. Rejected: erasing itself, which a thief avoids by keeping the Mac offline, and which would suggest that removal deletes data.
 11. **CKSyncEngine.** CKSyncEngine with automatic sync off, accepting that a save already handed to CloudKit can complete after the gate closes. The real-Mac check comes before the implementation specification. Rejected as the default: a hand-rolled layer on the inbox transport, which becomes the fallback if the engine ignores the operation group or stalls.
     - *Ordering exception (A8, 2026-12-15):* the implementation specification was published while the real-Mac check (T1) runs; the transport contract (T9a) and every task that depends on it wait for T1's report.
+    - *Confirmed on 2026-12-22, after T1:* the engine stays, and the fallback is dropped. With automatic sync off, the engine started no fetch or send of its own, failed after 30 s at 100% packet loss, kept atomic batches whole, and delivered a page again after a rebuild. It ignored the operation group's resource timeout during a large asset upload, but so did a plain CloudKit operation, so on that point the fallback would gain nothing. The App keeps a 600 s deadline of its own instead. The maintainer accepted the cost: below about 0.5 Mbit/s, a credential of the largest size (32 MiB sealed) never finishes uploading. That holds for every version of it except a deletion, so a Hide of such a credential does not reach the other Macs from that link either. Other credentials are not held up.
 
 ### Rejected alternatives
 
@@ -465,13 +468,16 @@ The maintainer decided these on 2026-12-11. The numbers are those of revision 4,
 
 ### Not verified
 
-- **The engine in manual mode:** whether CKSyncEngine honors the operation group's quality of service and timeouts, including for assets, and what a failed `fetchChanges` or `sendChanges` does with automatic sync off.
-- **Its subscription:** whether it still creates or saves its database subscription with automatic sync off, whether Production accepts that subscription without a Development step, and whether its pushes wake the iPhone app.
+T1 answered most of this list on 2026-12-22, on one Mac with macOS 27: the engine in manual mode, its timeouts, its subscription, its atomic batches, the signing speed (a median of 14.5 ms for ML-DSA-65 in the Secure Enclave) and the asset size (32 MiB + 28 bytes). The [specification](../specs/credential-sync.md) states what follows from it. These remain, for the real-Mac acceptance (T18):
+
+- **macOS 26:** T1 ran on macOS 27.0.1, and sync supports macOS 26.
+- **The engine's quality of service:** the engine's operations carry the operation group's setting, but its effect cannot be observed.
+- **Pushes:** whether they reach a second Mac reliably, whether a second Mac's engine leaves the existing subscription alone, whether writes to an inbox zone also push, and whether a push wakes the iPhone app.
+- **Fetches:** how large a page with several assets is, whether a cancelled download resumes, and how the engine reports an expired change token.
 - **Skipped versions:** whether a zone fetch skips superseded versions; Apple's documentation does not say. The version rule works either way.
-- **Cost and speed:** the cost of fetching every 5 minutes, and how fast ML-DSA-65 signs in the Secure Enclave when a join uploads hundreds of credentials.
-- **Atomic batches:** how CKSyncEngine reports and retries a failed `atomicByZone` batch; Apple's pages do not say.
+- **Cost:** two hours of fetches every 5 minutes met no throttling; longer use is not measured.
 - **Recovery keys:** AskKey's derivation and a full recovery round trip. CryptoKit documents a seed initializer for software ML-KEM-768 keys on macOS 26.
-- **CloudKit limits:** the current asset size limit (the cited reference, from 2016, says 50 MB), and whether CloudKit keeps old record versions.
+- **CloudKit's history:** whether CloudKit keeps old record versions.
 
 ## Consequences
 
