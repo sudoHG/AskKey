@@ -120,9 +120,25 @@ extension SyncApplyTransaction {
     mutating func restrictDominating(_ id: String) throws {
         if let permission = arrival.content.permission {
             let allowRemote = environment.allowRemote
+            try noteRestriction()
             try updatePermission(id) { $0.applyRestriction(permission: permission, allowRemote: allowRemote) }
         }
         try restrictRow(id)
+    }
+
+    /// Adds the arrival to the versions whose restriction applied alone (`SyncRecordPayload.restrictedBy`). A merge
+    /// over the vector's limit leaves none, so no confirmation ends the restriction.
+    private func noteRestriction() throws {
+        guard var record = try tables.itemRecord(version.itemID) else { return }
+        var restricting: SyncVersionReference? = SyncVersionReference(version)
+        if record.payload.permission?.restricted != nil {
+            let earlier = try record.payload.restrictedBy?.vector()
+            restricting = earlier.flatMap { try? version.vector.merged(with: $0) }
+                .map { SyncVersionReference(digest: version.digest, vector: $0) }
+        }
+        guard restricting != record.payload.restrictedBy else { return }
+        record.payload.restrictedBy = restricting
+        try tables.save(record)
     }
 }
 

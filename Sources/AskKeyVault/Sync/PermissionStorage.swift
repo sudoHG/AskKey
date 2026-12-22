@@ -49,6 +49,11 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
     /// set, so a conflicting side offered again or a local change publishing nothing never ends it before the resolution
     /// decides at its apply; a version that dominates it, applied or confirmed here, clears it (`ConflictClose.swift`).
     package var awaitedResolution: SyncVersionReference?
+    /// On an original record: the versions whose restriction applied alone while a freeze held their content, their
+    /// vectors merged. A version built here that dominates it took them all in, so its confirmation ends
+    /// `SyncPermissionState.restricted` (#467 Astra R1-1 = Fable R1-3). Nil while `restricted` is set means some of
+    /// them are unknown, and only a version that applies here ends it.
+    package var restrictedBy: SyncVersionReference?
 
     package init(permission: SyncPermissionState? = nil) {
         self.permission = permission
