@@ -18,7 +18,8 @@ extension Vault {
     /// no longer makes eligible; the receiver calls it at the chain step, after a Remove or the Rotate that lists a
     /// Leave and before the fetch's items apply. It records Credentials to Change for every departure first, while
     /// the versions current at the departure are still current here (Fable R1-5). Every credential it restricts
-    /// is revalidated. Replayed, it finds the same versions held and changes nothing. Returns the withdrawn
+    /// is revalidated. Replayed, it finds the same versions held and changes nothing. An item whose own row does not open
+    /// is passed over, since nothing says who wrote its version (`syncUnreadableRecords`). Returns the withdrawn
     /// versions' digests, without the collisions', which were never accepted here.
     @discardableResult
     package func withdrawSyncVersions(context: SyncApplyContext) throws -> [SyncDigest] {
@@ -29,15 +30,15 @@ extension Vault {
             for exposure in environment.eligibility.state.exposures { try tables.recordExposure(exposure) }
             var changed = Set<String>()
             var groupsChanged = false
-            for record in try tables.itemRecords(kind: .credential) {
+            for record in try tables.readableRecords(kind: .credential) {
                 withdrawn += try store.withdrawCredential(tables, record, environment: environment, changed: &changed)
             }
-            for record in try tables.itemRecords(kind: .branch) {
+            for record in try tables.readableRecords(kind: .branch) {
                 if let digest = try store.withdrawBranch(tables, record, environment: environment, changed: &changed) {
                     withdrawn.append(digest)
                 }
             }
-            for record in try tables.itemRecords(kind: .group) {
+            for record in try tables.readableRecords(kind: .group) {
                 withdrawn += try store.withdrawGroup(tables, record, environment: environment, groupsChanged: &groupsChanged)
             }
             return SyncApplyStep(outcomes: [], changed: changed, groupsChanged: groupsChanged)
@@ -79,10 +80,13 @@ extension VaultStore {
             try tables.hold(SyncInboundItem(version: version, wrapEpoch: stored.wrapEpoch, systemFields: stored.systemFields),
                             reason: .endedAdmission)
         }
-        // A branch is covered by its original's eligible versions too, as on arrival (Astra R1-8).
+        // A branch is covered by its original's eligible versions too, as on arrival (Astra R1-8), unless those do not
+        // read.
         var side = try tables.coveringConflictSide(record, of: version, eligibility: environment.eligibility)
         if side == nil, version.kind == .branch {
-            side = try tables.coveringOwnVersion(record, of: version, eligibility: environment.eligibility)
+            side = try tables.ifReadable {
+                try tables.coveringOwnVersion(record, of: version, eligibility: environment.eligibility)
+            } ?? nil
         }
         guard let side else { return (version, false) }
         try tables.decideHeld(itemID: version.itemID, digest: version.digest, decision: .covered,
@@ -147,9 +151,7 @@ extension VaultStore {
             }
         }
         if change?.changed == true { changed.insert(id) }
-        if !lifted.isEmpty, try recomputeSyncLimits(tables, credentialID: id, original: record, now: environment.now) {
-            changed.insert(id)
-        }
+        if !lifted.isEmpty { try recomputeReadableLimits(tables, id, record, environment, &changed) }
         return digests
     }
 
@@ -161,7 +163,8 @@ extension VaultStore {
                                     changed: inout Set<String>) throws -> SyncDigest? {
         guard record.payload.closed != true, record.payload.withdrawn != true, record.payload.createdHere != true,
               let stored = record.payload.applied else { return nil }
-        let origin = try stored.version().originID.flatMap { try tables.itemRecord($0) }
+        // The branch is withdrawn though its original's row does not open.
+        let origin = try tables.ifReadable { try stored.version().originID.flatMap { try tables.itemRecord($0) } } ?? nil
         guard let withdrawn = try withdrawnVersion(tables, stored, of: origin, environment: environment) else { return nil }
         let version = withdrawn.version
         var branch = record
@@ -176,8 +179,17 @@ extension VaultStore {
         // The covered branch may have been the last decision (#466 Astra R1-5).
         if withdrawn.covered { try tables.fulfillHideIntentIfCurrent(origin.itemID) }
         if change?.changed == true { changed.insert(id) }
-        if try recomputeSyncLimits(tables, credentialID: id, original: origin, now: environment.now) { changed.insert(id) }
+        try recomputeReadableLimits(tables, id, origin, environment, &changed)
         return version.digest
+    }
+
+    /// `recomputeSyncLimits`, or no change to the row's limits when a row they come from does not open.
+    private func recomputeReadableLimits(_ tables: SyncTables, _ id: String, _ original: SyncItemRecord,
+                                         _ environment: SyncApplyEnvironment, _ changed: inout Set<String>) throws {
+        let isChanged = try tables.ifReadable {
+            try recomputeSyncLimits(tables, credentialID: id, original: original, now: environment.now)
+        }
+        if isChanged == true { changed.insert(id) }
     }
 
     /// A group from the departing admission: its conflict sides leave for holds, and an applied version returns to

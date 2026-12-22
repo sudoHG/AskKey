@@ -75,6 +75,14 @@ struct SyncItemRecord {
     }
 }
 
+/// A `sync_records` row that does not open, by its plaintext columns. What arrives for its item fails, and a departure,
+/// a remote Hide or a conflict no longer reaches its credential, which keeps the permission stored in its own row.
+package struct SyncUnreadableRecord: Equatable, Sendable {
+    /// Nil when even that column holds no item ID.
+    package let itemID: SyncID?
+    package let credentialID: String?
+}
+
 extension SyncTables {
     func itemRecord(_ itemID: SyncID) throws -> SyncItemRecord? {
         try row(.records, where: ["item_id": itemID.rawValue]).map(Self.itemRecord)
@@ -85,15 +93,35 @@ extension SyncTables {
         try row(.records, where: ["credential_id": credentialID]).map(Self.itemRecord)
     }
 
-    /// Every record of `kind`, in key order.
+    /// Every record of `kind`, in key order. One row that does not open refuses them all, so nothing that a pass runs
+    /// uses this.
     func itemRecords(kind: SyncItemKind) throws -> [SyncItemRecord] {
         try rows(.records, where: ["kind": Int64(kind.rawValue)]).map(Self.itemRecord)
+    }
+
+    /// Every record of `kind` that opens, in key order, for the scans of a pass: a row that does not open concerns its
+    /// own item alone.
+    func readableRecords(kind: SyncItemKind) throws -> [SyncItemRecord] { try scannedRecords(kind: kind).readable }
+
+    /// The records of `kind`, or of every kind, that open, and those that do not.
+    func scannedRecords(kind: SyncItemKind? = nil) throws -> (readable: [SyncItemRecord], refused: [SyncUnreadableRecord]) {
+        var readable: [SyncItemRecord] = []
+        var refused: [SyncUnreadableRecord] = []
+        for scanned in try scannedRows(.records, where: kind.map { ["kind": Int64($0.rawValue)] } ?? [:]) {
+            if let row = scanned.opened, let record = try ifReadable({ try Self.itemRecord(row) }) {
+                readable.append(record)
+            } else {
+                refused.append(.init(itemID: Data.fromDatabaseValue(scanned.columns[0]).flatMap(SyncID.init(rawValue:)),
+                                     credentialID: String.fromDatabaseValue(scanned.columns[2])))
+            }
+        }
+        return (readable, refused)
     }
 
     /// The branch rows whose applied version, or for a branch built here and not yet confirmed whose built
     /// version, names `origin`.
     func branchRecords(origin: SyncID) throws -> [SyncItemRecord] {
-        try itemRecords(kind: .branch).filter { try branchOrigin($0) == origin }
+        try readableRecords(kind: .branch).filter { try branchOrigin($0) == origin }
     }
 
     /// The original a branch record belongs to: its applied version's, else its version built here, else the

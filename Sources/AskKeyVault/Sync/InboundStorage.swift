@@ -95,6 +95,11 @@ extension Vault {
         try store.readSyncTables { try $0.applyFailures() }
     }
 
+    /// The items whose own row does not open, which every scan of a pass passes over.
+    package func syncUnreadableRecords() throws -> [SyncUnreadableRecord] {
+        try store.readSyncTables { try $0.scannedRecords().refused }
+    }
+
     /// The departures on the chain up to the statement `tip` have been applied to what this Mac held
     /// (`SyncBindingPayload.departuresSettled`).
     package func saveSyncDeparturesSettled(_ tip: SyncDigest, binding id: Data) throws {

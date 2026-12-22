@@ -152,12 +152,12 @@ final class SyncUnreadableRowTests: SyncConflictTestCase {
 
     // MARK: Helpers
 
-    private func withdraw(_ library: SyncPermissionLibrary, _ macs: Macs) throws {
+    func withdraw(_ library: SyncPermissionLibrary, _ macs: Macs) throws {
         try library.vault.withdrawSyncVersions(context: macs.context(excluded: try library.vault.syncHeldDigests(), here: "Here"))
     }
 
     /// The fingerprints recorded for the item's one component against the departure of `name`.
-    private func exposedValues(_ library: SyncPermissionLibrary, _ macs: Macs, _ name: String, _ item: SyncID) throws -> [Data] {
+    func exposedValues(_ library: SyncPermissionLibrary, _ macs: Macs, _ name: String, _ item: SyncID) throws -> [Data] {
         let admission = try XCTUnwrap(macs.admissions[name])
         let payload = try library.store.readSyncTables { try $0.exposure(admission) }
         return payload?.entries.first { $0.itemID == item.rawValue }?.values ?? []
@@ -170,7 +170,7 @@ final class SyncUnreadableRowTests: SyncConflictTestCase {
     }
 
     /// Flips a byte of the sealed payload, as damage on disk would, so the row no longer opens.
-    private func breakRow(_ library: SyncPermissionLibrary, _ table: String, _ column: String,
+    func breakRow(_ library: SyncPermissionLibrary, _ table: String, _ column: String,
                           _ key: DatabaseValueConvertible) throws {
         let store = try library.store
         try store.db.write { db in
