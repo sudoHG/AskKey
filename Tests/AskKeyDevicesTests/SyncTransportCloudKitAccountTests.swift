@@ -95,9 +95,11 @@ final class SyncTransportCloudKitAccountTests: SyncTransportCloudKitTestCase {
         cancelWhenTheGateCloses(mac)
         for sends in [false, true] {
             let (started, start) = AsyncStream<Void>.makeStream()
-            let run: @Sendable (Engine) async throws -> Void = { _ in
+            let cancels = cloudKit.cancelCount
+            let run: @Sendable (Engine) async throws -> Void = { [cloudKit] _ in
                 start.finish()
-                await Self.untilCancelled()
+                // Its task counts as cancelled a moment before the engine is told.
+                while cloudKit.cancelCount == cancels { await Task.yield() }
             }
             if sends { cloudKit.onSend = run } else { cloudKit.onFetch = run }
             mac.access.setAvailable(true)

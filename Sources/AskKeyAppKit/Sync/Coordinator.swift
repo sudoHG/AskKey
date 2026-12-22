@@ -155,7 +155,9 @@ actor SyncCoordinator {
     /// draft signed after it, with `grant` where the type needs an approval signature. If another statement
     /// takes the place, `draft` is asked again with the new chain and signed anew; it returns nil if the
     /// change no longer applies. When this throws after signing, the statement stays stored, because it may
-    /// have reached the server, unless its size was refused: `finishAppend` says what became of it.
+    /// have reached the server, unless its size was refused: `finishAppend` says what became of it. A grant
+    /// that ends before the handoff, or before the answer, shows as `stalePermit`, like any other end of the
+    /// permit; `finishAppend` then tells whether the statement got through.
     @discardableResult
     func append(approvedBy grant: SyncSignatureGrant? = nil,
                 _ draft: @escaping @Sendable (SyncChainPass) throws -> SyncChainDraft?) async throws -> SyncStatement {
@@ -214,11 +216,13 @@ actor SyncCoordinator {
         func saveTransportState(_ state: Data) throws { try vault.saveSyncTransportState(state, binding: binding) }
     }
 
-    /// `isCovered` is asked at every check, under the gate lock.
+    /// `isCovered` is asked at every check, under the gate lock, and last: the binding is read on the database
+    /// queue, and a grant that ends while the check waits there must count. One that ends after the check has
+    /// ended after the handoff.
     private func permit(while isCovered: @escaping @Sendable () -> Bool = { true }) throws -> SyncPermit {
         do {
             let send = try vault.deviceAccess.permit { [sink] in
-                try !sink.isStopped && isCovered() && sink.vault.isSyncBindingLive(sink.binding)
+                try !sink.isStopped && sink.vault.isSyncBindingLive(sink.binding) && isCovered()
             }
             return SyncPermit(send, libraryID: libraryID, userRecordName: userRecordName)
         } catch { throw SyncTransportError.stalePermit }

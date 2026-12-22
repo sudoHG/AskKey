@@ -78,6 +78,41 @@ final class SyncChainAppendTests: SyncCoordinatorTestCase {
         }
     }
 
+    /// The last check before the handoff waits for the database when it reads the binding. The trace runs inside
+    /// that read, so the grant ends while the check is under way, and no earlier.
+    func testAGrantThatEndsDuringTheLastCheckSendsNothing() async throws {
+        let macs = try await library("A", "B"), a = macs[0], c = try mac("C"), before = server.records(in: SyncTestMac.libraryID)
+        let grant = try await a.consent(toAdd: c), store = try a.vault.store
+        let hold = a.transport.holdNext(.send, at: .request)
+        let append = Task { try await a.add(c, approvedBy: grant) }
+        await hold.reached()
+        let statement = try SyncStatement(bytes: XCTUnwrap(a.stored))
+        // Without a transaction, whose own end would be traced.
+        store.db.inDatabase { $0.trace { _ in grant.end() } }
+        XCTAssertTrue(grant.covers(statement), "not before the check")
+        await hold.release()
+        await assertThrows(SyncTransportError.stalePermit) { try await append.value }
+        store.db.inDatabase { $0.trace(nil) }
+        XCTAssertEqual(server.records(in: SyncTestMac.libraryID), before)
+    }
+
+    /// The server has the batch when the grant ends. The answer is dropped, and the tip tells it later.
+    func testAGrantThatEndsAfterTheHandoffIsSettledByTheTip() async throws {
+        let macs = try await library("A", "B"), a = macs[0], c = try mac("C"), grant = try await a.consent(toAdd: c)
+        let hold = a.transport.holdNext(.send, at: .reply)
+        let append = Task { try await a.add(c, approvedBy: grant) }
+        await hold.reached()
+        grant.end()
+        await hold.release()
+        await assertThrows(SyncTransportError.stalePermit) { try await append.value }
+        let stored = try XCTUnwrap(try a.stored), signed = a.identity.approvals
+        let settled = try await a.coordinator.finishAppend()
+        XCTAssertEqual(settled?.bytes, stored)
+        XCTAssertNil(try a.stored)
+        XCTAssertEqual(a.identity.approvals, signed)
+        try await c.join(addedBy: a)
+    }
+
     /// The fetch may leave out what this Mac saved itself. Its statement counts if it is there by name and
     /// opens.
     func testAnOwnStatementTheFetchLeavesOutIsSettled() async throws {
