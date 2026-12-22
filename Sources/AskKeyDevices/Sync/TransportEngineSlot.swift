@@ -4,9 +4,11 @@ import Foundation
 /// Apple forbids two engines on one database, so the CloudKit transport shares one slot across the
 /// process, whatever the library.
 ///
-/// A call that ends early retires its engine. Nothing the engine delivers after that is committed,
-/// in a call or outside one. It is released once its call has returned, and the next call builds a
-/// new one. Until then every call ends with `notResponding`.
+/// A call that ends early retires its engine, and so does the permit of its last call going stale,
+/// because the committed state the engine was built from may be gone (an identity reset). Nothing
+/// a retired engine delivers is committed, in a call or outside one. It is released once its call
+/// has returned, and the next call builds a new one. Until then every call ends with
+/// `notResponding`.
 package final class SyncEngineSlot<Engine: Sendable>: @unchecked Sendable {
     private struct Occupant {
         let engine: Engine
@@ -32,7 +34,8 @@ package final class SyncEngineSlot<Engine: Sendable>: @unchecked Sendable {
 
     /// Runs one engine call as one attempt, on the current engine or, if that is retired or belongs
     /// to another library or account, on a new one. `make` builds it from the last committed
-    /// transport state, with the delivery that its delegate must make every commit through.
+    /// transport state, with the delivery that its delegate must make every commit through. A
+    /// caller that is already cancelled leaves the engine as it is.
     package func run<Value: Sendable>(_ permit: SyncPermit, limit: Duration = SyncTransportDeadline.standard,
                                       make: (SyncEngineDelivery) throws -> Engine,
                                       _ call: @escaping @Sendable (Engine) async throws -> Value) async throws -> Value {
@@ -41,8 +44,9 @@ package final class SyncEngineSlot<Engine: Sendable>: @unchecked Sendable {
             guard running == nil else { throw SyncTransportError.notResponding }
             running = attempt
         }
+        if Task.isCancelled { attempt.cancel() }
         do {
-            let engine = try attempt.checked { try engine(for: permit, attempt, make) }
+            let engine = try attempt.checked { try self.currentEngine(for: permit, attempt, make) }
             let value = try await deadline.run(attempt, limit: limit) { try await call(engine) }
             callReturned()
             return value
@@ -63,8 +67,8 @@ package final class SyncEngineSlot<Engine: Sendable>: @unchecked Sendable {
         }
     }
 
-    private func engine(for permit: SyncPermit, _ attempt: SyncTransportAttempt,
-                        _ make: (SyncEngineDelivery) throws -> Engine) rethrows -> Engine {
+    private func currentEngine(for permit: SyncPermit, _ attempt: SyncTransportAttempt,
+                               _ make: (SyncEngineDelivery) throws -> Engine) rethrows -> Engine {
         let userRecordName = permit.accountPermit.userRecordName
         if let occupant, occupant.library == permit.libraryID, occupant.userRecordName == userRecordName,
            occupant.delivery.begin(attempt) {
@@ -87,8 +91,8 @@ package final class SyncEngineSlot<Engine: Sendable>: @unchecked Sendable {
 }
 
 /// One engine's right to commit what it delivers. Between calls the last attempt still stands for
-/// the engine, so a late transport state is committed after a call that ended well, and dropped
-/// after one that did not.
+/// the engine, so a late transport state is committed after a call that ended well, while that
+/// call's permit holds, and dropped otherwise.
 package final class SyncEngineDelivery: @unchecked Sendable {
     private let gate: DeviceUpgradeAccess
     /// Under the gate lock.
@@ -108,10 +112,11 @@ package final class SyncEngineDelivery: @unchecked Sendable {
     fileprivate var isRetired: Bool { gate.serialized { attempt.hasEnded } }
     fileprivate func retire() { gate.serialized { attempt.cancel() } }
 
-    /// False once the engine is retired, which a new attempt cannot undo.
+    /// False once the engine is retired, which a new attempt cannot undo. The last attempt is
+    /// checked now, or what the engine still delivers under a stale permit would pass under the new.
     fileprivate func begin(_ next: SyncTransportAttempt) -> Bool {
         gate.serialized {
-            guard !attempt.hasEnded, next.gate === gate else { return false }
+            guard next.gate === gate, (try? attempt.checked {}) != nil else { return false }
             attempt = next
             return true
         }

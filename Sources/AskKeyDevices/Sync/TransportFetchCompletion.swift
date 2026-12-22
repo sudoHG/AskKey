@@ -3,6 +3,12 @@
 /// delivered before it returned, in order, and then asks for the `failure`. Engine events that say
 /// nothing about the library zone are left out; a fetch with no changes has only transport states.
 struct SyncFetchCompletion: Sendable {
+    enum Read: Sendable {
+        case fetch
+        /// Complete only with a final zone result, even if the zone is empty.
+        case scan
+    }
+
     /// An error says why the page was not staged, the state not committed, or the zone not read.
     enum Event: Equatable, Sendable {
         /// A page of the engine, or of a scan, where every operation has one, even an empty one.
@@ -17,18 +23,20 @@ struct SyncFetchCompletion: Sendable {
     }
 
     private var firstError: SyncTransportError?
-    private var pageAwaitsZoneFetched = false
+    private var awaitsZoneFetched: Bool
+
+    init(_ read: Read) { awaitsZoneFetched = read == .scan }
 
     mutating func record(_ event: Event) {
         let error: SyncTransportError?
         switch event {
         case .page(let failure):
-            pageAwaitsZoneFetched = true
+            awaitsZoneFetched = true
             error = failure
         case .transportState(let failure):
             error = failure
         case .zoneFetched(let failure):
-            pageAwaitsZoneFetched = false
+            awaitsZoneFetched = false
             error = failure
         case .zoneDeleted:
             error = .zoneMissing
@@ -41,6 +49,6 @@ struct SyncFetchCompletion: Sendable {
     /// Nil when the read was complete. `callError` is what the call itself threw; it comes first,
     /// because a timeout or cancel also shows as an error of the zone.
     func failure(callError: SyncTransportError?) -> SyncTransportError? {
-        callError ?? firstError ?? (pageAwaitsZoneFetched ? .other : nil)
+        callError ?? firstError ?? (awaitsZoneFetched ? .other : nil)
     }
 }

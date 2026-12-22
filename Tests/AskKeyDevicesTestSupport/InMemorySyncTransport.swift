@@ -33,9 +33,9 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
             self.engineIsStuck = engineIsStuck
         }
 
-        /// Returns once the call waits here.
+        /// Returns once the call waits here, or has ended without.
         public func reached() async { for await _ in arrival.stream {} }
-        /// Returns once the waiting call was cancelled, by its deadline or anyone else.
+        /// Returns once the waiting call was cancelled, by its deadline or anyone else, or has ended.
         public func cancelled() async { for await _ in cancel.stream {} }
         /// Lets the call go on, and returns once it has ended, also if it was given up before.
         public func release() async {
@@ -53,7 +53,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
             }
         }
 
-        fileprivate func callEnded() { end.continuation.finish() }
+        fileprivate func callEnded() { for signal in [arrival, cancel, end] { signal.continuation.finish() } }
     }
 
     private struct Failure {
@@ -67,31 +67,49 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         let failure: Failure?
         let hold: Hold?
 
-        /// One round trip: the server does its work only while the call has its authority, and its
-        /// answer is dropped if that has ended by the time it arrives.
+        /// One round trip. The server does its work only while the call has its authority. The
+        /// caller must take the answer under the authority too, which may have ended meanwhile.
         func roundTrip<T>(_ work: () throws -> T) async throws -> T {
             if let hold, hold.point == .request { await hold.wait() }
             let result = try authority.checked { Result(catching: work) }
             if let hold, hold.point == .reply { await hold.wait() }
-            return try authority.checked { result }.get()
+            return try result.get()
         }
 
         func stage(_ page: SyncInboundPage, in sink: any SyncInboundSink) throws {
-            guard !page.records.isEmpty || !page.deletions.isEmpty else { return }
-            try authority.checked { try sink.stage(page) }
+            try authority.checked {
+                if !page.records.isEmpty || !page.deletions.isEmpty { try sink.stage(page) }
+            }
+        }
+
+        /// Ends the call if it is to fail, after `progress` or at all. A timeout or cancel ends its
+        /// authority as well, as a real one does.
+        func failIfAsked(after progress: Int? = nil) throws {
+            guard let failure, progress == nil || progress == failure.progress else { return }
+            if failure.error == .timedOut || failure.error == .cancelled {
+                try authority.checked { () throws -> Void in throw failure.error }
+            }
+            throw failure.error
         }
     }
 
-    /// Like CKSyncEngine, it remembers what it delivered, whether or not that was committed.
+    /// Its state covers every page it has delivered, whether or not that was committed, as
+    /// CKSyncEngine's does.
     private final class Engine: @unchecked Sendable {
         let delivery: SyncEngineDelivery
-        var position: Data?
-        var sink: (any SyncInboundSink)?
+        // Both under the transport's lock.
+        var state: Data?
+        weak var sink: AnyObject?
 
-        init(_ delivery: SyncEngineDelivery, position: Data?) {
+        init(_ delivery: SyncEngineDelivery, state: Data?) {
             self.delivery = delivery
-            self.position = position
+            self.state = state
         }
+    }
+
+    /// What a send was told before it ended, written only under its authority.
+    private final class Reported: @unchecked Sendable {
+        var outcomes: [SyncRecordName: SyncSendOutcome] = [:]
     }
 
     private let server: InMemorySyncServer
@@ -101,6 +119,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var committed: Data?
     private var lastEngine: Engine?
+    private var hasFetched = false
     private var limit: Int?
     private var unreadable: [String: SyncTransportError] = [:]
     private var failures: [Call: [Failure]] = [:]
@@ -144,10 +163,11 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         return hold
     }
 
-    /// The last engine that fetched, retired or not, reports its state between calls.
+    /// The last engine that fetched, retired or not, reports its state outside any call, to the sink
+    /// of that fetch if it is an object that still exists.
     public func reportEngineState() {
-        guard let engine = lock.withLock({ lastEngine }) else { return }
-        try? saveState(of: engine)
+        guard let engine = lock.withLock({ lastEngine }), let sink = engine.sink as? any SyncInboundSink else { return }
+        try? saveState(of: engine, in: sink)
     }
 
     // MARK: SyncTransport
@@ -155,12 +175,19 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     public func fetch(zone: SyncID, permit: SyncPermit, limit: Duration,
                       sink: any SyncInboundSink) async throws(SyncTransportError) {
         _ = try permit.accountPermit(for: zone)
+        lock.withLock { hasFetched = true }
         try await onEngine(.fetch, permit, limit: limit) { run, engine in
-            engine.sink = sink
-            self.lock.withLock { self.lastEngine = engine }
-            try await self.read(run, zone: zone, engine: engine) { page in
-                try run.stage(page, in: sink)
-                try self.saveState(of: engine)
+            let state = self.lock.withLock {
+                engine.sink = sink as AnyObject
+                self.lastEngine = engine
+                return engine.state
+            }
+            try await self.read(run, zone: zone, from: state) { page, state in
+                let staged = Result { try run.stage(page, in: sink) }
+                // It moves past a page that was dropped as well, and is then refused itself.
+                self.lock.withLock { engine.state = state }
+                try staged.get()
+                try self.saveState(of: engine, in: sink)
             }
         }
     }
@@ -170,7 +197,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         let unreadable = unreadableRecords
         try await plain(.scanZone, permit, limit: limit) { run in
             var failed: SyncTransportError?
-            try await self.read(run, zone: zone) { page in
+            try await self.read(run, zone: zone, from: nil) { page, _ in
                 var page = page
                 failed = failed ?? page.records.lazy.compactMap { unreadable[$0.name] }.first
                 page.records.removeAll { unreadable[$0.name] != nil }
@@ -181,21 +208,37 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     }
 
     public func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome] {
-        let unreadable = unreadableRecords
-        do {
-            return try await onEngine(.send, permit) { run, _ in
-                let count = run.failure?.progress ?? .max
-                let done = count == 0 ? [] : try await run.roundTrip { try self.server.apply(batch, first: count, in: permit.libraryID) }
-                let reported = done.prefix(run.failure?.reported ?? .max).map { name, outcome in
-                    guard case .changedOnServer(let record) = outcome, SyncSealing.usesAsset(sealedCount: record.body?.count ?? 0),
-                          let error = unreadable[record.name] else { return (name, outcome) }
-                    return (name, SyncSendOutcome.failed(error))
+        let reported = Reported()
+        let work: @Sendable (Run) async throws -> Void = { run in
+            try run.failIfAsked(after: 0)
+            let count = run.failure?.progress ?? .max
+            let done = try await run.roundTrip { try self.server.apply(batch, first: count, in: permit.libraryID) }
+            try run.authority.checked {
+                for (name, outcome) in done.prefix(run.failure?.reported ?? .max) {
+                    reported.outcomes[name] = self.withAsset(outcome, in: permit.libraryID)
                 }
-                return batch.outcomes(reported: Dictionary(uniqueKeysWithValues: reported), otherwise: run.failure?.error ?? .other)
             }
-        } catch {
-            return batch.outcomes(reported: [:], otherwise: error)
+            try run.failIfAsked()
         }
+        do {
+            if batch.atomic, !lock.withLock({ hasFetched }) {
+                try await plain(.send, permit.accountPermit, work)
+            } else {
+                try await onEngine(.send, permit) { run, _ in try await work(run) }
+            }
+            return batch.outcomes(reported: reported.outcomes, otherwise: .other)
+        } catch {
+            return batch.outcomes(reported: reported.outcomes, otherwise: error)
+        }
+    }
+
+    /// CloudKit leaves the asset out of a conflict, so such a record is read by name.
+    private func withAsset(_ outcome: SyncSendOutcome, in library: SyncID) -> SyncSendOutcome {
+        guard case .changedOnServer(let record) = outcome, SyncSealing.usesAsset(sealedCount: record.body?.count ?? 0),
+              let name = record.recordName else { return outcome }
+        if let error = unreadableRecords[record.name] { return .failed(error) }
+        let read = try? server.records(named: [name], in: library, for: device)[name]
+        return read.map(SyncSendOutcome.changedOnServer) ?? .failed(.other)
     }
 
     public func fetchRecords(named names: [SyncRecordName], zone: SyncID,
@@ -231,7 +274,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         _ work: @escaping @Sendable (Run, Engine) async throws -> T
     ) async throws(SyncTransportError) -> T {
         do {
-            return try await slot.run(permit, limit: limit, make: { Engine($0, position: lock.withLock { committed }) }) { engine in
+            return try await slot.run(permit, limit: limit, make: { Engine($0, state: lock.withLock { committed }) }) { engine in
                 try await self.start(call, under: engine.delivery) { try await work($0, engine) }
             }
         } catch { throw error as? SyncTransportError ?? .other }
@@ -256,10 +299,10 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     private func request<T: Sendable>(_ call: Call, _ permit: SyncAccountPermit,
                                       _ work: @escaping @Sendable () throws -> T) async throws(SyncTransportError) -> T {
         try await plain(call, permit) { run in
-            if let failure = run.failure, failure.progress == 0 { throw failure.error }
+            try run.failIfAsked(after: 0)
             let result = try await run.roundTrip(work)
-            if let failure = run.failure { throw failure.error }
-            return result
+            try run.failIfAsked()
+            return try run.authority.checked { result }
         }
     }
 
@@ -272,36 +315,33 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         return try await work(run)
     }
 
-    private func saveState(of engine: Engine) throws {
+    private func saveState(of engine: Engine, in sink: any SyncInboundSink) throws {
         try engine.delivery.checked {
-            guard let sink = engine.sink, let position = engine.position else { return }
-            try sink.saveTransportState(position)
-            lock.withLock { committed = position }
+            guard let state = lock.withLock({ engine.state }) else { return }
+            try sink.saveTransportState(state)
+            lock.withLock { committed = state }
         }
     }
 
-    /// Reads the zone's changes since the engine's position, page by page, starting over when that
-    /// token expired. Without an engine it reads the whole zone.
-    private func read(_ run: Run, zone: SyncID, engine: Engine? = nil, commit: (SyncInboundPage) throws -> Void) async throws {
-        var token = engine?.position
+    /// Reads the zone's changes since `from`, page by page, starting over when that token expired.
+    private func read(_ run: Run, zone: SyncID, from: Data?, commit: (SyncInboundPage, Data) throws -> Void) async throws {
+        var token = from
         var pages = 0
         var moreComing = true
         while moreComing {
-            if let failure = run.failure, failure.progress == pages { throw failure.error }
+            try run.failIfAsked(after: pages)
             guard let changes = try await run.roundTrip({
-                let changes = try server.changes(in: zone, for: device, since: token, limit: pageSize)
-                if let changes { engine?.position = changes.token }
-                return changes
+                try server.changes(in: zone, for: device, since: token, limit: pageSize)
             }) else {
                 token = nil
                 continue
             }
-            try commit(changes.page)
+            try commit(changes.page, changes.token)
             token = changes.token
             pages += 1
             moreComing = changes.moreComing
         }
-        if let failure = run.failure { throw failure.error }
+        try run.failIfAsked()
     }
 }
 

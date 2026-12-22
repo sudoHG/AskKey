@@ -79,9 +79,19 @@ package struct SyncTransportDeadline: Sendable {
     /// Runs `call` and returns its result, or throws its error. The attempt is stopped after
     /// `limit`, when the calling task is cancelled, or when an event is dropped. The call is then
     /// cancelled, its result no longer counts, and this throws `SyncTransportAttempt.Stopped` once
-    /// the call has returned, or after 10 s if it has not.
+    /// the call has returned, or after 10 s if it has not. If the attempt has ended already, or the
+    /// caller is already cancelled, the call does not start, and this throws the reason.
     package func run<Value: Sendable>(_ attempt: SyncTransportAttempt, limit: Duration = standard,
                                       _ call: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        // For a caller that is already cancelled, `onCancel` runs before the operation.
+        try await withTaskCancellationHandler {
+            try attempt.checked {}
+            return try await start(attempt, limit: limit, call).value
+        } onCancel: { attempt.cancel() }
+    }
+
+    private func start<Value: Sendable>(_ attempt: SyncTransportAttempt, limit: Duration,
+                                        _ call: @escaping @Sendable () async throws -> Value) -> Task<Value, any Error> {
         let (events, signal) = AsyncStream<Event<Value>>.makeStream()
         attempt.whenStopped { signal.yield(.stopped($0)) }
         let deadline = Self.timer(clock, after: limit) { attempt.stop(.timedOut) }
@@ -89,7 +99,7 @@ package struct SyncTransportDeadline: Sendable {
             do { signal.yield(.returned(.success(try await call()))) } catch { signal.yield(.returned(.failure(error))) }
         }
         // Its own task: the caller's cancellation would end the iteration at once.
-        let ending = Task {
+        return Task {
             var stopped: SyncTransportError?
             var grace: Task<Void, Never>?
             defer {
@@ -113,7 +123,6 @@ package struct SyncTransportDeadline: Sendable {
             }
             throw CancellationError()
         }
-        return try await withTaskCancellationHandler { try await ending.value } onCancel: { attempt.cancel() }
     }
 
     /// Starts counting now, not when its task first runs.
@@ -122,7 +131,8 @@ package struct SyncTransportDeadline: Sendable {
         let deadline = clock.now.advanced(by: interval)
         return Task {
             do { try await clock.sleep(until: deadline, tolerance: nil) } catch { return }
-            fire()
+            // A cancel after the sleep has returned does not show as its error.
+            if !Task.isCancelled { fire() }
         }
     }
 }

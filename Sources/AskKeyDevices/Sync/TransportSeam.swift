@@ -21,6 +21,10 @@ public protocol SyncTransport: Sendable {
     /// Sends one batch, in one call with one deadline. Returns one outcome for every record the
     /// batch names, and they are final. A call that failed as a whole is reported in each of them.
     /// A record that `failed` may still have reached the server.
+    ///
+    /// A statement batch sent before the transport's first `fetch` goes out as a plain operation,
+    /// without an engine: the founder's Found, and the Leave of a joining Mac that cancels. A member
+    /// always fetches before it sends.
     func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome]
 
     /// The records with these names. A name the server says has no record is left out.
@@ -44,7 +48,8 @@ public protocol SyncTransport: Sendable {
     func libraryZones(permit: SyncAccountPermit) async throws(SyncTransportError) -> [SyncID]
 
     /// Cancels every running call. Each ends with `cancelled`, at most 10 s later, unless it
-    /// finished first.
+    /// finished first. This takes the gate lock, as cancelling the calling task does. Never do
+    /// either while holding a storage lock that a sink takes, for example inside a write transaction.
     func cancelAll()
 }
 
@@ -58,10 +63,13 @@ public extension SyncTransport {
     }
 }
 
-/// Takes what a fetch or scan reads. The transport makes each call under the permit's gate lock, so
-/// both are synchronous and keep to local storage. If one throws, the transport drops the rest of
-/// the fetch, and the next fetch delivers it again from the last committed state. A transport state
-/// can also come between calls, unless the last call ended early.
+/// Takes what a fetch or scan reads. If a call throws, the transport drops the rest of the fetch, and
+/// the next fetch delivers it again from the last committed state. A transport state can also come
+/// between calls, unless the last call ended early.
+///
+/// The transport makes each call under the permit's gate lock, which device storage and phone
+/// approvals take too. Keep it to one short storage transaction, and never take the agent's
+/// exclusive change inside it: a local change that holds that one can be waiting for the gate.
 public protocol SyncInboundSink: Sendable {
     /// Commits the page in one transaction. A page arrives again if the transport state that covers
     /// it was not committed.
@@ -139,7 +147,8 @@ public struct SyncOutboundRecord: Equatable, Sendable {
     }
 }
 
-/// What one send carries. A batch names each record once, and cannot be built over its bounds.
+/// What one send carries. The queue factories keep a batch within its bounds and name each record
+/// once.
 public struct SyncOutboundBatch: Equatable, Sendable {
     public static let maximumRecordCount = 200
     /// The most `body` bytes that a batch holds outside assets.
@@ -157,16 +166,18 @@ public struct SyncOutboundBatch: Equatable, Sendable {
     }
 
     /// The next batch of `queue`, in its order: as many records as fit the bounds, or one whose
-    /// body goes into an asset, alone. Each is saved or refused on its own. `saves` says which were
-    /// taken; it is empty only for an empty queue.
+    /// body goes into an asset, alone. It stops before a name it already has. Each record is saved
+    /// or refused on its own. `saves` says which were taken; it is empty only for an empty queue.
     public static func records(from queue: some Sequence<SyncOutboundRecord>) -> SyncOutboundBatch {
         var saves: [SyncOutboundRecord] = []
+        var names = Set<SyncRecordName>()
         var inlineByteCount = 0
         for record in queue {
             let usesAsset = SyncSealing.usesAsset(sealedCount: record.body.count)
             if usesAsset, saves.isEmpty { return SyncOutboundBatch(saves: [record]) }
             inlineByteCount += record.body.count
-            guard !usesAsset, saves.count < maximumRecordCount, inlineByteCount <= maximumInlineByteCount else { break }
+            guard !usesAsset, saves.count < maximumRecordCount, inlineByteCount <= maximumInlineByteCount,
+                  names.insert(record.name).inserted else { break }
             saves.append(record)
         }
         return SyncOutboundBatch(saves: saves)
@@ -179,9 +190,12 @@ public struct SyncOutboundBatch: Equatable, Sendable {
         SyncOutboundBatch(saves: [tip, statement] + (recoveryEnvelope.map { [$0] } ?? []), atomic: true)
     }
 
-    /// The next batch of superseded recovery envelopes, the only records a member deletes.
+    /// The next batch of superseded recovery envelopes, the only records a member deletes. It stops
+    /// before one it already has.
     public static func deletions(from digests: [SyncDigest]) -> SyncOutboundBatch {
-        SyncOutboundBatch(deletions: digests.prefix(maximumRecordCount).map(SyncRecordName.recoveryEnvelope))
+        var taken = Set<SyncDigest>()
+        let next = digests.prefix(maximumRecordCount).prefix { taken.insert($0).inserted }
+        return SyncOutboundBatch(deletions: next.map(SyncRecordName.recoveryEnvelope))
     }
 
     /// The outcomes of a call that ended with `error`: records already reported keep theirs, and

@@ -158,6 +158,48 @@ final class SyncTransportDeadlineTests: XCTestCase {
         assertEnded(attempt, .stalePermit)
     }
 
+    func testNothingStartsForAnEndedAttemptOrACancelledCaller() async throws {
+        for byCaller in [false, true] {
+            let attempt = try attempt()
+            let task = Task { [clock] in
+                if byCaller { withUnsafeCurrentTask { $0?.cancel() } } else { attempt.cancel() }
+                try await SyncTransportDeadline(clock: clock).run(attempt) { XCTFail("started") }
+            }
+            do {
+                try await task.value
+                XCTFail("expected a cancel")
+            } catch { XCTAssertEqual(error as? SyncTransportError, .cancelled) }
+        }
+    }
+
+    /// Its sleeps end when they are cancelled, but not with an error, as if they had just run out.
+    private struct LateClock: Clock {
+        let base = ManualAwakeClock()
+        let slept = AsyncStream<Void>.makeStream()
+        var now: ManualAwakeClock.Instant { base.now }
+        var minimumResolution: Duration { .zero }
+        func sleep(until deadline: ManualAwakeClock.Instant, tolerance: Duration?) async throws {
+            try? await base.sleep(until: deadline, tolerance: tolerance)
+            slept.continuation.finish()
+        }
+    }
+
+    func testATimerCancelledAsItRunsOutDoesNotFire() async throws {
+        let clock = LateClock(), attempt = try attempt()
+        try await SyncTransportDeadline(clock: clock).run(attempt) {}
+        await reached(clock.slept)
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertNoThrow(try attempt.checked {}, "the call had returned in time")
+    }
+
+    func testTheManualClockForgetsACancelledSleep() async throws {
+        let sleep = Task { [clock] in try await clock.sleep(for: .seconds(1)) }
+        while clock.sleeperCount == 0 { await Task.yield() }
+        sleep.cancel()
+        _ = await sleep.result
+        XCTAssertEqual(clock.sleeperCount, 0)
+    }
+
     func testTheDefaultClockStopsWhileTheMacSleeps() {
         XCTAssertTrue(SyncTransportDeadline().clock is SuspendingClock)
     }

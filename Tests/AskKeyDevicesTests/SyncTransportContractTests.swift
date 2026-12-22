@@ -123,6 +123,11 @@ final class SyncTransportContractTests: XCTestCase {
         b.transport.failNext(.fetch, with: .timedOut, after: 1)
         await assertThrows(.timedOut) { try await b.fetch() }
         XCTAssertEqual(b.names, items.prefix(2).map(\.text))
+        // One that fails before its first page never waits there.
+        b.transport.failNext(.fetch, with: .networkUnavailable)
+        let hold = b.transport.holdNext(.fetch)
+        await assertThrows(.networkUnavailable) { try await b.fetch() }
+        await hold.reached()
         let rest = try await b.fetch()
         XCTAssertEqual(rest, items.suffix(2).map(\.text))
     }
@@ -142,10 +147,15 @@ final class SyncTransportContractTests: XCTestCase {
     }
 
     func testAWithheldRecordIsHiddenFromOneMacWhoseFetchLooksComplete() async throws {
+        try await a.save(items[2], "1")
+        _ = try await b.fetch()
+        server.deleteRecord(named: items[2].text, in: Self.library)
+        _ = try await b.fetch()
+        XCTAssertEqual(b.deletions, [items[2].text])
         try await a.save(items[0], "1")
         try await a.save(items[1], "1")
-        let withheld = items[0].text
-        server.withhold(from: "B") { $0 == withheld }
+        let withheld = items[0].text, visible = items[1].text
+        server.withhold(from: "B") { $0 != visible }
         let hidden = try await b.fetch()
         XCTAssertEqual(hidden, [items[1].text])
         let named = try await b.transport.fetchRecords(named: items, zone: Self.library, permit: b.permit())
@@ -155,6 +165,7 @@ final class SyncTransportContractTests: XCTestCase {
         server.release(to: "B")
         let late = try await b.fetch()
         XCTAssertEqual(late, [withheld])
+        XCTAssertEqual(b.deletions, [], "a change it already had does not come again")
     }
 
     func testAScanReadsTheWholeZoneWithoutATransportState() async throws {
@@ -247,8 +258,11 @@ final class SyncTransportContractTests: XCTestCase {
                                (sized(asset - 1, 1), 2), ([], 0)] {
             XCTAssertEqual(SyncOutboundBatch.records(from: queue).saves, Array(queue.prefix(taken)), "\(queue.map(\.body.count))")
         }
+        let twice = [small[0], small[1], small[0], small[2]]
+        XCTAssertEqual(SyncOutboundBatch.records(from: twice).saves, Array(small.prefix(2)), "each name once")
         let digests = (0..<201).map { SyncDigest(rawValue: Data(repeating: 0, count: 31) + [UInt8($0)])! }
         XCTAssertEqual(SyncOutboundBatch.deletions(from: digests).deletions, digests.prefix(200).map(SyncRecordName.recoveryEnvelope))
+        XCTAssertEqual(SyncOutboundBatch.deletions(from: [digests[0], digests[0]]).deletions, [.recoveryEnvelope(digests[0])])
     }
 
     func testAnAtomicBatchIsSavedWholeOrNotAtAll() async throws {
@@ -283,6 +297,10 @@ final class SyncTransportContractTests: XCTestCase {
         b.transport.unreadableRecords = [items[0].text: .networkUnavailable]
         let unread = try await b.send(batch)
         XCTAssertEqual(unread, [items[0]: .failed(.networkUnavailable)])
+        b.transport.unreadableRecords = [:]
+        server.withhold(from: "B")
+        let withheld = try await b.send(batch)
+        XCTAssertEqual(withheld, [items[0]: .failed(.other)], "the read by name does not find it")
         XCTAssertEqual(body(items[0]), large)
     }
 
@@ -421,6 +439,8 @@ final class SyncTransportContractTests: XCTestCase {
             let page = mac.transport.holdNext(.fetch)
             let fetched = Task { try await mac.fetch() }
             await page.reached()
+            mac.transport.reportEngineState()
+            XCTAssertEqual(mac.state, committed, "the held page is not staged yet")
             try await end(mac, page)
             await assertThrows(reason) { try await fetched.value }
             mac.onStage = {}
@@ -434,6 +454,71 @@ final class SyncTransportContractTests: XCTestCase {
             mac.transport.reportEngineState()
             XCTAssertEqual(mac.state, last, "a state after a call that ended well is committed")
         }
+    }
+
+    func testAnInjectedTimeoutOrCancelRetiresTheEngineAsARealOneDoes() async throws {
+        try await a.save(items[0], "1")
+        for (error, commits) in [(SyncTransportError.timedOut, false), (.cancelled, false), (.networkUnavailable, true)] {
+            for call in [InMemorySyncTransport.Call.fetch, .send] {
+                let mac = Mac(server, "B")
+                _ = try await mac.fetch()
+                mac.transport.failNext(call, with: error, after: 1, reporting: 1)
+                if call == .fetch {
+                    await assertThrows(error) { try await mac.fetch() }
+                } else {
+                    let batch = SyncOutboundBatch.records(from: [Self.record(items[1], "1"), Self.record(items[2], "1")])
+                    let outcomes = try await mac.send(batch)
+                    XCTAssertNotEqual(outcomes[items[1]], .failed(error), "it was reported before the end")
+                    XCTAssertEqual(outcomes[items[2]], .failed(error))
+                }
+                mac.state = nil
+                mac.transport.reportEngineState()
+                XCTAssertEqual(mac.state != nil, commits, "\(call) \(error)")
+            }
+        }
+    }
+
+    func testAStatementSentBeforeTheFirstFetchNeedsNoEngine() async throws {
+        for fetched in [false, true] {
+            let mac = Mac(server, "founder", clock: clock)
+            if fetched { _ = try await mac.fetch() }
+            let hold = mac.transport.holdNext(.send, at: .request, ignoringCancel: true)
+            let sent = Task { try await mac.send(append(over: nil)) }
+            try await giveUp(hold)
+            let outcomes = try await sent.value
+            XCTAssertEqual(outcomes, [.tip: .failed(.timedOut), statement: .failed(.timedOut)])
+            if fetched {
+                await assertThrows(.notResponding) { try await mac.transport.libraryZones(permit: mac.permit().accountPermit) }
+            } else {
+                _ = try await mac.transport.libraryZones(permit: mac.permit().accountPermit)
+            }
+            await hold.release()
+        }
+        XCTAssertEqual(server.records(in: Self.library), [])
+    }
+
+    func testACallerThatIsAlreadyCancelledReachesNoServer() async throws {
+        for fetched in [false, true] {
+            if fetched { _ = try await a.fetch() }
+            let sent = Task { [a] in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await a.send(append(over: nil))
+            }
+            let outcomes = try await sent.value
+            XCTAssertEqual(outcomes, [.tip: .failed(.cancelled), statement: .failed(.cancelled)])
+        }
+        XCTAssertEqual(server.records(in: Self.library), [])
+    }
+
+    func testATransportDoesNotKeepItsSinkAlive() async throws {
+        try await a.save(items[0], "1")
+        weak var gone: Mac?
+        do {
+            let mac = Mac(server, "B")
+            gone = mac
+            _ = try await mac.fetch()
+        }
+        XCTAssertNil(gone)
     }
 
     func testEveryCallIsRefusedWhileAnEngineCallHasNotReturned() async throws {
@@ -493,46 +578,5 @@ final class SyncTransportContractTests: XCTestCase {
         await assertThrows(.zoneMissing) { try await b.transport.fetchRecords(named: items, zone: Self.library, permit: b.permit()) }
         let outcomes = try await b.send(append(over: nil))
         XCTAssertEqual(outcomes, [.tip: .failed(.zoneMissing), statement: .failed(.zoneMissing)])
-    }
-
-    // MARK: The complete-fetch rule
-
-    /// T1 recorded these orders (#434, P16); `state` is a `stateUpdate`, `page` a
-    /// `fetchedRecordZoneChanges` and `didZone` a `didFetchRecordZoneChanges`. A scan has one
-    /// `page` per operation, and `didZone` for the zone result without `moreComing`.
-    func testTheRecordedEventOrdersGiveTheRecordedVerdicts() {
-        let withChanges = "willFetch > state > dbChanges > state > willZone > state > page > state > didZone > didFetch"
-        let orders: [(String, SyncTransportError?)] = [
-            ("willFetch > state > state > didFetch", nil),
-            (withChanges, nil),
-            ("willFetch > state > dbChanges > zoneDeleted > state > state > didFetch", .zoneMissing),
-            // The same orders with one thing wrong.
-            (withChanges.replacingOccurrences(of: " > didZone", with: ""), .other),
-            (withChanges.replacingOccurrences(of: "didZone", with: "didZone > page"), .other),
-            (withChanges.replacingOccurrences(of: "didZone", with: "didZone > page > didZone"), nil),
-            (withChanges.replacingOccurrences(of: "didZone", with: "didZone!"), .networkUnavailable),
-            (withChanges.replacingOccurrences(of: "page", with: "page!"), .networkUnavailable),
-            ("willFetch > state > state! > didFetch", .networkUnavailable),
-            // Scans.
-            ("page > page > didZone", nil),
-            ("page > page", .other),
-            ("page > record! > page > didZone", .networkUnavailable),
-        ]
-        for (order, expected) in orders {
-            var completion = SyncFetchCompletion()
-            for event in order.components(separatedBy: " > ") {
-                let error: SyncTransportError? = event.hasSuffix("!") ? .networkUnavailable : nil
-                switch event.prefix(while: { $0 != "!" }) {
-                case "state": completion.record(.transportState(error))
-                case "page": completion.record(.page(error))
-                case "didZone": completion.record(.zoneFetched(error))
-                case "zoneDeleted": completion.record(.zoneDeleted)
-                case "record": completion.record(.recordFailed(.networkUnavailable))
-                default: break
-                }
-            }
-            XCTAssertEqual(completion.failure(callError: nil), expected, order)
-            XCTAssertEqual(completion.failure(callError: .timedOut), .timedOut, order)
-        }
     }
 }

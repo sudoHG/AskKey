@@ -15,6 +15,8 @@ public final class InMemorySyncServer: @unchecked Sendable {
 
     private struct View {
         var withholds: (@Sendable (String) -> Bool)?
+        /// The withheld changes that this device's reads have passed over.
+        var missed: [SyncID: Set<String>] = [:]
         /// When a change this device missed was released to it.
         var released: [SyncID: [String: Int]] = [:]
     }
@@ -34,21 +36,21 @@ public final class InMemorySyncServer: @unchecked Sendable {
     }
 
     /// Hides every change to a record whose name matches from one device, in every kind of read,
-    /// until `release`. The device's fetches still look complete.
+    /// until `release`. The device's fetches still look complete. A refused save still answers with
+    /// the record, unless its body is in an asset, which takes a read.
     public func withhold(from device: String, where matches: @escaping @Sendable (String) -> Bool = { _ in true }) {
         lock.withLock { views[device, default: View()].withholds = matches }
     }
 
-    /// Delivers the withheld changes in the device's next fetch.
+    /// Delivers the changes the device missed in its next fetch.
     public func release(to device: String) {
         lock.withLock {
-            guard var view = views[device], let matches = view.withholds else { return }
-            view.withholds = nil
-            for (id, zone) in zones {
-                for name in zone.changes.keys.sorted() where matches(name) {
-                    view.released[id, default: [:]][name] = next()
-                }
+            guard var view = views[device] else { return }
+            for (id, names) in view.missed {
+                for name in names.sorted() { view.released[id, default: [:]][name] = next() }
             }
+            view.withholds = nil
+            view.missed = [:]
             views[device] = view
         }
     }
@@ -103,12 +105,14 @@ public final class InMemorySyncServer: @unchecked Sendable {
             let view = views[device] ?? View()
             let changed = zone.changes
                 .map { (name: $0.key, sequence: max($0.value, view.released[id]?[$0.key] ?? 0)) }
-                .filter { $0.sequence > position && view.withholds?($0.name) != true }
-                .filter { zone.records[$0.name] != nil || $0.sequence > start }
+                .filter { $0.sequence > position && (zone.records[$0.name] != nil || $0.sequence > start) }
                 .sorted { $0.sequence < $1.sequence }
-            let page = Array(changed.prefix(limit ?? .max))
-            let moreComing = page.count < changed.count
+            let visible = changed.filter { view.withholds?($0.name) != true }
+            let page = Array(visible.prefix(limit ?? .max))
+            let moreComing = page.count < visible.count
             let end = moreComing ? page.last!.sequence : sequence
+            let missed = changed.filter { $0.sequence <= end && view.withholds?($0.name) == true }.map(\.name)
+            if !missed.isEmpty { views[device]?.missed[id, default: []].formUnion(missed) }
             return Changes(page: SyncInboundPage(records: page.compactMap { zone.records[$0.name] },
                                                  deletions: page.map(\.name).filter { zone.records[$0] == nil }),
                            token: Data("\(zone.generation).\(start).\(end)".utf8), moreComing: moreComing)

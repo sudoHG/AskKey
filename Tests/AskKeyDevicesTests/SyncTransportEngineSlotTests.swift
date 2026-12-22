@@ -88,13 +88,32 @@ final class SyncTransportEngineSlotTests: XCTestCase {
         XCTAssertTrue(try mayCommit())
     }
 
-    func testAStateDroppedBetweenCallsRetiresTheEngine() async throws {
+    /// Whether or not the old engine delivered something while its permit was stale.
+    func testAnEngineDoesNotOutliveItsPermit() async throws {
+        for deliversBetweenCalls in [false, true] {
+            _ = await run()
+            let old = try XCTUnwrap(delivery), count = built
+            reopenGate()
+            if deliversBetweenCalls { XCTAssertThrowsError(try old.checked {}) }
+            let next = await run { _ in XCTAssertThrowsError(try old.checked {}, "under the new permit") }
+            XCTAssertNil(next)
+            XCTAssertEqual(built, count + 1)
+            XCTAssertThrowsError(try old.checked {})
+            XCTAssertTrue(try mayCommit())
+        }
+    }
+
+    func testACallerThatIsAlreadyCancelledLeavesTheEngineAsItIs() async throws {
         _ = await run()
-        reopenGate()
-        XCTAssertFalse(try mayCommit(), "its permit went stale")
-        _ = await run()
-        XCTAssertEqual(built, 2)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await run { _ in XCTFail("started") }
+        }
+        let reason = await cancelled.value
+        XCTAssertEqual(reason, .cancelled)
         XCTAssertTrue(try mayCommit())
+        _ = await run()
+        XCTAssertEqual(built, 1)
     }
 
     func testNoEngineIsBuiltBeforeTheLastOnesCallReturned() async throws {
