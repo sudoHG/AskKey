@@ -123,7 +123,9 @@ extension Vault {
     }
 
     /// The step's transaction as a result, so its error is told from one before it (the gate, the
-    /// store), which throws.
+    /// store, an ended permit), which throws. The permit is checked inside the exclusive change: a local
+    /// change can hold that one while it waits for the gate lock, which `checked` holds, so the other order
+    /// could deadlock.
     private func syncStepResult(context: SyncApplyContext,
                                 _ body: (VaultStore, Database, SyncApplyEnvironment) throws -> SyncApplyStep) throws
         -> Result<SyncApplyStep, Error> {
@@ -144,7 +146,9 @@ extension Vault {
         var environment = SyncApplyEnvironment(eligibility: context.eligibility, allowRemote: allowRemote,
                                                frozen: context.frozen, now: currentDate, ownDevice: context.ownDevice)
         environment.isLocalReoffer = context.isLocalReoffer
-        let result = Result { try store.db.write { db in try body(store, db, environment) } }
+        let result = try context.permit.checked {
+            Result { try store.db.write { db in try body(store, db, environment) } }
+        }
         if case .success(let step) = result {
             changed = step.changed
             groupsChanged = step.groupsChanged

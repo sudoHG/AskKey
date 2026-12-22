@@ -188,7 +188,7 @@ extension SyncTables {
     }
 
     /// Every version held from an ended admission. Exclusions are final, so these are what
-    /// `SyncEligibility` takes as `excluded`.
+    /// `SyncEligibility` takes as `departureExclusions`.
     package func heldDigests() throws -> Set<SyncDigest> {
         Set(try rows(.held, where: ["reason": SyncHeldReason.endedAdmission.rawValue]).compactMap {
             guard case .blob(let raw) = $0.columns[1].storage else {

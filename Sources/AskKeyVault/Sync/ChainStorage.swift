@@ -3,7 +3,7 @@ import Foundation
 import GRDB
 
 /// A record as `sync_inbound` and `sync_chain` keep it: every field the server returned.
-private struct SyncRawRecordPayload: Codable {
+struct SyncRawRecordPayload: Codable {
     let type: UInt8
     let formatVersion: Int64
     let epoch: Int64
@@ -22,19 +22,13 @@ private struct SyncRawRecordPayload: Codable {
         systemFields = record.systemFields
     }
 
-    func record(named name: String) -> SyncFetchedRecord? {
-        SyncRecordType(rawValue: type).map {
-            SyncFetchedRecord(type: $0, name: name, formatVersion: formatVersion, epoch: epoch, body: body,
-                              envelopes: envelopes, enrollmentTag: enrollmentTag, systemFields: systemFields)
-        }
-    }
-}
+    init(_ row: SyncStoredRow, in table: SyncTable) throws { self = try decoded(Self.self, row, table) }
 
-/// A row of `sync_inbound`. Without a record, the server reported a deletion.
-package struct SyncStagedRecord: Sendable {
-    package let sequence: Int64
-    package let name: String
-    package let record: SyncFetchedRecord?
+    func record(named name: String) throws -> SyncFetchedRecord {
+        guard let type = SyncRecordType(rawValue: type) else { throw refused(.inbound) }
+        return SyncFetchedRecord(type: type, name: name, formatVersion: formatVersion, epoch: epoch, body: body,
+                                 envelopes: envelopes, enrollmentTag: enrollmentTag, systemFields: systemFields)
+    }
 }
 
 /// One of this Mac's own envelopes, with what its header binds.
@@ -78,14 +72,24 @@ package struct SyncHeadClaim: Codable, Equatable, Sendable {
     }
 }
 
-/// Everything the chain is computed from, read in one transaction.
+/// A row of `sync_heads`: what is known of one member's heads.
+package struct SyncHeadRow: Codable, Equatable, Sendable {
+    package var claim: SyncHeadClaim?
+    /// The epoch the last head's record names, while it is beyond this Mac's and the head does not open. Kept here,
+    /// it outlives the staged row.
+    package var unopened: Int64?
+
+    package init() {}
+}
+
+/// Everything the chain is computed from, read in one transaction, except the staged records themselves: of those
+/// only the names and sizes, in fetch order, since a pass reads them within its budget.
 package struct SyncChainRows: Sendable {
     package let binding: SyncBindingPayload
     package let chain: [SyncFetchedRecord]
     package let envelopes: [SyncOwnEnvelope]
-    package let claims: [SyncDigest: SyncHeadClaim]
-    /// The staged records other than items, which this reader leaves alone.
-    package let staged: [SyncStagedRecord]
+    package let heads: [SyncDigest: SyncHeadRow]
+    package let staged: [SyncStagedRow]
     package let append: SyncPendingAppend?
 }
 
@@ -93,7 +97,9 @@ package struct SyncChainRows: Sendable {
 package struct SyncChainUpdate: Sendable {
     package var statements: [(statement: SyncStatement, record: SyncFetchedRecord)] = []
     package var envelopes: [SyncOwnEnvelope] = []
-    package var claims: [SyncDigest: SyncHeadClaim] = [:]
+    package var heads: [SyncDigest: SyncHeadRow] = [:]
+    /// The highest entry of this Mac in any head it opened.
+    package var ownCounter: UInt64 = 0
     /// The staged rows it is done with.
     package var processed: [Int64] = []
     package var setAside: [SyncSetAsideRecord] = []
@@ -150,23 +156,18 @@ extension Vault {
             SyncChainRows(
                 binding: try tables.liveBinding(binding),
                 chain: try tables.rows(.chain).map { row in
-                    guard case .blob(let raw) = row.columns[0].storage, let digest = SyncDigest(rawValue: raw),
-                          let record = try decoded(SyncRawRecordPayload.self, row, .chain)
-                              .record(named: SyncRecordName.statement(digest).text) else { throw refused(.chain) }
-                    return record
+                    guard case .blob(let raw) = row.columns[0].storage, let digest = SyncDigest(rawValue: raw)
+                    else { throw refused(.chain) }
+                    return try SyncRawRecordPayload(row, in: .chain).record(named: SyncRecordName.statement(digest).text)
                 },
                 envelopes: try tables.rows(.envelopes).map { try decoded(SyncOwnEnvelope.self, $0, .envelopes) },
-                claims: try Dictionary(uniqueKeysWithValues: tables.rows(.heads).map { row in
+                heads: try Dictionary(uniqueKeysWithValues: tables.rows(.heads).map { row in
                     guard case .blob(let raw) = row.columns[0].storage, let member = SyncDigest(rawValue: raw) else {
                         throw refused(.heads)
                     }
-                    return (member, try decoded(SyncHeadClaim.self, row, .heads))
+                    return (member, try decoded(SyncHeadRow.self, row, .heads))
                 }),
-                staged: try tables.stagedNames().filter { !$0.name.hasPrefix("i_") }.compactMap { sequence, name in
-                    guard let row = try tables.row(.inbound, where: ["sequence": sequence]) else { return nil }
-                    return SyncStagedRecord(sequence: sequence, name: name, record: row.payload.isEmpty ? nil
-                        : try decoded(SyncRawRecordPayload.self, row, .inbound).record(named: name))
-                },
+                staged: try tables.stagedRows(orderedBy: #""sequence""#),
                 append: try tables.pendingAppend())
         }
     }
@@ -181,7 +182,8 @@ extension Vault {
             for own in update.envelopes {
                 try tables.save(.envelopes, [SyncEnvelope(bytes: own.bytes).digest.rawValue], payload: encoded(own))
             }
-            for (member, claim) in update.claims { try tables.save(.heads, [member.rawValue], payload: encoded(claim)) }
+            for (member, head) in update.heads { try tables.save(.heads, [member.rawValue], payload: encoded(head)) }
+            try tables.raiseCounters(seen: update.ownCounter)
             for sequence in update.processed { try tables.delete(.inbound, where: ["sequence": sequence]) }
             for record in update.setAside { try tables.mergeSetAside(record) }
             if update.appended != nil { try tables.deleteAppend() }
@@ -190,10 +192,6 @@ extension Vault {
             if let ended = update.ended { binding.state = ended }
             try tables.setState(.binding, binding.encoded())
         }
-    }
-
-    private func writeSync(_ binding: Data, _ body: (SyncTables, SyncBindingPayload) throws -> Void) throws {
-        try store.writeSyncTables { try body($0, try $0.liveBinding(binding)) }
     }
 }
 
@@ -210,11 +208,6 @@ extension SyncTables {
 
     func deleteAppend() throws {
         for sequence in try appendRows() { try delete(.outbound, where: ["sequence": sequence]) }
-    }
-
-    fileprivate func stagedNames() throws -> [(sequence: Int64, name: String)] {
-        try Row.fetchAll(db, sql: #"SELECT "sequence", "record_name" FROM "sync_inbound" ORDER BY "sequence""#)
-            .map { ($0[0], $0[1]) }
     }
 }
 

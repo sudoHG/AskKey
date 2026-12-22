@@ -54,9 +54,11 @@ package enum SyncApplyOutcome: Equatable, Sendable {
     case collision
 }
 
-/// The chain view an apply runs against, whether the Mac is frozen, and this Mac's device ID, which a
-/// pending intent counts above every counter for (credential-sync spec → Items → Unsent changes).
+/// The authority an apply runs under, the chain view it runs against, whether the Mac is frozen, and this Mac's
+/// device ID, which a pending intent counts above every counter for (credential-sync spec → Items → Unsent changes).
 package struct SyncApplyContext: Sendable {
+    /// Checked around each transaction, inside its exclusive change (`syncStepResult`).
+    package let permit: SyncPermit
     package let eligibility: SyncEligibility
     package let frozen: Bool
     /// Nil only before this Mac knows its own admission: an arrival above a pending intent's base
@@ -67,7 +69,8 @@ package struct SyncApplyContext: Sendable {
     var isLocalReoffer = false
 
     /// `frozen` has no default, so no caller applies content while a freeze holds by omission (#455 Fable R2-3).
-    package init(eligibility: SyncEligibility, frozen: Bool, ownDevice: DeviceID?) {
+    package init(permit: SyncPermit, eligibility: SyncEligibility, frozen: Bool, ownDevice: DeviceID?) {
+        self.permit = permit
         self.eligibility = eligibility
         self.frozen = frozen
         self.ownDevice = ownDevice

@@ -269,7 +269,7 @@ final class SyncChainHostileInputTests: SyncCoordinatorTestCase {
         XCTAssertEqual(pass.chain.branch(of: theirs.digest), .rejected)
         XCTAssertEqual(pass.evidence, [:])
         let binding = try XCTUnwrap(c.vault.syncBinding()?.id)
-        XCTAssertEqual(try c.vault.syncChainRows(binding: binding).claims[admission]?.counter, 1)
+        XCTAssertEqual(try c.vault.syncChainRows(binding: binding).heads[admission]?.claim?.counter, 1)
     }
 
     /// Heads as evidence of the chain, the last of each member only, and none of a Mac that left.

@@ -16,6 +16,13 @@ enum SyncBuildEffect: Equatable {
     case held(SyncHeldBuildEffect)
 
     var changesReasons: Bool { self != .none }
+    /// It publishes or settles this Mac's side of an open conflict.
+    var decidesConflict: Bool {
+        switch self {
+        case .branch, .automatic: true
+        case .none, .held: false
+        }
+    }
 }
 
 /// Conflicts at build time (credential-sync spec → Conflicts; Receiving, step 7: "build branches from the
@@ -76,6 +83,12 @@ extension SyncTables {
         }
         for plan in try resolutionPlans() { candidates.append(try plan.value.origin) }
         return candidates
+    }
+
+    /// The originals with an open conflict.
+    func itemsInConflict() throws -> [SyncID] {
+        try (itemRecords(kind: .credential) + itemRecords(kind: .group))
+            .filter { !($0.payload.conflicts ?? []).isEmpty }.map(\.itemID)
     }
 
     /// Whether this Mac's side of the conflict on the original lives on an open branch it built.
@@ -282,14 +295,16 @@ extension VaultStore {
 extension Vault {
     /// The pass before a build (`VaultStore.prepareSyncConflicts`), under the background exclusive change, when
     /// a conflict or a resolution plan is open. Returns the first item's failure.
-    func prepareSyncConflicts(writer: DeviceID) throws -> Error? {
+    func prepareSyncConflicts(writer: DeviceID, permit: SyncPermit) throws -> Error? {
         let store = try store
         guard try store.readSyncTables({ tables in
             try !tables.resolutionPlans().isEmpty
                 || tables.itemRecords(kind: .credential).contains { !($0.payload.conflicts ?? []).isEmpty }
         }) else { return nil }
         return try withSyncBackgroundChange { store in
-            let (changed, failure) = try store.writeSyncTables { try store.prepareSyncConflicts($0, writer: writer) }
+            let (changed, failure) = try permit.checked {
+                try store.writeSyncTables { try store.prepareSyncConflicts($0, writer: writer) }
+            }
             return (failure, changed)
         }
     }

@@ -17,6 +17,11 @@ final class SyncBindingTests: SyncOutboundTestCase {
             XCTAssertTrue(ids.insert(id).inserted, "the same library joined again is another binding")
             XCTAssertFalse(try isBound(), "not a member yet")
             XCTAssertThrowsError(try library.vault.beginSyncBinding(libraryID: .random(), userRecordName: "synthetic"), "one stands")
+            XCTAssertEqual(try library.vault.syncApplyFailures(), [:], "a new binding has staged nothing yet")
+            var settlement = SyncStageSettlement()
+            settlement.failures = ["synthetic": 3]
+            try library.vault.settleSyncStage(settlement, binding: id)
+            XCTAssertEqual(try library.vault.syncApplyFailures(), ["synthetic": 3])
             try library.bind([])
             XCTAssertTrue(try isBound())
             XCTAssertEqual(try library.vault.syncBinding()?.id, id)

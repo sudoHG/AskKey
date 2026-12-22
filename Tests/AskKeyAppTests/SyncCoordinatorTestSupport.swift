@@ -45,6 +45,8 @@ final class SyncTestMac {
     private(set) var transport: InMemorySyncTransport!
     private(set) var coordinator: SyncCoordinator!
     private var headCounter: UInt64 = 0
+    /// The most sealed bytes one pass of the next coordinator holds.
+    var budget = SyncStagedRow.budget
 
     var vault: Vault { library.vault }
     var card: DeviceCard { identity.frozenCard! }
@@ -95,7 +97,7 @@ final class SyncTestMac {
     }
 
     private func launch() throws {
-        coordinator = try XCTUnwrap(SyncCoordinator(vault: vault, backend: backend, identity: identity))
+        coordinator = try XCTUnwrap(SyncCoordinator(vault: vault, backend: backend, identity: identity, budget: budget))
     }
 
     func close() async throws {
@@ -195,7 +197,7 @@ private extension SyncDigest {
 /// Runs `body` with Macs on one server, and closes them all.
 @MainActor
 class SyncCoordinatorTestCase: XCTestCase {
-    let server = InMemorySyncServer()
+    private(set) var server = InMemorySyncServer()
     private(set) var macs: [SyncTestMac] = []
 
     override func setUp() async throws {
@@ -207,9 +209,12 @@ class SyncCoordinatorTestCase: XCTestCase {
         addTeardownBlock { watchdog.cancel() }
     }
 
-    override func tearDown() async throws {
+    override func tearDown() async throws { try await startOver() }
+
+    /// Closes every Mac and empties the account.
+    func startOver() async throws {
         for mac in macs { try await mac.close() }
-        macs = []
+        (macs, server) = ([], InMemorySyncServer())
     }
 
     func mac(_ name: String, on other: InMemorySyncServer? = nil) throws -> SyncTestMac {
