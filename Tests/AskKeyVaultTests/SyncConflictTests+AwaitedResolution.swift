@@ -158,7 +158,8 @@ extension SyncConflictTests {
             try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
             let restriction = try XCTUnwrap(try send(library, macs).first { $0.itemID == item }, label)
             let here = restriction.vector.counter(for: try self.here(macs))
-            for (index, branch) in (isReversed ? [second, first] : [first, second]).enumerated() {
+            let branches = isReversed ? [second, first] : [first, second]
+            for (index, branch) in branches.enumerated() {
                 XCTAssertEqual(try receive(library, macs, try macs.item(
                     "A", branch.version.itemID, ["A": UInt64(3 + index), "B": 2, "Here": here], kind: .branch, origin: item,
                     resolves: [restriction.digest, branch.version.digest], content: nil)), [.closedBranch], label)
