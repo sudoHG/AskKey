@@ -32,7 +32,9 @@ public protocol SyncTransport: Sendable {
                       permit: SyncPermit) async throws(SyncTransportError) -> [SyncRecordName: SyncFetchedRecord]
 
     /// Stages the whole zone page by page, without a transport state. Returns only once all of it
-    /// was read; a record that could not be read is left out of its page, and the scan throws.
+    /// was read; a record that could not be read is left out of its page, and the scan throws. It
+    /// also throws when its change token expires. A new scan needs a cleared stage: what this one
+    /// staged stays, and may be gone from the server.
     /// `limit` is as for `fetch`, for each of the scan's operations. A caller with a `SyncPermit`
     /// passes its `accountPermit`.
     func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration,

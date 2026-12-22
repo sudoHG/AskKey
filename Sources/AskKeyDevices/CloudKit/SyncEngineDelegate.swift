@@ -71,7 +71,6 @@ final class SyncEngineDelegate: @unchecked Sendable {
     private var send: SyncSendReport?
     /// Whether the committed state, or this engine, has read the zone. Until then no state is
     /// committed: the next engine would find no changes and take a missing zone for an empty one.
-    /// An empty page names no zone, so it does not count.
     private var hasSeenZone: Bool
 
     /// Called under the gate lock, by the engine slot.
@@ -164,25 +163,25 @@ final class SyncEngineDelegate: @unchecked Sendable {
         case .didFetch:
             commit { fetch?.didFetch = true }
         case .sent(let saves, let deletions):
-            commit { send?.record(saves: saves, deletions: deletions) }
-            for error in saves.map(\.1.failure) + deletions.map(\.1.failure) { observe(error) }
+            permit.send.access.serialized {
+                commit { send?.record(saves: saves, deletions: deletions) }
+                for error in saves.map(\.1.failure) + deletions.map(\.1.failure) { observe(error) }
+            }
         }
     }
 
     private func handlePage(_ records: [CKRecord], _ deletions: [CKRecord.ID]) {
         let changes = records.filter { isLibrary($0.recordID.zoneID) }
         let deleted = deletions.filter { isLibrary($0.zoneID) }
-        // The engine has an empty page for an empty zone, and is asked for this zone alone.
-        guard !(changes.isEmpty && deleted.isEmpty) || (records.isEmpty && deletions.isEmpty) else { return }
+        // The engine has an empty page for an empty zone, but it names no zone.
+        guard !changes.isEmpty || !deleted.isEmpty else { return }
         // Reads the assets, so not under the lock.
         let page = Result { SyncInboundPage(records: try changes.map(SyncRecordMapping.fetched), deletions: deleted.map(\.recordName)) }
         commit {
             let page = try page.get()
-            if !page.records.isEmpty || !page.deletions.isEmpty {
-                guard let sink = fetch?.sink ?? position.sink else { throw SyncTransportError.other }
-                try sink.stage(page)
-                hasSeenZone = true
-            }
+            guard let sink = fetch?.sink ?? position.sink else { throw SyncTransportError.other }
+            try sink.stage(page)
+            hasSeenZone = true
             fetch?.completion.record(.page(nil))
         }
     }

@@ -48,14 +48,11 @@ extension SyncTransportAuthority {
     /// closes the gate, whatever the call ends with (ADR 0015 → Device-state gate).
     func observe(_ error: (any Error)?, _ permit: SyncAccountPermit) {
         guard let error, CloudKitErrorMapping.isAuthenticationFailure(error) else { return }
-        func close() { permit.send.access.reportAuthenticationFailure(in: permit.send.epoch) }
-        // The call ends for this reason, not with the permit that the closed gate makes stale.
-        try? checked {
-            close()
-            throw SyncTransportError.accountUnavailable
+        permit.send.access.serialized {
+            // First why the call ends: whoever learns that the gate closes may cancel it.
+            try? checked { throw SyncTransportError.accountUnavailable }
+            permit.send.access.reportAuthenticationFailure(in: permit.send.epoch)
         }
-        // The call may have ended before. An epoch that is over stays as it is.
-        close()
     }
 }
 

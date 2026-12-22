@@ -73,10 +73,18 @@ final class SyncTransportCloudKitAccountTests: SyncTransportCloudKitTestCase {
         return (try XCTUnwrap(next), running)
     }
 
+    /// As the coordinator does.
+    private func cancelWhenTheGateCloses(_ mac: Mac) {
+        mac.access.onGateChange { [weak mac] change in
+            if case .closed = change { mac?.transport.cancelAll() }
+        }
+    }
+
     func testAnAuthenticationFailureClosesTheGateBeforeItsOperationEnds() async throws {
         for operation in Self.operations {
             let mac = makeMac(), rechecks = Box<Int>()
             rechecks.value = 0
+            cancelWhenTheGateCloses(mac)
             mac.access.onAuthenticationFailure { _ in rechecks.value! += 1 }
             let (running, ended) = try await start(operation, mac)
             XCTAssertTrue(mac.isGateOpen, operation.name)
@@ -114,16 +122,19 @@ final class SyncTransportCloudKitAccountTests: SyncTransportCloudKitTestCase {
 
     /// Each of them behind another error, which would be the reason otherwise.
     func testAnAuthenticationFailureOfTheEngineClosesTheGateAsItArrives() async throws {
-        let mac = mac, items = items, denied = denied
+        let mac = mac, items = items, denied = denied, saved = SyncSample.record(items[0])
         let batch = SyncOutboundBatch.records(from: items.prefix(3).map { SyncSample.outbound($0) })
         let conflict = CKError(.serverRecordChanged, record: SyncSample.record(items[1], body: nil))
+        cancelWhenTheGateCloses(mac)
         cloudKit.onSend = { engine in
-            engine.deliver(.sent(saves: [(SyncSample.id(items[0]), .failure(denied)), (SyncSample.id(items[1]), .failure(conflict))], deletions: []))
+            engine.deliver(.sent(saves: [(saved.recordID, .success(saved)), (SyncSample.id(items[1]), .failure(conflict)), (SyncSample.id(items[2]), .failure(denied))],
+                                 deletions: []))
             XCTAssertFalse(mac.isGateOpen)
             throw CKError(.networkFailure)
         }
         let sent = try await mac.send(batch)
-        XCTAssertEqual(sent, outcomes(Array(items.prefix(3)), .failed(.accountUnavailable)))
+        XCTAssertEqual(sent, [items[0]: .saved(systemFields: SyncRecordMapping.systemFields(of: saved)),
+                              items[1]: .failed(.accountUnavailable), items[2]: .failed(.accountUnavailable)], "what the event said is kept")
 
         mac.access.setAvailable(true)
         cloudKit.onOperation = { Self.answerRead($0) { _ in .failure(CKError(.unknownItem)) } }
@@ -135,6 +146,12 @@ final class SyncTransportCloudKitAccountTests: SyncTransportCloudKitTestCase {
         XCTAssertEqual(refused, outcomes(Array(items.prefix(3)), .failed(.accountUnavailable)))
         XCTAssertFalse(mac.isGateOpen)
         XCTAssertTrue(cloudKit.operations.isEmpty, "the conflict was not read first")
+
+        mac.access.setAvailable(true)
+        cloudKit.onSend = { $0.deliver(.sent(saves: [], deletions: [(SyncSample.id(SyncSample.envelope), .failure(denied))])) }
+        let kept = try await mac.send(.deletions(from: [SyncDigest(rawValue: Data(repeating: 9, count: 32))!]))
+        XCTAssertEqual(kept, [SyncSample.envelope: .failed(.accountUnavailable)])
+        XCTAssertFalse(mac.isGateOpen)
 
         mac.access.setAvailable(true)
         cloudKit.onFetch = { engine in

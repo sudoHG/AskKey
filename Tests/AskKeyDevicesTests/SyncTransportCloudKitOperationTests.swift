@@ -296,30 +296,24 @@ final class SyncTransportCloudKitOperationTests: SyncTransportCloudKitTestCase {
         }
     }
 
-    func testAScanStartsOverOnceAfterAnExpiredToken() async throws {
-        let mac = mac, items = items
-        for (expiries, expected) in [(1, nil), (2, SyncTransportError.other)] {
-            let left = Box<Int>(), starts = Box<Int>()
-            (left.value, starts.value, mac.sink.log) = (expiries, 0, [])
-            cloudKit.onOperation = { operation in
-                guard let operation = operation as? CKFetchRecordZoneChangesOperation else { return XCTFail("\(operation)") }
-                let isFirst = operation.configurationsByRecordZoneID?[SyncSample.zone]?.previousServerChangeToken == nil
-                defer { operation.fetchRecordZoneChangesResultBlock?(.success(())) }
-                if isFirst { starts.value! += 1 } else if left.value! > 0 {
-                    left.value! -= 1
-                    operation.recordZoneFetchResultBlock?(SyncSample.zone, .failure(CKError(.changeTokenExpired)))
-                    return
-                }
-                let name = items[isFirst ? 0 : 1]
-                operation.recordWasChangedBlock?(SyncSample.id(name), .success(SyncSample.record(name)))
-                operation.recordZoneFetchResultBlock?(SyncSample.zone, .success((serverChangeToken: .synthetic(), clientChangeTokenData: nil, moreComing: isFirst)))
+    /// The page it staged stays, so only the caller can start over.
+    func testAScanWhoseTokenExpiresFails() async throws {
+        let mac = mac, first = SyncSample.record(items[0])
+        cloudKit.onOperation = { operation in
+            guard let operation = operation as? CKFetchRecordZoneChangesOperation else { return XCTFail("\(operation)") }
+            if operation.configurationsByRecordZoneID?[SyncSample.zone]?.previousServerChangeToken == nil {
+                operation.recordWasChangedBlock?(first.recordID, .success(first))
+                operation.recordZoneFetchResultBlock?(SyncSample.zone, .success((serverChangeToken: .synthetic(), clientChangeTokenData: nil, moreComing: true)))
+            } else {
+                operation.recordZoneFetchResultBlock?(SyncSample.zone, .failure(CKError(.changeTokenExpired)))
             }
-            var failure: SyncTransportError?
-            do { try await mac.transport.scanZone(zone: SyncSample.library, permit: mac.permit().accountPermit, sink: mac.sink) } catch { failure = error as? SyncTransportError }
-            XCTAssertEqual(failure, expected)
-            XCTAssertEqual(starts.value, 2)
-            XCTAssertEqual(mac.sink.log, [items[0], items[0], items[1]].prefix(expected == nil ? 3 : 2).map(\.text))
+            operation.fetchRecordZoneChangesResultBlock?(.success(()))
         }
+        await assertThrows(.other) {
+            try await mac.transport.scanZone(zone: SyncSample.library, permit: mac.permit().accountPermit, sink: mac.sink)
+        }
+        XCTAssertEqual(cloudKit.operations.count, 2)
+        XCTAssertEqual(mac.sink.log, [items[0].text])
     }
 
     func testAPlainOperationThatIsCancelledOrOutlivesItsPermitHasNoEffect() async throws {
@@ -413,7 +407,8 @@ final class SyncTransportCloudKitOperationTests: SyncTransportCloudKitTestCase {
 
     /// The check follows a complete fetch without holding it up, so a test waits for it.
     private func settle(_ looks: Int) async {
-        while cloudKit.operations(CKFetchSubscriptionsOperation.self).count < looks { await Task.yield() }
+        while cloudKit.answeredCount(CKFetchSubscriptionsOperation.self) < looks { await Task.yield() }
+        // Time for one too many.
         for _ in 0..<100 { await Task.yield() }
         XCTAssertEqual(cloudKit.operations(CKFetchSubscriptionsOperation.self).count, looks)
     }

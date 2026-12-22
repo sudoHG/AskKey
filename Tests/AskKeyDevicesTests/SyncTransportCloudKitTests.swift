@@ -135,6 +135,13 @@ final class SyncTransportCloudKitTests: SyncTransportCloudKitTestCase {
         let next = try await mac.fetch()
         XCTAssertNil(next)
         XCTAssertEqual(mac.sink.log, ["state 4"])
+
+        mac = makeMac(state: nil)
+        cloudKit.onFetch = { $0.deliver(empty, Self.state("5"), .didFetch) }
+        cloudKit.onOperation = { Self.answerZones($0, []) }
+        let missing = try await mac.fetch()
+        XCTAssertEqual(missing, .zoneMissing)
+        XCTAssertEqual(mac.sink.log, [])
     }
 
     /// CKSyncEngine lists the zones there are, and says nothing of one that is not.
@@ -168,6 +175,12 @@ final class SyncTransportCloudKitTests: SyncTransportCloudKitTestCase {
             XCTAssertEqual(mac.sink.log.suffix(2), [items[0].text, "state 2"])
             XCTAssertEqual(cloudKit.engineStates.count, 2 * (count + 1))
         }
+        mac = makeMac()
+        cloudKit.onFetch = { _ in throw CKError(.changeTokenExpired) }
+        let failure = try await mac.fetch()
+        XCTAssertEqual(failure, .other, "once in a call")
+        XCTAssertEqual(cloudKit.engineStates.suffix(2), [Data("0".utf8), nil])
+        XCTAssertEqual(cloudKit.engineStates.count, 2 * (expired.count + 1))
     }
 
     // MARK: Engines

@@ -49,9 +49,9 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     private weak var subscribedEngine: SyncEngineDelegate?
 
     /// `state` is what `sink` last committed for that library. Any other library starts without one.
-    /// `sink` is held weakly, and takes the library's states that come outside a fetch until the
-    /// first fetch names its own. `uploads` is a directory for the files that assets are uploaded
-    /// from; the App deletes what is left in it at launch.
+    /// `sink` is held weakly, and takes the states that come before the first fetch names its own;
+    /// without a `state` there are none. `uploads` is a directory for the files that assets are
+    /// uploaded from; the App deletes what is left in it at launch.
     public convenience init(containerIdentifier: String, state: (library: SyncID, data: Data)?,
                             sink: any SyncInboundSink & AnyObject, uploads: URL) {
         self.init(cloudKit: SyncCloudKitContainer(containerIdentifier: containerIdentifier), state: state, sink: sink, uploads: uploads)
@@ -156,9 +156,11 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
                 of: operation, under: attempt, permit.accountPermit
             ) { item, done in
                 operation.perRecordSaveBlock = { id, result in
-                    // Now, because the operation can still fail or be given up.
-                    try? attempt.checked { report.record(saves: [(id, result)], deletions: []) }
-                    item(id, result)
+                    attempt.gate.serialized {
+                        // Now, because the operation can still fail or be given up.
+                        try? attempt.checked { report.record(saves: [(id, result)], deletions: []) }
+                        item(id, result)
+                    }
                 }
                 operation.modifyRecordsResultBlock = done
             }
@@ -245,23 +247,16 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
             var completion = SyncFetchCompletion(.scan)
             var token: CKServerChangeToken?
             var moreComing = true
-            var hasRestarted = false
             // One operation, with its own deadline, for each page. A scan keeps no position, so
             // under one deadline for all of it a large library could never be read on a slow link.
             while moreComing {
-                do {
-                    let page = try await self.plain(permit, limit: limit) { [token] attempt in
-                        try await self.scanPage(of: zone, after: token, permit, limit, attempt, sink)
-                    }
-                    for error in page.failures { completion.record(.recordFailed(error)) }
-                    completion.record(.page(nil))
-                    token = page.token
-                    moreComing = page.moreComing
-                } catch where token != nil && !hasRestarted && SyncErrorMapping.isTokenExpired(error) {
-                    hasRestarted = true
-                    token = nil
-                    completion = SyncFetchCompletion(.scan)
+                let page = try await self.plain(permit, limit: limit) { [token] attempt in
+                    try await self.scanPage(of: zone, after: token, permit, limit, attempt, sink)
                 }
+                for error in page.failures { completion.record(.recordFailed(error)) }
+                completion.record(.page(nil))
+                token = page.token
+                moreComing = page.moreComing
             }
             completion.record(.zoneFetched(nil))
             if let failure = completion.failure(callError: nil) { throw failure }

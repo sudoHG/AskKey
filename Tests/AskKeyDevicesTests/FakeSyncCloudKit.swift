@@ -32,7 +32,7 @@ final class FakeSyncCloudKit: SyncCloudKit, @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private weak var current: Engine?
     private var builtFrom: [Data?] = []
-    private var added: [CKDatabaseOperation] = []
+    private var added: [CKDatabaseOperation] = [], answered: [CKDatabaseOperation] = []
 
     var onFetch: @Sendable (Engine) async throws -> Void = { $0.deliver(.didFetch) }
     var onSend: @Sendable (Engine) async throws -> Void = { _ in }
@@ -49,10 +49,13 @@ final class FakeSyncCloudKit: SyncCloudKit, @unchecked Sendable {
     var engineStates: [Data?] { lock.withLock { builtFrom } }
     var operations: [CKDatabaseOperation] { lock.withLock { added } }
     func operations<T>(_ type: T.Type) -> [T] { operations.compactMap { $0 as? T } }
+    /// How many of them `onOperation` is done with.
+    func answeredCount<T>(_ type: T.Type) -> Int { lock.withLock { answered.count { $0 is T } } }
 
     func add(_ operation: CKDatabaseOperation) {
         lock.withLock { added.append(operation) }
         onOperation(operation)
+        lock.withLock { answered.append(operation) }
     }
 
     func makeEngine(state: Data?, delegate: SyncEngineDelegate) throws -> any SyncCloudKitEngine {
