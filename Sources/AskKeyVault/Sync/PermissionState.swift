@@ -41,7 +41,8 @@ package struct SyncPermissionState: Codable, Equatable, Sendable {
     package private(set) var holds: [Data]
     /// The strictest permission a dominating version carried whose restriction applied alone, while a freeze held
     /// its content: turning Use Allow from other Macs on keeps the base at least this strict, since `synced` is
-    /// still the version it did not replace yet (#455 Fable R1-5). A version that applies in full ends it.
+    /// still the version it did not replace yet (#455 Fable R1-5). A version that applies in full ends it, and so does
+    /// one built here on every such version, once confirmed (`SyncRecordPayload.restrictedBy`).
     package private(set) var restricted: CredentialPermission?
 
     package init(base: CredentialPermission, synced: CredentialPermission,
@@ -149,6 +150,12 @@ package struct SyncPermissionState: Codable, Equatable, Sendable {
     package mutating func applyRestriction(permission: CredentialPermission, allowRemote: Bool) {
         base = .strictest(base, [SyncPermissionTable.appliedBase(permission, allowRemote: allowRemote)])
         restricted = .strictest(permission, [restricted].compactMap { $0 })
+    }
+
+    /// A version this Mac built on every version whose restriction applied alone is confirmed: it decided their
+    /// content, and its permission is `synced`. The base stays as they lowered it.
+    package mutating func endRestriction() {
+        restricted = nil
     }
 
     /// Turning Use Allow from other Macs on: the base becomes the applied version's

@@ -29,6 +29,11 @@ extension VaultStore {
         let changed = try closeCoveredSyncHolds(tables, by: version)
         guard var record = try tables.itemRecord(itemID) else { return (true, changed) }
         let item = SyncInboundItem(version: version, wrapEpoch: wrapEpoch, systemFields: systemFields)
+        // The record as saved is what the next save is made against, whatever this version decides here.
+        if let server = SyncServerRecord(item), record.payload.server != server {
+            record.payload.server = server
+            try tables.save(record)
+        }
         if built.value.restrictionOnly, try standInForLocalOnlyConflict(db, tables, &record, item) {
             return (true, changed)
         }
@@ -40,6 +45,11 @@ extension VaultStore {
         if record.payload.republishing == true, try tables.heldPlan(branchID: itemID) == nil {
             record.payload.republishing = nil
         }
+        // It took in every version whose restriction applied alone, so none of them still waits.
+        let endsRestriction: Bool = try record.payload.restrictedBy.map {
+            version.vector.compare(try $0.vector()) == .dominates
+        } ?? false
+        if endsRestriction { record.payload.restrictedBy = nil }
         try tables.save(record)
         if built.value.restrictionOnly, var intent = try tables.pendingIntent(itemID)?.value {
             // A pending resolution keeps the pointwise maximum it was chosen on (Astra R1-6).
@@ -60,6 +70,7 @@ extension VaultStore {
             let awaits = record.payload.awaitedResolution != nil
             _ = try updateSyncPermission(db, credentialID: id) { state in
                 state.synced = content.permission
+                if endsRestriction { state.endRestriction() }
                 if !awaits { state.fulfillHideIntent(confirmedCurrent: content.permission) }
             }
         }
@@ -128,6 +139,12 @@ extension Vault {
                 return (result.confirmed, result.changed)
             }
         }
+    }
+
+    /// What the next save of the item's record is made against, and what it must dominate. Nil when this Mac keeps
+    /// no record of the item, or has neither fetched nor saved one.
+    package func syncServerRecord(itemID: SyncID) throws -> SyncServerRecord? {
+        try store.readSyncTables { try $0.itemRecord(itemID)?.payload.server }
     }
 
     /// The pending intents, in queue order: the changes waiting to send.

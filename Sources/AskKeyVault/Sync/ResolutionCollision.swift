@@ -105,6 +105,8 @@ extension VaultStore {
         // Rename and Keep Both apply the held version as an arrival would, under another name: what it decides closes
         // first, so only the decisions it leaves open stay on the row (#467 Astra R1-1, Fable R2-1).
         let lifted = arriving == nil ? [] : try tables.closeDecided(&record, by: held.version)
+        // So does a held version it dominates, before a new binding takes the item's open holds (#467 Astra R2-3).
+        if arriving != nil { changed += try closeCoveredSyncHolds(tables, by: held.version) }
         if let id {
             _ = try updateSyncPermission(tables.db, credentialID: id) { state in
                 state.remove(.collision, source: held.version.digest.rawValue)
@@ -112,7 +114,7 @@ extension VaultStore {
                 if let arriving { state.applyVersion(permission: arriving.permission, allowRemote: rows.allowRemote) }
             }
             record.payload.permission = try tables.boundRecord(credentialID: id)?.permission()
-            changed.append(id)
+            if !changed.contains(id) { changed.append(id) }
         }
         guard let arriving, var row = rows.other else {
             // Discard, with a hold's semantics and implementation (`HeldDiscard.swift`). The row takes back the kept
@@ -157,8 +159,11 @@ extension VaultStore {
         record.payload.deleted = nil
         try record.apply(held)
         try tables.save(record)
-        // A version built here that the held one dominates retires as at an apply, so no send carries it again.
+        // A version built here that the held one dominates retires as at an apply, so no send carries it again. One
+        // concurrent with it, a restriction built after the collision opened, gives way to the covering version, whose
+        // base takes in its vector and which carries an outstanding Hide (#467 Astra R1-1).
         try tables.retireBuilt(supersededBy: held.version)
+        if let built = try tables.builtVersion(itemID) { try tables.deleteOutbound(sequence: built.sequence) }
         let published = state.publishing(arriving.permission)
         var object = arriving
         object.permission = published

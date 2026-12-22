@@ -37,8 +37,9 @@ package struct SyncHold: Equatable, Sendable {
     package let isWithdrawn: Bool
     /// A send of this Mac's waits with it: a pending change, or a version built here awaiting confirmation.
     package let hasWaitingSend: Bool
-    /// False for a branch whose original this Mac holds no version of yet (#455 Fable R2-1), and while another
-    /// undecided hold is the applied version of the item, or of the branch's original: that one comes first.
+    /// False for a branch whose original this Mac holds no version of yet (#455 Fable R2-1) or has a conflict, a name
+    /// collision or an unsent resolution of, and while another undecided hold is the applied version of the item, or
+    /// of the branch's original: that one comes first.
     package let isReady: Bool
     /// Keep is offered only while the held content still validates and would not park a waiting change that
     /// cannot build, or make a second branch for one a conflict on the original already meets.
@@ -188,11 +189,12 @@ extension SyncTables {
         }
         var keepable: Bool = content != nil
         if version.kind == .branch {
-            // As for a branch that arrived: never over an unsent resolution, and after a conflict on the original.
+            // As for a branch that arrived: never over an unsent resolution, and after a conflict or a name collision on
+            // the original.
             var ready = false
             if let record, record.kind == .credential {
                 let unsent: Bool = try pendingIntent(record.itemID)?.value.resolves != nil
-                let conflicted: Bool = !(record.payload.conflicts ?? []).isEmpty
+                let conflicted: Bool = try !(record.payload.conflicts ?? []).isEmpty || !collisions(on: record.itemID).isEmpty
                 ready = try ownVersion(record) != nil && !unsent && !conflicted
             }
             return SyncHold(itemID: version.itemID, digest: version.digest, kind: .branch, originID: version.originID,

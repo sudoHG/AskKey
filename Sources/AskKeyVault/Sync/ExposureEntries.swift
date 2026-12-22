@@ -109,10 +109,23 @@ extension SyncTables {
         try save(.exposures, [admission.rawValue], payload: try encoder.encode(payload))
     }
 
+    /// The departure's row to record into; nil when it is there but does not open. One unreadable row never stops a
+    /// withdrawal, an apply or a confirmation (#467 Astra R1-3 = Fable R1-4): recording passes it over and leaves it
+    /// as it is, and the list still refuses it.
+    private func recordable(_ admission: SyncDigest, new: () -> SyncExposurePayload?) throws -> SyncExposurePayload? {
+        do {
+            return try exposure(admission) ?? new()
+        } catch SyncStorageError.rowRefused(let table) where table == SyncTable.exposures.rawValue {
+            return nil
+        }
+    }
+
     func recordExposure(_ exposure: SyncExposure) throws {
-        var payload = try self.exposure(exposure.admission)
-            ?? SyncExposurePayload(statement: exposure.statement.rawValue, lastEpoch: exposure.lastEpoch,
-                                   answer: exposure.answer?.rawValue, entries: [])
+        let new = {
+            SyncExposurePayload(statement: exposure.statement.rawValue, lastEpoch: exposure.lastEpoch,
+                                answer: exposure.answer?.rawValue, entries: [])
+        }
+        guard var payload = try recordable(exposure.admission, new: new) else { return }
         if payload.answer == nil { payload.answer = exposure.answer?.rawValue }
         for (itemID, versions) in try heldVersionsByCredential() {
             let record = try itemRecord(itemID)
@@ -136,7 +149,7 @@ extension SyncTables {
         let record = try itemRecord(itemID)
         let name = try currentName(record)
         for exposure in exposures where exposure.covers(version) {
-            guard var payload = try self.exposure(exposure.admission) else { continue }
+            guard var payload = try recordable(exposure.admission, new: { nil }) else { continue }
             let before = payload
             Self.add(version, item: itemID, credentialID: record?.credentialID, name: name, to: &payload)
             if payload != before { try saveExposure(payload, admission: exposure.admission) }
@@ -150,11 +163,9 @@ extension SyncTables {
         guard version.kind != .group, let itemID = version.kind == .branch ? version.originID : version.itemID else { return }
         let record = try itemRecord(itemID)
         let name = try currentName(record)
-        for row in try rows(.exposures) {
-            guard case .blob(let raw) = row.columns[0].storage, let admission = SyncDigest(rawValue: raw) else {
-                throw SyncStorageError.rowRefused(table: SyncTable.exposures.rawValue)
-            }
-            var payload = try Self.exposurePayload(row.payload)
+        for scanned in try scannedRows(.exposures) {
+            guard case .blob(let raw) = scanned.columns[0].storage, let admission = SyncDigest(rawValue: raw),
+                  let row = scanned.opened, var payload = try? Self.exposurePayload(row.payload) else { continue }
             guard version.firstEpoch <= payload.lastEpoch || version.writerAdmission == admission else { continue }
             let before = payload
             Self.add(version, item: itemID, credentialID: record?.credentialID, name: name, to: &payload)

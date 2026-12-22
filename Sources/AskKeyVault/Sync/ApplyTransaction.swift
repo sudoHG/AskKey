@@ -4,21 +4,31 @@ import GRDB
 
 /// What applying one arrival did (credential-sync spec → Receiving, steps 4 to 6). The
 /// receiver keeps `staged`, `restricted` and `awaitingOrigin` arrivals staged and offers them
-/// again; every other outcome has processed the record. A `collision` waits in `sync_held`,
-/// and `retrySyncCollisions` offers it again after the fetch.
+/// again, and a `failed` one too, which is not processed; every other outcome has processed the
+/// record. A `collision` waits in `sync_held`, and `retrySyncCollisions` offers it again after the
+/// fetch.
 package enum SyncApplyOutcome: Equatable, Sendable {
     /// It did not verify, or its content failed validation: set it aside.
     case setAside
     /// Covered, dominated, already decided, or the applied version's digest under the same
     /// wrap epoch.
     case ignored
-    /// The applied version's digest under a newer wrap epoch: only the wrapping fields changed.
+    /// The applied version's digest under a newer wrap epoch, or under the same one with other
+    /// system fields: only the wrapping fields changed.
     case wrapRefreshed
     /// The applied version's digest under an older wrap epoch: ignored, and the record needs
     /// repair.
     case olderWrap
     /// A leaver's version its final head does not name, until the Rotate decides it.
     case staged
+    /// An eligible version of a credential this Mac deleted for good that dominates what it knows of the
+    /// item. The credential stays deleted, whatever arrives: the version only closes what it decides and the
+    /// holds it covers. Processed: the receiver drops the staged record, since nothing here would ever end
+    /// the wait of a kept one. While frozen it is `restricted` instead, and closes nothing.
+    case deletedHere
+    /// Applying it threw, or its rename cycle did, and nothing was written. Not processed: the receiver
+    /// keeps it staged and offers it again, and the fetch is not applied until another outcome.
+    case failed
     /// An ended admission's version that is not eligible, kept for the person to decide.
     case held
     /// A content format above this reader's, held unapplied.
@@ -120,6 +130,7 @@ enum SyncApplyRoute {
     case group(SyncItemRecord?)
     case branch(SyncItemRecord?, origin: SyncItemRecord?)
     case dominate(SyncItemRecord?)
+    case deletedHere(SyncItemRecord)
     case conflict(SyncItemRecord)
 }
 
@@ -156,14 +167,18 @@ struct SyncApplyTransaction {
     /// then covered, staged, held, newer, and only eligible versions go on to the vectors. A
     /// held collision offered again goes on too, so name ownership decides it again; a route
     /// that processes it otherwise first closes it, and one that waits keeps it held, as a
-    /// freeze does whatever the route.
+    /// freeze does whatever the route, unless its admission ended: a departure makes it a hold,
+    /// frozen or not (#477 Neon R1-2).
     mutating func run() throws -> SyncApplyOutcome {
         try refreshHeldWrapping()
-        if environment.frozen, try isOpenCollision() { return .collision }
+        if environment.frozen, arrival.verdict != .held, try isOpenCollision() {
+            try keepServerRecord()
+            return .collision
+        }
         var route = try self.route()
         var closed = false
         switch route {
-        case .dominate, .done(.staged), .done(.setAside): break
+        case .dominate, .deletedHere, .done(.staged), .done(.setAside): break
         default:
             // Closing rewrites the record, so the arrival is classified again against it, and the
             // row's recycle state and expiry are computed once, after the route, from the row as
@@ -185,6 +200,7 @@ struct SyncApplyTransaction {
         case .group(let record): outcome = try group(record)
         case .branch(let record, let origin): outcome = try branch(record, origin: origin)
         case .dominate(let record): outcome = try dominate(record)
+        case .deletedHere(let record): outcome = try dropDeletedHere(record)
         case .conflict(let record): outcome = try conflict(record)
         }
         if closed, let record = try tables.itemRecord(version.itemID), let id = record.credentialID {
@@ -193,7 +209,18 @@ struct SyncApplyTransaction {
         if outcome == .applied { try tables.retireBuilt(supersededBy: version) }
         if outcome == .applied, let local { try moveLocalChange(local) }
         try settleHolds(after: outcome)
+        if outcome != .setAside { try keepServerRecord() }
         return outcome
+    }
+
+    /// Keeps the record just fetched, by its system fields and version, on its item's record, whatever
+    /// Receiving did with its content; a version offered again from this Mac's own rows may carry older
+    /// fields.
+    private func keepServerRecord() throws {
+        guard !environment.isLocalReoffer, let server = SyncServerRecord(item),
+              var record = try tables.itemRecord(version.itemID), record.payload.server != server else { return }
+        record.payload.server = server
+        try tables.save(record)
     }
 
     /// Classifies the arrival against this Mac's rows without writing anything.
@@ -245,21 +272,23 @@ struct SyncApplyTransaction {
                 return .conflict(record)
             case .apply:
                 // A mapping kept after this Mac deleted its credential for good: a dominating version
-                // never recreates the row or clears the deletion marker, and stays staged. A tombstone
-                // recreates nothing, so it applies.
+                // never recreates the row or clears the deletion marker. A tombstone recreates nothing, so
+                // it applies.
                 if version.contentFormat != SyncItemVersion.tombstoneFormat, let id = record.credentialID,
-                   try !CredentialRecord.exists(db, key: id) { return .done(.staged) }
+                   try !CredentialRecord.exists(db, key: id) { return .deletedHere(record) }
                 return .dominate(record)
             }
         }
     }
 
     /// The wrapping rule: the applied version's digest under a newer wrap epoch only refreshes
-    /// the wrap epoch and system fields; under the same one it is ignored; under an older one
-    /// it is ignored and the record needs repair.
+    /// the wrap epoch and system fields; under the same one only the system fields, when the
+    /// record just fetched has others; under an older one it is ignored and the record needs repair.
     mutating func wrapping(_ record: SyncItemRecord) throws -> SyncApplyOutcome {
         guard var applied = record.payload.applied, item.wrapEpoch >= applied.wrapEpoch else { return .olderWrap }
-        guard item.wrapEpoch > applied.wrapEpoch else { return .ignored }
+        let refreshes: Bool = !environment.isLocalReoffer && item.systemFields != nil
+            && item.systemFields != applied.systemFields
+        guard item.wrapEpoch > applied.wrapEpoch || refreshes else { return .ignored }
         applied.wrapEpoch = item.wrapEpoch
         applied.systemFields = item.systemFields
         var record = record

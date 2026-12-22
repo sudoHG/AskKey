@@ -276,7 +276,7 @@ The seam is in `AskKeyDevices`. Below it is CKSyncEngine with automatic sync off
 - **A zone never seen.** An engine without a committed state says nothing about a zone that does not exist. It commits no state until a page with records of the library, or the zone's own result, has arrived; an empty page names no zone and is ignored. If its fetch ends without either and without an error, the transport looks the zone up with a plain operation, the fetch fails with `zoneMissing`, or `other` if the zone exists, and the next engine starts over.
 - **A complete scan.** Its operations and the zone ended without error, no record in any page reported an error, every page is committed, and the last page had `moreComing` false. Every scan starts over a cleared stage, whatever ended the one before it.
 - **Expired change tokens.** One reported by the call or by the zone's result restarts a fetch from no token, once within the call, reading the full inventory, keeping all verified local state, and reporting incomplete until that read ends. A second one fails the fetch. A scan does not restart: it fails and is incomplete, because the pages it staged may hold records that no longer exist, and its caller starts a new one over a cleared stage. A stored state that no engine can start from counts as none.
-- **Applied.** A complete fetch is *applied* once Receiving has processed every record it staged (applied, ignored, held, set aside, or kept staged by rule). Until a complete fetch since launch or the last restart has been applied, and while a later fetch has staged records not yet processed, a Mac does nothing that relies on the local inventory, a record's absence or being current: no missing-version notice, repair, epoch retirement, content send, automatic purge, Leave-head timeout or freeze for unreachable evidence. Restrictions still apply. Elsewhere, *after a complete fetch* means after an applied one.
+- **Applied.** A complete fetch is *applied* once Receiving has processed every record it staged (applied, ignored, held, set aside, or kept staged by rule). A record whose apply failed is not processed and stays staged. Until a complete fetch since launch or the last restart has been applied, and while a later fetch has staged records not yet processed, a Mac does nothing that relies on the local inventory, a record's absence or being current: no missing-version notice, repair, epoch retirement, content send, automatic purge, Leave-head timeout or freeze for unreachable evidence. Restrictions still apply. Elsewhere, *after a complete fetch* means after an applied one.
 
 **The engine** (`CKSyncEngineSyncTransport`):
 
@@ -292,7 +292,7 @@ A `serverRecordChanged` result on an item or head stages the server's record and
 
 ### Local storage
 
-**Migration `askkey-0004-sync`** runs for every library (ADR 0017 → Amendments → ADR 0001). It creates tables only, with no backfill:
+**Migration `askkey-0004-sync`** runs for every library (ADR 0017 → Amendments → ADR 0001). It creates these tables and indexes only, with no backfill:
 
 ```sql
 CREATE TABLE "sync_state"     ("key" TEXT PRIMARY KEY, "sealed" BLOB NOT NULL);
@@ -307,6 +307,8 @@ CREATE TABLE "sync_recycle"   ("credential_id" TEXT PRIMARY KEY, "recycled_at" T
 CREATE TABLE "sync_events"    ("sequence" INTEGER PRIMARY KEY AUTOINCREMENT, "sealed" BLOB NOT NULL);
 CREATE TABLE "sync_exposures" ("entry_id" BLOB PRIMARY KEY, "sealed" BLOB NOT NULL);
 CREATE TABLE "sync_set_aside" ("record_name" TEXT PRIMARY KEY, "sealed" BLOB NOT NULL);
+CREATE INDEX "sync_inbound_record_name" ON "sync_inbound"("record_name");
+CREATE INDEX "sync_outbound_record_name" ON "sync_outbound"("record_name");
 ```
 
 | Table | Holds (inside `sealed`) |
@@ -409,7 +411,7 @@ Before kind 3, cancel, expiry, the third wrong code, management lock, an account
 Per fetch:
 
 1. **Stage** each page (records and deletions) in one transaction, under the permit check. The engine state that covers it follows in its own.
-2. **Chain first.** Open every new statement, check its binding, verify it under the chain rule, store it with every field of its record, and detect forks. Below a child the Mac does not follow, nothing is checked, because a departed Mac can extend such a branch without end; a refused statement is set aside, and those after it stay staged, because a good copy of it may still arrive. The tip is read when appending. A Remove, or the Rotate that lists a Leave, adds the `withdrawn` reason to every credential whose applied version the departing admission wrote and that is not eligible.
+2. **Chain first.** Open every new statement, check its binding, verify it under the chain rule, store it with every field of its record, and detect forks. Below a child the Mac does not follow, nothing is checked, because a departed Mac can extend such a branch without end; a refused statement is set aside, and those after it stay staged, because a good copy of it may still arrive. The tip is read when appending. A Remove, or the Rotate that lists a Leave, adds the `withdrawn` reason to every credential whose applied version the departing admission wrote and that is not eligible. An open name collision whose version is no longer eligible becomes a hold at once, frozen or not.
 3. **Heads.** Open; check the binding; verify; ignore stale counters, except that this Mac's own queued head, fetched back unchanged, confirms its send; compare chain positions and digests ([Freeze](#7-freeze-and-branch-choice)); note newer epochs. A departed member's head counts only as its final head; one naming a rejected branch counts as not updated.
 4. **Items**, each staged record in turn:
    1. Open; a record that does not open stays staged until the chain is current, then is set aside.
@@ -425,7 +427,7 @@ Per fetch:
 
 **Background gate.** `AgentAccessGate` gains a background exclusive change. An agent operation that starts during one waits up to 10 seconds instead of failing with `agent_access_paused` (ADR 0017 → Amendments → ADR 0002), then fails with `request_rejected` as `beginSpawnAuthorization(waitForExclusiveChange:)` does. Each covers one version, rename cycle or change of reasons.
 
-**Tombstones and recycling.** A remote tombstone or recycle moves the credential into this Mac's Recycle Bin and starts its local clock ([Local storage](#local-storage)), keeping the deletion marker even when no copy is left; the copy is purged 30 days after that clock. Any purge of a credential whose item is not yet a tombstone publishes one, or the recycled content would return on every later join or restore. Restoring a credential whose item holds a tombstone creates a new item.
+**Tombstones and recycling.** A remote tombstone or recycle moves the credential into this Mac's Recycle Bin and starts its local clock ([Local storage](#local-storage)), keeping the deletion marker even when no copy is left; the copy is purged 30 days after that clock. Any purge of a credential whose item is not yet a tombstone publishes one, or the recycled content would return on every later join or restore. Restoring a credential whose item holds a tombstone creates a new item. An arrival never recreates a credential this Mac deleted for good, and an eligible version of it with content that dominates what this Mac knows is dropped once it has closed the conflicts it decides and the holds it covers; while frozen it stays staged.
 
 **Groups.** A group from another Mac enters the stored group list, shown to agents only once it has a visible member; an item flag, set only for groups created here, lets an empty group appear in the catalog and agent organization. Same-named groups collapse. `present` false removes the group from the stored list only; credentials keep their group until their own versions change it.
 

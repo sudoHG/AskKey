@@ -11,14 +11,15 @@ import GRDB
 /// group leaves the conflict for the hold, with its reason and limits; an applied branch is withdrawn, no conflict
 /// while it is, but still open to a newer eligible version of it (Astra R2-1); an applied group returns to its
 /// eligible fallback, or to none, and its automatic Discard follows at the next build. This Mac's own unsent
-/// recycle and expiry stay in every row it recomputes (Astra R1-7).
+/// recycle and expiry stay in every row it recomputes (Astra R1-7). A held name collision it wrote becomes a hold too
+/// (#477 Neon R1-2), so no choice for a collision applies it.
 extension Vault {
     /// Withdraws, under the background exclusive change and in one transaction, what the chain view in `context`
     /// no longer makes eligible; the receiver calls it at the chain step, after a Remove or the Rotate that lists a
     /// Leave and before the fetch's items apply. It records Credentials to Change for every departure first, while
     /// the versions current at the departure are still current here (Fable R1-5). Every credential it restricts
     /// is revalidated. Replayed, it finds the same versions held and changes nothing. Returns the withdrawn
-    /// versions' digests.
+    /// versions' digests, without the collisions', which were never accepted here.
     @discardableResult
     package func withdrawSyncVersions(context: SyncApplyContext) throws -> [SyncDigest] {
         guard try isSyncStorageAvailable else { throw SyncStorageError.unavailable }
@@ -41,6 +42,8 @@ extension Vault {
             }
             return SyncApplyStep(outcomes: [], changed: changed, groupsChanged: groupsChanged)
         }
+        // Before the moves: a covering side offered again gives way to a dominating collision, whatever its writer.
+        try holdEndedSyncCollisions(context: context)
         // A covering side found stored applies over a permission or recycle change made on the withdrawn version,
         // through the same move as a covering arrival (Astra R1-2).
         try retrySyncCoveringMoves(context: context)

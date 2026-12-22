@@ -73,7 +73,7 @@ enum CurrentLibrarySchema {
             guard let componentMetadataKey else { throw VaultBootstrapError.missingKey }
             try VaultStore.backfillComponentMetadata(db, using: componentMetadataKey)
         }
-        // Runs only after 0003 is complete (`prepareSyncStorage`); tables only, no backfill.
+        // Runs only after 0003 is complete (`prepareSyncStorage`); tables and indexes only, no backfill.
         migrator.registerMigration(syncIdentifier, foreignKeyChecks: .immediate) { db in
             guard try opening(db) == .componentMetadata else { throw VaultBootstrapError.invalidState }
             try db.execute(sql: SyncStorageSchema.createTablesSQL)

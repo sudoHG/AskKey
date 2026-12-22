@@ -2,6 +2,24 @@ import AskKeyDevices
 import Foundation
 import GRDB
 
+/// The record last fetched under an item's name, whatever Receiving did with its content, or last confirmed saved
+/// (credential-sync spec → Transport seam). The next save under the name is made against its system fields, and then
+/// replaces it. So only a version that dominates `version`, or the same digest under a newer wrap epoch, may be saved
+/// against them: anything else would remove a version this Mac did not take in.
+package struct SyncServerRecord: Codable, Equatable, Sendable {
+    package let systemFields: Data
+    package let version: SyncVersionReference
+    package let wrapEpoch: UInt32
+
+    /// Nil when the item carries no system fields.
+    init?(_ item: SyncInboundItem) {
+        guard let systemFields = item.systemFields else { return nil }
+        self.systemFields = systemFields
+        version = SyncVersionReference(item.version)
+        wrapEpoch = item.wrapEpoch
+    }
+}
+
 /// The sealed payload of a `sync_records` row (credential-sync spec → Local storage),
 /// a binary property list inside the row's versioned seal. Each part the spec lists is an
 /// optional field, added by the task that writes it, so a payload stored earlier reads as
@@ -13,6 +31,8 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
     package var applied: SyncStoredVersion?
     /// The version the applied one replaced, kept when another admission wrote it.
     package var fallback: SyncStoredVersion?
+    /// What CloudKit last held under this item's name, as far as this Mac knows.
+    package var server: SyncServerRecord?
     /// Concurrent versions of the original record still open as conflicts here.
     package var conflicts: [SyncStoredVersion]?
     /// A branch closed by a resolution naming it or by its cleanup tombstone.
@@ -41,10 +61,16 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
     /// R2-1).
     package var origin: Data?
     /// On an original record: the last version here of a branch a cleanup closed before a version deciding it applied
-    /// here, several such branches' vectors merged (#467 Fable R1-1, R1-2). No site fulfils the Hide intent while it is
+    /// here, several such branches' vectors merged, or the earlier marker alone when they do not merge (#467 Fable
+    /// R1-1, R1-2, `awaitResolution`). No site fulfils the Hide intent while it is
     /// set, so a conflicting side offered again or a local change publishing nothing never ends it before the resolution
     /// decides at its apply; a version that dominates it, applied or confirmed here, clears it (`ConflictClose.swift`).
     package var awaitedResolution: SyncVersionReference?
+    /// On an original record: the versions whose restriction applied alone while a freeze held their content, their
+    /// vectors merged. A version built here that dominates it took them all in, so its confirmation ends
+    /// `SyncPermissionState.restricted` (#467 Astra R1-1 = Fable R1-3). Nil while `restricted` is set means some of
+    /// them are unknown, and only a version that applies here ends it.
+    package var restrictedBy: SyncVersionReference?
 
     package init(permission: SyncPermissionState? = nil) {
         self.permission = permission

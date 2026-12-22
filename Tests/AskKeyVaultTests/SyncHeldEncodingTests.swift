@@ -102,6 +102,20 @@ final class SyncHeldEncodingTests: XCTestCase {
         XCTAssertNil(try decode(SyncRecordPayload.self, [:]).republishing)
     }
 
+    /// T8d's two fields of a `sync_records` payload (#477 Fable R1-3).
+    func testTheRecordFieldsT8dAddsArePinned() throws {
+        let reference: [String: Any] = ["digest": digest, "entries": [["device": device, "counter": 7]]]
+        let server: [String: Any] = ["systemFields": Data([5]), "version": reference, "wrapEpoch": 3]
+        var fetched = SyncRecordPayload()
+        fetched.server = try decode(SyncServerRecord.self, server)
+        try assertPinned(fetched, ["server": server])
+        var restricted = SyncRecordPayload()
+        restricted.restrictedBy = try decode(SyncVersionReference.self, reference)
+        try assertPinned(restricted, ["restrictedBy": reference])
+        XCTAssertNil(try decode(SyncRecordPayload.self, [:]).server)
+        XCTAssertNil(try decode(SyncRecordPayload.self, [:]).restrictedBy)
+    }
+
     // MARK: Helpers
 
     private func plist(_ object: [String: Any]) throws -> Data {

@@ -92,13 +92,26 @@ extension SyncTables {
         try rows(.outbound, where: ["record_name": SyncRecordName.item(itemID).text]).map(Self.queued)
     }
 
-    func outboundRows() throws -> [SyncQueued<SyncOutboundPayload>] {
-        try rows(.outbound).filter { row in
-            guard case .string(let name) = row.columns[1].storage else {
-                throw SyncStorageError.rowRefused(table: SyncTable.outbound.rawValue)
+    /// Every item's rows, in queue order. One that does not open stops only its own item, whose own reads refuse it
+    /// (#467 Astra R1-4).
+    func outboundRows() throws -> [SyncQueued<SyncOutboundPayload>] { try scannedOutbound().rows }
+
+    /// The items with an outbound row that does not open, which a build takes up so that each fails alone.
+    func refusedOutboundItems() throws -> [SyncID] { try scannedOutbound().refused }
+
+    private func scannedOutbound() throws -> (rows: [SyncQueued<SyncOutboundPayload>], refused: [SyncID]) {
+        var rows: [SyncQueued<SyncOutboundPayload>] = []
+        var refused: [SyncID] = []
+        for scanned in try scannedRows(.outbound) {
+            guard case .string(let name) = scanned.columns[1].storage,
+                  case .item(let itemID)? = SyncRecordName(text: name) else { continue }
+            if let row = scanned.opened, let queued = try? Self.queued(row) {
+                rows.append(queued)
+            } else {
+                refused.append(itemID)
             }
-            return name.hasPrefix("i_")
-        }.map(Self.queued)
+        }
+        return (rows, refused)
     }
 
     private static func queued(_ row: SyncStoredRow) throws -> SyncQueued<SyncOutboundPayload> {

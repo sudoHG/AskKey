@@ -218,7 +218,10 @@ extension VaultStore {
             if tombstone {
                 if try recycleForDiscard(tables, credentialID: id, now: rows.now) { changed.append(id) }
                 // With no eligible version to return to, the discarded version's permission does not stay either.
-                if withdrawn { state?.applyRestriction(permission: .ask, allowRemote: rows.allowRemote) }
+                if withdrawn {
+                    state?.applyRestriction(permission: .ask, allowRemote: rows.allowRemote)
+                    record.payload.restrictedBy = nil
+                }
             } else {
                 // Live content again: the deletion marker of a withdrawn deletion goes (Astra R1-3).
                 record.payload.deleted = nil

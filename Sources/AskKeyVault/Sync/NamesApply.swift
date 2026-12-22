@@ -4,65 +4,89 @@ import Foundation
 import GRDB
 
 /// Name ownership across a fetch (credential-sync spec → Receiving, step 5): the claims are read
-/// in one transaction before any row is inserted, and a rename cycle applies in one transaction
-/// through a temporary index value.
+/// before any row is inserted, and a rename cycle applies in one transaction through a temporary
+/// index value.
 extension Vault {
     /// Reads every arrival that would write its credential's content, with who holds its name,
-    /// and plans name ownership for the batch. A frozen Mac writes no content and claims nothing.
-    func syncNamePlan(_ arrivals: [SyncPreparedArrival?], context: SyncApplyContext) throws -> SyncNamePlan {
+    /// and plans name ownership for the batch. A frozen Mac writes no content and claims nothing, so only
+    /// the verdicts are read then, and each step sets aside an arrival whose content does not validate.
+    /// Each arrival is prepared for its claim and released, so only the claims stay, with each
+    /// verdict, so no pair is verified twice; nil is a record set aside. Each claim is its own read:
+    /// a row that changes in between, as one that changes after them all, at worst holds an arrival
+    /// as a collision, which the retry offers again. An arrival whose claim does not read claims
+    /// nothing, and its own step reports it.
+    func syncNamePlan(_ items: [SyncInboundItem], context: SyncApplyContext, key: SymmetricKey) throws
+        -> (plan: SyncNamePlan, verdicts: [SyncEligibility.Verdict?]) {
         let store = try store
         let environment = SyncApplyEnvironment(eligibility: context.eligibility, allowRemote: false,
                                                frozen: context.frozen, now: currentDate, ownDevice: context.ownDevice)
-        let claims = try store.db.read { db in try store.syncNameClaims(db, arrivals, environment: environment) }
-        return SyncNamePlan(claims: claims)
+        var claims: [SyncNameClaim] = []
+        var verdicts: [SyncEligibility.Verdict?] = []
+        for (position, item) in items.enumerated() {
+            try autoreleasepool {
+                var verdict = syncVerdict(item, eligibility: context.eligibility)
+                if !context.frozen, let known = verdict {
+                    if let arrival = prepareSyncArrival(item, verdict: known, key: key) {
+                        do {
+                            claims += [try store.db.read { db in
+                                try store.syncNameClaim(db, arrival, at: position, environment: environment)
+                            }].compactMap { $0 }
+                        } catch {
+                            if Self.concernsEverySyncItem(error) { throw error }
+                        }
+                    } else {
+                        verdict = nil
+                    }
+                }
+                verdicts.append(verdict)
+            }
+        }
+        return (SyncNamePlan(claims: claims), verdicts)
     }
 
-    /// Applies a rename cycle under one background exclusive change and in one transaction.
-    /// When the rows no longer form the cycle the plan saw, each arrival runs alone instead, so
-    /// the name check each apply makes decides it.
-    func applySyncRenameCycle(_ arrivals: [SyncPreparedArrival], context: SyncApplyContext) throws -> [SyncApplyOutcome] {
-        let step = try applySyncStep(context: context) { store, db, environment in
+    /// Applies a rename cycle under one background exclusive change and in one transaction, so it
+    /// fails as one, with an outcome for each arrival in order. Nil when one no longer prepares (a nil
+    /// arrival) or the rows no longer form the cycle the plan saw: each arrival then runs alone, so the
+    /// name check each apply makes decides it.
+    func applySyncRenameCycle(_ cycle: [SyncPreparedArrival?], context: SyncApplyContext) throws -> [SyncApplyOutcome]? {
+        let arrivals = cycle.compactMap { $0 }
+        guard arrivals.count == cycle.count else { return nil }
+        let step = try isolatedSyncStep(context: context) { store, db, environment in
             try store.applySyncRenameCycle(db, arrivals, environment: environment)
                 ?? SyncApplyStep(outcomes: [], changed: [], groupsChanged: false)
         }
-        if step.outcomes.count == arrivals.count { return step.outcomes }
-        return try arrivals.map { arrival in
-            try applySyncStep(context: context) { store, db, environment in
-                try store.applySyncArrival(db, arrival, environment: environment)
-            }.outcomes[0]
-        }
+        guard let step else { return arrivals.map { _ in .failed } }
+        return step.outcomes.count == arrivals.count ? step.outcomes : nil
     }
 }
 
 extension VaultStore {
-    /// The claims of a batch, classified in a read with `environment`; the planning read writes
-    /// nothing, so the setting it carries does not matter.
-    func syncNameClaims(_ db: Database, _ arrivals: [SyncPreparedArrival?],
-                        environment: SyncApplyEnvironment) throws -> [SyncNameClaim] {
+    /// The claim of the arrival at `position`, classified in a read with `environment`, or nil when it
+    /// claims no name; the planning read writes nothing, so the setting it carries does not matter.
+    func syncNameClaim(_ db: Database, _ arrival: SyncPreparedArrival, at position: Int,
+                       environment: SyncApplyEnvironment) throws -> SyncNameClaim? {
         guard let tables = try syncTables(in: db) else { throw SyncStorageError.unavailable }
-        return try arrivals.enumerated().compactMap { position, arrival in
-            guard let arrival, let row = arrival.record else { return nil }
-            let transaction = SyncApplyTransaction(store: self, db: db, tables: tables, environment: environment,
-                                                   arrival: arrival)
-            guard try transaction.claimsName() else { return nil }
-            let itemID = arrival.item.version.itemID
-            let own = try tables.itemRecord(itemID)?.credentialID
-            let holder: SyncNameClaim.Holder
-            if let id = try String.fetchOne(db, sql: #"SELECT "id" FROM "credentials" WHERE "name_index" = ?"#,
-                                            arguments: [row.nameIndex]) {
-                if id == own {
-                    holder = .own
-                } else if let bound = try tables.itemRecord(credentialID: id), bound.kind == .credential {
-                    holder = .item(bound.itemID)
-                } else {
-                    holder = .unbound
-                }
+        guard let row = arrival.record else { return nil }
+        let transaction = SyncApplyTransaction(store: self, db: db, tables: tables, environment: environment,
+                                               arrival: arrival)
+        guard try transaction.claimsName() else { return nil }
+        let itemID = arrival.item.version.itemID
+        let own = try tables.itemRecord(itemID)?.credentialID
+        let holder: SyncNameClaim.Holder
+        if let id = try String.fetchOne(db, sql: #"SELECT "id" FROM "credentials" WHERE "name_index" = ?"#,
+                                        arguments: [row.nameIndex]) {
+            if id == own {
+                holder = .own
+            } else if let bound = try tables.itemRecord(credentialID: id), bound.kind == .credential {
+                holder = .item(bound.itemID)
             } else {
-                holder = .none
+                holder = .unbound
             }
-            return SyncNameClaim(position: position, itemID: itemID, nameIndex: row.nameIndex, holder: holder,
-                                 vector: arrival.item.version.vector)
+        } else {
+            holder = .none
         }
+        return SyncNameClaim(position: position, itemID: itemID, nameIndex: row.nameIndex, holder: holder,
+                             vector: arrival.item.version.vector)
     }
 
     /// A rename cycle in the caller's transaction, or nil when the rows no longer form it:

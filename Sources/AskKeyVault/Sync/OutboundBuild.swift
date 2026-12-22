@@ -122,9 +122,14 @@ extension Vault {
         try store.readSyncTables { tables in
             guard try tables.boundLibraryID() == context.libraryID else { throw SyncBuildError.otherLibrary }
         }
-        try prepareSyncConflicts(writer: writer)
+        // One item that fails to build stops only itself (#459 Fable R1-6), the pass before the build and an outbound
+        // row that does not open included (#467 Astra R1-4): every other item still builds, each in its own
+        // transaction, and the first failure is thrown once the pass ends. What was built stays committed, and
+        // `syncSendsDue()` lists it. The counter source failing stops the pass, as nothing can be signed.
+        var failure: Error? = try prepareSyncConflicts(writer: writer)
         let candidates = try store.readSyncTables { tables in
             var candidates: [SyncID] = try tables.pendingIntents().map { try $0.value.item }
+            candidates += try tables.refusedOutboundItems()
             candidates += try tables.heldCandidates()
             candidates += try tables.hiddenRepublishCandidates(now: now)
             candidates += try tables.conflictCandidates()
@@ -132,10 +137,6 @@ extension Vault {
             return candidates.filter { seen.insert($0).inserted }
         }
         var built: [SyncBuiltVersion] = []
-        // One item that fails to build stops only itself (#459 Fable R1-6): every other item still builds, each in
-        // its own transaction, and the first failure is thrown once the pass ends. What was built stays committed,
-        // and `syncSendsDue()` lists it. The counter source failing stops the pass, as nothing can be signed.
-        var failure: Error?
         for itemID in candidates {
             let first: SyncBuildPlan?
             do {

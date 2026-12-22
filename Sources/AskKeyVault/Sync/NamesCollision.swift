@@ -46,7 +46,23 @@ extension SyncApplyTransaction {
             }
             if replaced.isEmpty, !leftConflict { try restrictRow(id) } else { try recomputeLimits(id, original: record) }
         }
+        if leftConflict { try reopenHolds(coveredBy: arriving, on: record) }
         return .collision
+    }
+
+    /// Opens again the holds the arrival had covered as a conflict side, in the rows and on the credential: an
+    /// undecided hold, and `withdrawn` when the held version is the applied one, so its content stays Hidden until
+    /// the person decides it (`SyncTables.reopenHolds`).
+    private mutating func reopenHolds(coveredBy side: SyncItemVersion, on record: SyncItemRecord) throws {
+        let reopened = try tables.reopenHolds(coveredBy: side, on: record, eligibility: environment.eligibility)
+        guard !reopened.isEmpty, let id = record.credentialID else { return }
+        let applied = try record.payload.applied?.version().digest
+        try updatePermission(id) { state in
+            for held in reopened {
+                state.openHold(source: held.digest.rawValue)
+                if held.digest == applied { state.add(.withdrawn(source: held.digest.rawValue)) }
+            }
+        }
     }
 
     /// Whether this arrival is an open collision here.
@@ -123,5 +139,17 @@ extension Vault {
         var local = context
         local.isLocalReoffer = true
         return try applySyncItems(try store.readSyncTables { try $0.collisionArrivals() }, context: local)
+    }
+
+    /// After a withdrawal: offers again only the collisions whose admission ended and that are not eligible, which
+    /// become holds, frozen or not. One that fails stays a collision, and the next retry or replay offers it again.
+    func holdEndedSyncCollisions(context: SyncApplyContext) throws {
+        let ended = try store.readSyncTables { try $0.collisionArrivals() }.filter {
+            context.eligibility.verdict(for: $0.version, wrapEpoch: $0.wrapEpoch) == .held
+        }
+        guard !ended.isEmpty else { return }
+        var local = context
+        local.isLocalReoffer = true
+        _ = try applySyncItems(ended, context: local)
     }
 }

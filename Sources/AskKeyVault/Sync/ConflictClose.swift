@@ -43,7 +43,7 @@ extension SyncTables {
             let own = record.payload.ownBranch == branch.itemID.rawValue
             if own { try keepBranchContent(of: record, last: current) }
             branch.payload.closed = true
-            try retirePublications(ofClosed: &branch)
+            try retirePublications(ofClosed: &branch, by: version.resolves)
             lifted.append(branch.itemID.rawValue)
             if own, try pendingIntent(record.itemID) == nil {
                 record.payload.ownBranch = nil
@@ -134,8 +134,11 @@ extension SyncApplyTransaction {
             return try tables.fulfillHideIntentIfCurrent(origin.itemID)
         }
         var awaited = branchVersion.vector
-        if let earlier = try? record.payload.awaitedResolution?.vector() {
-            awaited = (try? awaited.merged(with: earlier)) ?? earlier
+        if let earlier = record.payload.awaitedResolution {
+            // An earlier marker that does not read, which nothing clears, stays as it is. So does one whose vector and
+            // this one's hold more than 1,024 entries together: no version could dominate both.
+            guard let merged = try? awaited.merged(with: earlier.vector()) else { return }
+            awaited = merged
         }
         record.payload.awaitedResolution = SyncVersionReference(digest: branchVersion.digest, vector: awaited)
         try tables.save(record)

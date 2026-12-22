@@ -60,6 +60,7 @@ struct SyncItemRecord {
             payload.fallback = replaced
         }
         payload.applied = SyncStoredVersion(item)
+        if payload.server == nil { payload.server = SyncServerRecord(item) }
         _ = awaitsResolution(after: item.version.vector)
     }
 

@@ -156,11 +156,12 @@ extension SyncTables {
         return try restriction(record, intent: nil, hidden: true, now: now)
     }
 
-    /// The items whose outstanding Hide intent needs Hidden published over their applied version.
+    /// The items whose outstanding Hide intent needs Hidden published over their applied version. One that cannot
+    /// be told is a candidate too, and fails alone in its build.
     func hiddenRepublishCandidates(now: Date) throws -> [SyncID] {
         try itemRecords(kind: .credential).filter { record in
             guard record.payload.permission?.hasHideIntent == true else { return false }
-            return try pendingIntent(record.itemID) == nil && hiddenRepublish(record, now: now) != nil
+            return (try? pendingIntent(record.itemID) == nil && hiddenRepublish(record, now: now) != nil) ?? true
         }.map(\.itemID)
     }
 }
