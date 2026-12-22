@@ -25,6 +25,9 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
     package internal(set) var admission: Data?
     /// The statement this Mac followed last.
     package internal(set) var following: Data?
+    /// The chain's tip when the departures on it were last applied to what this Mac holds. While it is another
+    /// statement than `following`, a departure may still have to be, also after a crash between the two commits.
+    package internal(set) var departuresSettled: Data?
 
     package init(libraryID: SyncID) {
         self.libraryID = libraryID.rawValue
@@ -117,7 +120,7 @@ extension Vault {
                 throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
             }
             for table in [SyncTable.chain, .envelopes, .heads, .inbound] { try tables.delete(table) }
-            try tables.deleteState(.transport)
+            for key in [SyncStateKey.transport, .failing] { try tables.deleteState(key) }
             try tables.deleteAppend()
             var binding = SyncBindingPayload(libraryID: libraryID)
             (binding.state, binding.id, binding.userRecordName) = (.joining, SyncID.random().rawValue, userRecordName)

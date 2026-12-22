@@ -2,10 +2,12 @@ import AskKeyDevices
 import Foundation
 import GRDB
 
-/// What building needs from the sending path (credential-sync spec → Sending): this Mac's admission
-/// and identity in the library, the newest epoch, whether a freeze holds content, and its counters.
+/// What building needs from the sending path (credential-sync spec → Sending): its authority, this Mac's
+/// admission and identity in the library, the newest epoch, whether a freeze holds content, and its counters.
 /// The caller builds only after an applied complete fetch, under the newest epoch, with no Leave pending.
 package struct SyncBuildContext {
+    /// Checked around each transaction, inside its exclusive change if it takes one.
+    package let permit: SyncPermit
     package let libraryID: SyncID
     package let writerAdmission: SyncDigest
     /// The newest epoch: each version is first written under it and sealed under it.
@@ -18,8 +20,9 @@ package struct SyncBuildContext {
     /// finds nothing to build stays unused.
     package let nextCounter: () throws -> UInt64
 
-    package init(libraryID: SyncID, writerAdmission: SyncDigest, epoch: UInt32, identity: any DeviceIdentity,
-                 frozen: Bool, nextCounter: @escaping () throws -> UInt64) {
+    package init(permit: SyncPermit, libraryID: SyncID, writerAdmission: SyncDigest, epoch: UInt32,
+                 identity: any DeviceIdentity, frozen: Bool, nextCounter: @escaping () throws -> UInt64) {
+        self.permit = permit
         self.libraryID = libraryID
         self.writerAdmission = writerAdmission
         self.epoch = epoch
@@ -116,6 +119,18 @@ extension Vault {
     /// still build, and the first failure is thrown at the end; `syncSendsDue()` then lists what was built.
     @discardableResult
     package func buildSyncVersions(_ context: SyncBuildContext) throws -> [SyncBuiltVersion] {
+        try buildSyncVersions(context, conflictsOnly: false)
+    }
+
+    /// Receiving's last step (credential-sync spec → Receiving, step 7): builds only the branches from the unsent
+    /// sides of conflicts, or the automatic resolution where one makes the branch unnecessary. The receiver calls it
+    /// at the end of an applied pass; `buildSyncVersions` builds the rest.
+    @discardableResult
+    package func buildSyncConflictSides(_ context: SyncBuildContext) throws -> [SyncBuiltVersion] {
+        try buildSyncVersions(context, conflictsOnly: true)
+    }
+
+    private func buildSyncVersions(_ context: SyncBuildContext, conflictsOnly: Bool) throws -> [SyncBuiltVersion] {
         let store = try store
         let now = currentDate
         let writer = context.writer
@@ -125,9 +140,11 @@ extension Vault {
         // One item that fails to build stops only itself (#459 Fable R1-6), the pass before the build and an outbound
         // row that does not open included (#467 Astra R1-4): every other item still builds, each in its own
         // transaction, and the first failure is thrown once the pass ends. What was built stays committed, and
-        // `syncSendsDue()` lists it. The counter source failing stops the pass, as nothing can be signed.
-        var failure: Error? = try prepareSyncConflicts(writer: writer)
+        // `syncSendsDue()` lists it. The counter source failing stops the pass, as nothing can be signed, and so does
+        // the permit's end.
+        var failure: Error? = try prepareSyncConflicts(writer: writer, permit: context.permit)
         let candidates = try store.readSyncTables { tables in
+            if conflictsOnly { return try tables.itemsInConflict() }
             var candidates: [SyncID] = try tables.pendingIntents().map { try $0.value.item }
             candidates += try tables.refusedOutboundItems()
             candidates += try tables.heldCandidates()
@@ -136,11 +153,15 @@ extension Vault {
             var seen = Set<SyncID>()
             return candidates.filter { seen.insert($0).inserted }
         }
+        let plan = { (tables: SyncTables, itemID: SyncID) throws -> SyncBuildPlan? in
+            let plan = try tables.buildPlan(itemID, writer: writer, frozen: context.frozen, now: now)
+            return conflictsOnly && plan?.effect.decidesConflict != true ? nil : plan
+        }
         var built: [SyncBuiltVersion] = []
         for itemID in candidates {
             let first: SyncBuildPlan?
             do {
-                first = try store.readSyncTables { try $0.buildPlan(itemID, writer: writer, frozen: context.frozen, now: now) }
+                first = try store.readSyncTables { try plan($0, itemID) }
             } catch {
                 failure = failure ?? error
                 continue
@@ -148,18 +169,20 @@ extension Vault {
             guard let first else { continue }
             let counter = try context.nextCounter()
             let step = { (store: VaultStore) throws -> (SyncBuiltVersion?, [String]) in
-                try store.writeSyncTables { tables in
-                    guard let plan = try tables.buildPlan(itemID, writer: writer, frozen: context.frozen, now: now) else {
-                        return (nil, [])
+                try context.permit.checked {
+                    try store.writeSyncTables { tables in
+                        guard let plan = try plan(tables, itemID) else { return (nil, []) }
+                        let version = try tables.build(plan, counter: counter, context: context, now: now)
+                        return (version, try store.applySyncBuildEffect(tables, plan))
                     }
-                    let version = try tables.build(plan, counter: counter, context: context, now: now)
-                    return (version, try store.applySyncBuildEffect(tables, plan))
                 }
             }
             do {
                 // An effect that changes a credential's reasons runs under the background exclusive change.
                 let version = first.effect.changesReasons ? try withSyncBackgroundChange(step) : try step(store).0
                 if let version { built.append(version) }
+            } catch let ended as SyncTransportError {
+                throw ended
             } catch {
                 failure = failure ?? error
             }

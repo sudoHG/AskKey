@@ -44,21 +44,22 @@ public struct SyncEligibility: Sendable {
     public let state: SyncChainState
     /// Each accepted final head's version list, by the leaver's admission.
     private let finalHeads: [SyncDigest: Set<SyncHead.Version>]
-    private let excluded: Set<SyncDigest>
+    private let departureExclusions: Set<SyncDigest>
 
     /// - `finalHeads`: heads this Mac opened. Only a head that a Leave on the chain names counts
     ///   (`isFinalHead`); a Mac that cannot open one, such as one that joined after its epoch
     ///   retired, passes none and holds what no Rotate lists.
-    /// - `excluded`: digests of versions this Mac already holds. Exclusions are final: a version
-    ///   held at one departure never becomes eligible through a later statement or head.
-    public init(state: SyncChainState, finalHeads: [SyncHead] = [], excluded: Set<SyncDigest> = []) {
+    /// - `departureExclusions`: digests of the versions this Mac already holds from ended admissions,
+    ///   never those held for another reason, such as a name collision or a newer format. Exclusions are
+    ///   final: a version held at one departure never becomes eligible through a later statement or head.
+    public init(state: SyncChainState, finalHeads: [SyncHead] = [], departureExclusions: Set<SyncDigest> = []) {
         self.state = state
         var heads = [SyncDigest: Set<SyncHead.Version>]()
         for head in finalHeads {
             if let admission = Self.leaver(namedBy: head, in: state) { heads[admission] = Set(head.versions) }
         }
         self.finalHeads = heads
-        self.excluded = excluded
+        self.departureExclusions = departureExclusions
     }
 
     /// The head is the one a Leave on the chain names: the leaver's exact head ID, admission,
@@ -72,7 +73,7 @@ public struct SyncEligibility: Sendable {
         guard version.hasValidSignature(from: admission.card) else { return .setAside(.badSignature) }
         guard let range = state.epochRange(of: admission.digest), range.contains(version.firstEpoch),
               version.firstEpoch <= wrapEpoch else { return .setAside(.epochOutsideRange) }
-        if excluded.contains(version.digest) { return .held }
+        if departureExclusions.contains(version.digest) { return .held }
         guard let departure = admission.departure else { return .eligible(.current) }
         let entry = SyncStatement.DepartedVersion(writerAdmission: admission.digest, itemID: version.itemID,
                                                   versionDigest: version.digest)

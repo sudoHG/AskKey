@@ -48,7 +48,7 @@ class SyncOutboundTestCase: SyncApplyTestCase {
     @discardableResult
     func build(_ library: SyncPermissionLibrary, _ macs: SyncApplyMacs, frozen: Bool = false, libraryID: SyncID? = nil,
                counter: (() -> UInt64)? = nil) throws -> [SyncItemVersion] {
-        let context = SyncBuildContext(libraryID: libraryID ?? library.libraryID,
+        let context = SyncBuildContext(permit: try macs.permit, libraryID: libraryID ?? library.libraryID,
                                        writerAdmission: try XCTUnwrap(macs.admissions["Here"]), epoch: 1,
                                        identity: try macs.identity("Here"), frozen: frozen,
                                        nextCounter: counter ?? { [counters] in counters.next() })

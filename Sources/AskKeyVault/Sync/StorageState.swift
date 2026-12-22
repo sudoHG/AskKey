@@ -9,8 +9,10 @@ package enum SyncStateKey: String, CaseIterable, Sendable {
     case enrollment
     /// The transport's engine state.
     case transport
-    /// The database copy of the writer counter.
+    /// The database copy of the writer counter, and the highest entry of this Mac seen in the library.
     case counter
+    /// The staged records whose apply keeps failing.
+    case failing
     /// The last sync and the last complete fetch.
     case lastSync = "last-sync"
     case pendingPlan = "pending-plan"

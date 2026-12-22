@@ -78,12 +78,15 @@ extension SyncTables {
     }
 
     /// Sets `record` aside. The same record again, under the same name with the same system fields, keeps the
-    /// person's Ignore; one with other system fields is another record, which needs Ignore again.
+    /// person's Ignore; one with other system fields is another record, which needs Ignore again. So does one whose
+    /// stored row does not open, which this replaces: otherwise it would stop every pass that sets it aside.
     func mergeSetAside(_ record: SyncSetAsideRecord) throws {
         var stored = record
-        if let existing = try setAsideRecord(record.recordName), existing.systemFields == record.systemFields {
-            stored.ignored = existing.ignored || record.ignored
-        }
+        do {
+            if let existing = try setAsideRecord(record.recordName), existing.systemFields == record.systemFields {
+                stored.ignored = existing.ignored || record.ignored
+            }
+        } catch SyncStorageError.rowRefused(table: SyncTable.setAside.rawValue) {}
         try saveSetAside(stored)
     }
 

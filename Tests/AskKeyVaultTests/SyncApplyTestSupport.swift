@@ -36,8 +36,14 @@ final class SyncApplyMacs {
 
     /// `here` names the software Mac this library is, when it is a member.
     func context(frozen: Bool = false, excluded: Set<SyncDigest> = [], here: String? = nil) throws -> SyncApplyContext {
-        SyncApplyContext(eligibility: SyncEligibility(state: try state, excluded: excluded), frozen: frozen,
-                         ownDevice: try here.map { try identity($0).deviceID })
+        SyncApplyContext(permit: try permit, eligibility: SyncEligibility(state: try state, departureExclusions: excluded),
+                         frozen: frozen, ownDevice: try here.map { try identity($0).deviceID })
+    }
+
+    /// Stands until `access` closes.
+    let access = DeviceUpgradeAccess(enabled: true)
+    var permit: SyncPermit {
+        get throws { SyncPermit(try access.permit(), libraryID: libraryID, userRecordName: "synthetic-account") }
     }
 
     /// Founds the library as `founder`, who then adds each of `others`.

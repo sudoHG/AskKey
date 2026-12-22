@@ -40,7 +40,15 @@ extension SyncTables {
     func foldingOpenDecisions(of record: SyncItemRecord, into base: SyncRowLimits, now: Date) throws -> SyncRowLimits {
         var limits = base
         var open: [SyncStoredVersion] = record.payload.conflicts ?? []
-        for branch in try itemRecords(kind: .branch) where branch.payload.closed != true && branch.payload.withdrawn != true {
+        let branches = try scannedRecords(kind: .branch)
+        // An open branch of it that does not open, which its reason still names, restricts the row by what only the row
+        // says any more, so nothing the row carries is loosened.
+        let reasons = Set((record.payload.permission?.reasons ?? []).map(\.source))
+        if branches.refused.contains(where: { $0.itemID.map { reasons.contains($0.rawValue) } == true }),
+           let id = record.credentialID, let row = try CredentialRecord.fetchOne(db, key: id) {
+            limits = try limits.folding(SyncRowLimits(deletedAt: row.deletedAt, expiresAt: row.expiresAt))
+        }
+        for branch in branches.readable where branch.payload.closed != true && branch.payload.withdrawn != true {
             if let applied = branch.payload.applied {
                 guard try applied.version().originID == record.itemID,
                       branch.payload.createdHere != true || branch.itemID.rawValue == record.payload.ownBranch

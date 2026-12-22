@@ -143,7 +143,7 @@ extension SyncTables {
     /// stored state, so a replayed withdrawal, or a thaw, finds what an interruption or a freeze left.
     func coveringMoves(eligibility: SyncEligibility) throws -> [SyncInboundItem] {
         var offers: [SyncInboundItem] = []
-        for record in try itemRecords(kind: .credential) {
+        for record in try readableRecords(kind: .credential) {
             guard let conflicts = record.payload.conflicts, !conflicts.isEmpty,
                   let base = try withdrawnPermissionChange(record)?.intent.base?.vector() else { continue }
             for stored in conflicts {

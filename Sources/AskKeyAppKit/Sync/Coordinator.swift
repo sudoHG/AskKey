@@ -18,9 +18,9 @@ enum SyncCoordinatorError: Error, Equatable {
     case invalidDraft
 }
 
-/// Credential sync with one library (credential-sync spec → Transport seam, Membership statements): it
-/// reads the zone into `sync_inbound`, follows the chain, and appends to it. It is created only once
-/// `Vault.beginSyncBinding` has started a binding, and works for that binding alone.
+/// Credential sync with one library (credential-sync spec → Transport seam, Membership statements, Receiving): it
+/// reads the zone into `sync_inbound`, follows the chain, applies the items, and appends to the chain. It is
+/// created only once `Vault.beginSyncBinding` has started a binding, and works for that binding alone.
 ///
 /// Its operations run one at a time, each under one permit, which checks the gate, the iCloud account and
 /// the binding. Every storage write happens inside `SyncPermit.checked`, so once any of the three ends, or
@@ -36,11 +36,16 @@ actor SyncCoordinator {
     private let sink: Sink
     private let libraryID: SyncID
     private let userRecordName: String
+    /// The most sealed bytes that a pass over the staged records holds at once.
+    private let budget: Int
     private var bindingID: Data { sink.binding }
+    let counters: SyncCounterSource
 
     /// The chain as last followed; nil until this Mac's own Found or Add is on it.
     private(set) var pass: SyncChainPass?
     private var completed: SyncPermit?
+    /// What the last item pass reports, or why it ended.
+    private(set) var items: Result<SyncItemPass.Report, any Error> = .success(.init())
     /// The grants that cover the stored append, of those this run of the App was given.
     private var grants: [SyncSignatureGrant] = []
     /// An append that no caller was told is on the chain, until `finishAppend` tells it.
@@ -50,7 +55,7 @@ actor SyncCoordinator {
 
     /// Nil unless a binding stands and `backend` has a sync transport. `identity` is this Mac's own, not
     /// the one wrapped for phone pairing; its approval key is reached only through a grant.
-    init?(vault: Vault, backend: any DeviceServicesBackend, identity: any DeviceIdentity) throws {
+    init?(vault: Vault, backend: any DeviceServicesBackend, identity: any DeviceIdentity, budget: Int = SyncStagedRow.budget) throws {
         guard let binding = try vault.syncBinding(), !binding.hasEnded, let id = binding.id, let account = binding.userRecordName,
               let library = SyncID(rawValue: binding.libraryID) else { return nil }
         // Before the transport, which holds it only weakly; this object keeps both.
@@ -65,6 +70,8 @@ actor SyncCoordinator {
         libraryID = library
         userRecordName = account
         self.sink = sink
+        self.budget = budget
+        counters = SyncCounterSource(vault: vault, device: DeviceID(messagePublicKey: identity.messagePublicKey))
         // Called under the gate lock, never inside a storage transaction.
         vault.deviceAccess.onSyncTrafficStop { transport.cancelAll() }
     }
@@ -72,6 +79,16 @@ actor SyncCoordinator {
     /// Every page up to the server's current state is staged, and nothing has ended since. Any failed
     /// read clears it until the next complete one.
     var isComplete: Bool { (try? completed?.checked { true }) == true }
+
+    /// The last complete fetch is *applied* (credential-sync spec → Transport seam → Applied): every record it staged
+    /// was processed or is kept staged by rule. Only this lets later work rely on what the library here holds, or on a
+    /// record's absence. A read ends it until its own items are done, and so does one that fails. Always false on a Mac
+    /// that is not a member yet, which applies nothing.
+    var isApplied: Bool { isComplete && (try? items.get().isApplied) == true }
+
+    /// The one place that says whether content is frozen, until T9c keeps a freeze and its reason: while a fork is open,
+    /// or while a member's last head has another statement at a position this Mac knows.
+    var isFrozen: Bool { pass.map { $0.chain.hasOpenFork || $0.evidence.values.contains(.differs) } ?? false }
 
     /// Cancels what is running, and returns once it has ended. Nothing runs afterwards. Stop one
     /// coordinator before creating the next.
@@ -83,11 +100,15 @@ actor SyncCoordinator {
         passTurn()
     }
 
-    /// Reads what changed and follows the chain: a member through the engine, a Mac that is founding or
-    /// joining by a scan. An incomplete read throws why, after following what it staged. A read that finds
-    /// this Mac's own departure ends the binding, which `pass` then shows.
+    /// Reads what changed, follows the chain and applies the items: a member through the engine. A Mac that is
+    /// founding or joining reads by a scan and applies nothing. An incomplete read throws why, after doing the same
+    /// with what it staged, and a complete one why its items could not be applied. A read that finds this Mac's own
+    /// departure ends the binding, which `pass` then shows.
     func refresh() async throws {
-        try await serialized { try await self.read($0) }
+        try await serialized {
+            try await self.read($0)
+            _ = try self.items.get()
+        }
     }
 
     /// Whom a stored Found admits. A flow that goes on with a founding asks consent for exactly this member,
@@ -129,9 +150,10 @@ actor SyncCoordinator {
             if self.pass != nil { return true }
             let rows = try self.vault.syncChainRows(binding: self.bindingID)
             let tag = SyncEnrollmentDerivation.enrollmentTag(transcript: transcript)
-            for record in rows.staged.compactMap(\.record) where record.enrollmentTag == tag.rawValue {
+            for row in rows.staged where row.name.hasPrefix("s_") {
                 // `u8(count) ‖ var(envelope) * count`, and an Add issues exactly one.
-                guard let field = record.envelopes, field.first == 1, let envelope = try? SyncEnvelope(bytes: field.dropFirst(5)),
+                guard let record = try self.load(row).record, record.enrollmentTag == tag.rawValue,
+                      let field = record.envelopes, field.first == 1, let envelope = try? SyncEnvelope(bytes: field.dropFirst(5)),
                       let opened = try? envelope.open(identity: self.identity, purpose: .member, transcript: transcript,
                                                       libraryID: self.libraryID),
                       let name = record.recordName, let body = record.body,
@@ -228,8 +250,10 @@ actor SyncCoordinator {
         } catch { throw SyncTransportError.stalePermit }
     }
 
+    /// Throws for an incomplete read, and when the chain cannot be followed. What the items meet is in `items` alone, so
+    /// that it never stops an append, which may be the Remove of a lost Mac.
     private func read(_ permit: SyncPermit) async throws {
-        completed = nil
+        (completed, items) = (nil, .success(.init()))
         var failure: (any Error)?
         do {
             if try vault.syncBinding()?.isMember == true {
@@ -242,23 +266,53 @@ actor SyncCoordinator {
         if let own = try vault.syncBinding()?.admission.flatMap(SyncDigest.init(rawValue:)) {
             do { try follow(permit, admission: own) } catch { throw failure ?? error }
         }
+        if failure == nil, pass?.update.ended == nil {
+            // The binding may have ended after the last page was staged, which the transport does not notice.
+            try permit.checked {}
+            completed = permit
+        }
+        applyItems(permit) { try $0.run() }
         if let failure { throw failure }
-        if pass?.update.ended != nil { return }
-        // The binding may have ended after the last page was staged, which the transport does not notice.
-        try permit.checked {}
-        completed = permit
     }
 
-    /// Computes the next pass outside the gate lock, and commits it only if `isAcceptable`.
+    /// After a statement of this Mac's own: what it removes is withdrawn at once, and nothing was fetched.
+    private func applyDepartures(_ permit: SyncPermit) {
+        applyItems(permit) {
+            try $0.settleDepartures()
+            return nil
+        }
+    }
+
+    /// Runs the item pass, or a step of it, after a commit of the chain, on a Mac that is a member and still is one.
+    private func applyItems(_ permit: SyncPermit, _ step: (SyncItemPass) throws -> SyncItemPass.Report?) {
+        do {
+            guard let pass, try vault.syncBinding()?.isMember == true else { return }
+            let report = try step(SyncItemPass(vault: vault, binding: bindingID, permit: permit, identity: identity, counters: counters,
+                                               chain: pass, isFrozen: isFrozen, isComplete: completed != nil, budget: budget))
+            if let report { items = .success(report) }
+        } catch { items = .failure(error) }
+    }
+
+    private func load(_ row: SyncStagedRow) throws -> SyncStagedRecord { try vault.syncStagedRecord(row, binding: bindingID) }
+
+    /// Computes the next pass outside the gate lock, and commits it only if `isAcceptable`: one for each window of the
+    /// staged statements, which is one as a rule.
     private func follow(_ permit: SyncPermit, admission: SyncDigest, arriving: SyncFetchedRecord? = nil, opening own: SyncOwnEnvelope? = nil,
                         if isAcceptable: (SyncChainPass) -> Bool = { _ in true }) throws {
-        var next = try SyncChainPass(vault.syncChainRows(binding: bindingID), admission: admission, arriving: arriving, opening: own,
-                                     after: pass, identity: identity)
-        guard isAcceptable(next) else { return }
-        try permit.checked { try vault.updateSyncChain(next.update, binding: bindingID) }
-        next.update.statements = []
-        pass = next
-        guard let appended = next.update.appended else { return }
+        var rows = try vault.syncChainRows(binding: bindingID), earlier: SyncChainPass?
+        for window in try SyncChainPass.windows(rows, limit: budget, load: load, admission: admission, opening: own, after: pass,
+                                                identity: identity) {
+            if earlier != nil { rows = try vault.syncChainRows(binding: bindingID) }
+            var next = try SyncChainPass(rows, window: window, load: load, admission: admission, arriving: arriving, opening: own,
+                                         after: pass, identity: identity)
+            guard isAcceptable(next) else { return }
+            try permit.checked { try vault.updateSyncChain(next.update, binding: bindingID) }
+            next.update.statements = []
+            if let earlier { next.follow(earlier) }
+            (pass, earlier) = (next, next)
+            if next.update.ended != nil { break }
+        }
+        guard let appended = earlier?.update.appended else { return }
         for grant in grants { grant.complete(appended.body) }
         (grants, settled) = ([], appended)
     }
@@ -293,6 +347,7 @@ actor SyncCoordinator {
         if !isFound, pass == nil {
             // After a relaunch, what is staged may already hold it, or this Mac's removal.
             try follow(permit, admission: admission)
+            applyDepartures(permit)
             if pass?.update.appended != nil { return statement }
             if pass?.update.ended != nil { return nil }
         }
@@ -306,6 +361,7 @@ actor SyncCoordinator {
                                            epoch: 0, body: try statement.sealed(membershipRecordKey: key), envelopes: append.envelopes,
                                            enrollmentTag: append.enrollmentTag, systemFields: systemFields)
             try follow(permit, admission: admission, arriving: record, opening: own)
+            applyDepartures(permit)
             guard pass?.update.appended != nil else { throw SyncCoordinatorError.forkOpen }
             return statement
         }
@@ -321,6 +377,7 @@ actor SyncCoordinator {
                 // The read may leave out what this Mac saved itself.
                 if let existing, pass?.update.appended == nil, pass?.update.ended == nil {
                     try follow(permit, admission: admission, arriving: existing)
+                    applyDepartures(permit)
                 }
                 if pass?.update.appended != nil { return statement }
                 if pass?.update.ended != nil { return nil }

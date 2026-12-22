@@ -81,7 +81,7 @@ extension VaultStore {
         var names = stored
         let kept = Set(after.map(CredentialName.normalized))
         var others = Set<String>()
-        for record in try tables.itemRecords(kind: .group) where record.itemID != itemID {
+        for record in try tables.readableRecords(kind: .group) where record.itemID != itemID {
             others.formUnion(try tables.groupNames(record).map(CredentialName.normalized))
         }
         for name in before.map(CredentialName.normalized) where !kept.contains(name) && !others.contains(name) {

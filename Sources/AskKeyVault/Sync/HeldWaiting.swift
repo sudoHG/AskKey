@@ -27,13 +27,16 @@ extension Vault {
     }
 
     /// The versions built here that a send may carry now, in queue order: awaiting confirmation, and not waiting
-    /// on an undecided held version or on a set-aside record the person has not ignored.
+    /// on an undecided held version, on a set-aside record the person has not ignored, or on a fetched one whose
+    /// apply keeps failing.
     package func syncSendsDue() throws -> [SyncBuiltVersion] {
         try store.readSyncTables { tables in
-            try tables.builtVersions().map(\.value).filter { built in
+            let failing = try tables.applyFailures()
+            return try tables.builtVersions().map(\.value).filter { built in
                 let itemID = try built.version().itemID
                 // A record set aside under the name holds back every send to it until Ignore, a replacement too.
                 let name = SyncRecordName.item(itemID).text
+                if failing[name] != nil { return false }
                 if try tables.holdsBack(.setAside(recordName: name), itemID: itemID) { return false }
                 guard let wait = built.waiting else { return true }
                 return try !tables.holdsBack(wait, itemID: itemID)
@@ -59,14 +62,16 @@ extension Vault {
         // One that now fails to verify or validate is set aside, with its system fields, so Ignore… applies to it.
         let refused = zip(understood, outcomes).filter { $0.1 == .setAside }.map(\.0)
         if !refused.isEmpty {
-            try store.writeSyncTables { tables in
-                for item in refused {
-                    guard try tables.heldRow(itemID: item.version.itemID, digest: item.version.digest)?.reason == .newerFormat
-                    else { continue }
-                    try tables.deleteHeld(itemID: item.version.itemID, digest: item.version.digest)
-                    // An existing marker for the same record keeps its Ignore (R4 Fable R1-9 = Astra R1-6).
-                    try tables.mergeSetAside(SyncSetAsideRecord(recordName: SyncRecordName.item(item.version.itemID).text,
-                                                                systemFields: item.systemFields))
+            try context.permit.checked {
+                try store.writeSyncTables { tables in
+                    for item in refused {
+                        guard try tables.heldRow(itemID: item.version.itemID, digest: item.version.digest)?.reason == .newerFormat
+                        else { continue }
+                        try tables.deleteHeld(itemID: item.version.itemID, digest: item.version.digest)
+                        // An existing marker for the same record keeps its Ignore (R4 Fable R1-9 = Astra R1-6).
+                        try tables.mergeSetAside(SyncSetAsideRecord(recordName: SyncRecordName.item(item.version.itemID).text,
+                                                                    systemFields: item.systemFields))
+                    }
                 }
             }
         }

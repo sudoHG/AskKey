@@ -73,8 +73,10 @@ final class SyncEligibilityTests: XCTestCase {
         // Its new range starts at the epoch it was added under.
         XCTAssertEqual(verdicts(rejoined, [try macs.version(by: "B", item: "y", counter: 2)], wrapEpoch: 2),
                        [.setAside(.epochOutsideRange)])
-        // Exclusions are final.
-        XCTAssertEqual(verdicts(SyncEligibility(state: chain.state, excluded: [listed.digest]), [listed]), [.held])
+        // Exclusions are final, also for a writer that is current on the chain given now.
+        let excluding = SyncEligibility(state: chain.state, departureExclusions: [listed.digest, newer.digest])
+        XCTAssertEqual(verdicts(excluding, [listed]), [.held])
+        XCTAssertEqual(verdicts(excluding, [newer], wrapEpoch: 2), [.held])
     }
 
     func testALeaversFinalHeadDecidesUntilItsRotate() async throws {
@@ -103,7 +105,7 @@ final class SyncEligibilityTests: XCTestCase {
         // holds what no Rotate lists.
         XCTAssertEqual(verdicts(SyncEligibility(state: chain.state), [named, unnamed]), [.held, .eligible(.listed)])
         // A version held at the Rotate stays held once the head arrives.
-        XCTAssertEqual(verdicts(SyncEligibility(state: chain.state, finalHeads: [head], excluded: [named.digest]), [named]), [.held])
+        XCTAssertEqual(verdicts(SyncEligibility(state: chain.state, finalHeads: [head], departureExclusions: [named.digest]), [named]), [.held])
 
         // Only the exact head the Leave names counts: another digest, counter or head ID, or a
         // pair that does not verify under the leaver's card.

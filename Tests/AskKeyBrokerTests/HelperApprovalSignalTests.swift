@@ -261,7 +261,8 @@ final class HelperApprovalSignalTests: HelperApprovalWaitTestCase {
                     "--credential", "running signal synthetic credential",
                     "--operation-id", "running-signal-operation-\(signalNumber)",
                     "--", "/bin/sh", "-c",
-                    "trap 'printf forwarded; exit 23' INT TERM; : > \"$1\"; while :; do /bin/sleep 0.05; done",
+                    // Builtins only: bash drops a SIGINT that arrives while it waits for a child that has already exited.
+                    "trap 'printf forwarded; exit 23' INT TERM; : > \"$1\"; while :; do :; done",
                     "askkey-running-signal-target", ready.path,
                 ]
             )

@@ -78,16 +78,23 @@ package struct SyncTables {
         try storedRows(table, where: filter).map { try opened(table, $0) }
     }
 
-    /// Every row of `table` in key order, for a scan one unreadable row must not stop: a row that does not open is
-    /// named by its plaintext columns alone. Reading that row by itself still refuses it.
-    func scannedRows(_ table: SyncTable) throws -> [(columns: [DatabaseValue], opened: SyncStoredRow?)] {
-        try storedRows(table).map { stored in
+    /// `rows`, for a scan one unreadable row must not stop: a row that does not open is named by its plaintext columns
+    /// alone. Reading that row by itself still refuses it.
+    func scannedRows(_ table: SyncTable, where filter: [String: DatabaseValueConvertible?] = [:]) throws
+        -> [(columns: [DatabaseValue], opened: SyncStoredRow?)] {
+        try storedRows(table, where: filter).map { stored in
             do {
                 return (stored.columns, try opened(table, stored))
             } catch SyncStorageError.rowRefused {
                 return (stored.columns, nil)
             }
         }
+    }
+
+    /// What `body` returns, or nil when a row it needs does not open, for a step that goes on without it. Any other
+    /// error is the storage's and ends the step.
+    func ifReadable<T>(_ body: () throws -> T) throws -> T? {
+        do { return try body() } catch SyncStorageError.rowRefused { return nil }
     }
 
     private func storedRows(_ table: SyncTable, where filter: [String: DatabaseValueConvertible?] = [:]) throws
