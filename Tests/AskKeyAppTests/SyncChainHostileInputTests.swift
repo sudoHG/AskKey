@@ -123,6 +123,39 @@ final class SyncChainHostileInputTests: SyncCoordinatorTestCase {
         }
     }
 
+    /// A newer format may give a statement another type or lay its fields out anew, so nothing else about its record is
+    /// judged: it stays staged for the update that reads it, and the Mac knows that it is there.
+    func testANewerStatementIsKeptWhateverElseItsRecordSays() async throws {
+        let macs = try await library("A", "B")
+        let (a, b) = (macs[0], macs[1])
+        let statement = try record(try await a.rotate().recordName)
+        server.deleteRecord(named: statement.name, in: SyncTestMac.libraryID)
+        var mistyped = statement, bare = statement, misnamed = statement
+        (mistyped.type, mistyped.formatVersion) = (.item, 2)
+        (bare.body, bare.formatVersion) = (nil, 2)
+        (misnamed.name, misnamed.formatVersion) = ("s_synthetic", 2)
+        for newer in [mistyped, bare, misnamed] {
+            let binding = try XCTUnwrap(b.vault.syncBinding()?.id)
+            try b.vault.stageSyncPage(SyncInboundPage(records: [newer]), binding: binding)
+            for _ in 0..<2 {
+                try await b.coordinator.refresh()
+                let pass = try await b.pass
+                XCTAssertTrue(pass.needsNewerVersion, newer.name)
+                XCTAssertEqual(try b.vault.syncStagedRows(binding: binding).map(\.name).filter { $0.hasPrefix("s_") }, [newer.name])
+                XCTAssertEqual(try b.vault.syncSetAsideRecords(), [])
+            }
+            try b.write(#"DELETE FROM "sync_inbound""#)
+        }
+        // The same records in this version's format are no statement, whatever comes later.
+        mistyped.formatVersion = 1
+        let binding = try XCTUnwrap(b.vault.syncBinding()?.id)
+        try b.vault.stageSyncPage(SyncInboundPage(records: [mistyped]), binding: binding)
+        try await b.coordinator.refresh()
+        let pass = try await b.pass
+        XCTAssertFalse(pass.needsNewerVersion)
+        XCTAssertEqual(try b.vault.syncSetAsideRecords().map(\.recordName), [mistyped.name])
+    }
+
     /// Whatever this Mac cannot read because it is newer, it neither writes beside nor over.
     func testANewerFormatStopsAnAppend() async throws {
         let macs = try await library("A", "B")

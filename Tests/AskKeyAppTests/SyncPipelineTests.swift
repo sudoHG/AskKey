@@ -323,4 +323,29 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
         let isApplied = await b.coordinator.isApplied
         XCTAssertTrue(isApplied)
     }
+
+    /// A newer format inside the seal: an item this version cannot read at all stays staged, like one whose record says so.
+    /// One whose content alone is newer is known, with its writer and vector, so it is held and its row goes.
+    func testNewerFormatsInsideTheSealAreKeptOrHeld() async throws {
+        let macs = try await library("A", "B"), a = macs[0], b = macs[1]
+        let newer = Mac.id("newer"), content = Mac.id("content"), name = SyncRecordName.item(newer)
+        var bytes = try a.version(newer, [(a, 1)], content: Mac.content("SYNTHETIC-NEWER")).bytes
+        bytes[bytes.startIndex] = 2
+        let keys = try await a.pass.keyring.epochKeys
+        let key = SyncKeys.contentKey(epochKey: try XCTUnwrap(keys[1]), libraryID: Mac.libraryID, epoch: 1)
+        var record = try await a.item(newer, [(a, 1)], "SYNTHETIC-NEWER")
+        record.body = try SyncSealing.seal(try SyncSealing.pad(bytes), key: key, libraryID: Mac.libraryID, name: name, epoch: 1)
+        insert(record)
+        insert(try await a.sealed(try a.version(content, [(a, 1)], content: Data("synthetic".utf8), contentFormat: 2)))
+        for _ in 0..<2 {
+            try await b.coordinator.refresh()
+            XCTAssertEqual(try b.stagedItems, [name.text])
+            XCTAssertEqual(try b.vault.store.readSyncTables { try $0.heldRows() }.map(\.reason), [.newerFormat])
+            XCTAssertEqual(try b.credentials, [])
+            XCTAssertEqual(try b.vault.syncSetAsideRecords(), [])
+            XCTAssertEqual(try b.vault.syncApplyFailures(), [:])
+            let isApplied = await b.coordinator.isApplied
+            XCTAssertTrue(isApplied)
+        }
+    }
 }

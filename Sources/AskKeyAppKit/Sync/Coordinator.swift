@@ -347,6 +347,7 @@ actor SyncCoordinator {
         if !isFound, pass == nil {
             // After a relaunch, what is staged may already hold it, or this Mac's removal.
             try follow(permit, admission: admission)
+            applyDepartures(permit)
             if pass?.update.appended != nil { return statement }
             if pass?.update.ended != nil { return nil }
         }

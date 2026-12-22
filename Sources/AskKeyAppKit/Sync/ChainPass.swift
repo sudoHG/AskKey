@@ -242,6 +242,8 @@ struct SyncChainPass: Sendable {
         }
         guard let recordKey = opened.first?.membershipRecordKey else { throw SyncRecordError.doesNotOpen }
         return (held, opened, { record in
+            // First, because a newer format may name a type or lay out a body that only an update reads.
+            guard record.formatVersion <= Int64(SyncLabel.formatVersion) else { return .newer }
             guard let name = record.recordName else { throw SyncRecordError.malformed }
             return try SyncStatement.open(record: record.body ?? Data(), name: name, libraryID: libraryID, formatVersion: record.formatVersion,
                                           epoch: record.epoch, enrollmentTag: record.enrollmentTag, membershipRecordKey: recordKey)

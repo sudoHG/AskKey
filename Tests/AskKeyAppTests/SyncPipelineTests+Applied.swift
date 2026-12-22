@@ -130,6 +130,27 @@ extension SyncPipelineTests {
         }
     }
 
+    /// The App stops after the Remove is staged and before the chain step takes it in. The next start finishes its stored
+    /// append without a fetch, and withdraws then.
+    func testARemoveStagedBeforeARelaunchWithdrawsWithoutAFetch() async throws {
+        let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], id = Mac.id("item")
+        insert(try await b.item(id, [(b, 1)], "SYNTHETIC-ONE"))
+        try await a.coordinator.refresh()
+        a.transport.failNext(.send, with: .timedOut, after: 1)
+        await assertThrows(SyncTransportError.timedOut) { try await a.remove(b.admission) }
+        let removal = try SyncStatement(bytes: try XCTUnwrap(a.stored))
+        try stage([try record(removal.recordName)], on: a)
+        try await a.relaunch()
+        a.transport.failNext(.fetch, with: .networkUnavailable)
+        a.transport.failNext(.fetchRecords, with: .networkUnavailable)
+        let finished = try await a.coordinator.finishAppend()
+        XCTAssertEqual(finished, removal)
+        XCTAssertEqual(try a.vault.syncHolds().map(\.itemID), [id])
+        XCTAssertEqual(try a.credentials, ["SYNTHETIC-ONE = synthetic-value, hidden"])
+        XCTAssertEqual(try a.vault.syncCredentialsToChange().flatMap(\.entries).map(\.name), ["SYNTHETIC-ONE"])
+        XCTAssertEqual(try a.vault.syncBinding()?.departuresSettled, removal.digest.rawValue)
+    }
+
     /// The items' storage fails, which a refresh says; a Remove of a lost Mac goes out all the same.
     func testItemsThatFailStopNoAppend() async throws {
         let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2]
