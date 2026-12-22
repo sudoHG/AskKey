@@ -43,8 +43,7 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
         insert(try await c.item(leaver, [(c, 1)], "SYNTHETIC-LEAVER"))
         insert(try await a.sealed(try a.version(branch, [(a, 2)], kind: .branch, origin: origin,
                                                 content: Mac.content("SYNTHETIC-ORIGIN", "synthetic-branch"))))
-        let grant = try await c.grant(.leave(.leaveSync))
-        try await c.coordinator.append(approvedBy: grant) { _ in SyncChainDraft(body: .leave(.leaveSync, finalHead: nil)) }
+        try await c.leave()
         for _ in 0..<2 {
             try await b.coordinator.refresh()
             let isApplied = await b.coordinator.isApplied
@@ -107,17 +106,6 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
         }
     }
 
-    /// Stages records as a fetch would, several copies of one included.
-    func stage(_ records: [SyncFetchedRecord], deletions: [String] = [], on mac: Mac) throws {
-        let binding = try XCTUnwrap(mac.vault.syncBinding()?.id)
-        for (index, record) in records.enumerated() {
-            var record = record
-            record.systemFields = Data("staged \(index)".utf8)
-            try mac.vault.stageSyncPage(SyncInboundPage(records: [record]), binding: binding)
-        }
-        if !deletions.isEmpty { try mac.vault.stageSyncPage(SyncInboundPage(records: [], deletions: deletions), binding: binding) }
-    }
-
     /// A record deleted on the server takes nothing away here: only the server's record is forgotten, so the next save
     /// creates it. While an earlier copy stays staged, so does the deletion, because that copy would bring the old
     /// system fields back.
@@ -141,8 +129,7 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
 
         // C's version waits for the Rotate, and its record goes meanwhile.
         try stage([try await c.item(id, [(a, 2), (c, 1)], "SYNTHETIC-ONE", "synthetic-leaver")], deletions: [name], on: b)
-        let grant = try await c.grant(.leave(.leaveSync))
-        try await c.coordinator.append(approvedBy: grant) { _ in SyncChainDraft(body: .leave(.leaveSync, finalHead: nil)) }
+        try await c.leave()
         for _ in 0..<2 {
             try await b.coordinator.refresh()
             XCTAssertNil(try b.vault.syncServerRecord(itemID: id))

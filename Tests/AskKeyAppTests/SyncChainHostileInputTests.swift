@@ -303,6 +303,13 @@ final class SyncChainHostileInputTests: SyncCoordinatorTestCase {
         XCTAssertEqual(pass.evidence, [:])
         let binding = try XCTUnwrap(c.vault.syncBinding()?.id)
         XCTAssertEqual(try c.vault.syncChainRows(binding: binding).heads[admission]?.claim?.counter, 1)
+        XCTAssertEqual(try c.keptHead(admission)?.counter, 1)
+        // The ID of a Mac that only the other branch added is nobody's here, and no sign of tampering.
+        try await d.join(addedBy: b)
+        insert(try await d.head())
+        try await c.coordinator.refresh()
+        XCTAssertEqual(try c.stagedHeads, [])
+        XCTAssertEqual(try c.setAside, [])
     }
 
     /// Heads as evidence of the chain, the last of each member only, and none of a Mac that left.

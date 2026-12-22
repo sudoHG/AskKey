@@ -249,7 +249,7 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
         let a = try mac("A"), b = try mac("B"), store = try b.vault.store
         try await a.found()
         try b.begin { transport in
-            AfterRead(base: transport) { try? store.writeSyncTables { try $0.endBinding(.reset) } }
+            SyncObservedReads(base: transport, then: { try? store.writeSyncTables { try $0.endBinding(.reset) } })
         }
         await assertThrows(SyncTransportError.stalePermit) { try await b.coordinator.refresh() }
         let isComplete = await b.coordinator.isComplete
@@ -259,7 +259,7 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
     /// The gate closes once the pages are staged and before the chain is followed: they stay staged.
     func testAChainChangeOfAnEndedPermitIsDropped() async throws {
         let a = try mac("A"), access = a.vault.deviceAccess, closing = Closing()
-        try a.begin { transport in AfterRead(base: transport) { if closing.isDue() { access.invalidateAccount() } } }
+        try a.begin { transport in SyncObservedReads(base: transport, then: { if closing.isDue() { access.invalidateAccount() } }) }
         let grant = try await a.grant(.found(a.member))
         try await a.coordinator.found(a.member, approvedBy: grant)
         closing.next()
@@ -326,30 +326,4 @@ private final class Closing: @unchecked Sendable {
     private var due = false
     func next() { lock.withLock { due = true } }
     func isDue() -> Bool { lock.withLock { defer { due = false }; return due } }
-}
-
-/// Runs `then` once a fetch or scan has returned.
-private struct AfterRead: SyncTransport {
-    let base: any SyncTransport
-    let then: @Sendable () -> Void
-
-    func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
-        try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
-        then()
-    }
-    func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
-        try await base.fetch(zone: zone, permit: permit, limit: limit, sink: sink)
-        then()
-    }
-    func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome] {
-        await base.send(batch, permit: permit)
-    }
-    func fetchRecords(named names: [SyncRecordName], zone: SyncID,
-                      permit: SyncPermit) async throws(SyncTransportError) -> [SyncRecordName: SyncFetchedRecord] {
-        try await base.fetchRecords(named: names, zone: zone, permit: permit)
-    }
-    func createZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) { try await base.createZone(zone, permit: permit) }
-    func deleteZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) { try await base.deleteZone(zone, permit: permit) }
-    func libraryZones(permit: SyncAccountPermit) async throws(SyncTransportError) -> [SyncID] { try await base.libraryZones(permit: permit) }
-    func cancelAll() { base.cancelAll() }
 }

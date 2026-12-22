@@ -120,7 +120,7 @@ extension Vault {
                 throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
             }
             for table in [SyncTable.chain, .envelopes, .heads, .inbound] { try tables.delete(table) }
-            for key in [SyncStateKey.transport, .failing] { try tables.deleteState(key) }
+            for key in [SyncStateKey.transport, .failing, .lastSync] { try tables.deleteState(key) }
             try tables.deleteAppend()
             var binding = SyncBindingPayload(libraryID: libraryID)
             (binding.state, binding.id, binding.userRecordName) = (.joining, SyncID.random().rawValue, userRecordName)

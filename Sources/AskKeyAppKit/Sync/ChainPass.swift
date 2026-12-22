@@ -278,7 +278,7 @@ struct SyncChainPass: Sendable {
 
     /// The last verified head of each member, and what it says against the chain. Staged heads are read one at a time,
     /// and only those whose ID the chain assigned to somebody: a flood under other names is never loaded. They stay for
-    /// the head pass, which reads their version lists; what they say outlives them in `sync_heads`.
+    /// the head pass, which reads their version lists and lets them go; what they say outlives them in `sync_heads`.
     private static func readHeads(_ rows: SyncChainRows, load: Load, chain: SyncChain, keyring: SyncKeyring, own: SyncDigest,
                                   device: DeviceID, storing update: inout SyncChainUpdate) throws -> [SyncDigest: SyncHeadEvidence] {
         let known = Dictionary(uniqueKeysWithValues: chain.state.admissions.map { (SyncRecordName.head($0.member.headID).text, $0) })
@@ -287,7 +287,9 @@ struct SyncChainPass: Sendable {
         for row in rows.staged {
             guard let member = known[row.name] else { continue }
             try autoreleasepool {
-                guard let record = try load(row).record, let name = record.recordName else { return }
+                let staged: SyncFetchedRecord?
+                do { staged = try load(row).record } catch SyncStorageError.rowRefused(table: SyncTable.inbound.rawValue) { return }
+                guard let record = staged, let name = record.recordName else { return }
                 if others.contains(member.digest) {
                     heads[member.digest, default: .init()].unopened = record.epoch > chain.state.newestEpoch ? record.epoch : nil
                 }

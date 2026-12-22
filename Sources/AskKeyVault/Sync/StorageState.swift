@@ -13,7 +13,7 @@ package enum SyncStateKey: String, CaseIterable, Sendable {
     case counter
     /// The staged records whose apply keeps failing.
     case failing
-    /// The last sync and the last complete fetch.
+    /// When a complete fetch was last applied.
     case lastSync = "last-sync"
     case pendingPlan = "pending-plan"
     case recoveryEnvelope = "recovery-envelope"

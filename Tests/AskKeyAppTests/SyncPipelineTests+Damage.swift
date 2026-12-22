@@ -6,7 +6,7 @@ import XCTest
 /// A row of this Mac's own sync records that no longer opens, as damage on disk leaves it, concerns its item alone,
 /// and the pass names it.
 extension SyncPipelineTests {
-    private func unreadable(_ mac: Mac) async throws -> [SyncUnreadableRecord] { try await mac.coordinator.items.get().unreadable }
+    private func unreadable(_ mac: Mac) async throws -> [SyncUnreadableRecord] { try await mac.coordinator.status.unreadableItems }
 
     /// What arrives for the damaged row fails in every pass and counts as kept after the third in a row; everything else
     /// applies from the first. Put right, the row takes what waited.
@@ -172,8 +172,7 @@ extension SyncPipelineTests {
         // C left, so its version waits for the Rotate, and the copy after it is damaged.
         try stage([try await c.item(id, [(a, 5), (c, 1)], "SYNTHETIC-ONE", "synthetic-c"), copies[2]], on: b)
         try damageStaged(1)
-        let grant = try await c.grant(.leave(.leaveSync))
-        try await c.coordinator.append(approvedBy: grant) { _ in SyncChainDraft(body: .leave(.leaveSync, finalHead: nil)) }
+        try await c.leave()
         for count in 1...3 {
             try await b.coordinator.refresh()
             XCTAssertEqual(try b.vault.syncApplyFailures(), [name: count])

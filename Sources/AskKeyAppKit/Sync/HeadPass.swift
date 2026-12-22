@@ -1,0 +1,145 @@
+import AskKeyDevices
+import AskKeyVault
+import Foundation
+
+/// One pass over the staged heads (credential-sync spec → Receiving, step 3). It runs after the chain step, whose
+/// evidence it leaves alone, and before the departures and the items, because a Leave's final head says which of the
+/// leaver's versions still count. Like `SyncItemPass` it keeps nothing between passes: each batch stores what it read
+/// and lets the rows go in one transaction under `permit`.
+struct SyncHeadPass {
+    let vault: Vault
+    let binding: Data
+    let permit: SyncPermit
+    let chain: SyncChainPass
+    /// The fetch before it staged everything.
+    let isComplete: Bool
+    /// The most sealed bytes it holds at once.
+    let budget: Int
+
+    /// Returns how many heads stay staged because the chain may still explain them.
+    func run() throws -> Int {
+        let members = Dictionary(uniqueKeysWithValues: chain.chain.state.admissions.map { (SyncRecordName.head($0.member.headID).text, $0) })
+        var counters = try vault.syncHeadCounters()
+        // By record name, the rows before the current one that stay, and the names whose last copy decides nothing yet.
+        var staying: [String: [Int64]] = [:], undecided = Set<String>()
+        let rows = try vault.syncStagedRows(binding: binding).filter { row in
+            if case .head? = SyncRecordName(text: row.name) { true } else { false }
+        }
+        for batch in SyncStagedRow.batches(rows, limit: budget) {
+            var settlement = SyncHeadSettlement()
+            func decided(_ row: SyncStagedRow, stays: Bool = false) {
+                settlement.processed += (staying[row.name] ?? []) + (stays ? [] : [row.sequence])
+                staying[row.name] = stays ? [row.sequence] : nil
+                undecided.remove(row.name)
+            }
+            func verified(_ row: SyncStagedRow) {
+                settlement.verified.insert(row.name)
+                settlement.setAside[row.name] = nil
+            }
+            for row in batch {
+                switch try autoreleasepool(invoking: { try read(row, of: members[row.name], counters) }) {
+                case .newest(let head, let fields):
+                    counters[head.memberAdmission] = head.counter
+                    settlement.read[head.memberAdmission] = (head, fields)
+                    decided(row)
+                    verified(row)
+                case .verified:
+                    decided(row)
+                    verified(row)
+                case .ignored: decided(row)
+                case .setAside(let fields):
+                    decided(row)
+                    settlement.verified.remove(row.name)
+                    settlement.setAside[row.name] = SyncSetAsideRecord(recordName: row.name, systemFields: fields)
+                case .newer: decided(row, stays: true)
+                case .undecided:
+                    staying[row.name, default: []].append(row.sequence)
+                    undecided.insert(row.name)
+                case .deletion: settlement.processed.append(row.sequence)
+                }
+            }
+            try permit.checked { try vault.settleSyncHeads(settlement, binding: binding) }
+        }
+        return undecided.count
+    }
+
+    /// Once the items of a pass have applied: a head that names a wrong original for a branch that is here breaks a rule.
+    func checkBranches() throws {
+        try permit.checked { _ = try vault.setAsideSyncHeadsOverBranches(binding: binding) }
+    }
+
+    /// The final heads of the Macs that left, for `SyncEligibility`, which asks each Leave for the one it names.
+    static func finalHeads(_ state: SyncChainState, in vault: Vault) throws -> [SyncHead] {
+        try vault.syncHeads(of: state.admissions.filter {
+            if case .left(_, .some)? = $0.departure?.cause { true } else { false }
+        }.map(\.digest))
+    }
+
+    private enum Fate {
+        /// Its member's newest so far, or the final head that its Leave names.
+        case newest(SyncHead, systemFields: Data)
+        /// A member signed it, but it says nothing new: an older one, one on a branch this Mac rejected, or one of a
+        /// departed member's that no Leave names.
+        case verified
+        /// Another Mac's record that this one cannot judge, and never will.
+        case ignored
+        case setAside(systemFields: Data?)
+        /// It stays: only an update reads it.
+        case newer
+        /// It stays: it does not open, or no member has its ID, and the chain may still explain that.
+        case undecided
+        /// The server no longer has the record. That takes back nothing that a head said.
+        case deletion
+    }
+
+    private func read(_ row: SyncStagedRow, of member: SyncAdmission?, _ counters: [SyncDigest: UInt64]) throws -> Fate {
+        // Asked before the row is loaded, for the oldest epoch: the names of no member may be a flood.
+        if member == nil, !chain.isCurrent(afterCompleteFetch: isComplete, for: 1) { return .undecided }
+        let staged: SyncFetchedRecord?
+        do {
+            staged = try vault.syncStagedRecord(row, binding: binding).record
+        } catch SyncStorageError.rowRefused(table: SyncTable.inbound.rawValue) {
+            // No later pass reads it either; the member's next head replaces it.
+            return .setAside(systemFields: nil)
+        }
+        guard let record = staged else { return .deletion }
+        guard record.formatVersion <= Int64(SyncLabel.formatVersion) else { return .newer }
+        guard let member else {
+            // Below a statement this Mac does not follow, another Mac may have been assigned the ID.
+            return chain.chain.admitted.count > chain.chain.path.count ? .ignored : .setAside(systemFields: record.systemFields)
+        }
+        guard let name = record.recordName, let body = record.body else { return .setAside(systemFields: record.systemFields) }
+        let state = chain.chain.state, libraryID = chain.chain.libraryID
+        let key = UInt32(exactly: record.epoch).flatMap { epoch in chain.keyring.epochKeys[epoch].map { (epoch, $0) } }
+        // Nobody wraps a departed member's head again, so its epoch may have ended before this Mac joined.
+        if key == nil, member.departure != nil, record.epoch <= Int64(state.newestEpoch) { return .ignored }
+        guard let (epoch, epochKey) = key,
+              let opened = try? SyncHead.open(
+                  record: body, name: name, libraryID: libraryID, formatVersion: record.formatVersion, epoch: record.epoch,
+                  contentKey: SyncKeys.contentKey(epochKey: epochKey, libraryID: libraryID, epoch: epoch)) else {
+            return chain.isCurrent(afterCompleteFetch: isComplete, for: record.epoch)
+                ? .setAside(systemFields: record.systemFields) : .undecided
+        }
+        guard case .current(let head) = opened else { return .newer }
+        guard head.memberAdmission == member.digest, head.hasValidSignature(from: member.card) else {
+            return .setAside(systemFields: record.systemFields)
+        }
+        let counts: Bool = member.departure == nil
+            ? head.counter > counters[member.digest] ?? 0 && chain.chain.branch(of: head.chainDigest) != .rejected
+            : SyncEligibility(state: state).isFinalHead(head)
+        return counts ? .newest(head, systemFields: record.systemFields) : .verified
+    }
+}
+
+extension SyncChainPass {
+    /// This Mac's own head (credential-sync spec → Heads): how far it follows the chain, and what of its library CloudKit
+    /// has saved. `counter` is asked last, because each one is given out once.
+    func makeHead(of vault: Vault, counter: () throws -> UInt64, at date: Date, identity: any DeviceIdentity) throws -> SyncHead {
+        guard let own = chain.state.admission(update.admission), own.isCurrent else { throw SyncCoordinatorError.changeNoLongerApplies }
+        guard keyring.epochKeys[chain.state.newestEpoch] != nil else { throw SyncCoordinatorError.epochKeyMissing }
+        let lists = try vault.syncHeadLists(libraryID: chain.libraryID)
+        return try SyncHead.make(libraryID: chain.libraryID, headID: own.member.headID, memberAdmission: own.digest, counter: counter(),
+                                 epoch: chain.state.newestEpoch, chainPosition: chain.tip.position, chainDigest: chain.tip.digest,
+                                 writtenAt: date, versions: lists.versions, branches: lists.branches, identity: identity)
+    }
+}

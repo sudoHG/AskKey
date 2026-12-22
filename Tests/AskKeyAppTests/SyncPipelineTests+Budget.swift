@@ -56,15 +56,14 @@ extension SyncPipelineTests {
         XCTAssertGreaterThan(row.byteCount, 30_000)
         XCTAssertEqual(try b.vault.syncChainRows(binding: binding).staged, [row])
 
-        // A head under an ID that the chain gave nobody stays, and is not even opened.
+        // A head under an ID that the chain gave nobody is not even opened, while the chain may still explain it.
         var stranger = try await a.head()
         stranger.name = SyncRecordName.head(Mac.id("stranger")).text
         try stage([stranger], on: b)
         try b.write(#"UPDATE "sync_inbound" SET "sealed" = x'00' WHERE "record_name" = ?"#, [stranger.name])
-        try await b.coordinator.refresh()
+        b.transport.failNext(.fetch, with: .networkUnavailable)
+        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
         XCTAssertEqual(try b.vault.syncStagedRows(binding: binding).map(\.name), [stranger.name])
-        let isApplied = await b.coordinator.isApplied
-        XCTAssertTrue(isApplied)
     }
 
     // MARK: The chain

@@ -45,6 +45,8 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
     public func serialized<T>(_ body: () throws -> T) rethrows -> T { try lock.withLock(body) }
     public var generation: UInt64 { serialized { epoch } }
     var verifiedAccount: String? { serialized { enabled ? accountName : nil } }
+    /// Whether `account` is the one signed in; nil while traffic is closed, so that nobody knows.
+    public func isVerified(account: String) -> Bool? { verifiedAccount.map { $0 == account } }
     public var storageGeneration: UInt64 { serialized { storage } }
     public var revokedPairings: Set<PairingID> { serialized { removed } }
     public func isRevoked(_ id: PairingID) -> Bool { serialized { removed.contains(id) } }
