@@ -132,7 +132,7 @@ extension SyncConflictTests {
         let item = remote.version.itemID
         let first = try macs.item("B", item, ["B": 2], content: Macs.credential(name, permission: .hidden))
         let second = try macs.item("A", item, ["A": 1, "B": 1], content: Macs.credential(name, value: "synthetic-a"))
-        XCTAssertEqual(try receive(library, macs, first, second, frozen: true), [.restricted, .restricted])
+        XCTAssertEqual(try receive(library, macs, second, first, frozen: true), [.restricted, .restricted])
         try library.vault.updateCredentialPermission(id: id, permission: .ask, using: .allow)
         let restriction = try XCTUnwrap(try build(library, macs, frozen: true).first, "Ask, built while frozen")
         try confirm(library, [restriction])
@@ -145,5 +145,25 @@ extension SyncConflictTests {
         XCTAssertEqual(resolution.vector.compare(second.version.vector), .concurrent)
         try confirm(library, [resolution])
         XCTAssertEqual(try library.state(id).restricted, .hidden, "A's successor still waits")
+    }
+
+    /// The frozen successor then applies in full and its writer is removed. Discard with no version to return to restricts
+    /// the row again, for its own reason: what the earlier restriction waited for no longer ends it.
+    func testADiscardsRestrictionDoesNotTakeAnEarlierOnesEnd() async throws {
+        let (library, macs) = try await makeMember()
+        let (remote, id) = try remoteCredential(library, macs, "SYNTHETIC-RESTRICTED-THEN-DISCARDED", permission: .allowed)
+        let item = remote.version.itemID
+        let successor = try macs.item("B", item, ["B": 2], content: Macs.credential("SYNTHETIC-RESTRICTED-THEN-DISCARDED",
+                                                                                   permission: .hidden))
+        XCTAssertEqual(try receive(library, macs, successor, frozen: true), [.restricted])
+        XCTAssertEqual(try record(library, item)?.payload.restrictedBy, SyncVersionReference(successor.version))
+        XCTAssertEqual(try receive(library, macs, successor), [.applied])
+        XCTAssertNil(try library.state(id).restricted)
+        try await macs.remove("B", by: "A")
+        try library.vault.withdrawSyncVersions(context: macs.context(excluded: try library.vault.syncHeldDigests(), here: "Here"))
+        try library.vault.decideSyncHold(try XCTUnwrap(try library.vault.syncHolds().first), choice: .discard,
+                                         renameSuffix: { "(from B \($0))" }, using: .allow)
+        XCTAssertEqual(try library.state(id).restricted, .ask)
+        XCTAssertNil(try record(library, item)?.payload.restrictedBy)
     }
 }

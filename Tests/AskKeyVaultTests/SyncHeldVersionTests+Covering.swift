@@ -22,38 +22,43 @@ extension SyncHeldVersionTests {
     /// Nothing accepted here covers B's version any more, so its hold opens again and the credential is withdrawn. The
     /// collision waits for the hold; once Discard decided it, Rename publishes A's content over both.
     func testACoveringSideThatBecomesACollisionOpensTheHoldAgain() async throws {
-        let (library, macs) = try await makeMember()
-        let item = Macs.id("covering collision")
-        let (removed, id) = try hiddenOverB(library, macs, item, "SYNTHETIC-COVERING-SIDE")
-        try library.create("SYNTHETIC-COVERING-SIDE-TAKEN", .ask)
-        let covering = try macs.item("A", item, ["A": 5, "B": 2], content: Macs.credential(
-            "SYNTHETIC-COVERING-SIDE-TAKEN", value: "synthetic-c"))
-        XCTAssertEqual(try receive(library, macs, covering), [.conflict])
-        try await macs.remove("B", by: "A")
-        try withdraw(library, macs)
-        let hold = try onlyHold(library)
-        XCTAssertEqual(hold.digest, removed.version.digest)
-        XCTAssertTrue(hold.isWithdrawn)
-        XCTAssertEqual(try library.state(id).holds, [removed.version.digest.rawValue])
-        XCTAssertEqual(try library.state(id).reasons.map(\.kind), [.withdrawn, .collision])
-        XCTAssertFalse(try build(library, macs).contains { $0.itemID == item }, "B's content waits for the decision")
+        // The Hide pending, or built over B's version and not confirmed, which covers no more than a pending one.
+        for isBuilt in [false, true] {
+            let label = "built: \(isBuilt)"
+            let (library, macs) = try await makeMember()
+            let item = Macs.id("covering collision \(isBuilt)")
+            let (removed, id) = try hiddenOverB(library, macs, item, "SYNTHETIC-COVERING-SIDE")
+            if isBuilt { XCTAssertEqual(try build(library, macs).count, 1) }
+            try library.create("SYNTHETIC-COVERING-SIDE-TAKEN", .ask)
+            let covering = try macs.item("A", item, ["A": 5, "B": 2], content: Macs.credential(
+                "SYNTHETIC-COVERING-SIDE-TAKEN", value: "synthetic-c"))
+            XCTAssertEqual(try receive(library, macs, covering), [.conflict], label)
+            try await macs.remove("B", by: "A")
+            try withdraw(library, macs)
+            let hold = try onlyHold(library)
+            XCTAssertEqual(hold.digest, removed.version.digest, label)
+            XCTAssertTrue(hold.isWithdrawn, label)
+            XCTAssertEqual(try library.state(id).holds, [removed.version.digest.rawValue], label)
+            XCTAssertEqual(try library.state(id).reasons.map(\.kind), [.withdrawn, .collision], label)
+            XCTAssertFalse(try build(library, macs).contains { $0.itemID == item }, "\(label): B's content waits")
 
-        let rename: () throws -> Void = {
-            try library.vault.resolveSyncCollision(itemID: item, digest: covering.version.digest,
-                                                   choice: .rename("SYNTHETIC-COVERING-SIDE-RENAMED"),
-                                                   renameSuffix: { "(from A \($0))" }, using: .allow)
+            let rename: () throws -> Void = {
+                try library.vault.resolveSyncCollision(itemID: item, digest: covering.version.digest,
+                                                       choice: .rename("SYNTHETIC-COVERING-SIDE-RENAMED"),
+                                                       renameSuffix: { "(from A \($0))" }, using: .allow)
+            }
+            XCTAssertThrowsError(try rename(), label) { XCTAssertEqual($0 as? SyncResolutionError, .notReady) }
+            try decide(library, hold, .discard)
+            XCTAssertEqual(try value(library, id), "synthetic-a", "\(label): back to its fallback")
+            try rename()
+            XCTAssertEqual(try library.vault.syncHolds(), [], label)
+            XCTAssertEqual(try library.state(id).reasons, [], label)
+            let published = try XCTUnwrap(try build(library, macs).first { $0.itemID == item }, label)
+            XCTAssertEqual(try object(published.content).components.first?.value, .text("synthetic-c"), label)
+            XCTAssertEqual(try object(published.content).permission, .hidden, label)
+            XCTAssertEqual(published.vector.compare(covering.version.vector), .dominates, label)
+            XCTAssertEqual(published.vector.compare(removed.version.vector), .dominates, label)
         }
-        XCTAssertThrowsError(try rename()) { XCTAssertEqual($0 as? SyncResolutionError, .notReady) }
-        try decide(library, hold, .discard)
-        XCTAssertEqual(try value(library, id), "synthetic-a", "back to its fallback")
-        try rename()
-        XCTAssertEqual(try library.vault.syncHolds(), [])
-        XCTAssertEqual(try library.state(id).reasons, [])
-        let published = try XCTUnwrap(try build(library, macs).first { $0.itemID == item })
-        XCTAssertEqual(try object(published.content).components.first?.value, .text("synthetic-c"))
-        XCTAssertEqual(try object(published.content).permission, .hidden)
-        XCTAssertEqual(published.vector.compare(covering.version.vector), .dominates)
-        XCTAssertEqual(published.vector.compare(removed.version.vector), .dominates)
     }
 
     /// The hold was covered by an earlier side that the one now colliding replaced. With no Hide here, only the
@@ -82,6 +87,55 @@ extension SyncHeldVersionTests {
         XCTAssertEqual(try onlyHold(library).digest, removed.version.digest)
         XCTAssertEqual(try library.state(id).reasons.map(\.kind), [.withdrawn, .collision])
         XCTAssertEqual(try agent(library, named: name), .unavailable, "B's withdrawn content")
+    }
+
+    /// B's branch, whose hold a side covered that then becomes a collision. Its hold opens again on the original, unless a
+    /// cleanup or a resolution closed the branch or the original's applied version covers it too.
+    func testABranchHoldFollowsTheSideThatCoveredIt() async throws {
+        for (index, stillCovered) in ["", "cleanup", "resolution", "applied"].enumerated() {
+            let (library, macs) = try await makeMember()
+            let item = Macs.id("branch and side \(index)"), name = "SYNTHETIC-BRANCH-SIDE", taken = "SYNTHETIC-BRANCH-SIDE-TAKEN"
+            XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 1], content: Macs.credential(name))), [.applied])
+            let id = try credentialID(library, item)
+            let branch = try macs.item("B", Macs.id("covered branch \(index)"), ["A": 1, "B": 1], kind: .branch, origin: item,
+                                       content: Macs.credential(name, value: "synthetic-b"))
+            XCTAssertEqual(try receive(library, macs, branch), [.conflict])
+            if stillCovered == "applied" {
+                XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 2, "B": 1], content: Macs.credential(
+                    name, value: "synthetic-applied"))), [.applied])
+            }
+            // This Mac's branch from an edit, met by A's side.
+            try library.store.writeSyncTables { tables in
+                let applied = try XCTUnwrap(tables.itemRecord(item)?.payload.applied?.version())
+                try tables.saveIntent(SyncIntent(itemID: item.rawValue, kind: SyncItemKind.credential.rawValue, credentialID: id,
+                                                 base: SyncVersionReference(applied), action: .update,
+                                                 revision: Macs.credential(name, value: "synthetic-local")))
+            }
+            var side = try macs.item("A", item, ["A": 3, "B": 1], content: Macs.credential(taken, value: "synthetic-c"))
+            XCTAssertEqual(try receive(library, macs, side), [.conflict])
+            let own = try XCTUnwrap(try send(library, macs).first { $0.kind == .branch }, stillCovered)
+            try await macs.remove("B", by: "A")
+            try withdraw(library, macs)
+            XCTAssertEqual(try library.vault.syncHolds(), [], "\(stillCovered): the side covers it")
+            if stillCovered == "cleanup" {
+                XCTAssertEqual(try receive(library, macs, try macs.item(
+                    "A", branch.version.itemID, ["A": 4, "B": 1], kind: .branch, origin: item,
+                    resolves: [branch.version.digest, side.version.digest], content: nil)), [.closedBranch])
+            } else if stillCovered == "resolution" {
+                side = try macs.item("A", item, ["A": 4, "B": 1], resolves: [side.version.digest, branch.version.digest],
+                                     content: Macs.credential(taken, value: "synthetic-c"))
+                XCTAssertEqual(try receive(library, macs, side), [.conflict])
+            }
+            try library.create(taken, .ask)
+            XCTAssertEqual(try receive(library, macs, try macs.item(
+                "A", own.itemID, ["A": 5, "B": 1, "Here": own.vector.counter(for: try here(macs))], kind: .branch, origin: item,
+                resolves: [own.digest, side.version.digest], content: nil)), [.closedBranch])
+            XCTAssertEqual(try library.vault.syncCollisions().map(\.digest), [side.version.digest], stillCovered)
+            let expected = stillCovered.isEmpty ? [branch.version.digest] : []
+            XCTAssertEqual(try library.vault.syncHolds().map(\.digest), expected, stillCovered)
+            XCTAssertEqual(try library.state(id).holds, expected.map(\.rawValue), stillCovered)
+            XCTAssertEqual(try library.state(id).reasons.map(\.kind), [.collision], stillCovered)
+        }
     }
 
     /// With another accepted side that covers B's version, the hold stays closed, now covered by that side.

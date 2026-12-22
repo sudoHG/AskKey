@@ -68,6 +68,18 @@ final class SyncUnreadableRowTests: SyncConflictTestCase {
         XCTAssertNil(try record(library, broken.version.itemID)?.payload.ownBranch)
     }
 
+    /// An unreadable intent on an item nothing else takes up is reported too, not passed over.
+    func testAnUnreadableIntentIsReported() async throws {
+        let (library, macs) = try await makeMember()
+        let (broken, id) = try remoteCredential(library, macs, "SYNTHETIC-BROKEN")
+        _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-BROKEN", value: "synthetic-next"), using: .allow)
+        try breakRow(library, "sync_outbound", "record_name", SyncRecordName.item(broken.version.itemID).text)
+        XCTAssertThrowsError(try build(library, macs)) {
+            XCTAssertEqual($0 as? SyncStorageError, .rowRefused(table: "sync_outbound"))
+        }
+        XCTAssertEqual(try library.vault.syncSendsDue(), [])
+    }
+
     /// The pass before a build fails for one credential that is no candidate itself: the others still build, and the
     /// failure is thrown all the same.
     func testAFailureOfThePassBeforeABuildIsReported() async throws {
