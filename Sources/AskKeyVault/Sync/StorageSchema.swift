@@ -91,6 +91,8 @@ enum SyncStorageSchema {
     CREATE TABLE "sync_events"    ("sequence" INTEGER PRIMARY KEY AUTOINCREMENT, "sealed" BLOB NOT NULL);
     CREATE TABLE "sync_exposures" ("entry_id" BLOB PRIMARY KEY, "sealed" BLOB NOT NULL);
     CREATE TABLE "sync_set_aside" ("record_name" TEXT PRIMARY KEY, "sealed" BLOB NOT NULL);
+    CREATE INDEX "sync_inbound_record_name" ON "sync_inbound"("record_name");
+    CREATE INDEX "sync_outbound_record_name" ON "sync_outbound"("record_name");
     """
 }
 

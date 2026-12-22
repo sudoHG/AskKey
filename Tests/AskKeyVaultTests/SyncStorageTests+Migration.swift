@@ -130,6 +130,22 @@ extension SyncStorageTests {
         XCTAssertNotNil(try store.readSyncTables { try $0.recycleClock(credentialID: credential.id) })
     }
 
+    /// #464 R5 Astra R1-5: a lookup by record name in either queue uses the index 0004 creates for it.
+    func testARecordNameLookupInAQueueUsesItsIndex() throws {
+        let library = try makeLibrary()
+        try library.store.readSyncTables { tables in
+            for table in [SyncTable.inbound, .outbound] {
+                var statement: String?
+                tables.db.trace { statement = "\($0)" }
+                XCTAssertEqual(try tables.rows(table, where: ["record_name": "i_synthetic"]), [])
+                tables.db.trace(options: [])
+                let plan = try Row.fetchAll(tables.db, sql: "EXPLAIN QUERY PLAN \(try XCTUnwrap(statement))", arguments: ["x"])
+                    .map { row -> String in row["detail"] }
+                XCTAssertTrue(plan.contains { $0.contains("USING INDEX \(table.rawValue)_record_name") }, "\(plan)")
+            }
+        }
+    }
+
     /// A library left at 0003 by a build before 0004.
     private func componentMetadataLibrary() throws -> (URL, SymmetricKey) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AskKeySync-\(UUID().uuidString)")

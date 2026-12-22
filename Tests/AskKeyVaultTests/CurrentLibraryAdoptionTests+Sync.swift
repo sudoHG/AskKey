@@ -21,6 +21,8 @@ extension CurrentLibraryAdoptionTests {
         CREATE TABLE "sync_events"    ("sequence" INTEGER PRIMARY KEY AUTOINCREMENT, "sealed" BLOB NOT NULL);
         CREATE TABLE "sync_exposures" ("entry_id" BLOB PRIMARY KEY, "sealed" BLOB NOT NULL);
         CREATE TABLE "sync_set_aside" ("record_name" TEXT PRIMARY KEY, "sealed" BLOB NOT NULL);
+        CREATE INDEX "sync_inbound_record_name" ON "sync_inbound"("record_name");
+        CREATE INDEX "sync_outbound_record_name" ON "sync_outbound"("record_name");
         """
 
     func testAdoptedFixtureGainsOnlyEmptySyncTables() throws {
@@ -67,6 +69,34 @@ extension CurrentLibraryAdoptionTests {
             }
         }
         XCTAssertEqual(try directoryBytes(paths.directory), before)
+    }
+
+    /// 0004 gained its two indexes before any release had it. A library a development build made without them is
+    /// refused, with its key and, though empty, without one, and nothing in its directory changes.
+    func testALibraryWhose0004HasNoIndexesIsOnlyRefused() throws {
+        for hasKey in [true, false] {
+            let paths = VaultBootstrapPaths(directory: try temporaryDirectory())
+            let keys = MemoryAppKeyStore()
+            let opened = try VaultBootstrap.openCurrent(paths: paths, keyStore: keys)
+            try opened.store.db.write { db in
+                XCTAssertEqual(try String.fetchAll(db, sql: """
+                    SELECT name FROM sqlite_master WHERE type = 'index' AND name GLOB 'sync_*' ORDER BY name
+                    """), ["sync_inbound_record_name", "sync_outbound_record_name"])
+                try db.execute(sql: "DROP INDEX sync_inbound_record_name; DROP INDEX sync_outbound_record_name")
+            }
+            try opened.store.close()
+            if !hasKey {
+                keys.pendingKey = keys.appKey
+                keys.appKey = nil
+            }
+            keys.mutations = 0
+            let before = try directoryBytes(paths.directory)
+            XCTAssertThrowsError(try VaultBootstrap.openCurrent(paths: paths, keyStore: keys), "with its key: \(hasKey)") {
+                XCTAssertEqual($0 as? VaultBootstrapError, .schemaMismatch)
+            }
+            XCTAssertEqual(try directoryBytes(paths.directory), before)
+            XCTAssertEqual(keys.mutations, 0)
+        }
     }
 
     func testEmptyFirstCreationAt0004IsDiscardedUnlessASyncTableHasOrHadARow() throws {

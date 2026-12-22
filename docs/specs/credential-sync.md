@@ -292,7 +292,7 @@ A `serverRecordChanged` result on an item or head stages the server's record and
 
 ### Local storage
 
-**Migration `askkey-0004-sync`** runs for every library (ADR 0017 → Amendments → ADR 0001). It creates tables only, with no backfill:
+**Migration `askkey-0004-sync`** runs for every library (ADR 0017 → Amendments → ADR 0001). It creates these tables and indexes only, with no backfill:
 
 ```sql
 CREATE TABLE "sync_state"     ("key" TEXT PRIMARY KEY, "sealed" BLOB NOT NULL);
@@ -307,6 +307,8 @@ CREATE TABLE "sync_recycle"   ("credential_id" TEXT PRIMARY KEY, "recycled_at" T
 CREATE TABLE "sync_events"    ("sequence" INTEGER PRIMARY KEY AUTOINCREMENT, "sealed" BLOB NOT NULL);
 CREATE TABLE "sync_exposures" ("entry_id" BLOB PRIMARY KEY, "sealed" BLOB NOT NULL);
 CREATE TABLE "sync_set_aside" ("record_name" TEXT PRIMARY KEY, "sealed" BLOB NOT NULL);
+CREATE INDEX "sync_inbound_record_name" ON "sync_inbound"("record_name");
+CREATE INDEX "sync_outbound_record_name" ON "sync_outbound"("record_name");
 ```
 
 | Table | Holds (inside `sealed`) |
