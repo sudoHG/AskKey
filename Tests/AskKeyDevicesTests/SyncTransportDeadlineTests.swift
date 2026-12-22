@@ -1,55 +1,21 @@
 @testable import AskKeyDevices
-import os
+import AskKeyDevicesTestSupport
 import XCTest
 
 /// The transport's own deadline (credential-sync spec → Transport seam → Timeouts), on a clock
 /// that moves only when a test moves it.
 final class SyncTransportDeadlineTests: XCTestCase {
-    private final class ManualClock: Clock, @unchecked Sendable {
-        struct Instant: InstantProtocol {
-            var offset: Duration
-            func advanced(by duration: Duration) -> Instant { Instant(offset: offset + duration) }
-            func duration(to other: Instant) -> Duration { other.offset - offset }
-            static func < (lhs: Instant, rhs: Instant) -> Bool { lhs.offset < rhs.offset }
-        }
-
-        private let lock = NSLock()
-        private var current = Instant(offset: .zero)
-        private var sleepers: [(deadline: Instant, wake: AsyncStream<Void>.Continuation)] = []
-
-        var now: Instant { lock.withLock { current } }
-        var minimumResolution: Duration { .zero }
-
-        func sleep(until deadline: Instant, tolerance: Duration?) async throws {
-            let (stream, wake) = AsyncStream<Void>.makeStream()
-            lock.withLock {
-                if deadline <= current { wake.finish() } else { sleepers.append((deadline, wake)) }
-            }
-            for await _ in stream {}
-            try Task.checkCancellation()
-        }
-
-        func advance(by duration: Duration) {
-            lock.withLock {
-                current = current.advanced(by: duration)
-                for sleeper in sleepers where sleeper.deadline <= current { sleeper.wake.finish() }
-            }
-        }
-    }
-
     /// An engine call that ends when told to, or at a cancel if it honors one.
     private final class EngineCall: Sendable {
         let started = AsyncStream<Void>.makeStream()
         let cancelled = AsyncStream<Void>.makeStream()
         let ending = AsyncStream<Result<String, any Error>>.makeStream()
-        let finished = AsyncStream<Void>.makeStream()
         let honorsCancel: Bool
 
         init(honorsCancel: Bool) { self.honorsCancel = honorsCancel }
 
         func run() async throws -> String {
             started.continuation.finish()
-            defer { finished.continuation.finish() }
             // Its own task, so that the iteration outlives the cancel, as CloudKit's callback does.
             let result = Task { () -> Result<String, any Error> in
                 for await result in ending.stream { return result }
@@ -64,13 +30,17 @@ final class SyncTransportDeadlineTests: XCTestCase {
         func end(_ result: Result<String, any Error>) { ending.continuation.yield(result) }
     }
 
-    private let clock = ManualClock()
-    private let abandoned = OSAllocatedUnfairLock(initialState: 0)
+    private let clock = ManualAwakeClock()
+    private let access = DeviceUpgradeAccess(enabled: true)
 
-    private func start(_ call: EngineCall) async -> Task<String, any Error> {
-        let task = Task { [clock, abandoned] in
-            try await SyncTransportDeadline(clock: clock).run({ try await call.run() }, abandon: { abandoned.withLock { $0 += 1 } })
-        }
+    private func attempt() throws -> SyncTransportAttempt {
+        SyncTransportAttempt(SyncAccountPermit(try access.permit(), userRecordName: "synthetic-account"))
+    }
+
+    private func start(_ call: EngineCall, _ attempt: SyncTransportAttempt? = nil,
+                       limit: Duration = SyncTransportDeadline.standard) async throws -> Task<String, any Error> {
+        let attempt = try attempt ?? self.attempt()
+        let task = Task { [clock] in try await SyncTransportDeadline(clock: clock).run(attempt, limit: limit) { try await call.run() } }
         await reached(call.started)
         // A broken deadline must fail its test, not hang it.
         let watchdog = Task {
@@ -87,88 +57,105 @@ final class SyncTransportDeadlineTests: XCTestCase {
         for await _ in signal.stream {}
     }
 
-    private func error(of task: Task<String, any Error>) async -> SyncTransportError? {
+    /// Requires the attempt to have been stopped, and says whether its call had returned.
+    @discardableResult
+    private func assertStopped(_ task: Task<String, any Error>, _ reason: SyncTransportError, returned: Bool,
+                               file: StaticString = #filePath, line: UInt = #line) async -> Task<Void, Never>? {
         do {
-            let value = try await task.value
-            XCTFail("returned \(value)")
-            return nil
-        } catch { return error as? SyncTransportError }
+            XCTFail("returned \(try await task.value)", file: file, line: line)
+        } catch let stop as SyncTransportAttempt.Stopped {
+            XCTAssertEqual(stop.reason, reason, file: file, line: line)
+            XCTAssertEqual(stop.stillRunning == nil, returned, file: file, line: line)
+            return stop.stillRunning
+        } catch {
+            XCTFail("threw \(error)", file: file, line: line)
+        }
+        return nil
     }
 
-    private func assertAbandoned(_ count: Int, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertEqual(abandoned.withLock { $0 }, count, file: file, line: line)
+    private func assertEnded(_ attempt: SyncTransportAttempt, _ reason: SyncTransportError, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertThrowsError(try attempt.checked { XCTFail("ran", file: file, line: line) }, file: file, line: line) {
+            XCTAssertEqual($0 as? SyncTransportError, reason, file: file, line: line)
+        }
     }
 
     func testACallThatFinishesInTimeKeepsItsResult() async throws {
         let success = EngineCall(honorsCancel: true)
-        let first = await start(success)
+        let first = try await start(success)
         clock.advance(by: .seconds(599))
         success.end(.success("fetched"))
         let value = try await first.value
         XCTAssertEqual(value, "fetched")
         let failure = EngineCall(honorsCancel: true)
-        let second = await start(failure)
+        let second = try await start(failure)
         failure.end(.failure(SyncTransportError.quotaExceeded))
-        let thrown = await error(of: second)
-        XCTAssertEqual(thrown, .quotaExceeded)
-        assertAbandoned(0)
+        do {
+            _ = try await second.value
+            XCTFail("expected its own error")
+        } catch { XCTAssertEqual(error as? SyncTransportError, .quotaExceeded) }
     }
 
-    func testACallIsCancelledAtTheDeadlineAndReportedAsTimedOut() async {
+    func testACallIsCancelledAtItsLimit() async throws {
         let call = EngineCall(honorsCancel: true)
-        let task = await start(call)
+        let task = try await start(call)
         clock.advance(by: .seconds(600))
-        let thrown = await error(of: task)
-        XCTAssertEqual(thrown, .timedOut)
-        assertAbandoned(0)
+        await assertStopped(task, .timedOut, returned: true)
+        let longer = EngineCall(honorsCancel: true)
+        let slow = try await start(longer, limit: .seconds(1200))
+        clock.advance(by: .seconds(1199))
+        longer.end(.success("fetched"))
+        let value = try await slow.value
+        XCTAssertEqual(value, "fetched")
     }
 
-    func testACallThatReturnsWithinTheGraceStillTimedOut() async {
-        let call = EngineCall(honorsCancel: false)
-        let task = await start(call)
+    func testTheAttemptEndsAtTheLimitEvenIfTheCallThenSucceeds() async throws {
+        let call = EngineCall(honorsCancel: false), attempt = try attempt()
+        let task = try await start(call, attempt)
+        XCTAssertTrue(try attempt.checked { true })
         clock.advance(by: .seconds(600))
         await reached(call.cancelled)
+        assertEnded(attempt, .timedOut)
         clock.advance(by: .seconds(9))
         call.end(.success("late"))
-        let thrown = await error(of: task)
-        XCTAssertEqual(thrown, .timedOut)
-        assertAbandoned(0)
+        await assertStopped(task, .timedOut, returned: true)
+        XCTAssertNoThrow(try access.permit(), "the gate itself is still open")
     }
 
-    func testACallThatIgnoresTheCancelIsAbandonedAndItsResultDropped() async {
-        let call = EngineCall(honorsCancel: false)
-        let task = await start(call)
+    func testACallThatIgnoresTheCancelIsGivenUpAndItsReturnIsReported() async throws {
+        let call = EngineCall(honorsCancel: false), attempt = try attempt()
+        let task = try await start(call, attempt)
         clock.advance(by: .seconds(600))
         await reached(call.cancelled)
         clock.advance(by: .seconds(10))
-        let thrown = await error(of: task)
-        XCTAssertEqual(thrown, .timedOut)
-        assertAbandoned(1)
+        let stillRunning = await assertStopped(task, .timedOut, returned: false)
         call.end(.success("later"))
-        await reached(call.finished)
-        let again = await error(of: task)
-        XCTAssertEqual(again, .timedOut)
-        assertAbandoned(1)
+        await stillRunning?.value
+        assertEnded(attempt, .timedOut)
     }
 
-    func testTheCallersOwnCancellationIsNotATimeout() async {
-        let prompt = EngineCall(honorsCancel: true)
-        let first = await start(prompt)
-        first.cancel()
-        let thrown = await error(of: first)
-        XCTAssertEqual(thrown, .cancelled)
-        assertAbandoned(0)
-        // One that never returns is still given up after the grace, and the deadline passing
+    func testACancelIsNotATimeout() async throws {
+        let first = EngineCall(honorsCancel: true)
+        let byCaller = try await start(first)
+        byCaller.cancel()
+        await assertStopped(byCaller, .cancelled, returned: true)
+        // One that ignores the cancel is given up after the same 10 s, and passing its limit
         // meanwhile changes nothing.
-        let stuck = EngineCall(honorsCancel: false)
-        let second = await start(stuck)
+        let second = EngineCall(honorsCancel: false), attempt = try attempt()
+        let byTransport = try await start(second, attempt)
         clock.advance(by: .seconds(595))
-        second.cancel()
-        await reached(stuck.cancelled)
+        attempt.cancel()
+        await reached(second.cancelled)
         clock.advance(by: .seconds(10))
-        let given = await error(of: second)
-        XCTAssertEqual(given, .cancelled)
-        assertAbandoned(1)
+        await assertStopped(byTransport, .cancelled, returned: false)
+        assertEnded(attempt, .cancelled)
+        second.end(.success("later"))
+    }
+
+    func testAnAttemptEndsWithItsPermit() throws {
+        let attempt = try attempt()
+        access.setAvailable(false)
+        access.setAvailable(true)
+        assertEnded(attempt, .stalePermit)
     }
 
     func testTheDefaultClockStopsWhileTheMacSleeps() {

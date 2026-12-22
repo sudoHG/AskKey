@@ -28,7 +28,8 @@ public struct SyncAccountPermit: Sendable {
 }
 
 /// Authority for one unit of sync work in one library: `SyncAccountPermit` with the library ID.
-/// Every sink call, apply transaction and "mark sent" runs inside `checked`.
+/// The coordinator runs every apply transaction and "mark sent" inside `checked`. A transport makes
+/// its sink calls through a `SyncTransportAttempt`, which checks the permit too.
 public struct SyncPermit: Sendable {
     public let libraryID: SyncID
     public let accountPermit: SyncAccountPermit

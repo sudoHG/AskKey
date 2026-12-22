@@ -4,19 +4,23 @@ import Foundation
 /// (credential-sync spec → Transport seam). `zone` is the library whose zone is meant.
 ///
 /// A transport is created with the transport state its sink last committed, or none, and never
-/// retries by itself. Each engine call or plain operation it makes has a deadline. A reply that
-/// arrives after `permit` went stale is dropped and reported as `stalePermit`, whatever the server
-/// did. Nothing a transport returns is trusted until its reader has opened and verified it.
+/// retries by itself. Each engine call or plain operation it makes has a deadline of 600 s of awake
+/// time. What arrives after the deadline, after a cancel or after `permit` went stale is dropped,
+/// whatever the server did, and the call ends with `timedOut`, `cancelled` or `stalePermit`. The
+/// coordinator runs one `fetch` or `send` at a time. Nothing a transport returns is trusted until
+/// its reader has opened and verified it.
 public protocol SyncTransport: Sendable {
     /// Hands every change since the last committed transport state to `sink`. Returns only from a
     /// complete fetch: every page up to the server's current state staged, and the last transport
     /// state committed. Any error means an incomplete fetch, which keeps the pages it committed.
     /// An expired change token restarts inside the call and reads the whole zone, which reports no
-    /// deletions from before the restart.
-    func fetch(zone: SyncID, permit: SyncPermit, sink: any SyncInboundSink) async throws(SyncTransportError)
+    /// deletions from before the restart. `limit` replaces the standard deadline, for a fetch that
+    /// timed out before without committing a page.
+    func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError)
 
-    /// One outcome for every record the batch names; a call that failed as a whole is reported in
-    /// each of them. A record that `failed` may still have reached the server.
+    /// Sends one batch, in one call with one deadline. Returns one outcome for every record the
+    /// batch names, and they are final. A call that failed as a whole is reported in each of them.
+    /// A record that `failed` may still have reached the server.
     func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome]
 
     /// The records with these names. A name the server says has no record is left out.
@@ -24,7 +28,8 @@ public protocol SyncTransport: Sendable {
                       permit: SyncPermit) async throws(SyncTransportError) -> [SyncRecordName: SyncFetchedRecord]
 
     /// Stages the whole zone page by page, without a transport state. Returns only once all of it
-    /// was read. A caller with a `SyncPermit` passes its `accountPermit`.
+    /// was read; a record that could not be read is left out of its page, and the scan throws. A
+    /// caller with a `SyncPermit` passes its `accountPermit`.
     func scanZone(zone: SyncID, permit: SyncAccountPermit, sink: any SyncInboundSink) async throws(SyncTransportError)
 
     /// Succeeds, changing nothing, when the zone exists.
@@ -36,13 +41,21 @@ public protocol SyncTransport: Sendable {
     /// The libraries that have a zone in the account.
     func libraryZones(permit: SyncAccountPermit) async throws(SyncTransportError) -> [SyncID]
 
-    /// Cancels every running call; each ends with `cancelled` unless it finished first.
+    /// Cancels every running call. Each ends with `cancelled`, at most 10 s later, unless it
+    /// finished first.
     func cancelAll()
 }
 
-/// Takes what a fetch or scan reads. The transport makes each call under the permit's gate lock, so
-/// both are synchronous and keep to local storage. If one throws, the transport drops the rest of
-/// the fetch, and the next fetch delivers it again from the last committed state.
+public extension SyncTransport {
+    func fetch(zone: SyncID, permit: SyncPermit, sink: any SyncInboundSink) async throws(SyncTransportError) {
+        try await fetch(zone: zone, permit: permit, limit: SyncTransportDeadline.standard, sink: sink)
+    }
+}
+
+/// Takes what a fetch or scan reads. The transport makes each call under the permit's gate lock,
+/// and never after the fetch has returned, so both are synchronous and keep to local storage. If one
+/// throws, the transport drops the rest of the fetch, and the next fetch delivers it again from the
+/// last committed state.
 public protocol SyncInboundSink: Sendable {
     /// Commits the page, with its transport state if it has one, in one transaction. A page can
     /// arrive again if its transport state was not committed.
@@ -166,15 +179,20 @@ public enum SyncSendOutcome: Equatable, Sendable {
     /// Saved; the system fields are the ones to save against next.
     case saved(systemFields: Data)
     case deleted
-    /// Not saved: the server holds another version than the one the save was to replace.
+    /// Not saved: the server holds another version than the one the save was to replace. This is
+    /// that record as a fetch returns it, asset bytes included, with its latest system fields. If
+    /// the transport cannot read it, the outcome is `failed`.
     case changedOnServer(SyncFetchedRecord)
     case failed(SyncTransportError)
 }
 
 public enum SyncTransportError: Error, Equatable, Sendable {
     case networkUnavailable
-    /// The transport's own deadline of 600 s passed.
+    /// The transport's own deadline passed.
     case timedOut
+    /// Nothing was tried: an earlier fetch or send has still not returned, although it was
+    /// cancelled, and the engine cannot be used or replaced until it does.
+    case notResponding
     /// `cancelAll()` or the calling task's cancellation.
     case cancelled
     /// Signed out, or signed in to another account.

@@ -1,33 +1,78 @@
-/// The transport's own deadline for one `fetchChanges`, `sendChanges` or plain operation, because
-/// CloudKit ignores its resource timeout while a large asset uploads (credential-sync spec →
-/// Transport seam → Timeouts).
-struct SyncTransportDeadline: Sendable {
-    static let limit: Duration = .seconds(600)
+/// One engine call's or plain operation's right to have an effect: its permit, until the attempt
+/// is stopped by its deadline or a cancel (credential-sync spec → Transport seam → Timeouts).
+/// Every sink call, every recorded outcome and every batch handed out runs inside `checked`, so
+/// what arrives after the stop is dropped, even while the permit still holds.
+package final class SyncTransportAttempt: @unchecked Sendable {
+    /// What `SyncTransportDeadline.run` throws for a stopped attempt.
+    package struct Stopped: Error {
+        /// `timedOut` or `cancelled`.
+        package let reason: SyncTransportError
+        /// Nil when the call has returned. Otherwise it has not, 10 s after its cancel, and this
+        /// ends when it does; until then no other engine may be created on the database.
+        package let stillRunning: Task<Void, Never>?
+    }
+
+    private let permit: SyncAccountPermit
+    // Both under the gate lock.
+    private var stopped: SyncTransportError?
+    private var onStop: (@Sendable (SyncTransportError) -> Void)?
+
+    package init(_ permit: SyncAccountPermit) { self.permit = permit }
+
+    /// Runs `body` under the gate lock while the permit holds and the attempt is not stopped.
+    package func checked<T>(_ body: () throws -> T) throws -> T {
+        try permit.checked {
+            if let stopped { throw stopped }
+            return try body()
+        }
+    }
+
+    /// Stops the attempt, for `SyncTransport.cancelAll()`.
+    package func cancel() { stop(.cancelled) }
+
+    fileprivate func stop(_ reason: SyncTransportError) {
+        permit.send.access.serialized {
+            guard stopped == nil else { return }
+            stopped = reason
+            onStop?(reason)
+        }
+    }
+
+    fileprivate func whenStopped(_ handler: @escaping @Sendable (SyncTransportError) -> Void) {
+        permit.send.access.serialized {
+            if let stopped { handler(stopped) } else { onStop = handler }
+        }
+    }
+}
+
+/// The transport's own deadline for each `fetchChanges`, `sendChanges` and plain operation,
+/// because CloudKit ignores its resource timeout while a large asset uploads.
+package struct SyncTransportDeadline: Sendable {
+    /// The limit of every call that is not given a longer one.
+    package static let standard: Duration = .seconds(600)
     /// How long a cancelled call may take to return.
     static let grace: Duration = .seconds(10)
 
     let clock: any Clock<Duration>
 
     /// `clock` must not count sleep.
-    init(clock: any Clock<Duration> = SuspendingClock()) {
-        self.clock = clock
-    }
+    package init(clock: any Clock<Duration> = SuspendingClock()) { self.clock = clock }
 
     private enum Event<Value: Sendable>: Sendable {
         case returned(Result<Value, any Error>)
-        case stop(SyncTransportError)
+        case stopped(SyncTransportError)
         case graceOver
     }
 
-    /// Runs `call` and returns its result, or throws its error. After `limit` it cancels the call
-    /// and throws `timedOut`, whatever the call then returns; if the calling task is cancelled it
-    /// cancels the call and throws `cancelled`, unless the call still succeeds. A cancelled call
-    /// that has not returned after `grace` is left behind and its result dropped: `abandon` runs
-    /// before this throws, and the caller must discard the engine there.
-    func run<Value: Sendable>(_ call: @escaping @Sendable () async throws -> Value,
-                              abandon: @escaping @Sendable () -> Void) async throws -> Value {
+    /// Runs `call` and returns its result, or throws its error. The attempt is stopped after
+    /// `limit`, or when the calling task is cancelled. The call is then cancelled, its result no
+    /// longer counts, and this throws `SyncTransportAttempt.Stopped` once the call has returned,
+    /// or after 10 s if it has not.
+    package func run<Value: Sendable>(_ attempt: SyncTransportAttempt, limit: Duration = standard,
+                                      _ call: @escaping @Sendable () async throws -> Value) async throws -> Value {
         let (events, signal) = AsyncStream<Event<Value>>.makeStream()
-        let limit = Self.timer(clock, after: Self.limit) { signal.yield(.stop(.timedOut)) }
+        attempt.whenStopped { signal.yield(.stopped($0)) }
+        let deadline = Self.timer(clock, after: limit) { attempt.stop(.timedOut) }
         let work = Task {
             do { signal.yield(.returned(.success(try await call()))) } catch { signal.yield(.returned(.failure(error))) }
         }
@@ -36,31 +81,25 @@ struct SyncTransportDeadline: Sendable {
             var stopped: SyncTransportError?
             var grace: Task<Void, Never>?
             defer {
-                limit.cancel()
+                deadline.cancel()
                 grace?.cancel()
             }
             for await event in events {
                 switch event {
-                case .returned(.success(let value)) where stopped != .timedOut:
-                    return value
-                case .returned(.success):
-                    throw SyncTransportError.timedOut
-                case .returned(.failure(let error)):
-                    throw stopped ?? error
-                case .stop(let reason) where stopped == nil:
+                case .returned(let result):
+                    if let stopped { throw SyncTransportAttempt.Stopped(reason: stopped, stillRunning: nil) }
+                    return try result.get()
+                case .stopped(let reason):
                     stopped = reason
                     grace = Self.timer(clock, after: Self.grace) { signal.yield(.graceOver) }
                     work.cancel()
-                case .stop:
-                    continue
                 case .graceOver:
-                    abandon()
-                    throw stopped ?? .timedOut
+                    throw SyncTransportAttempt.Stopped(reason: stopped ?? .timedOut, stillRunning: work)
                 }
             }
-            throw SyncTransportError.cancelled
+            throw CancellationError()
         }
-        return try await withTaskCancellationHandler { try await ending.value } onCancel: { signal.yield(.stop(.cancelled)) }
+        return try await withTaskCancellationHandler { try await ending.value } onCancel: { attempt.cancel() }
     }
 
     /// Starts counting now, not when its task first runs.
