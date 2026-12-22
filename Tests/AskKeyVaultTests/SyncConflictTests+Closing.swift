@@ -115,7 +115,8 @@ extension SyncConflictTests {
     }
 
     /// #467 Fable R1-2: an edit confirmed after the cleanup does not dominate the branch the cleanup closed, so it is
-    /// not what decides it, and the Hide intent still waits for the resolution.
+    /// not what decides it, and the Hide intent still waits for the resolution. The resolution then meets the edit as a
+    /// conflict; the choice between them takes both in, carries Hidden and ends the wait.
     func testAnEditConfirmedAfterTheCleanupLeavesTheHideIntentForTheResolution() async throws {
         let (library, macs, id, item, versions) = try await hiddenBranch("SYNTHETIC-HIDDEN-EDIT", resolved: .allowed)
         XCTAssertEqual(try receive(library, macs, versions.cleanup), [.closedBranch])
@@ -125,6 +126,20 @@ extension SyncConflictTests {
         XCTAssertEqual(try object(edit.content).permission, .hidden)
         XCTAssertTrue(try library.state(id).hasHideIntent, "the resolution has not applied")
         XCTAssertNotNil(try record(library, item)?.payload.awaitedResolution)
+
+        XCTAssertEqual(try receive(library, macs, versions.resolution), [.conflict])
+        XCTAssertTrue(try library.state(id).hasHideIntent)
+        XCTAssertEqual(try library.row(id), .hidden)
+        try resolve(library, try conflict(library), .keepTheOthers)
+        XCTAssertEqual(try value(library, id), "synthetic-a")
+        let decided = try XCTUnwrap(try build(library, macs).first { $0.itemID == item })
+        XCTAssertEqual(try object(decided.content).permission, .hidden, "over the resolution's Allow")
+        try assertFresh(decided, over: [edit.vector, versions.resolution.version.vector], macs)
+        XCTAssertNotNil(try record(library, item)?.payload.awaitedResolution, "until it is confirmed")
+        try confirm(library, [decided])
+        XCTAssertNil(try record(library, item)?.payload.awaitedResolution)
+        XCTAssertFalse(try library.state(id).hasHideIntent)
+        XCTAssertEqual(try library.row(id), .hidden)
     }
 
     /// B's credential, A's Allow branch of it, and a Hide here confirmed as a restriction-only version while the branch

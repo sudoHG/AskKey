@@ -65,13 +65,13 @@ final class SyncApplyMacs {
         try await sign(.leave(.leaveSync, finalHead: nil), by: name, envelopes: [])
     }
 
-    /// A version `writer` signs under its admission, with the counters each named Mac holds.
-    /// Nil content is a tombstone.
+    /// A version `writer` signs under its admission, with the counters each named Mac holds, and those of `others`,
+    /// device IDs of no Mac here. Nil content is a tombstone.
     func item(_ writer: String, _ itemID: SyncID, _ counters: [String: UInt64], kind: SyncItemKind = .credential,
               origin: SyncID? = nil, resolves: [SyncDigest] = [], content: Data?, contentFormat: UInt16? = nil,
               firstEpoch: UInt32 = 1, wrapEpoch: UInt32 = 1, admission: SyncDigest? = nil,
-              library: SyncID? = nil) throws -> SyncInboundItem {
-        var vector: [DeviceID: UInt64] = [:]
+              library: SyncID? = nil, others: [DeviceID: UInt64] = [:]) throws -> SyncInboundItem {
+        var vector = others
         for (name, counter) in counters { vector[try identity(name).deviceID] = counter }
         let version = try SyncItemVersion.make(
             kind: kind, libraryID: library ?? libraryID, itemID: itemID, originID: origin,

@@ -45,7 +45,8 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
     /// R2-1).
     package var origin: Data?
     /// On an original record: the last version here of a branch a cleanup closed before a version deciding it applied
-    /// here, several such branches' vectors merged (#467 Fable R1-1, R1-2). No site fulfils the Hide intent while it is
+    /// here, several such branches' vectors merged, or the earlier marker alone when they do not merge (#467 Fable
+    /// R1-1, R1-2, `awaitResolution`). No site fulfils the Hide intent while it is
     /// set, so a conflicting side offered again or a local change publishing nothing never ends it before the resolution
     /// decides at its apply; a version that dominates it, applied or confirmed here, clears it (`ConflictClose.swift`).
     package var awaitedResolution: SyncVersionReference?
