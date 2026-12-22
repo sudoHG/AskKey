@@ -229,6 +229,21 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
         }
     }
 
+    /// What an earlier scan staged may be gone from the server.
+    func testAScanStartsOverAClearedStage() async throws {
+        let a = try mac("A"), b = try mac("B")
+        try await a.found()
+        let head = try await a.head()
+        insert(head)
+        try b.begin()
+        b.transport.failNext(.scanZone, with: .other, after: 1)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
+        server.deleteRecord(named: head.name, in: SyncTestMac.libraryID)
+        try await b.coordinator.refresh()
+        let staged = try b.vault.store.readSyncTables { try $0.rows(.inbound).count }
+        XCTAssertEqual(staged, server.records(in: SyncTestMac.libraryID).count)
+    }
+
     /// The transport does not notice a binding that ends once the last page is staged.
     func testACompletedScanIsCheckedAgain() async throws {
         let a = try mac("A"), b = try mac("B"), store = try b.vault.store

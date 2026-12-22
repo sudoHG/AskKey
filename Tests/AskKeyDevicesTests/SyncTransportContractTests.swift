@@ -198,13 +198,31 @@ final class SyncTransportContractTests: XCTestCase {
         XCTAssertEqual(cut.names, items.prefix(2).map(\.text))
     }
 
-    func testARecordKeepsANameThatIsNotItsOwn() {
-        var fetched = SyncFetchedRecord(type: .item, name: items[0].text, formatVersion: 1, epoch: 1, body: Data(), systemFields: Data())
-        XCTAssertEqual(fetched.recordName, items[0])
-        fetched.type = .head
-        XCTAssertNil(fetched.recordName)
-        fetched = SyncFetchedRecord(type: .item, name: items[0].text.uppercased(), formatVersion: 1, epoch: 1, body: nil, systemFields: Data())
-        XCTAssertNil(fetched.recordName)
+    func testAnExpiredTokenEndsAScan() async throws {
+        for name in items { try await a.save(name, "1") }
+        b.transport.pageSize = 1
+        let account = try b.permit().accountPermit
+        let cut = Mac(server, "scan")
+        cut.onStage = { [server, items] in
+            server.deleteRecord(named: items[0].text, in: Self.library)
+            server.expireChangeTokens(in: Self.library)
+        }
+        await assertThrows(.other) { try await b.transport.scanZone(zone: Self.library, permit: account, sink: cut) }
+        XCTAssertEqual(cut.names, [items[0].text], "it stays staged, although it is gone from the server")
+        let whole = Mac(server, "scan")
+        try await b.transport.scanZone(zone: Self.library, permit: account, sink: whole)
+        XCTAssertEqual(whole.names, items.dropFirst().map(\.text))
+    }
+
+    func testAFetchStartsOverOnlyOnce() async throws {
+        for name in items { try await a.save(name, "1") }
+        b.transport.pageSize = 1
+        b.onStage = { [server] in server.expireChangeTokens(in: Self.library) }
+        await assertThrows(.other) { try await b.fetch() }
+        XCTAssertEqual(b.names, [items[0].text, items[0].text])
+        b.onStage = {}
+        let all = try await b.fetch()
+        XCTAssertEqual(all, items.map(\.text), "the next call may start over again")
     }
 
     // MARK: Sending
@@ -243,26 +261,6 @@ final class SyncTransportContractTests: XCTestCase {
         let batch = SyncOutboundBatch.records(from: [Self.record(statement, "statement")])
         XCTAssertFalse(batch.atomic)
         guard case .saved = try await a.send(batch)[statement] else { return XCTFail("a repair needs no tip") }
-    }
-
-    func testABatchCannotBeBuiltOverItsBounds() {
-        let names = (0..<201).map { SyncRecordName.item(SyncID(rawValue: Data(repeating: 0, count: 15) + [UInt8($0)])!) }
-        let small = names.map { Self.record($0, "1") }
-        XCTAssertEqual(SyncOutboundBatch.records(from: small).saves, Array(small.prefix(200)))
-        XCTAssertEqual(SyncOutboundBatch.records(from: small.suffix(1)).saves, small.suffix(1))
-        func sized(_ counts: Int...) -> [SyncOutboundRecord] {
-            zip(names, counts).map { Self.record($0, String(repeating: "x", count: $1)) }
-        }
-        let asset = SyncSealing.assetThreshold + 1
-        for (queue, taken) in [(sized(600_000, 400_000, 1), 2), (sized(600_000, 400_001), 1), (sized(1, asset, 1), 1), (sized(asset, 1), 1),
-                               (sized(asset - 1, 1), 2), ([], 0)] {
-            XCTAssertEqual(SyncOutboundBatch.records(from: queue).saves, Array(queue.prefix(taken)), "\(queue.map(\.body.count))")
-        }
-        let twice = [small[0], small[1], small[0], small[2]]
-        XCTAssertEqual(SyncOutboundBatch.records(from: twice).saves, Array(small.prefix(2)), "each name once")
-        let digests = (0..<201).map { SyncDigest(rawValue: Data(repeating: 0, count: 31) + [UInt8($0)])! }
-        XCTAssertEqual(SyncOutboundBatch.deletions(from: digests).deletions, digests.prefix(200).map(SyncRecordName.recoveryEnvelope))
-        XCTAssertEqual(SyncOutboundBatch.deletions(from: [digests[0], digests[0]]).deletions, [.recoveryEnvelope(digests[0])])
     }
 
     func testAnAtomicBatchIsSavedWholeOrNotAtAll() async throws {

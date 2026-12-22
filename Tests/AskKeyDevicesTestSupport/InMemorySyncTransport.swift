@@ -184,7 +184,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
                 self.lastEngine = engine
                 return engine.state
             }
-            try await self.read(run, zone: zone, from: state) { page, state in
+            try await self.read(run, zone: zone, from: state, restarts: true) { page, state in
                 let staged = Result { try run.stage(page, in: sink) }
                 // It moves past a page that was dropped as well, and is then refused itself.
                 self.lock.withLock { engine.state = state }
@@ -327,9 +327,12 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         }
     }
 
-    /// Reads the zone's changes since `from`, page by page, starting over when that token expired.
-    private func read(_ run: Run, zone: SyncID, from: Data?, commit: (SyncInboundPage, Data) throws -> Void) async throws {
+    /// Reads the zone's changes since `from`, page by page. When a token expires it starts over, once
+    /// and only if `restarts`: what a scan has staged may be gone from the server.
+    private func read(_ run: Run, zone: SyncID, from: Data?, restarts: Bool = false,
+                      commit: (SyncInboundPage, Data) throws -> Void) async throws {
         var token = from
+        var mayRestart = restarts
         var pages = 0
         var moreComing = true
         while moreComing {
@@ -337,7 +340,8 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
             guard let changes = try await run.roundTrip({
                 try server.changes(in: zone, for: device, since: token, limit: pageSize)
             }) else {
-                token = nil
+                guard mayRestart else { throw SyncTransportError.other }
+                (token, mayRestart) = (nil, false)
                 continue
             }
             try commit(changes.page, changes.token)
