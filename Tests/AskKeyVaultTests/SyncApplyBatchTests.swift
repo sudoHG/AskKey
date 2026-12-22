@@ -120,12 +120,17 @@ final class SyncApplyBatchTests: SyncConflictTestCase {
         let (library, macs) = try await makeSyncLibrary()
         let item = try macs.item("B", Macs.id("gate"), ["B": 1], content: Macs.credential("SYNTHETIC-GATE"))
         library.vault.agentAccessGate.invalidate()
-        XCTAssertThrowsError(try apply(library, macs, item))
+        XCTAssertThrowsError(try apply(library, macs, item)) { error in
+            guard case .databaseError(let message)? = error as? VaultError else { return XCTFail("\(error)") }
+            XCTAssertEqual(message, "Agent access pause state is invalid.")
+        }
         let (locked, lockedMacs) = try await makeSyncLibrary()
         let context = try lockedMacs.context()
         let arrival = try lockedMacs.item("B", Macs.id("locked"), ["B": 1], content: Macs.credential("SYNTHETIC-LOCKED"))
         locked.vault.lock()
-        XCTAssertThrowsError(try locked.vault.applySyncItems([arrival], context: context))
+        XCTAssertThrowsError(try locked.vault.applySyncItems([arrival], context: context)) { error in
+            guard case .vaultLocked? = error as? VaultError else { return XCTFail("\(error)") }
+        }
     }
 
     /// The key or the sync storage that ends in the middle of a batch concerns every arrival left: it throws, and is no
@@ -242,27 +247,77 @@ final class SyncApplyBatchTests: SyncConflictTestCase {
         try assertKept(fetched(leaving, 8), .staged)
     }
 
+    /// A record set aside is no version of the item: one of another kind leaves the stored server record as it is.
+    func testARecordSetAsideLeavesTheServerRecord() async throws {
+        let (library, macs) = try await makeMember()
+        let item = Macs.id("set aside")
+        let version = try macs.item("A", item, ["A": 1], content: Macs.credential("SYNTHETIC-SET-ASIDE")).version
+        XCTAssertEqual(try receive(library, macs, fetched(version, 1)), [.applied])
+        let other = try group(macs, "A", item, ["A": 2], "SYNTHETIC-SET-ASIDE").version
+        XCTAssertEqual(try receive(library, macs, fetched(other, 2)), [.setAside])
+        try assertServer(library, fetched(version, 1), "setAside")
+    }
+
     /// The deletion that a Mac since removed published was applied here and its copy then deleted for good. Another Mac
     /// discards that deletion, so its covering version brings the credential back (`HeldDiscard.swift`): this member
-    /// drops it, with nothing recreated, and keeps the server's record (#459 Fable R1-8a, #477 Fable R1-7).
+    /// drops it, with nothing recreated and nothing queued, keeps the server's record, and closes the deletion's hold
+    /// as that Mac decided (#459 Fable R1-8a, #477 Fable R1-1).
     func testAMemberDropsAVersionOfACredentialItDeletedForGood() async throws {
-        let (library, macs) = try await makeMember()
-        let own = try remoteCredential(library, macs, name: "SYNTHETIC-KEPT-ELSEWHERE")
-        let deletion = try macs.item("B", own.item, ["A": 1, "B": 1], content: nil)
-        XCTAssertEqual(try receive(library, macs, deletion), [.applied])
-        try library.vault.permanentlyDeleteRecycledTextCredential(id: own.id, using: .allow)
-        XCTAssertEqual(try intents(library), [], "its newest version is a tombstone already")
-        try await macs.remove("B", by: "A")
-        XCTAssertEqual(try library.vault.withdrawSyncVersions(context: macs.context(here: "Here")), [deletion.version.digest])
-        let kept = try macs.item("A", own.item, ["A": 2, "B": 1], content: Macs.credential("SYNTHETIC-KEPT-ELSEWHERE"))
+        let (library, macs, item, deletion) = try await deletedForGood("SYNTHETIC-KEPT-ELSEWHERE")
+        let kept = try macs.item("A", item, ["A": 2, "B": 1], content: Macs.credential("SYNTHETIC-KEPT-ELSEWHERE"))
         XCTAssertEqual(try receive(library, macs, fetched(kept.version, 1)), [.deletedHere])
-        XCTAssertEqual(try library.vault.listTextCredentials().map(\.id) + library.vault.listRecycledTextCredentials().map(\.id), [])
-        XCTAssertEqual(try record(library, own.item)?.payload.applied?.version().digest, deletion.version.digest)
-        XCTAssertEqual(try record(library, own.item)?.payload.deleted, true)
         try assertServer(library, fetched(kept.version, 1), "deletedHere")
+        XCTAssertEqual(try library.vault.syncHolds(), [])
+        XCTAssertEqual(try record(library, item)?.payload.permission?.holds, [])
+        try assertStaysDeleted(library, item, deletion)
+        XCTAssertEqual(try library.vault.withdrawSyncVersions(context: macs.context(here: "Here")), [], "it stays closed")
+        XCTAssertEqual(try build(library, macs), [], "nothing to publish")
+    }
+
+    /// Only an eligible version closes it: one of a Mac removed too is held beside it, and the version that decides
+    /// both closes both.
+    func testARemovedMacsVersionClosesNoHoldOfACredentialDeletedForGood() async throws {
+        let (library, macs, item, deletion) = try await deletedForGood("SYNTHETIC-KEPT-BY-NONE", adding: ["B", "C", "Here"])
+        let removed = try macs.item("C", item, ["A": 1, "B": 1, "C": 1], content: Macs.credential("SYNTHETIC-KEPT-BY-NONE"))
+        try await macs.remove("C", by: "A")
+        XCTAssertEqual(try receive(library, macs, removed), [.held])
+        XCTAssertEqual(try Set(library.vault.syncHolds().map(\.digest)), [deletion.version.digest, removed.version.digest])
+        try assertStaysDeleted(library, item, deletion)
+        let kept = try macs.item("A", item, ["A": 2, "B": 1, "C": 1], content: Macs.credential("SYNTHETIC-KEPT-BY-NONE"))
+        XCTAssertEqual(try receive(library, macs, kept), [.deletedHere])
+        XCTAssertEqual(try library.vault.syncHolds(), [])
+        try assertStaysDeleted(library, item, deletion)
     }
 
     // MARK: Helpers
+
+    /// A member that applied B's deletion of A's credential and deleted its copy for good, then learned that B was
+    /// removed: the deletion is held, undecided.
+    private func deletedForGood(_ name: String, adding others: [String] = ["B", "Here"]) async throws
+        -> (library: SyncPermissionLibrary, macs: Macs, item: SyncID, deletion: SyncInboundItem) {
+        let (library, macs) = try await makeMember(adding: others)
+        let own = try remoteCredential(library, macs, name: name)
+        let deletion = try macs.item("B", own.item, ["A": 1, "B": 1], content: nil)
+        XCTAssertEqual(try receive(library, macs, deletion), [.applied])
+        try library.vault.permanentlyDeleteRecycledTextCredential(id: own.id, using: .allow)
+        try await macs.remove("B", by: "A")
+        XCTAssertEqual(try library.vault.withdrawSyncVersions(context: macs.context(here: "Here")), [deletion.version.digest])
+        XCTAssertEqual(try library.vault.syncHolds().map(\.digest), [deletion.version.digest])
+        try assertStaysDeleted(library, own.item, deletion)
+        return (library, macs, own.item, deletion)
+    }
+
+    /// No row, no intent and no tombstone owed: the item's version is B's deletion, and its deletion marker is set.
+    private func assertStaysDeleted(_ library: SyncPermissionLibrary, _ item: SyncID, _ deletion: SyncInboundItem,
+                                    line: UInt = #line) throws {
+        let rows = try library.vault.listTextCredentials() + library.vault.listRecycledTextCredentials()
+        XCTAssertEqual(rows.map(\.id), [], line: line)
+        XCTAssertEqual(try intents(library), [], line: line)
+        XCTAssertEqual(try library.vault.syncTombstonesOwed(), [], line: line)
+        let payload = try record(library, item)?.payload
+        XCTAssertEqual(try payload?.applied?.version().digest, deletion.version.digest, line: line)
+        XCTAssertEqual(payload?.deleted, true, line: line)
+    }
 
     /// The version as a record fetched with these system fields.
     private func fetched(_ version: SyncItemVersion, _ fields: UInt8, wrapEpoch: UInt32 = 1) -> SyncInboundItem {

@@ -96,7 +96,9 @@ final class SyncUnreadableRowTests: SyncConflictTestCase {
             try tables.save(record)
         }
         try tamper(library, id)
-        XCTAssertThrowsError(try build(library, macs))
+        XCTAssertThrowsError(try build(library, macs)) {
+            XCTAssertEqual($0 as? CredentialRecordAuthenticationError, .invalidAuthentication)
+        }
         XCTAssertEqual(try library.vault.syncSendsDue().map { try $0.version().itemID }, [plain.version.itemID])
         XCTAssertEqual(try intents(library), [], "nothing half recorded")
     }

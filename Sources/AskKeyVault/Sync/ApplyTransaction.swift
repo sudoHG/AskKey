@@ -21,9 +21,10 @@ package enum SyncApplyOutcome: Equatable, Sendable {
     case olderWrap
     /// A leaver's version its final head does not name, until the Rotate decides it.
     case staged
-    /// A version of a credential this Mac deleted for good that dominates what it knows of the item.
-    /// Nothing is written and the credential stays deleted, whatever arrives. Processed: the receiver
-    /// drops the staged record, since nothing here would ever end the wait of a kept one.
+    /// An eligible version of a credential this Mac deleted for good that dominates what it knows of the
+    /// item. The credential stays deleted, whatever arrives: the version only closes the holds it covers.
+    /// Processed: the receiver drops the staged record, since nothing here would ever end the wait of a
+    /// kept one.
     case deletedHere
     /// Applying it threw, or its rename cycle did, and nothing was written. Not processed: the receiver
     /// keeps it staged and offers it again, and the fetch is not applied until another outcome.

@@ -5,9 +5,10 @@ import GRDB
 /// Covered holds (credential-sync spec → Holds). Any eligible version this Mac accepts (applied, kept as a
 /// conflict side or a branch, a cleanup, or its own version confirmed) that dominates a held one closes that hold
 /// as decided, whatever the arrival order, for credentials, groups and branches alike, removing `withdrawn` and
-/// releasing the sends waiting on it. A version arriving after one that covers it is ignored as covered, never
-/// held, and the same accepted versions count, conflict sides included, here and at a departure (Astra R1-5,
-/// R1-8). Withdrawal is in `HeldWithdrawal.swift`.
+/// releasing the sends waiting on it. So does one it drops because the credential was deleted here for good: the
+/// other Macs apply it, and a choice made here would reopen what it decided (#477 Fable R1-1). A version arriving
+/// after one that covers it is ignored as covered, never held, and the same accepted versions count, conflict
+/// sides included, here and at a departure (Astra R1-5, R1-8). Withdrawal is in `HeldWithdrawal.swift`.
 extension SyncTables {
     /// Marks decided, as covered, every undecided hold from an ended admission that `accepted` dominates: a held
     /// version of its own record and, for an original's version, a held branch of that original. Returns, for
@@ -224,14 +225,15 @@ extension SyncApplyTransaction {
         }
     }
 
-    /// After the route: an eligible version accepted here closes the holds it covers, and when that closes the last
-    /// decision a Hide intent whose Hidden version is current is fulfilled; a value a departed Mac could
-    /// read joins Credentials to Change in the same transaction (Astra R1-11); a newer-format hold this reader now
-    /// understands goes once its version is processed (#455 Fable R2-2), and a record set aside under this name is
-    /// not any more once a version fetched under it opens and verifies.
+    /// After the route: an eligible version accepted here, or dropped for a credential deleted here for good,
+    /// closes the holds it covers, and when that closes the last decision a Hide intent whose Hidden version is
+    /// current is fulfilled; a value a departed Mac could read joins Credentials to Change in the same transaction
+    /// (Astra R1-11); a newer-format hold this reader now understands goes once its version is processed (#455
+    /// Fable R2-2), and a record set aside under this name is not any more once a version fetched under it opens
+    /// and verifies.
     mutating func settleHolds(after outcome: SyncApplyOutcome) throws {
         switch outcome {
-        case .applied, .conflict, .closedBranch:
+        case .applied, .conflict, .closedBranch, .deletedHere:
             for (id, source) in try tables.closeCoveredHolds(by: version) {
                 try updatePermission(id) { state in
                     state.closeHold(source: source)
