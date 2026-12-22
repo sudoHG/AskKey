@@ -62,6 +62,7 @@ ADR 0004 constrains any sync. ADR 0012 left its upload and sync requirements bin
 - **A departed Mac that is still signed in.** It can fork the membership chain, which freezes sync on every Mac that sees the fork. If it also deletes the real statement, a member that has not yet fetched its departure follows its branch until a member saves that statement again, or until the person compares the Devices lists.
 - **Metadata.** Apple sees counts, padded sizes, change times and which device saved each record.
 - **Delay.** A restriction made on another Mac takes effect at the next fetch.
+- **Slow links.** Below about 0.5 Mbit/s, a credential of the largest size (32 MiB sealed) cannot be uploaded, so no change to it leaves that Mac, a Hide included, until the link is faster; only a deletion does. Other credentials are not held up (decision 11).
 
 ## Decision
 
@@ -222,7 +223,7 @@ The joining Mac must be in no library. Both Macs need macOS 26, a Secure Enclave
   - the record name, vector and digest of its newest version of each record that CloudKit has confirmed saved;
   - its open conflict branches.
 
-  A leaving Mac saves a **final head** once its sends are confirmed, or once the person chooses to leave without one that timed out, and its Leave names it. A head whose counter is not above the last one seen from that member is ignored. A listed version counts as present when this Mac's version dominates it, or equals it with the same digest. If one is still missing 10 minutes after a fetch, the Mac says that changes from that member have not arrived, and treats nothing as deleted.
+  A leaving Mac saves a **final head** once its sends are confirmed, or once the person chooses to leave without them, and its Leave names it. A head whose counter is not above the last one seen from that member is ignored. A listed version counts as present when this Mac's version dominates it, or equals it with the same digest. If one is still missing 10 minutes after a fetch, the Mac says that changes from that member have not arrived, and treats nothing as deleted.
 - **Delivery.** Sync is not latency-critical, and push is only a hint (#281).
   - A Mac fetches at launch, wake and screen unlock, when the management window opens, on a push, before every send, and every 5 minutes while it runs. It sends a local change at once.
   - The engine is CKSyncEngine, with automatic sync off; the App calls `fetchChanges` and `sendChanges` itself (decision 11).
@@ -277,7 +278,7 @@ While a conflict is open, the restrictions in step 4 hold, and everything else s
   - The Remove rotates the key. It also lists the departed Mac's versions that the remover applied and that were eligible (see Departed entries under Membership).
   - The person is asked whether that Mac is lost or out of their control. **Yes** puts every credential it could read on **Credentials to Change**. **No** (the Mac was replaced or reset) adds one collapsed entry, which expands to the full list.
   - The screen says that versions the departed Mac wrote, and that the remover listed, stay in force: removal does not undo its edits.
-- **Leave.** On the departing Mac, with system authentication, the person chooses **Leave Sync**. The Mac sends what is queued, saves its final head and appends a Leave that names it. The other members add an entry that asks the same "lost or out of control?" question as a Remove. Every member that applies the Leave appends the Rotate that lists it, once it has processed the versions the final head names or after 10 minutes (see Pending Leaves under Membership); the leaver's versions that head names apply without a prompt. If the leaver was the last member, no Rotate follows, and a recovery key it set stays set for a restore. Cancelling a join is a Leave.
+- **Leave.** On the departing Mac, with system authentication, the person chooses **Leave Sync**. The Mac sends what is queued, or leaves without it if the person chooses so after a send that could not be confirmed, saves its final head and appends a Leave that names it. The other members add an entry that asks the same "lost or out of control?" question as a Remove. Every member that applies the Leave appends the Rotate that lists it, once it has processed the versions the final head names or after 10 minutes (see Pending Leaves under Membership); the leaver's versions that head names apply without a prompt. If the leaver was the last member, no Rotate follows, and a recovery key it set stays set for a restore. Cancelling a join is a Leave.
 - **Local erase and identity reset.** Each tries to publish a Leave for at most 10 seconds, then proceeds without waiting, as ADR 0013 requires. Erase deletes the envelopes, sync tables and engine state with the rest of the library. A reset stops sync and keeps the local credentials, even when the old identity cannot sign a Leave, and says that another member must remove the old admission and that returning needs a fresh pairing. A Mac erased or reset offline stays a member until it is removed from another member.
 - **Re-encryption.** After a rotation, the rotating Mac re-encrypts every item from its own stored signed bytes, never from what CloudKit holds at that moment. Other members re-encrypt only versions they hold that it lacks and that are eligible (Receiving a version, step 3). The inner bytes stay the same, header included, so the signatures, the admission and the original epoch stay intact.
 - **Protection is per member.** A member stops exposing its new writes only once it holds the new epoch.
@@ -419,6 +420,7 @@ The README and its translation:
 - what syncs and what stays on each Mac; that Allow applies on every Mac that uses Allow from other Macs, and that a Mac with this off keeps its own Allow, which any change from another Mac resets;
 - that removing a Mac rotates the key, but that Mac keeps everything it received, and other Macs stay exposed until they switch, so the person should change and revoke those credentials;
 - the optional recovery key: shown once, it opens the library with the iCloud data alone, and restoring founds a new library;
+- that a very large credential, and a Hide of it, does not sync over a very slow connection;
 - that sync is not backup, and that it uses iCloud storage; the iPhone never stores credentials.
 
 SECURITY.md:
