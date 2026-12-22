@@ -8,7 +8,8 @@ import GRDB
 /// index value.
 extension Vault {
     /// Reads every arrival that would write its credential's content, with who holds its name,
-    /// and plans name ownership for the batch. A frozen Mac writes no content and claims nothing.
+    /// and plans name ownership for the batch. A frozen Mac writes no content and claims nothing, so only
+    /// the verdicts are read then, and each step sets aside an arrival whose content does not validate.
     /// Each arrival is prepared for its claim and released, so only the claims stay, with each
     /// verdict, so no pair is verified twice; nil is a record set aside. Each claim is its own read:
     /// a row that changes in between, as one that changes after them all, at worst holds an arrival
@@ -24,16 +25,18 @@ extension Vault {
         for (position, item) in items.enumerated() {
             try autoreleasepool {
                 var verdict = syncVerdict(item, eligibility: context.eligibility)
-                if let known = verdict, let arrival = prepareSyncArrival(item, verdict: known, key: key) {
-                    do {
-                        claims += [try store.db.read { db in
-                            try store.syncNameClaim(db, arrival, at: position, environment: environment)
-                        }].compactMap { $0 }
-                    } catch {
-                        if Self.concernsEverySyncItem(error) { throw error }
+                if !context.frozen, let known = verdict {
+                    if let arrival = prepareSyncArrival(item, verdict: known, key: key) {
+                        do {
+                            claims += [try store.db.read { db in
+                                try store.syncNameClaim(db, arrival, at: position, environment: environment)
+                            }].compactMap { $0 }
+                        } catch {
+                            if Self.concernsEverySyncItem(error) { throw error }
+                        }
+                    } else {
+                        verdict = nil
                     }
-                } else {
-                    verdict = nil
                 }
                 verdicts.append(verdict)
             }
@@ -42,9 +45,12 @@ extension Vault {
     }
 
     /// Applies a rename cycle under one background exclusive change and in one transaction, so it
-    /// fails as one. Nil when the rows no longer form the cycle the plan saw: each arrival then runs
-    /// alone, so the name check each apply makes decides it.
-    func applySyncRenameCycle(_ arrivals: [SyncPreparedArrival], context: SyncApplyContext) throws -> [SyncApplyOutcome]? {
+    /// fails as one, with an outcome for each arrival in order. Nil when one no longer prepares (a nil
+    /// arrival) or the rows no longer form the cycle the plan saw: each arrival then runs alone, so the
+    /// name check each apply makes decides it.
+    func applySyncRenameCycle(_ cycle: [SyncPreparedArrival?], context: SyncApplyContext) throws -> [SyncApplyOutcome]? {
+        let arrivals = cycle.compactMap { $0 }
+        guard arrivals.count == cycle.count else { return nil }
         let step = try isolatedSyncStep(context: context) { store, db, environment in
             try store.applySyncRenameCycle(db, arrivals, environment: environment)
                 ?? SyncApplyStep(outcomes: [], changed: [], groupsChanged: false)

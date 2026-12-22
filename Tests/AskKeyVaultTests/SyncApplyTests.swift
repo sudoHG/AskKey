@@ -140,6 +140,7 @@ final class SyncApplyTests: SyncApplyTestCase {
         ]
         for (name, arrival) in arrivals {
             XCTAssertEqual(try apply(library, macs, arrival), [.setAside], name)
+            XCTAssertEqual(try apply(library, macs, arrival, frozen: true), [.setAside], "\(name), frozen")
         }
         XCTAssertEqual(try library.boundRecords(), [])
         XCTAssertNil(try record(library, group))

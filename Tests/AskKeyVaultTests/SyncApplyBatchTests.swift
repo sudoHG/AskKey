@@ -5,24 +5,31 @@ import GRDB
 import XCTest
 @testable import AskKeyVault
 
-/// What the receiver and the sender build on (#476): one arrival's content in memory at a time, one failing arrival
-/// that stops only itself, the outcome of a version of a credential deleted here for good, and the system fields the
+/// What the receiver and the sender build on (#476): each arrival prepared for its own step, one failing arrival that
+/// stops only itself, the outcome of a version of a credential deleted here for good, and the system fields the
 /// next save is made against. Synthetic values only.
 final class SyncApplyBatchTests: SyncConflictTestCase {
-    /// #457 Fable R1-4 = Astra R1-9: a batch keeps no decoded content or encrypted row past its arrival's step.
-    func testABatchHoldsOneArrivalsContentAtATime() async throws {
-        let (library, macs) = try await makeSyncLibrary()
-        let size = 2 << 20, count = 24
-        let items = try (0..<count).map { index in
-            try macs.item("B", Macs.id("large \(index)"), ["B": 1], content: Macs.credential(
-                "SYNTHETIC-LARGE-\(index)", value: String(repeating: "x", count: size)))
+    /// #457 Fable R1-4 = Astra R1-9: an arrival is prepared for its step only once the one before it is written, never
+    /// for the whole batch ahead. Each preparation and each step reads the clock, which tells how many items are here
+    /// by then. A frozen Mac, where nothing claims a name, prepares each arrival only for its step (#477 Fable R1-10).
+    func testEachArrivalIsPreparedForItsOwnStep() async throws {
+        for frozen in [false, true] {
+            let clock = BatchClock()
+            let (library, macs) = try await makeSyncLibrary(now: clock.now)
+            let items = try (0..<3).map { index in
+                try macs.item("B", Macs.id("step \(index)"), ["B": 1], content: Macs.credential("SYNTHETIC-STEP-\(index)"))
+            }
+            let context = try macs.context(frozen: frozen), store = try library.store
+            var written: [Int?] = []
+            clock.onRead = { _ in
+                written.append(try? store.db.read { try Int.fetchOne($0, sql: #"SELECT COUNT(*) FROM "sync_records""#) })
+            }
+            let outcomes = try library.vault.applySyncItems(items, context: context)
+            clock.onRead = nil
+            XCTAssertEqual(outcomes, [SyncApplyOutcome](repeating: frozen ? .restricted : .applied, count: 3))
+            // The plan reads the clock once and prepares each arrival for its claim; then each step prepares its own.
+            XCTAssertEqual(written, frozen ? [0] + [0, 0, 0, 0, 0, 0] : [0] + [0, 0, 0] + [0, 0, 1, 1, 2, 2])
         }
-        let context = try macs.context()
-        let sampler = FootprintSampler()
-        let outcomes = try library.vault.applySyncItems(items, context: context)
-        let growth = sampler.stop()
-        XCTAssertEqual(outcomes, [SyncApplyOutcome](repeating: .applied, count: count))
-        XCTAssertLessThan(growth, UInt64(size * count), "decoded content and encrypted rows of the whole batch take twice this")
     }
 
     /// #455 Fable R1-9 and #466 Fable R1-5: an arrival whose apply throws is reported and the others go on, before
@@ -72,6 +79,25 @@ final class SyncApplyBatchTests: SyncConflictTestCase {
         }
     }
 
+    /// A cycle in which one arrival no longer prepares runs none of it as a cycle, so no outcome goes to another
+    /// arrival's position (#477 Fable R1-6). The one that does prepare would fail.
+    func testACycleWithAnArrivalThatNoLongerPreparesRunsEachAlone() async throws {
+        let (library, macs) = try await makeSyncLibrary()
+        let first = Macs.id("cycle one")
+        try apply(library, macs, try macs.item("B", first, ["B": 1], content: Macs.credential("SYNTHETIC-ONE")))
+        let context = try macs.context()
+        let rename = try macs.item("B", first, ["B": 2], content: Macs.credential("SYNTHETIC-TWO"))
+        let verdict = try XCTUnwrap(library.vault.syncVerdict(rename, eligibility: context.eligibility))
+        let arrival = try XCTUnwrap(library.vault.prepareSyncArrival(rename, verdict: verdict, key: library.vault.requireKey()))
+        let store = try library.store
+        try await store.db.write { db in
+            try db.execute(sql: #"UPDATE "sync_records" SET "sealed" = x'00'"#)
+        }
+        XCTAssertEqual(try library.vault.applySyncRenameCycle([arrival], context: context), [.failed])
+        XCTAssertNil(try library.vault.applySyncRenameCycle([nil, arrival], context: context))
+        XCTAssertNil(try library.vault.applySyncRenameCycle([arrival, nil], context: context))
+    }
+
     /// The conflicting versions a closed branch offers again run after the batch: one that throws loses no outcome.
     func testAReofferThatThrowsKeepsTheBatchsOutcomes() async throws {
         let (library, macs) = try await makeMember()
@@ -102,6 +128,33 @@ final class SyncApplyBatchTests: SyncConflictTestCase {
         XCTAssertThrowsError(try locked.vault.applySyncItems([arrival], context: context))
     }
 
+    /// The key or the sync storage that ends in the middle of a batch concerns every arrival left: it throws, and is no
+    /// outcome of the arrival it met, in the plan's claims or in a step. The clock ends it, at the read of the second
+    /// arrival's preparation. What was written before stays.
+    func testWhatEndsForEveryArrivalInTheMiddleOfABatchThrows() async throws {
+        // The plan's read, then the arrivals' preparations for their claims; then a preparation and a step's read each.
+        for (read, inPlan) in [(3, true), (6, false)] {
+            for endsKey in [true, false] {
+                let clock = BatchClock(), label = "plan \(inPlan), key \(endsKey)"
+                let (library, macs) = try await makeSyncLibrary(now: clock.now)
+                let items = try (0..<2).map { index in
+                    try macs.item("B", Macs.id("ending \(index)"), ["B": 1], content: Macs.credential("SYNTHETIC-ENDING-\(index)"))
+                }
+                let context = try macs.context(), store = try library.store
+                clock.onRead = { count in
+                    guard count == read else { return }
+                    if endsKey { library.vault.lock() } else { store.syncSchema = .beforeSync }
+                }
+                XCTAssertThrowsError(try library.vault.applySyncItems(items, context: context), label) { error in
+                    XCTAssertTrue(Vault.concernsEverySyncItem(error), "\(label): \(error)")
+                }
+                clock.onRead = nil
+                let written = try await store.db.read { try Int.fetchOne($0, sql: #"SELECT COUNT(*) FROM "sync_records""#) }
+                XCTAssertEqual(written, inPlan ? 0 : 1, label)
+            }
+        }
+    }
+
     // MARK: System fields
 
     /// Step 4.4: the applied version's digest under the same wrap epoch refreshes only the system fields, which a
@@ -130,31 +183,25 @@ final class SyncApplyBatchTests: SyncConflictTestCase {
         func version(_ counters: [String: UInt64], _ value: String, _ writer: String = "A") throws -> SyncItemVersion {
             try macs.item(writer, item, counters, content: Macs.credential("SYNTHETIC-FIELDS", value: value)).version
         }
-        func assertServer(_ version: SyncItemVersion, _ fields: UInt8, _ outcome: String) throws {
-            let server = try library.vault.syncServerRecord(itemID: version.itemID)
-            XCTAssertEqual(server?.systemFields, Data([fields]), outcome)
-            XCTAssertEqual(server?.version, SyncVersionReference(version), outcome)
-            XCTAssertEqual(server?.wrapEpoch, 1, outcome)
-        }
         let first = try version(["A": 2], "synthetic-a")
         XCTAssertEqual(try receive(library, macs, fetched(first, 1)), [.applied])
-        try assertServer(first, 1, "applied")
+        try assertServer(library, fetched(first, 1), "applied")
         let old = try version(["A": 1], "synthetic-old")
         XCTAssertEqual(try receive(library, macs, fetched(old, 2)), [.ignored])
-        try assertServer(old, 2, "ignored")
+        try assertServer(library, fetched(old, 2), "ignored")
         XCTAssertEqual(try record(library, item)?.payload.applied?.systemFields, Data([1]), "the applied version's own stay")
         let successor = try version(["A": 3], "synthetic-c")
         XCTAssertEqual(try receive(library, macs, fetched(successor, 3), frozen: true), [.restricted])
-        try assertServer(successor, 3, "restricted")
+        try assertServer(library, fetched(successor, 3), "restricted")
         _ = try library.vault.updateTextCredential(id: try credentialID(library, item),
                                                    .init(name: "SYNTHETIC-FIELDS", value: "synthetic-here"), using: .allow)
         XCTAssertEqual(try receive(library, macs, fetched(successor, 4)), [.conflict])
-        try assertServer(successor, 4, "conflict")
+        try assertServer(library, fetched(successor, 4), "conflict")
         _ = try library.vault.retrySyncCoveringMoves(context: macs.context(here: "Here"))
         try await macs.remove("B", by: "A")
         let removed = try version(["A": 1, "B": 1], "synthetic-b", "B")
         XCTAssertEqual(try receive(library, macs, fetched(removed, 5)), [.held])
-        try assertServer(removed, 5, "held")
+        try assertServer(library, fetched(removed, 5), "held")
         let own = try remoteCredential(library, macs, name: "SYNTHETIC-SENT")
         let arrived = try XCTUnwrap(try record(library, own.item)?.payload.applied?.version())
         XCTAssertEqual(try receive(library, macs, fetched(arrived, 6)), [.wrapRefreshed])
@@ -162,15 +209,72 @@ final class SyncApplyBatchTests: SyncConflictTestCase {
         let built = try XCTUnwrap(try build(library, macs).first { $0.itemID == own.item })
         XCTAssertTrue(try library.vault.confirmSyncVersion(itemID: own.item, digest: built.digest, wrapEpoch: 1,
                                                            systemFields: Data([7])))
-        try assertServer(built, 7, "confirmed")
+        try assertServer(library, fetched(built, 7), "confirmed")
         XCTAssertNil(try library.vault.syncServerRecord(itemID: Macs.id("unknown")))
+    }
+
+    /// The outcomes of a version that never becomes the item's own, each for an item with a record here. A frozen Mac's
+    /// open collision too, which returns before it is classified (#477 Fable R1-3, R1-7).
+    func testEveryOtherOutcomeKeepsTheNewestServerRecord() async throws {
+        let (library, macs) = try await makeMember(adding: ["B", "C", "Here"])
+        let name = "SYNTHETIC-OUTCOMES", item = try remoteCredential(library, macs, name: name).item
+        let applied = try XCTUnwrap(try record(library, item)?.payload.applied?.version())
+        XCTAssertEqual(try receive(library, macs, fetched(applied, 1, wrapEpoch: 2)), [.wrapRefreshed])
+        func assertKept(_ arrival: SyncInboundItem, _ outcome: SyncApplyOutcome, frozen: Bool = false) throws {
+            XCTAssertEqual(try receive(library, macs, arrival, frozen: frozen), [outcome])
+            try assertServer(library, arrival, "\(outcome), frozen \(frozen)")
+        }
+        try assertKept(fetched(applied, 2), .olderWrap)
+        try library.create("SYNTHETIC-OUTCOMES-TAKEN", .ask)
+        let taken = try macs.item("A", item, ["A": 2], content: Macs.credential("SYNTHETIC-OUTCOMES-TAKEN")).version
+        try assertKept(fetched(taken, 3), .collision)
+        try assertKept(fetched(taken, 4), .collision, frozen: true)
+        let newer = try macs.item("A", item, ["A": 3], content: Data("future".utf8), contentFormat: 2).version
+        try assertKept(fetched(newer, 5), .newer)
+        let branch = try macs.item("B", Macs.id("outcomes branch"), ["A": 1, "B": 1], kind: .branch, origin: item,
+                                   content: Macs.credential(name, value: "synthetic-b")).version
+        try assertKept(fetched(branch, 6), .conflict)
+        let cleanup = try macs.item("A", branch.itemID, ["A": 4, "B": 1], kind: .branch, origin: item,
+                                    resolves: [applied.digest, branch.digest], content: nil).version
+        try assertKept(fetched(cleanup, 7), .closedBranch)
+        let leaving = try macs.item("C", item, ["A": 1, "C": 1], content: Macs.credential(name, value: "synthetic-c")).version
+        try await macs.leave("C")
+        try assertKept(fetched(leaving, 8), .staged)
+    }
+
+    /// The deletion that a Mac since removed published was applied here and its copy then deleted for good. Another Mac
+    /// discards that deletion, so its covering version brings the credential back (`HeldDiscard.swift`): this member
+    /// drops it, with nothing recreated, and keeps the server's record (#459 Fable R1-8a, #477 Fable R1-7).
+    func testAMemberDropsAVersionOfACredentialItDeletedForGood() async throws {
+        let (library, macs) = try await makeMember()
+        let own = try remoteCredential(library, macs, name: "SYNTHETIC-KEPT-ELSEWHERE")
+        let deletion = try macs.item("B", own.item, ["A": 1, "B": 1], content: nil)
+        XCTAssertEqual(try receive(library, macs, deletion), [.applied])
+        try library.vault.permanentlyDeleteRecycledTextCredential(id: own.id, using: .allow)
+        XCTAssertEqual(try intents(library), [], "its newest version is a tombstone already")
+        try await macs.remove("B", by: "A")
+        XCTAssertEqual(try library.vault.withdrawSyncVersions(context: macs.context(here: "Here")), [deletion.version.digest])
+        let kept = try macs.item("A", own.item, ["A": 2, "B": 1], content: Macs.credential("SYNTHETIC-KEPT-ELSEWHERE"))
+        XCTAssertEqual(try receive(library, macs, fetched(kept.version, 1)), [.deletedHere])
+        XCTAssertEqual(try library.vault.listTextCredentials().map(\.id) + library.vault.listRecycledTextCredentials().map(\.id), [])
+        XCTAssertEqual(try record(library, own.item)?.payload.applied?.version().digest, deletion.version.digest)
+        XCTAssertEqual(try record(library, own.item)?.payload.deleted, true)
+        try assertServer(library, fetched(kept.version, 1), "deletedHere")
     }
 
     // MARK: Helpers
 
     /// The version as a record fetched with these system fields.
-    private func fetched(_ version: SyncItemVersion, _ fields: UInt8) -> SyncInboundItem {
-        SyncInboundItem(version: version, wrapEpoch: 1, systemFields: Data([fields]))
+    private func fetched(_ version: SyncItemVersion, _ fields: UInt8, wrapEpoch: UInt32 = 1) -> SyncInboundItem {
+        SyncInboundItem(version: version, wrapEpoch: wrapEpoch, systemFields: Data([fields]))
+    }
+
+    /// The stored server record is `arrival`'s, whole.
+    private func assertServer(_ library: SyncPermissionLibrary, _ arrival: SyncInboundItem, _ outcome: String,
+                              line: UInt = #line) throws {
+        let server = try library.vault.syncServerRecord(itemID: arrival.version.itemID)
+        XCTAssertNotNil(server, outcome, line: line)
+        XCTAssertEqual(server, SyncServerRecord(arrival), outcome, line: line)
     }
 
     private func remoteCredential(_ library: SyncPermissionLibrary, _ macs: Macs, name: String) throws
@@ -191,45 +295,21 @@ final class SyncApplyBatchTests: SyncConflictTestCase {
     }
 }
 
-/// The growth of this process's memory footprint while it runs, sampled on its own thread.
-private final class FootprintSampler: @unchecked Sendable {
-    private let lock = NSLock()
-    private let done = DispatchSemaphore(value: 0)
-    private let start = FootprintSampler.footprint()
-    private var peak: UInt64 = 0
-    private var stopped = false
+/// A clock that calls `onRead` with the number of its reads since `onRead` was set. A read inside the call is not one.
+private final class BatchClock {
+    var onRead: ((Int) -> Void)? {
+        didSet { reads = 0 }
+    }
+    private var reads = 0
+    private var isReading = false
 
-    init() {
-        peak = start
-        Thread.detachNewThread { [self] in
-            while sample() { usleep(500) }
-            done.signal()
+    func now() -> Date {
+        if let onRead, !isReading {
+            isReading = true
+            defer { isReading = false }
+            reads += 1
+            onRead(reads)
         }
-    }
-
-    func stop() -> UInt64 {
-        lock.lock()
-        stopped = true
-        lock.unlock()
-        done.wait()
-        return peak - start
-    }
-
-    private func sample() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        peak = max(peak, Self.footprint())
-        return !stopped
-    }
-
-    private static func footprint() -> UInt64 {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let result = withUnsafeMutablePointer(to: &info) { pointer in
-            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-            }
-        }
-        return result == KERN_SUCCESS ? info.phys_footprint : 0
+        return Date()
     }
 }

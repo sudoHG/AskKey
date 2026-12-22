@@ -46,7 +46,7 @@ extension Vault {
                 switch step {
                 case .one(let position): try applyAlone(position)
                 case .cycle(let positions):
-                    guard let cycle = try applySyncRenameCycle(positions.compactMap(prepared), context: context) else {
+                    guard let cycle = try applySyncRenameCycle(positions.map(prepared), context: context) else {
                         return try positions.forEach(applyAlone)
                     }
                     for (position, outcome) in zip(positions, cycle) { outcomes[position] = outcome }

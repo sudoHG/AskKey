@@ -168,7 +168,10 @@ struct SyncApplyTransaction {
     /// freeze does whatever the route.
     mutating func run() throws -> SyncApplyOutcome {
         try refreshHeldWrapping()
-        if environment.frozen, try isOpenCollision() { return .collision }
+        if environment.frozen, try isOpenCollision() {
+            try keepServerRecord()
+            return .collision
+        }
         var route = try self.route()
         var closed = false
         switch route {
