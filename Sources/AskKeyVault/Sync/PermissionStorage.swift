@@ -13,6 +13,10 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
     package var applied: SyncStoredVersion?
     /// The version the applied one replaced, kept when another admission wrote it.
     package var fallback: SyncStoredVersion?
+    /// The CloudKit system fields of the record last fetched under this item's name, whatever Receiving did with
+    /// its content, or last confirmed saved: what the next save of the record is made against (credential-sync spec
+    /// → Transport seam).
+    package var systemFields: Data?
     /// Concurrent versions of the original record still open as conflicts here.
     package var conflicts: [SyncStoredVersion]?
     /// A branch closed by a resolution naming it or by its cleanup tombstone.

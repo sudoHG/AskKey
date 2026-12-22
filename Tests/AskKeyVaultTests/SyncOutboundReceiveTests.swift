@@ -58,7 +58,8 @@ final class SyncOutboundReceiveTests: SyncOutboundTestCase {
         XCTAssertEqual(try member.vault.listRecycledTextCredentials().map(\.id) + member.vault.listTextCredentials().map(\.id), [])
         XCTAssertEqual(try member.vault.syncTombstonesOwed(), [remote.version.itemID])
 
-        // With no intent, a dominating version stays staged; the mapping keeps its state and holds.
+        // With no intent, a dominating version has its own outcome, which the receiver drops (#459 Fable R1-8a); the
+        // mapping keeps its state and holds.
         let (library, macs) = try await makeSyncLibrary()
         let item = Macs.id("gone")
         try apply(library, macs, try macs.item("B", item, ["B": 1], content: Macs.credential("SYNTHETIC-KEPT")))
@@ -66,8 +67,9 @@ final class SyncOutboundReceiveTests: SyncOutboundTestCase {
         try library.vault.deleteTextCredential(id: kept, using: .allow)
         try library.vault.permanentlyDeleteRecycledTextCredential(id: kept, using: .allow)
         let dominating = try macs.item("B", item, ["B": 2], content: Macs.credential("SYNTHETIC-KEPT"))
-        XCTAssertEqual(try apply(library, macs, dominating), [.staged])
+        XCTAssertEqual(try apply(library, macs, dominating), [.deletedHere])
         XCTAssertEqual(try library.vault.listTextCredentials(), [])
+        XCTAssertEqual(try record(library, item)?.payload.applied?.version().vector.counter(for: macs.identity("B").deviceID), 1)
         XCTAssertEqual(try record(library, item)?.payload.deleted, true)
         XCTAssertEqual(try library.vault.syncTombstonesOwed(), [item])
 

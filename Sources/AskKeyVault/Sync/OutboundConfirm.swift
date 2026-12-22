@@ -28,6 +28,11 @@ extension VaultStore {
         try tables.recordConfirmedExposureValues(of: version)
         let changed = try closeCoveredSyncHolds(tables, by: version)
         guard var record = try tables.itemRecord(itemID) else { return (true, changed) }
+        // The record as saved is what the next save is made against, whatever this version decides here.
+        if let systemFields, record.payload.systemFields != systemFields {
+            record.payload.systemFields = systemFields
+            try tables.save(record)
+        }
         let item = SyncInboundItem(version: version, wrapEpoch: wrapEpoch, systemFields: systemFields)
         if built.value.restrictionOnly, try standInForLocalOnlyConflict(db, tables, &record, item) {
             return (true, changed)
@@ -128,6 +133,13 @@ extension Vault {
                 return (result.confirmed, result.changed)
             }
         }
+    }
+
+    /// The CloudKit system fields the next save of the item's record is made against
+    /// (`SyncRecordPayload.systemFields`). Nil when this Mac has no record of the item, or has neither fetched nor
+    /// saved one.
+    package func syncSystemFields(itemID: SyncID) throws -> Data? {
+        try store.readSyncTables { try $0.itemRecord(itemID)?.payload.systemFields }
     }
 
     /// The pending intents, in queue order: the changes waiting to send.
