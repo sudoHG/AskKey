@@ -207,6 +207,7 @@ final class SyncStorageTests: XCTestCase {
         let libraryID = SyncID.random()
         try store.writeSyncTables { tables in
             for key in SyncStateKey.allCases { try tables.setState(key, Data(key.rawValue.utf8)) }
+            try tables.setState(.binding, SyncBindingPayload(libraryID: libraryID).encoded())
             try tables.save(.records, [itemID, 1, credential.id], payload: Data([1]))
             try tables.save(.envelopes, [digest], payload: Data([2]))
             try tables.save(.chain, sample(.chain), payload: Data([3]))
@@ -227,6 +228,7 @@ final class SyncStorageTests: XCTestCase {
             XCTAssertEqual(try tables.rows(.envelopes), [])
             XCTAssertEqual(try SyncStateKey.allCases.filter { try tables.state($0) != nil },
                            SyncStateKey.allCases.filter { $0 != .transport })
+            XCTAssertEqual(try tables.binding()?.state, .reset)
             XCTAssertEqual(try tables.rows(.records).count, 1, "the item mapping stays")
             XCTAssertEqual(try tables.rows(.chain).count, 1)
         }

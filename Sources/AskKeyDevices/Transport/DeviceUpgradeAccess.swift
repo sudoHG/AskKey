@@ -36,6 +36,7 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
     private let revokeApprovers: @Sendable (PairingID?) -> Void
     private var authenticationFailureHandler: (@Sendable (UInt64) -> Void)?
     private var gateObserver: (@Sendable (DeviceGateChange) -> Void)?
+    private var syncTrafficStop: (@Sendable () -> Void)?
 
     public init(revokeApprovers: @escaping @Sendable (PairingID?) -> Void = { _ in }) {
         self.revokeApprovers = revokeApprovers
@@ -91,7 +92,7 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
 
     private func suspendTraffic(_ reason: DeviceGateReason) {
         revokeApprovers(nil)
-        if enabled { gateObserver?(.closed(reason)) }
+        if enabled { report(closed: reason) }
         enabled = false
         accountName = nil
         epoch &+= 1
@@ -100,6 +101,16 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
     /// Reports each time traffic closes or reopens, under the gate's lock; keep it brief.
     public func onGateChange(_ observer: @escaping @Sendable (DeviceGateChange) -> Void) {
         serialized { gateObserver = observer }
+    }
+
+    /// What cancels the sync transport's calls when traffic closes, called under the gate's lock.
+    public func onSyncTrafficStop(_ stop: (@Sendable () -> Void)?) {
+        serialized { syncTrafficStop = stop }
+    }
+
+    private func report(closed reason: DeviceGateReason) {
+        gateObserver?(.closed(reason))
+        syncTrafficStop?()
     }
 
     /// The account probe itself will report the answer. Keep its ticket valid
@@ -150,7 +161,7 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
             do {
                 if enabled, accountName != account {
                     revokeApprovers(nil)
-                    gateObserver?(.closed(.accountChanged))
+                    report(closed: .accountChanged)
                     epoch &+= 1
                     enabled = false
                 }

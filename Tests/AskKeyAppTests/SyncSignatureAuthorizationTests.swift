@@ -1,0 +1,103 @@
+import XCTest
+@testable import AskKeyAppKit
+@testable import AskKeyDevices
+@testable import AskKeyVault
+
+/// What the approval key signs for credential sync (credential-sync spec → Appending, Where the gates apply).
+final class SyncSignatureAuthorizationTests: SyncCoordinatorTestCase {
+    /// Signs a Leave, or `body`, at `position` through the grant, as an append does.
+    @MainActor
+    private func sign(_ mac: SyncTestMac, _ grant: SyncSignatureGrant?, _ body: SyncStatement.Body = .leave(.leaveSync, finalHead: nil),
+                      at position: UInt32 = 1, in library: SyncID = SyncTestMac.libraryID) async -> Bool {
+        let before = mac.identity.approvals
+        let statement = try? await SyncStatement.make(
+            libraryID: library, position: position, predecessor: SyncTestMac.digest("\(position)"), signer: SyncTestMac.digest("signer"),
+            createdAt: mac.clock.now(), body: body,
+            envelopes: body.admitted == nil ? [] : [.init(recipient: .zero, digest: SyncTestMac.digest("envelope"))], recoveryEnvelope: nil,
+            identity: SyncSigningIdentity(base: mac.identity, grant: grant), approvalReason: "")
+        XCTAssertEqual(mac.identity.approvals - before, statement == nil ? 0 : 1)
+        return statement != nil
+    }
+
+    private func assert(_ expected: Bool, _ signed: Bool, _ message: String, line: UInt = #line) {
+        XCTAssertEqual(signed, expected, message, line: line)
+    }
+
+    func testAGrantCoversEachOperationOnce() async throws {
+        let a = try mac("A"), b = try mac("B"), c = try mac("C")
+        let tag = SyncTestMac.digest("tag")
+        func add(_ mac: SyncTestMac, _ tag: SyncDigest) -> SyncStatement.Body { .add(mac.member, enrollmentTag: tag, enrollerHeadCounter: 1) }
+        let grant = try await a.grant(.leave(.leaveSync), .add(b.member, enrollmentTag: tag))
+        assert(true, await sign(a, grant), "covered")
+        assert(false, await sign(a, grant), "again at the same position")
+        assert(true, await sign(a, grant, at: 3), "a replacement on a moved tip")
+        assert(false, await sign(a, grant, at: 2), "before the last one")
+        assert(false, await sign(a, grant, .leave(.localErase, finalHead: nil), at: 4), "another reason")
+        assert(false, await sign(a, grant, at: 4, in: .random()), "another library")
+        assert(false, await sign(a, grant, add(c, tag), at: 4), "another Mac")
+        assert(false, await sign(a, grant, add(b, SyncTestMac.digest("other")), at: 4), "another enrollment")
+        assert(true, await sign(a, grant, add(b, tag), at: 4), "its other operation")
+        grant.complete(.leave(.leaveSync, finalHead: nil))
+        assert(false, await sign(a, grant, at: 5), "once it is on the chain")
+        assert(true, await sign(a, grant, add(b, tag), at: 5), "which ends no other operation")
+        assert(false, await sign(a, nil), "without a grant")
+        grant.end()
+        assert(false, await sign(a, grant, add(b, tag), at: 6), "after the sheet closed")
+    }
+
+    func testAGrantEndsWithItsSession() async throws {
+        let a = try mac("A")
+        let grant = try await a.grant(.leave(.leaveSync))
+        a.vault.endManagementSession()
+        assert(false, await sign(a, grant), "the session ended")
+        try a.vault.beginManagementSession(using: .allow)
+        assert(false, await sign(a, grant), "another session is not the one it was given in")
+        let deadline = a.clock.now().addingTimeInterval(60)
+        let cancellation = try await a.authorization.cancellationGrant(in: SyncTestMac.libraryID, until: deadline, clock: a.clock,
+                                                                       reason: "synthetic")
+        a.vault.endManagementSession()
+        assert(false, await sign(a, cancellation), "a cancelled join signs no other Leave")
+        assert(true, await sign(a, cancellation, .leave(.joinCancelled, finalHead: nil)), "it outlives the session")
+        a.clock.advance(by: 60)
+        assert(false, await sign(a, cancellation, .leave(.joinCancelled, finalHead: nil), at: 2), "and ends at the deadline")
+    }
+
+    func testAGrantNeedsAFreshAuthenticationInAnOpenSession() async throws {
+        let a = try mac("A")
+        func authorization(_ authenticate: @escaping @MainActor () -> ManagementAuthenticationResult) -> SyncSignatureAuthorization {
+            SyncSignatureAuthorization(vault: a.vault) { _, _ in authenticate() }
+        }
+        func grant(_ authorization: SyncSignatureAuthorization) async throws {
+            _ = try await authorization.grant([.leave(.leaveSync)], in: SyncTestMac.libraryID, reason: "synthetic")
+        }
+        await assertThrows(DeviceIdentityError.authenticationCancelled) { try await grant(authorization { .cancelled }) }
+        await assertThrows(DeviceIdentityError.authenticationFailed) { try await grant(authorization { .failed }) }
+        await assertThrows(VaultError.managementAuthenticationRequired) {
+            try await grant(authorization {
+                a.vault.endManagementSession()
+                try? a.vault.beginManagementSession(using: .allow)
+                return .authenticated(.allow)
+            })
+        }
+        a.vault.endManagementSession()
+        await assertThrows(VaultError.managementAuthenticationRequired) {
+            try await grant(authorization {
+                XCTFail("asked without a session")
+                return .authenticated(.allow)
+            })
+        }
+    }
+
+    /// Kind 3, by its exact bytes. Phone pairing's approval bytes never pass.
+    func testTheConfirmationIsSignedOnce() async throws {
+        let a = try mac("A")
+        let transcript = SyncTestMac.transcript("A")
+        let bytes = SyncEnrollmentDerivation.confirmationBytes(libraryID: SyncTestMac.libraryID, joinerID: a.card.deviceID, transcript: transcript)
+        let signer = SyncSigningIdentity(base: a.identity, grant: try await a.grant(.enrollmentConfirmation(bytes)))
+        for (data, isSigned) in [(bytes + [0], false), (Data("AskKey pairing".utf8), false), (bytes, true), (bytes, false)] {
+            let signature = try? await signer.signWithApprovalKey(data, reason: "synthetic")
+            XCTAssertEqual(signature != nil, isSigned)
+        }
+        XCTAssertEqual(a.identity.approvals, 1)
+    }
+}

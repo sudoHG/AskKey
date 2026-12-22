@@ -62,9 +62,10 @@ extension SyncTables {
 
     // MARK: Identity reset
 
-    /// Identity reset deletes this Mac's envelopes and the engine state, and
-    /// keeps credentials, the item mapping and every other sync row.
+    /// Identity reset ends the binding, deletes this Mac's envelopes and the
+    /// engine state, and keeps credentials, the item mapping and every other sync row.
     package func deleteIdentityState() throws {
+        try endBinding(.reset)
         try delete(.envelopes)
         try deleteState(.transport)
     }

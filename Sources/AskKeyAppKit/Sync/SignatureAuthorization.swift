@@ -1,0 +1,144 @@
+import AskKeyDevices
+import AskKeyVault
+import CryptoKit
+import Foundation
+
+/// One approval signature a sync flow asks for, as the person chose it. A statement's derived fields
+/// (its place on the chain, epochs, envelopes, departed entries, head counter) are not part of it.
+enum SyncApprovedOperation: Hashable, Sendable {
+    case found(SyncStatement.Member)
+    case add(SyncStatement.Member, enrollmentTag: SyncDigest)
+    case leave(SyncStatement.LeaveReason)
+    case setRecoveryKey(SyncRecoveryPublicKeys)
+    case replaceRecoveryKey(SyncRecoveryPublicKeys)
+    case removeRecoveryKey
+    /// A Remove that also replaces the recovery key; any other needs no approval signature.
+    case remove(SyncDigest, SyncStatement.Exposure, replacingRecoveryKeyWith: SyncRecoveryPublicKeys)
+    /// The joining Mac's kind 3, by the exact bytes it signs
+    /// (`SyncEnrollmentDerivation.confirmationBytes`).
+    case enrollmentConfirmation(Data)
+
+    init?(_ body: SyncStatement.Body) {
+        switch body {
+        case .found(let member): self = .found(member)
+        case .add(let member, let tag, _): self = .add(member, enrollmentTag: tag)
+        case .leave(let reason, _): self = .leave(reason)
+        case .recovery(.set(let keys)): self = .setRecoveryKey(keys)
+        case .recovery(.replace(let keys, _)): self = .replaceRecoveryKey(keys)
+        case .recovery(.remove): self = .removeRecoveryKey
+        case .remove(let target, let exposure, _, _, .replace(let keys)):
+            self = .remove(target, exposure, replacingRecoveryKeyWith: keys)
+        case .remove, .rotate: return nil
+        }
+    }
+}
+
+/// The approval signatures one consent covers (credential-sync spec → Where the gates apply): each
+/// operation once, in one library, until the flow ends. A statement that the moved tip kept off the
+/// chain is signed again only at a later position, and only if nothing the person chose changed.
+///
+/// `SyncSignatureAuthorization` alone creates one, from a fresh system authentication. It is not
+/// phone pairing's authorization, and nothing on the Broker's side can reach it.
+final class SyncSignatureGrant: @unchecked Sendable {
+    private let libraryID: SyncID
+    private let isLive: @Sendable () -> Bool
+    private let lock = NSLock()
+    /// Each operation still covered, with the position it was last signed at.
+    private var operations: [SyncApprovedOperation: UInt32?]
+    private var hasEnded = false
+
+    fileprivate init(_ operations: Set<SyncApprovedOperation>, in libraryID: SyncID, isLive: @escaping @Sendable () -> Bool) {
+        self.operations = Dictionary(uniqueKeysWithValues: operations.map { ($0, nil) })
+        self.libraryID = libraryID
+        self.isLive = isLive
+    }
+
+    /// The flow ended: its sheet closed or it was cancelled.
+    func end() { lock.withLock { hasEnded = true } }
+
+    /// The operation's statement is on the chain, so nothing replaces it.
+    func complete(_ body: SyncStatement.Body) {
+        if let operation = SyncApprovedOperation(body) { lock.withLock { _ = operations.removeValue(forKey: operation) } }
+    }
+
+    /// Takes the signature over exactly these bytes, or throws and nothing is signed.
+    fileprivate func take(_ data: Data) throws {
+        try lock.withLock {
+            guard !hasEnded, isLive() else { throw DeviceIdentityError.authenticationCancelled }
+            if operations.removeValue(forKey: .enrollmentConfirmation(data)) != nil { return }
+            guard let statement = SyncStatement.approved(by: data), statement.libraryID == libraryID,
+                  let operation = SyncApprovedOperation(statement.body), let last = operations[operation],
+                  last.map({ $0 < statement.position }) ?? true else { throw DeviceIdentityError.authenticationCancelled }
+            operations[operation] = .some(statement.position)
+        }
+    }
+
+    fileprivate func requireLive() throws {
+        guard lock.withLock({ !hasEnded && isLive() }) else { throw DeviceIdentityError.authenticationCancelled }
+    }
+}
+
+/// Asks for the fresh system authentication behind a grant.
+@MainActor
+struct SyncSignatureAuthorization {
+    let vault: Vault
+    let authenticate: @MainActor (String, [String]) async -> ManagementAuthenticationResult
+
+    /// The grant ends with the management session it was given in, with `end()`, or with the App.
+    func grant(_ operations: Set<SyncApprovedOperation>, in libraryID: SyncID, reason: String,
+               arguments: [String] = []) async throws -> SyncSignatureGrant {
+        let session = try await authenticatedSession(reason, arguments)
+        return SyncSignatureGrant(operations, in: libraryID) { [vault] in vault.managementSessionID == session }
+    }
+
+    /// A cancelled join's one Leave. It outlives the session, and ends at the enrollment's `deadline`.
+    func cancellationGrant(in libraryID: SyncID, until deadline: Date, clock: any DeviceClock, reason: String,
+                           arguments: [String] = []) async throws -> SyncSignatureGrant {
+        _ = try await authenticatedSession(reason, arguments)
+        return SyncSignatureGrant([.leave(.joinCancelled)], in: libraryID) { clock.now() < deadline }
+    }
+
+    /// The management session that was open before the prompt and still is after it.
+    private func authenticatedSession(_ reason: String, _ arguments: [String]) async throws -> UInt64 {
+        guard let session = vault.managementSessionID else { throw VaultError.managementAuthenticationRequired }
+        switch await authenticate(reason, arguments) {
+        case .authenticated(let authenticator):
+            guard authenticator.confirm(reason: reason), !Task.isCancelled else { throw DeviceIdentityError.authenticationFailed }
+            guard vault.managementSessionID == session else { throw VaultError.managementAuthenticationRequired }
+            return session
+        case .cancelled: throw DeviceIdentityError.authenticationCancelled
+        case .failed: throw DeviceIdentityError.authenticationFailed
+        }
+    }
+}
+
+/// This Mac's identity as credential sync uses it: its approval key signs only what the grant covers,
+/// and nothing without one.
+struct SyncSigningIdentity: DeviceIdentity {
+    let base: any DeviceIdentity
+    let grant: SyncSignatureGrant?
+
+    var messagePublicKey: P256.Signing.PublicKey { base.messagePublicKey }
+    var agreementPublicKey: P256.KeyAgreement.PublicKey { base.agreementPublicKey }
+    var approvalPublicKey: P256.Signing.PublicKey { base.approvalPublicKey }
+    var latticeKeys: DeviceLatticeKeys? { base.latticeKeys }
+    var frozenCard: DeviceCard? { base.frozenCard }
+
+    func decapsulate(_ encapsulation: Data) throws -> SymmetricKey { try base.decapsulate(encapsulation) }
+    func publicationKey(peer: P256.KeyAgreement.PublicKey, salt: Data, info: Data) throws -> SymmetricKey {
+        try base.publicationKey(peer: peer, salt: salt, info: info)
+    }
+    func signWithMessageKey(_ data: Data) throws -> Data { try base.signWithMessageKey(data) }
+    func openHPKE(_ ciphertext: Data, encapsulatedKey: Data, info: Data, preSharedKey: HPKEPreSharedKey?) throws -> Data {
+        try base.openHPKE(ciphertext, encapsulatedKey: encapsulatedKey, info: info, preSharedKey: preSharedKey)
+    }
+
+    func signWithApprovalKey(_ data: Data, reason: String) async throws -> Data {
+        guard let grant else { throw DeviceIdentityError.authenticationCancelled }
+        try grant.take(data)
+        let signature = try await base.signWithApprovalKey(data, reason: reason)
+        // The flow may have ended while the key was signing.
+        try grant.requireLive()
+        return signature
+    }
+}

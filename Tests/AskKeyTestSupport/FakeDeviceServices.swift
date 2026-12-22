@@ -26,6 +26,7 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
     private var answerGate: (@Sendable () async -> Void)?
     private var fetchHook: (@Sendable () async throws -> Void)?
     private var sendHook: (@Sendable () async -> Void)?
+    private var syncTransportFactory: (@Sendable ((library: SyncID, data: Data)?) -> any SyncTransport)?
     package var afterSend: (@Sendable () async -> Void)?
     package var afterInboxRemoval: (@Sendable () async -> Void)?
     private var preparationError: DeviceTransportError?
@@ -147,6 +148,16 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
 
     package func makeInbox(for device: DeviceID) -> any DeviceInbox {
         FakeDeviceInbox(backend: self, device: device)
+    }
+
+    /// Builds the sync transport from the stored transport state; without it there is none, as in the App.
+    package var syncTransport: (@Sendable ((library: SyncID, data: Data)?) -> any SyncTransport)? {
+        get { lock.withLock { syncTransportFactory } }
+        set { lock.withLock { syncTransportFactory = newValue } }
+    }
+
+    package func makeSyncTransport(state: (library: SyncID, data: Data)?, sink: any SyncInboundSink & AnyObject) -> (any SyncTransport)? {
+        syncTransport?(state)
     }
 
     package func accountChanges(invalidate: @escaping @Sendable () -> Void) -> AsyncStream<Void> {

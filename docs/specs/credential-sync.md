@@ -311,12 +311,12 @@ CREATE TABLE "sync_set_aside" ("record_name" TEXT PRIMARY KEY, "sealed" BLOB NOT
 
 | Table | Holds (inside `sealed`) |
 |---|---|
-| `sync_state` | the binding (library ID, bound user record name, own admission and head ID, state, chosen branch digest, freeze reason); the enrollment state; the transport state; the counter's database copy; the last sync and complete fetch; a pending plan's digests; the current recovery envelope's bytes; a pending recovery-key marker (a statement digest only) |
+| `sync_state` | the binding (library ID, an ID of its own, bound user record name, own admission, the statement followed last, state: joining, member, left, removed or reset, chosen branch digest, freeze reason); it stays after it ends; the enrollment state; the transport state; the counter's database copy; the last sync and complete fetch; a pending plan's digests; the current recovery envelope's bytes; a pending recovery-key marker (a statement digest only) |
 | `sync_records` | per item: the applied version (signed bytes, digest, vector, `firstEpoch`); the wrap epoch and system fields; the synced permission; the base permission, restriction reasons and any Hide intent ([Permissions](#permissions)); the fallback version; the deletion marker; the last repair time. Branches are rows of kind 3, marked closed by a resolution or cleanup. The mapping is kept after this Mac leaves |
-| `sync_inbound` | staged records not yet processed, and a leaver's versions until its final head or Rotate decides them |
+| `sync_inbound` | staged records not yet processed, statements that wait for a predecessor or lie below a child the Mac does not follow, and a leaver's versions until its final head or Rotate decides them |
 | `sync_held` | held arrivals (collisions, ended admissions, newer formats), with the decision and covering version once made |
 | `sync_outbound` | every send: per item at most one built version awaiting confirmation and one pending intent with its content revision; statement batches; rewraps; repairs; resolution and disposition plans |
-| `sync_chain` | every verified statement with every field of its record, rejected branches included |
+| `sync_chain` | every verified statement with every field of its record, the first of each branch the Mac does not follow included |
 | `sync_envelopes` | this Mac's own envelopes: those issued to it, and its purpose 3 re-seals |
 | `sync_heads` | the last counter and summary per member, and each departed member's final head |
 | `sync_recycle` | the local clock of each active recycle episode (decision 8) |
@@ -409,7 +409,7 @@ Before kind 3, cancel, expiry, the third wrong code, management lock, an account
 Per fetch:
 
 1. **Stage** each page (records and deletions) in one transaction, under the permit check. The engine state that covers it follows in its own.
-2. **Chain first.** Open every new statement, check its binding, verify it under the chain rule, store it with every field of its record, and detect forks; read the tip. A Remove, or the Rotate that lists a Leave, adds the `withdrawn` reason to every credential whose applied version the departing admission wrote and that is not eligible.
+2. **Chain first.** Open every new statement, check its binding, verify it under the chain rule, store it with every field of its record, and detect forks. Below a child the Mac does not follow, nothing is checked, because a departed Mac can extend such a branch without end; a refused statement is set aside, and those after it stay staged, because a good copy of it may still arrive. The tip is read when appending. A Remove, or the Rotate that lists a Leave, adds the `withdrawn` reason to every credential whose applied version the departing admission wrote and that is not eligible.
 3. **Heads.** Open; check the binding; verify; ignore stale counters, except that this Mac's own queued head, fetched back unchanged, confirms its send; compare chain positions and digests ([Freeze](#7-freeze-and-branch-choice)); note newer epochs. A departed member's head counts only as its final head; one naming a rejected branch counts as not updated.
 4. **Items**, each staged record in turn:
    1. Open; a record that does not open stays staged until the chain is current, then is set aside.
