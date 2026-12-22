@@ -75,6 +75,23 @@ package struct SyncTables {
     /// The rows whose named plaintext columns equal the given values, in key
     /// order; every selected row is opened before it is returned.
     package func rows(_ table: SyncTable, where filter: [String: DatabaseValueConvertible?] = [:]) throws -> [SyncStoredRow] {
+        try storedRows(table, where: filter).map { try opened(table, $0) }
+    }
+
+    /// Every row of `table` in key order, for a scan one unreadable row must not stop: a row that does not open is
+    /// named by its plaintext columns alone. Reading that row by itself still refuses it.
+    func scannedRows(_ table: SyncTable) throws -> [(columns: [DatabaseValue], opened: SyncStoredRow?)] {
+        try storedRows(table).map { stored in
+            do {
+                return (stored.columns, try opened(table, stored))
+            } catch SyncStorageError.rowRefused {
+                return (stored.columns, nil)
+            }
+        }
+    }
+
+    private func storedRows(_ table: SyncTable, where filter: [String: DatabaseValueConvertible?] = [:]) throws
+        -> [(columns: [DatabaseValue], sealed: DatabaseValue)] {
         let names = table.columns.map(\.name)
         let (condition, arguments) = try self.condition(table, filter)
         let keys = names.prefix(table.keyColumnCount).map(\.quotedDatabaseIdentifier).joined(separator: ", ")
@@ -82,12 +99,16 @@ package struct SyncTables {
             SELECT \((names + ["sealed"]).map(\.quotedDatabaseIdentifier).joined(separator: ", "))
             FROM \(table.rawValue.quotedDatabaseIdentifier)\(condition) ORDER BY \(keys)
             """, arguments: arguments).map { row in
-            let columns = names.map { row[$0] as DatabaseValue }
-            guard case .blob(let sealed) = (row["sealed"] as DatabaseValue).storage else {
-                throw SyncStorageError.rowRefused(table: table.rawValue)
-            }
-            return SyncStoredRow(columns: columns, payload: try open(table, try checked(table, columns), sealed))
+            (names.map { row[$0] as DatabaseValue }, row["sealed"] as DatabaseValue)
         }
+    }
+
+    private func opened(_ table: SyncTable, _ stored: (columns: [DatabaseValue], sealed: DatabaseValue)) throws -> SyncStoredRow {
+        guard case .blob(let sealed) = stored.sealed.storage else {
+            throw SyncStorageError.rowRefused(table: table.rawValue)
+        }
+        return SyncStoredRow(columns: stored.columns,
+                             payload: try open(table, try checked(table, stored.columns), sealed))
     }
 
     package func row(_ table: SyncTable, where filter: [String: DatabaseValueConvertible?]) throws -> SyncStoredRow? {

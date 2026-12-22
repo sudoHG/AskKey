@@ -151,8 +151,11 @@ extension SyncTables {
     /// kept or republish plan, and its republish marker. When another Mac closed it, a version of it built here and
     /// unconfirmed, other than a cleanup, leaves the send queue too (Astra R2-1). When this Mac's own resolution
     /// closes it (`keepingBuilt`), that version is the one the resolution names, and it stays due, so the plan's
-    /// cleanup, which waits for it, can follow (fix round 5).
-    func retirePublications(ofClosed branch: inout SyncItemRecord, keepingBuilt: Bool = false) throws {
+    /// cleanup, which waits for it, can follow (fix round 5). A version that retires while the closing one names it
+    /// in `resolves` was in CloudKit, unconfirmed here, so a departure that could read it lists its values (#467
+    /// Astra R2-2).
+    func retirePublications(ofClosed branch: inout SyncItemRecord, by resolves: [SyncDigest] = [],
+                            keepingBuilt: Bool = false) throws {
         branch.payload.republishing = nil
         let plan = try heldPlan(branchID: branch.itemID)
         let built = try builtVersion(branch.itemID)
@@ -162,7 +165,8 @@ extension SyncTables {
         }
         try save(branch)
         if let plan { try deleteOutbound(sequence: plan.sequence) }
-        if !keepingBuilt, let built, try built.value.version().meaning != .cleanup {
+        if !keepingBuilt, let built, case let version = try built.value.version(), version.meaning != .cleanup {
+            if resolves.contains(version.digest) { try recordConfirmedExposureValues(of: version) }
             try deleteOutbound(sequence: built.sequence)
         }
     }

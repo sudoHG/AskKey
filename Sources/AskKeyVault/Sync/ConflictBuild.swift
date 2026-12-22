@@ -71,7 +71,8 @@ extension SyncTables {
         var candidates: [SyncID] = []
         for record in try itemRecords(kind: .credential) + itemRecords(kind: .group) {
             guard let conflicts = record.payload.conflicts, !conflicts.isEmpty else { continue }
-            if try builtVersion(record.itemID) != nil { candidates.append(record.itemID) }
+            // An outbound row that does not open fails its item alone, in its build.
+            if (try? builtVersion(record.itemID) != nil) ?? true { candidates.append(record.itemID) }
         }
         for plan in try resolutionPlans() { candidates.append(try plan.value.origin) }
         return candidates
@@ -217,32 +218,54 @@ extension VaultStore {
 
     /// Before building, in one transaction: a credential bound here with no known version and no intent that a
     /// conflict meets records its update on no base, as a local change would; a conflict whose unsent side is
-    /// over the writer's cap or refused by a reader becomes local-only; and finished resolution plans go.
-    /// Returns the credentials whose reasons changed.
-    func prepareSyncConflicts(_ tables: SyncTables, writer: DeviceID) throws -> [String] {
-        try finishResolutionPlans(tables)
+    /// over the writer's cap or refused by a reader becomes local-only; and finished resolution plans go. An item
+    /// that fails changes nothing and stops no other. Returns the credentials whose reasons changed, and the first
+    /// failure.
+    func prepareSyncConflicts(_ tables: SyncTables, writer: DeviceID) throws -> (changed: [String], failure: Error?) {
         var changed: [String] = []
-        for record in try tables.itemRecords(kind: .credential) {
-            guard let conflicts = record.payload.conflicts, !conflicts.isEmpty, let id = record.credentialID,
-                  try !tables.hasOpenOwnBranch(record) else { continue }
-            if try tables.pendingIntent(record.itemID) == nil, try tables.ownVersion(record) == nil,
-               let row = try CredentialRecord.fetchOne(tables.db, key: id).map(authenticatedCredential) {
-                try recordSyncUnknownUpdate(tables, record: record, row: row)
-            }
-            guard let side = try tables.ownUnsentSide(record), side.intent != nil,
-                  try tables.branchContent(side, writer: writer) == nil else { continue }
-            let sources = try conflicts.map { try $0.version().digest.rawValue }
-            guard let reasons = try tables.boundRecord(credentialID: id)?.permission().reasons else { continue }
-            let published = reasons.filter { reason in reason.kind == .conflict && !reason.isLocalOnly }
-            guard published.contains(where: { sources.contains($0.source) }) else { continue }
-            _ = try updateSyncPermission(tables.db, credentialID: id) { state in
-                for reason in state.reasons where reason.kind == .conflict && sources.contains(reason.source) {
-                    state.add(.conflict(source: reason.source, cap: reason.cap, isLocalOnly: true))
+        var failure: Error?
+        let alone = { (body: () throws -> Void) throws in
+            do {
+                try tables.db.inSavepoint {
+                    try body()
+                    return .commit
                 }
+            } catch {
+                guard tables.db.isInsideTransaction else { throw error }
+                failure = failure ?? error
             }
-            changed.append(id)
         }
-        return changed
+        for plan in try tables.resolutionPlans() {
+            try alone { try finishResolutionPlan(tables, plan) }
+        }
+        for record in try tables.itemRecords(kind: .credential) where !(record.payload.conflicts ?? []).isEmpty {
+            try alone {
+                if let id = try prepareSyncConflict(tables, record, writer: writer) { changed.append(id) }
+            }
+        }
+        return (changed, failure)
+    }
+
+    /// Prepares one credential a conflict meets; returns its ID when its reasons changed.
+    private func prepareSyncConflict(_ tables: SyncTables, _ record: SyncItemRecord, writer: DeviceID) throws -> String? {
+        guard let conflicts = record.payload.conflicts, let id = record.credentialID,
+              try !tables.hasOpenOwnBranch(record) else { return nil }
+        if try tables.pendingIntent(record.itemID) == nil, try tables.ownVersion(record) == nil,
+           let row = try CredentialRecord.fetchOne(tables.db, key: id).map(authenticatedCredential) {
+            try recordSyncUnknownUpdate(tables, record: record, row: row)
+        }
+        guard let side = try tables.ownUnsentSide(record), side.intent != nil,
+              try tables.branchContent(side, writer: writer) == nil else { return nil }
+        let sources = try conflicts.map { try $0.version().digest.rawValue }
+        guard let reasons = try tables.boundRecord(credentialID: id)?.permission().reasons else { return nil }
+        let published = reasons.filter { reason in reason.kind == .conflict && !reason.isLocalOnly }
+        guard published.contains(where: { sources.contains($0.source) }) else { return nil }
+        _ = try updateSyncPermission(tables.db, credentialID: id) { state in
+            for reason in state.reasons where reason.kind == .conflict && sources.contains(reason.source) {
+                state.add(.conflict(source: reason.source, cap: reason.cap, isLocalOnly: true))
+            }
+        }
+        return id
     }
 
     /// The update a credential bound here with no known version publishes: its whole content on no base, with
@@ -258,15 +281,16 @@ extension VaultStore {
 
 extension Vault {
     /// The pass before a build (`VaultStore.prepareSyncConflicts`), under the background exclusive change, when
-    /// a conflict or a resolution plan is open.
-    func prepareSyncConflicts(writer: DeviceID) throws {
+    /// a conflict or a resolution plan is open. Returns the first item's failure.
+    func prepareSyncConflicts(writer: DeviceID) throws -> Error? {
         let store = try store
         guard try store.readSyncTables({ tables in
             try !tables.resolutionPlans().isEmpty
                 || tables.itemRecords(kind: .credential).contains { !($0.payload.conflicts ?? []).isEmpty }
-        }) else { return }
-        try withSyncBackgroundChange { store in
-            ((), try store.writeSyncTables { try store.prepareSyncConflicts($0, writer: writer) })
+        }) else { return nil }
+        return try withSyncBackgroundChange { store in
+            let (changed, failure) = try store.writeSyncTables { try store.prepareSyncConflicts($0, writer: writer) }
+            return (failure, changed)
         }
     }
 

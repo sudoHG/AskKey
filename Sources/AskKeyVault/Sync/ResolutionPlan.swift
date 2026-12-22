@@ -139,20 +139,18 @@ extension SyncTables {
 }
 
 extension VaultStore {
-    /// Ends the plans with nothing left to do: the original is gone, the resolution of a plan without a branch
+    /// Ends the plan when it has nothing left to do: the original is gone, the resolution of a plan without a branch
     /// is built or consumed, or another Mac's cleanup already closed the branch.
-    func finishResolutionPlans(_ tables: SyncTables) throws {
-        for queued in try tables.resolutionPlans() {
-            let plan = queued.value
-            var done = try tables.itemRecord(try plan.origin) == nil
-            if let branchID = try plan.id(plan.branchID) {
-                let current: SyncItemVersion? = try tables.itemRecord(branchID)?.payload.applied?.version()
-                if current?.meaning == .cleanup { done = true }
-            } else {
-                let pending: [Data]? = try tables.pendingIntent(try plan.origin)?.value.resolves
-                if pending != plan.resolves { done = true }
-            }
-            if done { try tables.deleteOutbound(sequence: queued.sequence) }
+    func finishResolutionPlan(_ tables: SyncTables, _ queued: SyncQueued<SyncResolutionPlan>) throws {
+        let plan = queued.value
+        var done = try tables.itemRecord(try plan.origin) == nil
+        if let branchID = try plan.id(plan.branchID) {
+            let current: SyncItemVersion? = try tables.itemRecord(branchID)?.payload.applied?.version()
+            if current?.meaning == .cleanup { done = true }
+        } else {
+            let pending: [Data]? = try tables.pendingIntent(try plan.origin)?.value.resolves
+            if pending != plan.resolves { done = true }
         }
+        if done { try tables.deleteOutbound(sequence: queued.sequence) }
     }
 }

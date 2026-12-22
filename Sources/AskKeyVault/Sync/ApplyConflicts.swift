@@ -117,7 +117,7 @@ extension SyncApplyTransaction {
         let last = try record.flatMap { try tables.newestOwn($0.itemID, applied: $0.payload.applied) }
         try branch.apply(item)
         branch.payload.closed = true
-        try tables.retirePublications(ofClosed: &branch)
+        try tables.retirePublications(ofClosed: &branch, by: version.resolves)
         // This Mac's own cleanup of the branch, unconfirmed, that this one meets in CloudKit is never saved over it, and
         // the branch is closed everywhere either way (#467 Astra R2-1).
         if let mine = try tables.builtVersion(version.itemID),

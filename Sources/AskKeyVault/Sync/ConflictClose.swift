@@ -43,7 +43,7 @@ extension SyncTables {
             let own = record.payload.ownBranch == branch.itemID.rawValue
             if own { try keepBranchContent(of: record, last: current) }
             branch.payload.closed = true
-            try retirePublications(ofClosed: &branch)
+            try retirePublications(ofClosed: &branch, by: version.resolves)
             lifted.append(branch.itemID.rawValue)
             if own, try pendingIntent(record.itemID) == nil {
                 record.payload.ownBranch = nil
