@@ -21,7 +21,7 @@ final class SyncChainTests: XCTestCase {
                                 file: StaticString = #filePath, line: UInt = #line) {
         for (index, (statement, violation)) in expected.enumerated() {
             XCTAssertEqual(chain.refusals[statement.digest], violation, "refusal \(index)", file: file, line: line)
-            XCTAssertFalse(chain.isValid(statement.digest), "refusal \(index)", file: file, line: line)
+            XCTAssertNil(chain.state(after: statement.digest), "refusal \(index)", file: file, line: line)
         }
     }
 
@@ -39,7 +39,7 @@ final class SyncChainTests: XCTestCase {
         }
         let (found, add, recovery, remove, rotate, leave) = (statements[0], statements[1], statements[2], statements[3],
                                                              statements[4], statements[5])
-        let chain = try SyncChain(statements: statements.reversed(), found: found.digest)
+        let chain = try SyncChain(statements: statements.reversed(), found: found.digest, following: found.digest)
         XCTAssertEqual(chain.path, statements)
         XCTAssertEqual(chain.statement(at: 3), remove)
         XCTAssertNil(chain.statement(at: 6))
@@ -85,14 +85,13 @@ final class SyncChainTests: XCTestCase {
         let other = SyncTestMacs()
         let otherFound = try await other.found("B")
         let otherAdd = try await other.append(other.add("C"), by: "B")
-        chain = try SyncChain(statements: macs.statements + other.statements, found: found.digest)
+        chain = try macs.chain(macs.statements + other.statements)
         XCTAssertEqual(chain.path, [found])
         XCTAssertEqual(chain.forks, [])
         XCTAssertEqual(chain.unlinked, [otherFound.digest, otherAdd.digest])
-        XCTAssertEqual(try SyncChain(statements: macs.statements + other.statements, found: otherFound.digest).path,
-                       [otherFound, otherAdd])
+        XCTAssertEqual(try other.chain(macs.statements + other.statements).path, [otherFound, otherAdd])
         for (statements, digest) in [(macs.statements, otherFound.digest), (other.statements, otherAdd.digest)] {
-            XCTAssertThrowsError(try SyncChain(statements: statements, found: digest)) {
+            XCTAssertThrowsError(try SyncChain(statements: statements, found: digest, following: digest)) {
                 XCTAssertEqual($0 as? SyncChainViolation, .foundInvalid)
             }
         }
@@ -102,10 +101,10 @@ final class SyncChainTests: XCTestCase {
         bytes[found.signedBytes.count + HybridSignature.byteCount] ^= 1
         let forged = try SyncStatement(bytes: bytes)
         XCTAssertEqual(forged.digest, found.digest)
-        XCTAssertThrowsError(try SyncChain(statements: [forged], found: found.digest)) {
+        XCTAssertThrowsError(try macs.chain([forged])) {
             XCTAssertEqual($0 as? SyncChainViolation, .foundInvalid)
         }
-        XCTAssertEqual(try SyncChain(statements: [forged, found], found: found.digest).path.map(\.bytes), [found.bytes])
+        XCTAssertEqual(try macs.chain([forged, found]).path.map(\.bytes), [found.bytes])
     }
 
     func testAddsAdmitUpToEightMembers() async throws {
@@ -184,11 +183,14 @@ final class SyncChainTests: XCTestCase {
         let all = macs.statements
         var generator = SystemRandomNumberGenerator()
         for order in [all, all.reversed(), all.shuffled(using: &generator), all.shuffled(using: &generator)] {
-            let chain = try macs.chain(order)
-            assertRefusals(chain, [(late, .signerNotMember), (lateChild, .invalidPredecessor)])
+            var chain = try macs.chain(order)
             XCTAssertEqual(chain.forks, [.init(predecessor: addC.digest, children: [remove.digest, old.digest].sorted(),
                                                followed: nil, isChosen: false)])
             XCTAssertEqual(chain.path.last, addC)
+            XCTAssertTrue(chain.hasOpenFork)
+            chain = try macs.chain(order, following: remove.digest)
+            assertRefusals(chain, [(late, .signerNotMember), (lateChild, .invalidPredecessor)])
+            XCTAssertEqual(chain.path.last, remove)
             XCTAssertTrue(chain.hasOpenFork)
         }
         // Before the Remove arrives the late statements wait unlinked; then they are refused.
@@ -339,9 +341,9 @@ final class SyncChainTests: XCTestCase {
                                                     recoveryEnvelope: true)
         let clearsEmpty = try await macs.append(rotation(2, key: .clear), by: "A", after: set, to: ["A", "B", "C"])
         let chain = try macs.chain()
-        assertRefusals(chain, [(keeps, .recoveryKeySetter), (replaces, .recoveryKeySetter),
-                               (keepsAfterSetter, .recoveryKeySetter), (clearsAfterOther, .recoveryKeySetter),
-                               (clearsEmpty, .recoveryKeySetter)])
+        assertRefusals(chain, [(keeps, .recoveryKeySetter), (replaces, .recoveryKeySetter), (clearsEmpty, .recoveryKeySetter)])
+        assertRefusals(try macs.chain(following: leaveB.digest), [(keepsAfterSetter, .recoveryKeySetter)])
+        assertRefusals(try macs.chain(following: leaveC.digest), [(clearsAfterOther, .recoveryKeySetter)])
         let kept = SyncRecoveryKeyState(publicKeys: first.publicKeys, setter: b, statement: set.digest)
         let replaced = SyncRecoveryKeyState(publicKeys: second.publicKeys, setter: macs.found.digest, statement: replacesOther.digest)
         let expected: [(SyncStatement, SyncRecoveryKeyState?)] = [
@@ -349,8 +351,7 @@ final class SyncChainTests: XCTestCase {
             (keepsAfterOther, kept),
         ]
         for (statement, key) in expected {
-            XCTAssertTrue(chain.isValid(statement.digest))
-            XCTAssertEqual(chain.state(after: statement.digest)?.recoveryKey, key)
+            XCTAssertEqual(try XCTUnwrap(chain.state(after: statement.digest)).recoveryKey, key)
         }
         // Valid siblings of one statement are forks; refused ones are not.
         XCTAssertEqual(chain.forks.map(\.predecessor), [set.digest])
@@ -511,7 +512,7 @@ final class SyncChainTests: XCTestCase {
         let addH = try await macs.append(macs.add("H"), by: "A", after: base)
         let addI = try await macs.append(macs.add("I"), by: "B", after: base)
         let ninth = try await macs.append(macs.add("J"), by: "C", after: addH)
-        let chain = try macs.chain()
+        let chain = try macs.chain(following: addH.digest)
         assertRefusals(chain, [(ninth, .memberLimit)])
         XCTAssertEqual(chain.state(after: addH.digest)?.members.count, 8)
         XCTAssertEqual(chain.state(after: addI.digest)?.members.count, 8)
@@ -528,13 +529,13 @@ final class SyncChainTests: XCTestCase {
         let addD = try await macs.append(macs.add("D"), by: "A", after: removeB)
         let ancestry = try XCTUnwrap(SyncChain.ancestry(of: addD.digest, in: macs.statements.shuffled()))
         XCTAssertEqual(ancestry, [macs.found, addB, addC, removeB, addD].map(\.digest))
-        var chain = try SyncChain(statements: macs.statements, found: ancestry[0], chosen: Set(ancestry))
+        var chain = try macs.chain(chosen: Set(ancestry), following: addD.digest)
         XCTAssertEqual(chain.tip, addD)
         XCTAssertFalse(chain.hasOpenFork)
         XCTAssertTrue(chain.state.isMember(addD.digest))
         let afterA = try await macs.append(rotation(3), by: "A", after: addD, to: ["A", "C", "D"])
         let afterC = try await macs.append(rotation(3), by: "C", after: addD, to: ["A", "C", "D"])
-        chain = try SyncChain(statements: macs.statements, found: ancestry[0], chosen: Set(ancestry))
+        chain = try macs.chain(chosen: Set(ancestry), following: addD.digest)
         XCTAssertTrue(chain.hasOpenFork)
         XCTAssertEqual(chain.forks.last, .init(predecessor: addD.digest, children: [afterA.digest, afterC.digest].sorted(),
                                                followed: nil, isChosen: false))

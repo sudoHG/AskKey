@@ -49,6 +49,8 @@ public struct SyncRecoveryKeyState: Hashable, Sendable {
 public enum SyncChainViolation: Error, Hashable, Sendable {
     /// The chain's Found is missing, is not a Found of this library, or does not verify.
     case foundInvalid
+    /// The statement this Mac followed last, or one it chose, is not a valid statement of the chain.
+    case unknownStatement
     /// Its predecessor is refused, so it is too.
     case invalidPredecessor
     case wrongLibrary
@@ -146,12 +148,18 @@ public struct SyncChainState: Sendable {
     /// state's statement, its position one more, its library this one, its signer a current
     /// member whose card verifies its signatures, and its type's rules hold.
     public func appending(_ statement: SyncStatement) throws -> SyncChainState {
+        try appending(statement, isVerified: false)
+    }
+
+    /// `isVerified`: the statement's signatures were checked before. The signer's card is part of
+    /// what its digest covers, so they hold on whatever branch it is.
+    func appending(_ statement: SyncStatement, isVerified: Bool) throws -> SyncChainState {
         guard statement.libraryID == libraryID else { throw SyncChainViolation.wrongLibrary }
         guard statement.kind != .found, statement.predecessor == digest, position < .max, statement.position == position + 1 else {
             throw SyncChainViolation.wrongPosition
         }
         guard let signer = byDigest[statement.signer], signer.isCurrent else { throw SyncChainViolation.signerNotMember }
-        guard statement.hasValidSignatures(from: signer.card) else { throw SyncChainViolation.badSignature }
+        guard isVerified || statement.hasValidSignatures(from: signer.card) else { throw SyncChainViolation.badSignature }
         guard pendingLeaves.isEmpty || statement.kind == .leave || statement.kind == .rotate else {
             throw SyncChainViolation.leavePending
         }
