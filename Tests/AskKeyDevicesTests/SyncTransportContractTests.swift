@@ -304,7 +304,7 @@ final class SyncTransportContractTests: XCTestCase {
         b.transport.unreadableRecords = [:]
         server.withhold(from: "B")
         let withheld = try await b.send(batch)
-        XCTAssertEqual(withheld, [items[0]: .failed(.other)], "the read by name does not find it")
+        XCTAssertEqual(withheld, [items[0]: .failed(.recordMissing)], "the read by name does not find it")
         XCTAssertEqual(body(items[0]), large)
     }
 

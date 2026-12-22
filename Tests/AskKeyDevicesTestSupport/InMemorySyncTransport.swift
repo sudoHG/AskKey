@@ -101,7 +101,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         let delivery: SyncEngineDelivery
         // Both under the transport's lock.
         var state: Data?
-        weak var sink: AnyObject?
+        weak var sink: (any SyncInboundSink)?
 
         init(_ delivery: SyncEngineDelivery, state: Data?) {
             self.delivery = delivery
@@ -166,7 +166,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     }
 
     /// The last engine that fetched, retired or not, reports its state outside any call, to the sink
-    /// of that fetch if it is an object that still exists.
+    /// of that fetch if it still exists.
     public func reportEngineState() {
         guard let engine = lock.withLock({ lastEngine }) else { return }
         try? saveState(of: engine)
@@ -180,7 +180,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         try await onEngine(.fetch, permit, limit: limit) { run, engine in
             let state = self.lock.withLock {
                 self.hasFetched = true
-                engine.sink = sink as AnyObject
+                engine.sink = sink
                 self.lastEngine = engine
                 return engine.state
             }
@@ -234,13 +234,13 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         }
     }
 
-    /// CloudKit leaves the asset out of a conflict, so such a record is read by name.
+    /// CloudKit leaves the asset out of a conflict, so such a record is read by name. It may be gone by then.
     private func withAsset(_ outcome: SyncSendOutcome, of name: SyncRecordName, in library: SyncID) -> SyncSendOutcome {
         guard case .changedOnServer(let record) = outcome,
               SyncSealing.usesAsset(sealedCount: record.body?.count ?? 0) else { return outcome }
         if let error = unreadableRecords[name.text] { return .failed(error) }
-        let read = try? server.records(named: [name], in: library, for: device)[name]
-        return read.map(SyncSendOutcome.changedOnServer) ?? .failed(.other)
+        guard let read = try? server.records(named: [name], in: library, for: device) else { return .failed(.other) }
+        return read[name].map(SyncSendOutcome.changedOnServer) ?? .failed(.recordMissing)
     }
 
     public func fetchRecords(named names: [SyncRecordName], zone: SyncID,
@@ -321,7 +321,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     private func saveState(of engine: Engine, in given: (any SyncInboundSink)? = nil) throws {
         try engine.delivery.checked {
             let (state, own) = lock.withLock { (engine.state, engine.sink) }
-            guard let state, let sink = given ?? own as? any SyncInboundSink else { return }
+            guard let state, let sink = given ?? own else { return }
             try sink.saveTransportState(state)
             lock.withLock { committed = state }
         }

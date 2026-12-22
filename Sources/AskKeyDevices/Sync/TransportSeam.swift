@@ -72,7 +72,9 @@ public extension SyncTransport {
 /// The transport makes each call under the permit's gate lock, which device storage and phone
 /// approvals take too. Keep it to one short storage transaction, and never take the agent's
 /// exclusive change inside it: a local change that holds that one can be waiting for the gate.
-public protocol SyncInboundSink: Sendable {
+///
+/// An object, which its owner keeps: a transport holds it weakly between calls.
+public protocol SyncInboundSink: AnyObject, Sendable {
     /// Commits the page in one transaction. A page arrives again if the transport state that covers
     /// it was not committed.
     func stage(_ page: SyncInboundPage) throws
