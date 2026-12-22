@@ -388,6 +388,11 @@ final class SyncTransportContractTests: XCTestCase {
         }
         _ = try await a.fetch()
         XCTAssertEqual(a.names.count, 2, "cancelling ends only the calls that were running")
+        let zones = a.transport.holdNext(.libraryZones)
+        let listed = Task { [a] in try await a.transport.libraryZones(permit: a.permit().accountPermit) }
+        await zones.reached()
+        a.transport.cancelAll()
+        await assertThrows(.cancelled) { try await listed.value }
     }
 
     // MARK: Deadlines
