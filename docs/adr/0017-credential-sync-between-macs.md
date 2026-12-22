@@ -222,11 +222,11 @@ The joining Mac must be in no library. Both Macs need macOS 26, a Secure Enclave
   - the record name, vector and digest of its newest version of each record that CloudKit has confirmed saved;
   - its open conflict branches.
 
-  A leaving Mac saves a **final head** once its sends are confirmed, and its Leave names it. A head whose counter is not above the last one seen from that member is ignored. A listed version counts as present when this Mac's version dominates it, or equals it with the same digest. If one is still missing 10 minutes after a fetch, the Mac says that changes from that member have not arrived, and treats nothing as deleted.
+  A leaving Mac saves a **final head** once its sends are confirmed, or once the person chooses to leave without one that timed out, and its Leave names it. A head whose counter is not above the last one seen from that member is ignored. A listed version counts as present when this Mac's version dominates it, or equals it with the same digest. If one is still missing 10 minutes after a fetch, the Mac says that changes from that member have not arrived, and treats nothing as deleted.
 - **Delivery.** Sync is not latency-critical, and push is only a hint (#281).
   - A Mac fetches at launch, wake and screen unlock, when the management window opens, on a push, before every send, and every 5 minutes while it runs. It sends a local change at once.
   - The engine is CKSyncEngine, with automatic sync off; the App calls `fetchChanges` and `sendChanges` itself (decision 11).
-  - The delegate's `nextFetchChangesOptions` limits fetches to the library zone. An operation group asks for ADR 0015's user-initiated quality of service, with its 30 s request timeout. CloudKit ignores the resource timeout while a large asset uploads (T1), so the App cancels any call that has run for 600 s and tries again later.
+  - The delegate's `nextFetchChangesOptions` limits fetches to the library zone. An operation group asks for ADR 0015's user-initiated quality of service, with its 30 s request timeout. CloudKit ignores the resource timeout while a large asset uploads (T1), so the App cancels a call that has run for 600 s and tries again later (longer only for a fetch that made no progress).
   - The engine's state serialization arrives as a separate `stateUpdate` event, and is saved only after every change it covers has been applied, or staged as ciphertext, in the vault.
   - When ADR 0015's device-state gate closes, the App cancels the engine's operations. Apple allows a cancelled operation to complete anyway, so every completion is checked against the originating account, library and gate generation before it stages, applies, saves engine state or marks a send done; a stale completion is dropped and fetched again.
   - On an account change the engine clears its pending changes. The outbound queue in the sync tables remains the source, and is queued again after sign-in.
@@ -448,7 +448,7 @@ The maintainer decided these on 2026-12-11. The numbers are those of revision 4,
 10. **A Mac that learns it was removed.** It keeps its library and offers Erase Local Data. Rejected: erasing itself, which a thief avoids by keeping the Mac offline, and which would suggest that removal deletes data.
 11. **CKSyncEngine.** CKSyncEngine with automatic sync off, accepting that a save already handed to CloudKit can complete after the gate closes. The real-Mac check comes before the implementation specification. Rejected as the default: a hand-rolled layer on the inbox transport, which becomes the fallback if the engine ignores the operation group or stalls.
     - *Ordering exception (A8, 2026-12-15):* the implementation specification was published while the real-Mac check (T1) runs; the transport contract (T9a) and every task that depends on it wait for T1's report.
-    - *Confirmed on 2026-12-22, after T1:* the engine stays, and the fallback is dropped. The engine starts no fetch or send of its own, fails after 30 s without a network, keeps atomic batches whole, and delivers a page again after a rebuild. It did not honor the operation group's resource timeout during a large asset upload, but neither did a plain CloudKit operation, so the fallback would gain nothing. The App keeps a 600 s deadline of its own instead. The maintainer accepted the cost: below about 0.5 Mbit/s, a credential of the largest size (32 MiB sealed) never finishes uploading.
+    - *Confirmed on 2026-12-22, after T1:* the engine stays, and the fallback is dropped. With automatic sync off, the engine started no fetch or send of its own, failed after 30 s at 100% packet loss, kept atomic batches whole, and delivered a page again after a rebuild. It ignored the operation group's resource timeout during a large asset upload, but so did a plain CloudKit operation, so on that point the fallback would gain nothing. The App keeps a 600 s deadline of its own instead. The maintainer accepted the cost: below about 0.5 Mbit/s, a credential of the largest size (32 MiB sealed) never finishes uploading. That holds for every version of it except a deletion, so a Hide of such a credential does not reach the other Macs from that link either. Other credentials are not held up.
 
 ### Rejected alternatives
 
@@ -466,11 +466,12 @@ The maintainer decided these on 2026-12-11. The numbers are those of revision 4,
 
 ### Not verified
 
-T1 answered most of this list on 2026-12-22, on one Mac with macOS 27: the engine in manual mode, its timeouts, its subscription, its atomic batches, the signing speed (a median of 14.5 ms in the Secure Enclave) and the asset size (32 MiB + 28 bytes). The [specification](../specs/credential-sync.md) states what follows from it. These remain, for the real-Mac acceptance (T18):
+T1 answered most of this list on 2026-12-22, on one Mac with macOS 27: the engine in manual mode, its timeouts, its subscription, its atomic batches, the signing speed (a median of 14.5 ms for ML-DSA-65 in the Secure Enclave) and the asset size (32 MiB + 28 bytes). The [specification](../specs/credential-sync.md) states what follows from it. These remain, for the real-Mac acceptance (T18):
 
 - **macOS 26:** T1 ran on macOS 27.0.1, and sync supports macOS 26.
 - **The engine's quality of service:** the engine's operations carry the operation group's setting, but its effect cannot be observed.
-- **Pushes:** whether they reach a second Mac reliably, and whether they wake the iPhone app.
+- **Pushes:** whether they reach a second Mac reliably, whether a second Mac's engine leaves the existing subscription alone, whether writes to an inbox zone also push, and whether a push wakes the iPhone app.
+- **Fetches:** how large a page with several assets is, whether a cancelled download resumes, and how the engine reports an expired change token.
 - **Skipped versions:** whether a zone fetch skips superseded versions; Apple's documentation does not say. The version rule works either way.
 - **Cost:** two hours of fetches every 5 minutes met no throttling; longer use is not measured.
 - **Recovery keys:** AskKey's derivation and a full recovery round trip. CryptoKit documents a seed initializer for software ML-KEM-768 keys on macOS 26.
