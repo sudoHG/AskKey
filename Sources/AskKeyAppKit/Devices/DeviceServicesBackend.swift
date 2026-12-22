@@ -27,6 +27,16 @@ package protocol DeviceServicesBackend: AnyObject, Sendable {
     /// Whether a remote notification is a hint for `device`'s own inbox. A
     /// hint only means "fetch now"; nothing in it is trusted or shown.
     func isPushHint(_ userInfo: [AnyHashable: Any], for device: DeviceID) -> Bool
+    /// Whether a remote notification is a hint to fetch the sync library. No inbox push is one.
+    func isSyncPushHint(_ userInfo: [AnyHashable: Any]) -> Bool
+    /// The transport for credential sync, or nil if this backend has none. `state` is what `sink`
+    /// last committed for that library, and `sink` is held weakly.
+    func makeSyncTransport(state: (library: SyncID, data: Data)?, sink: any SyncInboundSink & AnyObject) -> (any SyncTransport)?
+}
+
+package extension DeviceServicesBackend {
+    func isSyncPushHint(_ userInfo: [AnyHashable: Any]) -> Bool { false }
+    func makeSyncTransport(state: (library: SyncID, data: Data)?, sink: any SyncInboundSink & AnyObject) -> (any SyncTransport)? { nil }
 }
 
 /// One device's inbox: the message transport plus the account and inbox
@@ -85,6 +95,24 @@ package final class CloudKitDeviceServicesBackend: DeviceServicesBackend {
     package func isPushHint(_ userInfo: [AnyHashable: Any], for device: DeviceID) -> Bool {
         guard let notification = CKNotification(fromRemoteNotificationDictionary: userInfo) else { return false }
         return CloudKitInboxLayout.isPush(notification, for: device)
+    }
+
+    package func isSyncPushHint(_ userInfo: [AnyHashable: Any]) -> Bool {
+        CKNotification(fromRemoteNotificationDictionary: userInfo).map(SyncSubscription.isPush) ?? false
+    }
+
+    package func makeSyncTransport(state: (library: SyncID, data: Data)?, sink: any SyncInboundSink & AnyObject) -> (any SyncTransport)? {
+        CKSyncEngineSyncTransport(containerIdentifier: containerIdentifier, state: state, sink: sink, uploads: Self.syncUploads)
+    }
+
+    private static let syncUploads = FileManager.default.temporaryDirectory
+        .appendingPathComponent(VaultConfiguration.isDevelopmentBuild ? "AskKey/dev" : "AskKey", isDirectory: true)
+        .appendingPathComponent("sync-uploads", isDirectory: true)
+
+    /// Deletes what sends that a crash or quit interrupted left behind. For launch, before a
+    /// transport exists.
+    package static func removeInterruptedSyncUploads() {
+        try? FileManager.default.removeItem(at: syncUploads)
     }
 }
 
