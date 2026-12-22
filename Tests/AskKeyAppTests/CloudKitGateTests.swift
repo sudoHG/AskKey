@@ -61,6 +61,21 @@ final class CloudKitGateTests: AskKeyAppTestCase {
         XCTAssertEqual(CloudKitGate.currentProcessDecision(), .notConfigured)
     }
 
+    /// Neither creates a container: only making an inbox or a sync transport does.
+    func testTheBackendTellsASyncPushFromAnInboxPush() {
+        let backend = CloudKitDeviceServicesBackend(containerIdentifier: container)
+        let device = DeviceID(rawValue: Data(repeating: 1, count: DeviceID.byteCount))!
+        let zone = CloudKitInboxLayout.zoneName(for: device)
+        let sync: [AnyHashable: Any] = ["ck": ["nid": "n", "met": ["dbs": 1, "sid": "askkey_sync"]]]
+        let inbox: [AnyHashable: Any] = ["ck": ["nid": "n", "qry": ["dbs": 1, "sid": zone + "_quiet", "zid": zone, "zoid": "_defaultOwner_",
+                                                                "rid": "r", "fo": 1]]]
+        XCTAssertTrue(backend.isSyncPushHint(sync))
+        XCTAssertFalse(backend.isPushHint(sync, for: device))
+        XCTAssertTrue(backend.isPushHint(inbox, for: device))
+        XCTAssertFalse(backend.isSyncPushHint(inbox))
+        XCTAssertFalse(backend.isSyncPushHint(["aps": [:]]))
+    }
+
     func testWithoutABackendDevicesReportsNotConfiguredAndDoesNothing() async throws {
         let library = try AgentAccessPolicyTestLibrary()
         defer { try? library.close() }

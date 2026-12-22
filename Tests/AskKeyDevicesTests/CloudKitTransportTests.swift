@@ -539,7 +539,8 @@ final class CloudKitTransportTests: XCTestCase {
             XCTAssertFalse(code.contains { $0.contains("CKContainer.default") }, file.lastPathComponent)
             creations += code.filter { $0.contains("CKContainer(") }
         }
-        XCTAssertEqual(creations, ["container = CKContainer(identifier: containerIdentifier)"])
+        XCTAssertEqual(Set(creations), ["container = CKContainer(identifier: containerIdentifier)",
+                                        "database = CKContainer(identifier: containerIdentifier).privateCloudDatabase"])
     }
 }
 

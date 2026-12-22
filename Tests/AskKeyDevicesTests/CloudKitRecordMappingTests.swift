@@ -108,7 +108,8 @@ final class CloudKitRecordMappingTests: XCTestCase {
 
     func testRecordFieldsEqualTheSchemaFile() throws {
         let schema = try SchemaFile.load()
-        XCTAssertEqual(Set(schema.recordTypes.keys).subtracting(["Users"]), Set(MessageRecordType.allCases.map(\.rawValue)))
+        XCTAssertEqual(Set(schema.recordTypes.keys).subtracting(["Users"]),
+                       Set(MessageRecordType.allCases.map(\.rawValue) + ["SyncHead", "SyncItem", "SyncMember"]))
         let mapped = Dictionary(uniqueKeysWithValues: CloudKitMessageRecord.Field.allCases.map { ($0.rawValue, $0.schemaType) })
         for recordType in MessageRecordType.allCases {
             XCTAssertEqual(schema.recordTypes[recordType.rawValue], mapped, recordType.rawValue)

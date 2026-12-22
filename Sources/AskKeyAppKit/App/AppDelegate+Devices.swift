@@ -16,6 +16,7 @@ extension AppDelegate {
         } else {
             backend = CloudKitGate.currentProcessDecision().containerIdentifier
                 .map { CloudKitDeviceServicesBackend(containerIdentifier: $0) }
+            if backend != nil { CloudKitDeviceServicesBackend.removeInterruptedSyncUploads() }
         }
         let store = deviceVault()
         let model = vault
