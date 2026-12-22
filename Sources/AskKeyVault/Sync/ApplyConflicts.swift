@@ -118,6 +118,12 @@ extension SyncApplyTransaction {
         try branch.apply(item)
         branch.payload.closed = true
         try tables.retirePublications(ofClosed: &branch)
+        // This Mac's own cleanup of the branch, unconfirmed, that this one meets in CloudKit is never saved over it, and
+        // the branch is closed everywhere either way (#467 Astra R2-1).
+        if let mine = try tables.builtVersion(version.itemID),
+           try mine.value.version().vector.compare(version.vector) != .dominates {
+            try tables.deleteOutbound(sequence: mine.sequence)
+        }
         if var mine = origin, mine.payload.ownBranch == version.itemID.rawValue {
             try releaseClosedOwnBranch(&mine, last: last)
             origin = mine
@@ -126,7 +132,8 @@ extension SyncApplyTransaction {
             let source = version.itemID.rawValue
             try updatePermission(id) { $0.remove(.conflict, source: source) }
             try recomputeLimits(id, original: origin)
-            try awaitResolution(of: origin, branchVersion: last)
+            // A second cleanup closes nothing: the first left what waits for the resolution (#467 Fable R1-2).
+            if last?.meaning != .cleanup { try awaitResolution(of: origin, branchVersion: last) }
         }
         return .closedBranch
     }
