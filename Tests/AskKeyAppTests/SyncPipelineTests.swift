@@ -97,7 +97,8 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
         let good = try await a.item(id, [(a, 3)], "SYNTHETIC-ONE", "synthetic-third")
         var bad = good
         bad.body = Data(count: 64)
-        for (copies, marked) in [([bad, good], false), ([good, bad], true)] {
+        let orders: [(copies: [SyncFetchedRecord], marked: Bool)] = [([bad, good], false), ([good, bad], true)]
+        for (copies, marked) in orders {
             try stage(copies, on: b)
             try await b.coordinator.refresh()
             XCTAssertEqual(try b.vault.syncSetAsideRecords().count, marked ? 1 : 0)
@@ -233,7 +234,8 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
         try await b.rotate()
         let key = SyncKeys.membershipRecordKey(membershipKey: try await a.pass.keyring.membershipKey, libraryID: Mac.libraryID)
         var stray = SyncDigest.zero
-        for (position, body) in [SyncStatement.Body.found(b.member), .leave(.leaveSync, finalHead: nil)].enumerated() {
+        let bodies: [SyncStatement.Body] = [.found(b.member), .leave(.leaveSync, finalHead: nil)]
+        for (position, body) in bodies.enumerated() {
             let statement = try await SyncStatement.make(
                 libraryID: Mac.libraryID, position: UInt32(position), predecessor: stray, signer: position == 0 ? .zero : stray,
                 createdAt: b.clock.now(), body: body,

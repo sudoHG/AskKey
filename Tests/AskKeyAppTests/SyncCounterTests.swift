@@ -147,14 +147,15 @@ final class SyncCounterTests: SyncCoordinatorTestCase {
     func testNoCounterIsGivenOutTwice() async throws {
         let b = try await library("A", "B")[1]
         var given = [UInt64]()
-        for (sources, calls) in [(2, 1_500)] + Array(repeating: (8, 1), count: 60) {
+        let rounds: [(sources: Int, calls: Int)] = [(2, 1_500)] + Array(repeating: (8, 1), count: 60)
+        for (sources, calls) in rounds {
             let sources = (0..<sources).map { _ in open(b) }
             given += try await withThrowingTaskGroup(of: [UInt64].self) { group in
                 for caller in 0..<8 {
                     let source = sources[caller % sources.count]
                     group.addTask { try (0..<calls).map { _ in try source.next() } }
                 }
-                return try await group.reduce(into: []) { $0 += $1 }
+                return try await group.reduce(into: [UInt64]()) { $0 += $1 }
             }
         }
         XCTAssertEqual(given.count, 8 * 1_560)
