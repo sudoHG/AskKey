@@ -316,6 +316,52 @@ extension SyncPipelineTests {
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, ask"])
     }
 
+    /// A staged Hidden branch whose original is not here yet, only held: as the loser of a name that becomes free in this
+    /// very fetch, or in a format this version has come to read. The original applies after the staged rows, and the
+    /// branch's restriction with it. What follows the branch's row without deciding it, a deletion or a copy that may
+    /// still open, changes nothing about that.
+    func testAnOriginalOfferedAgainMeetsItsStagedBranchInTheSamePass() async throws {
+        enum Later: CaseIterable { case nothing, deletion, undecided }
+        let origin = Mac.id("origin"), branch = Mac.id("branch"), holder = Mac.id("a holder")
+        let name = SyncRecordName.item(branch).text
+        for isCollision in [true, false] {
+            for later in Later.allCases {
+                try await startOver()
+                let message = "collision: \(isCollision), then \(later)"
+                let macs = try await library("A", "B"), a = macs[0], b = macs[1]
+                if isCollision {
+                    insert(try await a.item(holder, [(a, 1)], "SYNTHETIC-ORIGIN"))
+                    insert(try await a.item(origin, [(a, 2)], "SYNTHETIC-ORIGIN", permission: .allowed))
+                    try await b.coordinator.refresh()
+                    XCTAssertEqual(try b.vault.syncCollisions().map(\.itemID), [origin], message)
+                    insert(try await a.item(holder, [(a, 3)], "SYNTHETIC-RENAMED"))
+                } else {
+                    let version = try a.version(origin, [(a, 2)], content: Mac.content("SYNTHETIC-ORIGIN", permission: .allowed))
+                    try b.vault.store.writeSyncTables {
+                        try $0.hold(SyncInboundItem(version: version, wrapEpoch: 1, systemFields: Data()), reason: .newerFormat)
+                    }
+                }
+                let hidden = try await a.sealed(try a.version(branch, [(a, 4)], kind: .branch, origin: origin, content: Mac.content(
+                    "SYNTHETIC-ORIGIN", "synthetic-branch", permission: .hidden)))
+                try stage([hidden], on: b)
+                var beyond = hidden
+                beyond.epoch = 9
+                switch later {
+                case .nothing: break
+                case .deletion: try stage([], deletions: [name], on: b)
+                case .undecided: try stage([beyond], on: b)
+                }
+                try await b.coordinator.refresh()
+                let origins: [String] = ["SYNTHETIC-ORIGIN = synthetic-value, hidden"]
+                let renamed: [String] = isCollision ? ["SYNTHETIC-RENAMED = synthetic-value, ask"] : []
+                XCTAssertEqual(try b.credentials, origins + renamed, message)
+                XCTAssertEqual(try b.vault.syncConflicts().map(\.itemID), [origin], message)
+                XCTAssertEqual(try b.stagedItems, later == .undecided ? [name] : [], message)
+                XCTAssertEqual(try b.vault.syncServerRecord(itemID: branch) == nil, later == .deletion, message)
+            }
+        }
+    }
+
     /// This Mac's unsent side of a conflict becomes a branch in the pass that finds the conflict, but only over an applied
     /// fetch, not frozen, under an epoch it may write in. Its counter is above every one it has seen.
     func testABranchIsBuiltOnlyWhenThisMacMayWrite() async throws {

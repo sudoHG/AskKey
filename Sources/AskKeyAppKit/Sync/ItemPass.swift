@@ -12,7 +12,8 @@ import Foundation
 /// 2. The withdrawal's own steps, which replayed find the same versions held, then the mark that settles it.
 /// 3. For each batch, one transaction per arrival, then one that lets their rows go. An arrival whose row is still
 ///    there is offered again, and changes nothing: it is the applied version, a stored conflict side or held already.
-/// 4. The offers from this Mac's own rows, one transaction each. Their rows stay until one of them decides it.
+/// 4. The offers from this Mac's own rows, one transaction each, whose rows stay until one of them decides it; then,
+///    as in step 3, the staged branches that met no original before.
 /// 5. One transaction per branch, which stores the branch with the conflict it answers.
 ///
 /// Every one of them runs under `permit`. When that ends, or the storage fails, the pass throws, and what it has not
@@ -28,6 +29,9 @@ struct SyncItemPass {
         /// How many of the versions offered again from this Mac's own rows failed. They have no staged row, and the
         /// next pass offers them again.
         var failedOffers = 0
+        /// The items whose own row here does not open. What arrives for one fails, and a departure counts as settled
+        /// though what it ends of these stays as it was.
+        var unreadable: [SyncUnreadableRecord] = []
         /// The first branch that could not be built.
         var buildFailure: (any Error)?
     }
@@ -60,17 +64,21 @@ struct SyncItemPass {
         try settleDepartures()
         let context = try context()
         var stage = Stage(rows: try vault.syncStagedRows(binding: binding).filter(Self.reads), failures: try vault.syncApplyFailures())
-        for batch in SyncStagedRow.batches(stage.rows, limit: budget) { try offer(batch, context, &stage) }
-        // A branch whose name sorts before its original's may have met it only now, and its restrictions are due.
-        let waiting = stage.awaitingOrigin.values.sorted { $0.sequence < $1.sequence }
-        for batch in SyncStagedRow.batches(waiting, limit: budget) { try offer(batch, context, &stage) }
+        try offer(stage.rows, context, &stage)
         if isComplete { counters.open() }
 
         var offers = try vault.retrySyncNewerFormats(context: context) + vault.retrySyncCoveringMoves(context: context)
-        // The loser of a name would take it from the winner that failed.
-        if stage.failures.isEmpty { offers += try vault.retrySyncCollisions(context: context) }
-        var report = Report(isApplied: isComplete && stage.failures.values.allSatisfy { $0 >= Self.failureLimit },
-                            failedOffers: offers.filter { $0 == .failed }.count)
+        // The loser of a name would take it from the winner that failed. One whose own row does not open claims none.
+        let unreadable = try vault.syncUnreadableRecords()
+        let damaged = Set(unreadable.compactMap(\.itemID).map { SyncRecordName.item($0).text })
+        if stage.failing.allSatisfy({ name, mayClaimName in !mayClaimName || damaged.contains(name) }) {
+            offers += try vault.retrySyncCollisions(context: context)
+        }
+        // The original of a staged branch may be here only now: its name sorts after the branch's, or one of the offers
+        // above brought it. The branch's restrictions are due in this pass.
+        try offer(stage.waiting, context, &stage)
+        var report = Report(isApplied: isComplete && stage.failing.keys.allSatisfy { stage.failureCount($0) >= Self.failureLimit },
+                            failedOffers: offers.filter { $0 == .failed }.count, unreadable: unreadable)
         // While frozen, the build itself makes no branch.
         guard report.isApplied, chain.allowsBuilding else { return report }
         do {
@@ -93,17 +101,20 @@ struct SyncItemPass {
         case setAside(systemFields: Data?)
         /// It stays by rule, and is offered again in every pass.
         case kept
+        /// It stays by rule too, but its original may still come in this pass.
+        case awaitingOrigin
         /// It does not open, or its writer is unknown, and the chain may still explain that.
         case undecided
-        case failed
+        case failed(mayClaimName: Bool)
         case deletion
 
-        /// Receiving, step 4: the row of `outcome`, whose record had these system fields.
-        init(_ outcome: SyncApplyOutcome, systemFields: Data?) {
+        /// Receiving, step 4: the row of `item`, which had this outcome.
+        init(_ outcome: SyncApplyOutcome, of item: SyncInboundItem) {
             switch outcome {
-            case .staged, .restricted, .awaitingOrigin: self = .kept
-            case .failed: self = .failed
-            case .setAside: self = .setAside(systemFields: systemFields)
+            case .staged, .restricted: self = .kept
+            case .awaitingOrigin: self = .awaitingOrigin
+            case .failed: self = .failed(mayClaimName: item.version.kind == .credential)
+            case .setAside: self = .setAside(systemFields: item.systemFields)
             case .ignored, .wrapRefreshed, .olderWrap, .deletedHere, .held, .newer, .applied, .conflict, .closedBranch,
                  .confirmed, .collision:
                 self = .processed
@@ -116,16 +127,23 @@ struct SyncItemPass {
         let rows: [SyncStagedRow]
         /// The last row of each record.
         let last: [String: Int64]
-        /// By record name, the passes in a row in which it failed, this one included.
+        /// By record name, the passes in a row before this one that ended with it failing. One that is processed starts over.
         var failures: [String: Int]
-        /// The records counted in this pass.
-        var counted = Set<String>()
-        var awaitingOrigin: [String: SyncStagedRow] = [:]
+        /// The records whose last copy so far failed, and whether it may claim a name. A pass counts once, however many
+        /// copies fail in it.
+        var failing: [String: Bool] = [:]
+        /// By record name, the copy of a branch that waits for its original. A later copy that decides nothing leaves it.
+        var awaitingOrigin: [String: Int64] = [:]
 
         init(rows: [SyncStagedRow], failures: [String: Int]) {
             (self.rows, self.failures) = (rows, failures)
             last = Dictionary(rows.map { ($0.name, $0.sequence) }, uniquingKeysWith: max)
         }
+
+        /// The branches that wait for their originals, each with its later copies, which follow it again.
+        var waiting: [SyncStagedRow] { rows.filter { row in awaitingOrigin[row.name].map { row.sequence >= $0 } == true } }
+
+        func failureCount(_ name: String) -> Int { failures[name, default: 0] + 1 }
     }
 
     /// The rows that are its own: items, and names of no kind. The chain pass reads statements and the tip; heads wait
@@ -138,7 +156,11 @@ struct SyncItemPass {
         }
     }
 
-    private func offer(_ batch: [SyncStagedRow], _ context: SyncApplyContext, _ stage: inout Stage) throws {
+    private func offer(_ rows: [SyncStagedRow], _ context: SyncApplyContext, _ stage: inout Stage) throws {
+        for batch in SyncStagedRow.batches(rows, limit: budget) { try offer(batch: batch, context, &stage) }
+    }
+
+    private func offer(batch: [SyncStagedRow], _ context: SyncApplyContext, _ stage: inout Stage) throws {
         var settlement = SyncStageSettlement()
         var fates = [Fate?](), items = [SyncInboundItem]()
         for row in batch {
@@ -154,13 +176,8 @@ struct SyncItemPass {
         var outcomes = zip(items, items.isEmpty ? [] : try vault.applySyncItems(items, context: context)).makeIterator()
         items = []
         for (row, fate) in zip(batch, fates) {
-            var decided = fate
-            stage.awaitingOrigin[row.name] = nil
-            if decided == nil, let (item, outcome) = outcomes.next() {
-                decided = Fate(outcome, systemFields: item.systemFields)
-                if outcome == .awaitingOrigin { stage.awaitingOrigin[row.name] = row }
-            }
-            settle(row, decided ?? .failed, in: &settlement, &stage)
+            let decided = fate ?? outcomes.next().map { item, outcome in Fate(outcome, of: item) }
+            settle(row, decided ?? .failed(mayClaimName: true), in: &settlement, &stage)
         }
         try permit.checked { try vault.settleSyncStage(settlement, binding: binding) }
     }
@@ -176,7 +193,7 @@ struct SyncItemPass {
         do {
             staged = try vault.syncStagedRecord(row, binding: binding).record
         } catch SyncStorageError.rowRefused(table: SyncTable.inbound.rawValue) {
-            return .fate(.failed)
+            return .fate(.failed(mayClaimName: true))
         }
         guard let record = staged else { return .fate(.deletion) }
         guard record.formatVersion <= Int64(SyncLabel.formatVersion) else { return .fate(.kept) }
@@ -203,18 +220,28 @@ struct SyncItemPass {
         func decided(through sequence: Int64, _ marker: SyncSetAsideRecord? = nil) {
             settlement.settled[row.name] = sequence
             settlement.setAside[row.name] = marker
-            if stage.failures.removeValue(forKey: row.name) != nil { settlement.failures[row.name] = 0 }
+            stage.awaitingOrigin[row.name] = nil
+            if stage.failing.removeValue(forKey: row.name) != nil || stage.failures[row.name] != nil { settlement.failures[row.name] = 0 }
+            // A copy that stays does not end what a later one of the same record keeps failing at.
+            if sequence == row.sequence { stage.failures[row.name] = nil }
         }
         switch fate {
         case .processed: decided(through: row.sequence)
         case .setAside(let fields): decided(through: row.sequence, SyncSetAsideRecord(recordName: row.name, systemFields: fields))
         case .kept: decided(through: row.sequence - 1)
+        case .awaitingOrigin:
+            decided(through: row.sequence - 1)
+            stage.awaitingOrigin[row.name] = row.sequence
         case .undecided: break
-        case .failed:
-            if stage.counted.insert(row.name).inserted { stage.failures[row.name, default: 0] += 1 }
-            settlement.failures[row.name] = stage.failures[row.name]
+        case .failed(let mayClaimName):
+            stage.failing[row.name] = mayClaimName
+            let count = stage.failureCount(row.name)
+            settlement.failures[row.name] = count
             // Kept by rule from now on, so its earlier rows go as well.
-            if stage.failures[row.name] ?? 0 >= Self.failureLimit { settlement.settled[row.name] = row.sequence - 1 }
+            if count >= Self.failureLimit {
+                settlement.settled[row.name] = row.sequence - 1
+                stage.awaitingOrigin[row.name] = nil
+            }
         case .deletion:
             settlement.deletions.append(row)
             // A later copy says that the server has the record again.

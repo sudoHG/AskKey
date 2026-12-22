@@ -97,7 +97,7 @@ extension SyncTestMac {
         try vault.store.db.write { try $0.execute(sql: sql, arguments: arguments) }
     }
 
-    /// Makes every write of the item's row fail, as damage to the row would, until `repair`.
+    /// Makes every write of the item's row fail until `repair`. The row still opens; `damage` is what ends that.
     func fail(_ itemID: SyncID) throws {
         for event in ["INSERT", "UPDATE"] {
             try write("""
@@ -110,6 +110,19 @@ extension SyncTestMac {
 
     func repair(_ itemID: SyncID) throws {
         for event in ["INSERT", "UPDATE"] { try write(#"DROP TRIGGER "synthetic \#(event) \#(itemID.text)""#) }
+    }
+
+    /// Damages the item's own row on disk, so that it no longer opens. Returns what `restore` puts back.
+    func damage(_ itemID: SyncID) throws -> Data {
+        let sealed = try vault.store.db.read {
+            try Data.fetchOne($0, sql: #"SELECT "sealed" FROM "sync_records" WHERE "item_id" = ?"#, arguments: [itemID.rawValue])
+        }
+        try restore(itemID, Data([0]))
+        return try XCTUnwrap(sealed)
+    }
+
+    func restore(_ itemID: SyncID, _ sealed: Data) throws {
+        try write(#"UPDATE "sync_records" SET "sealed" = ? WHERE "item_id" = ?"#, [sealed, itemID.rawValue])
     }
 
     func observe(_ observer: SyncCommitObserver) throws { try vault.store.db.add(transactionObserver: observer, extent: .databaseLifetime) }
