@@ -294,6 +294,10 @@ final class SyncTransportContractTests: XCTestCase {
         guard case .changedOnServer(let record) = try await b.send(batch)[items[0]] else { return XCTFail("expected a conflict") }
         XCTAssertEqual(record.body, Data(large.utf8))
         XCTAssertEqual(record.systemFields, current)
+        // The read goes by the name that was sent, whatever type the server's record claims.
+        var mistyped = record
+        mistyped.type = .head
+        server.insert(mistyped, in: Self.library)
         b.transport.unreadableRecords = [items[0].text: .networkUnavailable]
         let unread = try await b.send(batch)
         XCTAssertEqual(unread, [items[0]: .failed(.networkUnavailable)])
@@ -345,14 +349,17 @@ final class SyncTransportContractTests: XCTestCase {
     }
 
     func testNothingHappensAfterTheGateClosed() async throws {
-        try await a.save(items[0], "1")
-        let page = b.transport.holdNext(.fetch)
-        let fetched = Task { [b] in try await b.fetch() }
-        await page.reached()
-        // The gate opens again at once, on the same account: only the generation differs.
-        b.reopenGate()
-        await page.release()
-        await assertThrows(.stalePermit) { try await fetched.value }
+        for hasZone in [false, true] {
+            if hasZone { try await a.save(items[0], "1") } else { server.deleteZone(Self.library) }
+            let page = b.transport.holdNext(.fetch)
+            let fetched = Task { [b] in try await b.fetch() }
+            await page.reached()
+            // The gate opens again at once, on the same account: only the generation differs.
+            b.reopenGate()
+            await page.release()
+            await assertThrows(.stalePermit) { try await fetched.value }
+            server.createZone(Self.library)
+        }
         XCTAssertEqual(b.pages, [])
         XCTAssertNil(b.state)
         for (point, saved) in [(InMemorySyncTransport.Hold.Point.request, nil), (.reply, "1")] {
@@ -463,7 +470,8 @@ final class SyncTransportContractTests: XCTestCase {
 
     func testAnInjectedTimeoutOrCancelRetiresTheEngineAsARealOneDoes() async throws {
         try await a.save(items[0], "1")
-        for (error, commits) in [(SyncTransportError.timedOut, false), (.cancelled, false), (.networkUnavailable, true)] {
+        for (error, commits) in [(SyncTransportError.timedOut, false), (.cancelled, false), (.stalePermit, false),
+                                 (.networkUnavailable, true)] {
             for call in [InMemorySyncTransport.Call.fetch, .send] {
                 let mac = Mac(server, "B")
                 _ = try await mac.fetch()
@@ -484,9 +492,12 @@ final class SyncTransportContractTests: XCTestCase {
     }
 
     func testAStatementSentBeforeTheFirstFetchNeedsNoEngine() async throws {
-        for fetched in [false, true] {
+        for (fetched, refused) in [(false, false), (false, true), (true, false)] {
             let mac = Mac(server, "founder", clock: clock)
             if fetched { _ = try await mac.fetch() }
+            // A fetch that never started is not the first one.
+            let stale = try mac.permit(account: "another-account")
+            if refused { await assertThrows(.stalePermit) { try await mac.transport.fetch(zone: Self.library, permit: stale, sink: mac) } }
             let hold = mac.transport.holdNext(.send, at: .request, ignoringCancel: true)
             let sent = Task { try await mac.send(append(over: nil)) }
             try await giveUp(hold)

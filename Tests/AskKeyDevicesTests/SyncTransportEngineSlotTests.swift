@@ -27,10 +27,10 @@ final class SyncTransportEngineSlotTests: XCTestCase {
         addTeardownBlock { watchdog.cancel() }
     }
 
-    private func run(_ library: SyncID = library, account: String = "synthetic-account",
+    private func run(_ library: SyncID = library, account: String = "synthetic-account", sending: DeviceSendPermit? = nil,
                      _ call: @escaping @Sendable (Engine) async throws -> Void = { _ in }) async -> SyncTransportError? {
         do {
-            let permit = SyncPermit(try access.permit(), libraryID: library, userRecordName: account)
+            let permit = SyncPermit(try sending ?? access.permit(), libraryID: library, userRecordName: account)
             try await slot.run(permit, make: { delivery in
                 XCTAssertNil(engine, "two engines at once")
                 let new = Engine(delivery)
@@ -103,6 +103,22 @@ final class SyncTransportEngineSlotTests: XCTestCase {
         }
     }
 
+    /// The gate stays open: only the binding that the permit was issued under is gone.
+    func testAnEngineDoesNotOutliveItsBinding() async throws {
+        final class Binding: @unchecked Sendable { var stands = true }
+        let binding = Binding()
+        let bound = await run(sending: try access.permit { binding.stands })
+        XCTAssertNil(bound)
+        let old = try XCTUnwrap(delivery)
+        binding.stands = false
+        XCTAssertNoThrow(try access.permit(), "the gate is open")
+        // The same library is joined again, under a permit of the new binding.
+        let next = await run { _ in XCTAssertThrowsError(try old.checked {}) }
+        XCTAssertNil(next)
+        XCTAssertEqual(built, 2)
+        XCTAssertTrue(try mayCommit())
+    }
+
     func testACallerThatIsAlreadyCancelledLeavesTheEngineAsItIs() async throws {
         _ = await run()
         let cancelled = Task {
@@ -129,15 +145,10 @@ final class SyncTransportEngineSlotTests: XCTestCase {
         let second = await run()
         XCTAssertEqual(second, .notResponding, "one engine call at a time")
         XCTAssertFalse(slot.isStuck)
-        clock.advance(by: .seconds(600))
-        while (try? mayCommit()) == true { await Task.yield() }
-        // The grace starts counting once the deadline has been noticed.
-        while !slot.isStuck {
-            clock.advance(by: .seconds(10))
-            await Task.yield()
-        }
+        clock.advance(by: .seconds(610))
         let reason = await ended.value
         XCTAssertEqual(reason, .timedOut)
+        XCTAssertTrue(slot.isStuck)
         let refused = await run(SyncID(rawValue: Data(repeating: 9, count: 16))!)
         XCTAssertEqual(refused, .notResponding, "whatever the library")
         XCTAssertEqual(built, 1)

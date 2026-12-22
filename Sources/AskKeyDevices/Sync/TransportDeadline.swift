@@ -62,7 +62,8 @@ package final class SyncTransportAttempt: @unchecked Sendable {
 package struct SyncTransportDeadline: Sendable {
     /// The limit of every call that is not given a longer one.
     package static let standard: Duration = .seconds(600)
-    /// How long a cancelled call may take to return.
+    /// How long a cancelled call may take to return, from the cancel or, if that came later, from
+    /// the deadline.
     static let grace: Duration = .seconds(10)
 
     let clock: any Clock<Duration>
@@ -70,9 +71,9 @@ package struct SyncTransportDeadline: Sendable {
     /// `clock` must not count sleep.
     package init(clock: any Clock<Duration> = SuspendingClock()) { self.clock = clock }
 
-    private enum Event<Value: Sendable>: Sendable {
+    private enum Event<Value: Sendable, Instant: Sendable>: Sendable {
         case returned(Result<Value, any Error>)
-        case stopped(SyncTransportError)
+        case stopped(SyncTransportError, at: Instant)
         case graceOver
     }
 
@@ -86,15 +87,17 @@ package struct SyncTransportDeadline: Sendable {
         // For a caller that is already cancelled, `onCancel` runs before the operation.
         try await withTaskCancellationHandler {
             try attempt.checked {}
-            return try await start(attempt, limit: limit, call).value
+            return try await start(clock, attempt, limit: limit, call).value
         } onCancel: { attempt.cancel() }
     }
 
-    private func start<Value: Sendable>(_ attempt: SyncTransportAttempt, limit: Duration,
-                                        _ call: @escaping @Sendable () async throws -> Value) -> Task<Value, any Error> {
-        let (events, signal) = AsyncStream<Event<Value>>.makeStream()
-        attempt.whenStopped { signal.yield(.stopped($0)) }
-        let deadline = Self.timer(clock, after: limit) { attempt.stop(.timedOut) }
+    private func start<Value: Sendable, C: Clock<Duration>>(
+        _ clock: C, _ attempt: SyncTransportAttempt, limit: Duration, _ call: @escaping @Sendable () async throws -> Value
+    ) -> Task<Value, any Error> {
+        let (events, signal) = AsyncStream<Event<Value, C.Instant>>.makeStream()
+        let end = clock.now.advanced(by: limit)
+        attempt.whenStopped { signal.yield(.stopped($0, at: min(clock.now, end))) }
+        let deadline = Self.timer(clock, at: end) { attempt.stop(.timedOut) }
         let work = Task {
             do { signal.yield(.returned(.success(try await call()))) } catch { signal.yield(.returned(.failure(error))) }
         }
@@ -113,10 +116,10 @@ package struct SyncTransportDeadline: Sendable {
                     await work.value
                     if let stopped { throw SyncTransportAttempt.Stopped(reason: stopped, stillRunning: nil) }
                     return try result.get()
-                case .stopped(let reason):
+                case .stopped(let reason, let instant):
                     stopped = reason
-                    grace = Self.timer(clock, after: Self.grace) { signal.yield(.graceOver) }
                     work.cancel()
+                    grace = Self.timer(clock, at: instant.advanced(by: Self.grace)) { signal.yield(.graceOver) }
                 case .graceOver:
                     throw SyncTransportAttempt.Stopped(reason: stopped ?? .timedOut, stillRunning: work)
                 }
@@ -125,12 +128,10 @@ package struct SyncTransportDeadline: Sendable {
         }
     }
 
-    /// Starts counting now, not when its task first runs.
-    private static func timer<C: Clock<Duration>>(_ clock: C, after interval: Duration,
+    private static func timer<C: Clock<Duration>>(_ clock: C, at instant: C.Instant,
                                                   _ fire: @escaping @Sendable () -> Void) -> Task<Void, Never> {
-        let deadline = clock.now.advanced(by: interval)
-        return Task {
-            do { try await clock.sleep(until: deadline, tolerance: nil) } catch { return }
+        Task {
+            do { try await clock.sleep(until: instant, tolerance: nil) } catch { return }
             // A cancel after the sleep has returned does not show as its error.
             if !Task.isCancelled { fire() }
         }
