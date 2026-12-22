@@ -13,13 +13,16 @@ package struct SyncOutboundPayload: Codable, Equatable, Sendable {
     package var plan: SyncResolutionPlan?
     /// The branch a Keep turns this Mac's waiting change into (`HeldModel.swift`).
     package var held: SyncHeldPlan?
+    /// A statement on its way to the server, under its own record name (`ChainStorage.swift`).
+    package var append: SyncPendingAppend?
 
     init(intent: SyncIntent? = nil, built: SyncBuiltVersion? = nil, plan: SyncResolutionPlan? = nil,
-         held: SyncHeldPlan? = nil) {
+         held: SyncHeldPlan? = nil, append: SyncPendingAppend? = nil) {
         self.intent = intent
         self.built = built
         self.plan = plan
         self.held = held
+        self.append = append
     }
 
     init(encoded: Data) throws {

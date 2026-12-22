@@ -1,0 +1,248 @@
+import AskKeyDevicesTestSupport
+import AskKeyTestSupport
+import CryptoKit
+import XCTest
+@testable import AskKeyAppKit
+@testable import AskKeyDevices
+@testable import AskKeyVault
+
+/// One Mac of a synced library: a real temporary library, software keys that count their approval
+/// signatures, and an in-memory transport on a server the test shares between Macs. Synthetic values only.
+@MainActor
+final class SyncTestMac {
+    nonisolated static let account = "synthetic-account"
+    nonisolated static let libraryID = SyncID(rawValue: Data(repeating: 7, count: 16))!
+
+    /// Counts what the approval key signs.
+    final class Identity: DeviceIdentity, @unchecked Sendable {
+        let base = SoftwareDeviceIdentity()
+        private let lock = NSLock()
+        private var signed = 0
+        var approvals: Int { lock.withLock { signed } }
+
+        var messagePublicKey: P256.Signing.PublicKey { base.messagePublicKey }
+        var agreementPublicKey: P256.KeyAgreement.PublicKey { base.agreementPublicKey }
+        var approvalPublicKey: P256.Signing.PublicKey { base.approvalPublicKey }
+        var latticeKeys: DeviceLatticeKeys? { base.latticeKeys }
+        var frozenCard: DeviceCard? { base.frozenCard }
+        func decapsulate(_ encapsulation: Data) throws -> SymmetricKey { try base.decapsulate(encapsulation) }
+        func signWithMessageKey(_ data: Data) throws -> Data { try base.signWithMessageKey(data) }
+        func openHPKE(_ ciphertext: Data, encapsulatedKey: Data, info: Data, preSharedKey: HPKEPreSharedKey?) throws -> Data {
+            try base.openHPKE(ciphertext, encapsulatedKey: encapsulatedKey, info: info, preSharedKey: preSharedKey)
+        }
+        func signWithApprovalKey(_ data: Data, reason: String) async throws -> Data {
+            lock.withLock { signed += 1 }
+            return try await base.signWithApprovalKey(data, reason: reason)
+        }
+    }
+
+    let name: String
+    let library: AgentAccessPolicyTestLibrary
+    let identity = Identity()
+    let clock = ManualDeviceClock(Date(timeIntervalSince1970: 1_800_000_000))
+    let backend: FakeDeviceServicesBackend
+    let server: InMemorySyncServer
+    private(set) var transport: InMemorySyncTransport!
+    private(set) var coordinator: SyncCoordinator!
+    private var headCounter: UInt64 = 0
+
+    var vault: Vault { library.vault }
+    var card: DeviceCard { identity.frozenCard! }
+    var member: SyncStatement.Member { .init(card: card, headID: Self.digest("head \(name)").id, displayName: name) }
+    var admission: SyncDigest { get throws { try XCTUnwrap(vault.syncBinding()?.admission.flatMap(SyncDigest.init(rawValue:))) } }
+    var pass: SyncChainPass { get async throws { let pass = await coordinator.pass; return try XCTUnwrap(pass) } }
+    /// The bytes of a statement stored and not yet settled.
+    var stored: Data? { get throws { try vault.store.readSyncTables { try $0.pendingAppend()?.statement } } }
+
+    init(_ name: String, on server: InMemorySyncServer) throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
+        (self.name, self.server) = (name, server)
+        library = try AgentAccessPolicyTestLibrary()
+        try identity.base.freeze(platform: .macOS)
+        backend = FakeDeviceServicesBackend(clock: clock)
+        try vault.beginManagementSession(using: .allow)
+        openGate()
+        backend.syncTransport = { [weak self] state in
+            let transport = InMemorySyncTransport(server: server, device: name, state: state?.data, clock: ManualAwakeClock())
+            XCTAssertEqual(state?.library ?? Self.libraryID, Self.libraryID)
+            MainActor.assumeIsolated { self?.transport = transport }
+            return transport
+        }
+    }
+
+    nonisolated static func digest(_ text: String) -> SyncDigest { SyncDigest(rawValue: Data(SHA256.hash(data: Data(text.utf8))))! }
+
+    func openGate(account: String = SyncTestMac.account) {
+        vault.deviceAccess.finishRecheck(vault.deviceAccess.beginRecheck(), account: account) { true }
+    }
+
+    func reopenGate() {
+        vault.deviceAccess.invalidateAccount()
+        openGate()
+    }
+
+    /// Starts a binding and its coordinator.
+    func begin(over wrap: (@Sendable (any SyncTransport) -> any SyncTransport)? = nil) throws {
+        _ = try vault.beginSyncBinding(libraryID: Self.libraryID, userRecordName: Self.account)
+        if let wrap, let make = backend.syncTransport { backend.syncTransport = { wrap(make($0)) } }
+        try launch()
+    }
+
+    /// A new coordinator and transport over what is stored, as after a crash.
+    func relaunch() async throws {
+        await coordinator.stop()
+        try launch()
+    }
+
+    private func launch() throws {
+        coordinator = try XCTUnwrap(SyncCoordinator(vault: vault, backend: backend, identity: identity))
+    }
+
+    func close() async throws {
+        await coordinator?.stop()
+        try library.close()
+    }
+
+    var authorization: SyncSignatureAuthorization {
+        SyncSignatureAuthorization(vault: vault) { _, _ in .authenticated(.allow) }
+    }
+
+    func grant(_ operations: SyncApprovedOperation...) async throws -> SyncSignatureGrant {
+        try await authorization.grant(Set(operations), in: Self.libraryID, reason: "synthetic")
+    }
+
+    /// What T12's commit does for the binding.
+    func becomeMember() throws {
+        try vault.initializeSyncPermissions(libraryID: Self.libraryID, allowRemote: true, bindings: [])
+    }
+
+    func found() async throws {
+        try begin()
+        let grant = try await grant(.found(member))
+        try await coordinator.found(member, approvedBy: grant)
+        try becomeMember()
+    }
+
+    nonisolated static func transcript(_ name: String) -> SyncDigest { digest("transcript \(name)") }
+
+    /// A consent to add `other`.
+    func consent(toAdd other: SyncTestMac) async throws -> SyncSignatureGrant {
+        try await grant(.add(other.member, enrollmentTag: SyncEnrollmentDerivation.enrollmentTag(transcript: Self.transcript(other.name))))
+    }
+
+    @discardableResult
+    func add(_ other: SyncTestMac, approvedBy grant: SyncSignatureGrant? = nil) async throws -> SyncStatement {
+        let (member, transcript) = (other.member, Self.transcript(other.name))
+        let tag = SyncEnrollmentDerivation.enrollmentTag(transcript: transcript)
+        let consent = if let grant { grant } else { try await consent(toAdd: other) }
+        return try await coordinator.append(approvedBy: consent) { pass in
+            SyncChainDraft(body: .add(member, enrollmentTag: tag, enrollerHeadCounter: 1), epochKeys: pass.keyring.epochKeys,
+                           transcript: transcript)
+        }
+    }
+
+    /// Joins after `member` added this Mac.
+    func join(addedBy member: SyncTestMac) async throws {
+        try begin()
+        let joined = try await coordinator.join(transcript: Self.transcript(name), addedBy: member.card)
+        XCTAssertTrue(joined)
+        try becomeMember()
+        try await coordinator.refresh()
+    }
+
+    @discardableResult
+    func remove(_ target: SyncDigest) async throws -> SyncStatement {
+        try await coordinator.append { pass in
+            guard pass.chain.state.isMember(target) else { return nil }
+            let epoch = pass.chain.state.newestEpoch + 1
+            return SyncChainDraft(body: .remove(target: target, exposure: .replacedOrReset, newEpoch: epoch, departed: [], recoveryKey: .keep),
+                                  epochKeys: pass.keyring.epochKeys.merging([epoch: SymmetricKey(size: .bits256)]) { $1 })
+        }
+    }
+
+    @discardableResult
+    func rotate() async throws -> SyncStatement {
+        try await coordinator.append { pass in
+            let epoch = pass.chain.state.newestEpoch + 1
+            return SyncChainDraft(body: .rotate(leaves: pass.chain.state.pendingLeaves, newEpoch: epoch, departed: [], recoveryKey: .keep),
+                                  epochKeys: pass.keyring.epochKeys.merging([epoch: SymmetricKey(size: .bits256)]) { $1 })
+        }
+    }
+
+    /// A head this Mac writes about its chain, or about any position and digest, and as its own or, as a
+    /// forgery, as another member's.
+    func head(at position: UInt32? = nil, digest: SyncDigest? = nil, epoch: UInt32? = nil,
+              as claimed: SyncTestMac? = nil) async throws -> SyncFetchedRecord {
+        let pass = try await pass
+        headCounter += 1
+        let author = claimed ?? self
+        let head = try SyncHead.make(libraryID: Self.libraryID, headID: author.member.headID, memberAdmission: author.admission,
+                                     counter: claimed == nil ? headCounter : 100,
+                                     epoch: epoch ?? pass.chain.state.newestEpoch, chainPosition: position ?? pass.chain.state.position,
+                                     chainDigest: digest ?? pass.chain.tip.digest, writtenAt: clock.now(), versions: [], branches: [],
+                                     identity: identity)
+        let key = try XCTUnwrap(pass.keyring.epochKeys[head.epoch] ?? pass.keyring.epochKeys[1])
+        let sealed = try head.sealed(contentKey: SyncKeys.contentKey(epochKey: key, libraryID: Self.libraryID, epoch: head.epoch))
+        return SyncFetchedRecord(type: .head, name: SyncRecordName.head(head.headID).text, formatVersion: 1, epoch: Int64(head.epoch),
+                                 body: sealed, systemFields: Data())
+    }
+}
+
+private extension SyncDigest {
+    var id: SyncID { SyncID(rawValue: rawValue.prefix(16))! }
+}
+
+/// Runs `body` with Macs on one server, and closes them all.
+@MainActor
+class SyncCoordinatorTestCase: XCTestCase {
+    let server = InMemorySyncServer()
+    private(set) var macs: [SyncTestMac] = []
+
+    override func setUp() async throws {
+        // A call that never returns must fail the run, not hang it.
+        let watchdog = Task.detached {
+            try await Task.sleep(for: .seconds(90))
+            fatalError("a call is still running")
+        }
+        addTeardownBlock { watchdog.cancel() }
+    }
+
+    override func tearDown() async throws {
+        for mac in macs { try await mac.close() }
+        macs = []
+    }
+
+    func mac(_ name: String, on other: InMemorySyncServer? = nil) throws -> SyncTestMac {
+        let mac = try SyncTestMac(name, on: other ?? server)
+        macs.append(mac)
+        return mac
+    }
+
+    /// A founds, and adds each of the others, who then join.
+    func library(_ names: String...) async throws -> [SyncTestMac] {
+        let macs = try names.map { try mac($0) }
+        try await macs[0].found()
+        for other in macs.dropFirst() {
+            try await macs[0].add(other)
+            try await other.join(addedBy: macs[0])
+        }
+        for mac in macs { try await mac.coordinator.refresh() }
+        return macs
+    }
+
+    func assertThrows<T>(_ expected: some Error, file: StaticString = #filePath, line: UInt = #line,
+                         _ body: () async throws -> T) async {
+        do {
+            _ = try await body()
+            XCTFail("expected \(expected)", file: file, line: line)
+        } catch {
+            XCTAssertEqual(String(reflecting: error), String(reflecting: expected), file: file, line: line)
+        }
+    }
+
+    func record(_ name: SyncRecordName) throws -> SyncFetchedRecord {
+        try XCTUnwrap(server.records(in: SyncTestMac.libraryID).first { $0.name == name.text })
+    }
+
+    func insert(_ record: SyncFetchedRecord) { server.insert(record, in: SyncTestMac.libraryID) }
+}

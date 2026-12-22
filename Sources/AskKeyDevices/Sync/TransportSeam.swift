@@ -22,9 +22,9 @@ public protocol SyncTransport: Sendable {
     /// batch names, and they are final. A call that failed as a whole is reported in each of them.
     /// A record that `failed` may still have reached the server.
     ///
-    /// A statement batch sent before the transport's first `fetch` goes out as a plain operation,
-    /// without an engine: the founder's Found, and the Leave of a joining Mac that cancels. A member
-    /// always fetches before it sends.
+    /// A statement batch sent before the transport's first `fetch` of that library goes out as a
+    /// plain operation, without an engine: the founder's Found, and the Leave of a joining Mac that
+    /// cancels. A member always fetches before it sends.
     func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome]
 
     /// The records with these names. A name the server says has no record is left out.
@@ -72,7 +72,9 @@ public extension SyncTransport {
 /// The transport makes each call under the permit's gate lock, which device storage and phone
 /// approvals take too. Keep it to one short storage transaction, and never take the agent's
 /// exclusive change inside it: a local change that holds that one can be waiting for the gate.
-public protocol SyncInboundSink: Sendable {
+///
+/// An object, which its owner keeps: a transport holds it weakly between calls.
+public protocol SyncInboundSink: AnyObject, Sendable {
     /// Commits the page in one transaction. A page arrives again if the transport state that covers
     /// it was not committed.
     func stage(_ page: SyncInboundPage) throws

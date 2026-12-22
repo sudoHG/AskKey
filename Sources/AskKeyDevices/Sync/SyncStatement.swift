@@ -151,6 +151,13 @@ public struct SyncStatement: Hashable, Sendable {
         return try SyncStatement(bytes: signed + pairs)
     }
 
+    /// The statement an approval signature over `data` would sign, with blank pairs; nil if `data` is
+    /// not `S("statement approval") ‖ U`.
+    public static func approved(by data: Data) -> SyncStatement? {
+        guard data.starts(with: approvalLabel) else { return nil }
+        return try? SyncStatement(bytes: data.dropFirst(approvalLabel.count) + Data(count: 2 * HybridSignature.byteCount))
+    }
+
     /// The message pair verifies over `S("statement") ‖ U` under the card's message keys and, where
     /// the type needs one, the approval pair over `S("statement approval") ‖ U` under its approval
     /// keys, each with a low `s`. The card is the signer admission's, which the chain resolves; a

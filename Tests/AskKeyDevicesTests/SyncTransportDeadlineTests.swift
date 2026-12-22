@@ -133,6 +133,15 @@ final class SyncTransportDeadlineTests: XCTestCase {
         assertEnded(attempt, .timedOut)
     }
 
+    /// However late the deadline is noticed.
+    func testTheGraceCountsFromTheDeadline() async throws {
+        let call = EngineCall(honorsCancel: false)
+        let task = try await start(call)
+        clock.advance(by: .seconds(610))
+        await assertStopped(task, .timedOut, returned: false)
+        call.end(.success("later"))
+    }
+
     func testACancelIsNotATimeout() async throws {
         let first = EngineCall(honorsCancel: true)
         let byCaller = try await start(first)

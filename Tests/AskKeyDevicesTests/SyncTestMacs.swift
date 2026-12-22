@@ -108,8 +108,10 @@ final class SyncTestMacs: @unchecked Sendable {
                           branches: [], identity: identity(name))
     }
 
+    /// The chain of a Mac that followed Found last, unless the test says otherwise.
     func chain(_ statements: [SyncStatement]? = nil, chosen: Set<SyncDigest> = [],
                following: SyncDigest? = nil) throws -> SyncChain {
-        try SyncChain(statements: statements ?? self.statements, found: found.digest, chosen: chosen, following: following)
+        try SyncChain(statements: statements ?? self.statements, found: found.digest, chosen: chosen,
+                      following: following ?? found.digest)
     }
 }

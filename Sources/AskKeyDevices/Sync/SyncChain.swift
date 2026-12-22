@@ -4,12 +4,16 @@ import Foundation
 /// no keys, and the same result in any delivery order (credential-sync spec → Membership
 /// statements → The chain rule).
 ///
-/// Every statement whose ancestry reaches the chain's Found is checked against the state its
-/// predecessor produces, so each valid statement has exactly one state, whichever branch it is
-/// on. The followed path then runs from Found through the single valid child of each statement,
-/// or, where two valid children make a **fork**, through the chosen one. A refused statement
-/// never makes a fork, and a position-0 statement other than this chain's Found is never one:
-/// it and its descendants are unlinked.
+/// The followed path runs from Found through the single valid child of each statement, or, where
+/// two valid children make a **fork**, through the chosen one. Every child of a statement on the
+/// path is checked against the state that statement produces. A refused statement never makes a
+/// fork, and a position-0 statement other than this chain's Found is never one: it and its
+/// descendants are unlinked.
+///
+/// Nothing below a child the path does not take is checked, because a departed Mac can extend
+/// such a branch without end. Only the state at the tip is kept, so both the memory and the work
+/// stay proportional to the statements. To look down another branch, build the chain that follows
+/// it.
 public struct SyncChain: Sendable {
     /// Two or more valid children of one statement on the followed path.
     public struct Fork: Hashable, Sendable {
@@ -23,7 +27,8 @@ public struct SyncChain: Sendable {
         public let isChosen: Bool
     }
 
-    /// Where a valid statement lies relative to the followed path.
+    /// Where a statement lies relative to the followed path. Below a child the path does not take,
+    /// this says nothing about whether the statement itself is valid.
     public enum Branch: Hashable, Sendable {
         case followed
         /// Below a child the Mac rejected: a sibling of a chosen child, or a child ignored
@@ -33,20 +38,22 @@ public struct SyncChain: Sendable {
         case competing
     }
 
-    private struct Link: Sendable {
-        let statement: SyncStatement
-        let state: SyncChainState
-    }
-
     public let libraryID: SyncID
     public let found: SyncStatement
     /// The followed path, from Found.
     public let path: [SyncStatement]
+    /// The state after the last statement on the followed path.
+    public let state: SyncChainState
     /// Forks on the followed path, in path order.
     public let forks: [Fork]
+    /// Every statement the chain rule admits, by digest: the path, and the other valid children of
+    /// its statements.
+    public let admitted: [SyncDigest: SyncStatement]
     /// Statements the chain rule refuses, each with the first rule it breaks; a refused
     /// statement's descendants are refused as `invalidPredecessor`.
     public let refusals: [SyncDigest: SyncChainViolation]
+    /// Statements below a valid child that the path does not take, which are not checked.
+    public let unexamined: Set<SyncDigest>
     /// Statements whose ancestry does not reach this chain's Found: a second Found and what
     /// follows it, or statements whose predecessor has not arrived.
     public let unlinked: Set<SyncDigest>
@@ -55,79 +62,57 @@ public struct SyncChain: Sendable {
     /// counts only while the path runs through a chosen branch: after a fork with a chosen child
     /// and before any later fork left with more than one competing child unchosen.
     public let ignored: Set<SyncDigest>
-    private let links: [SyncDigest: Link]
-    /// Each valid statement's valid children, ascending.
-    private let children: [SyncDigest: [SyncDigest]]
+    private let records: Records
 
-    /// Builds the chain from `found` over `statements` (duplicates allowed, in any order).
+    /// Builds the chain from `found` over `statements` and `verified` (duplicates allowed, in any
+    /// order). Throws `unknownStatement` unless `following` and every chosen statement are valid
+    /// statements of this chain: without one of them the path could stop before a Remove.
     ///
+    /// - `verified`: statements an earlier chain admitted. Their signatures are not checked again,
+    ///   every other rule is.
     /// - `chosen`: children the Mac chose at forks. A joining Mac passes the ancestry of its
     ///   Add and a restore that of its anchor, which choose every fork before them.
-    /// - `following`: the statement this Mac followed last. At a fork without a choice the path
-    ///   keeps to its ancestry, or a chosen statement's, so the Mac still applies its branch
-    ///   while frozen; such a fork stays open.
-    public init(statements: some Sequence<SyncStatement>, found: SyncDigest, chosen: Set<SyncDigest> = [],
-                following: SyncDigest? = nil) throws {
-        // Copies of one digest share `U`, so they differ only in their pairs; the first copy in
-        // byte order that the chain admits stands for the digest.
-        var copies = [SyncDigest: [SyncStatement]]()
-        for statement in statements { copies[statement.digest, default: []].append(statement) }
-        copies = copies.mapValues { $0.sorted { $0.bytes.lexicographicallyPrecedes($1.bytes) } }
-        let roots = (copies[found] ?? []).lazy.compactMap { copy in (try? SyncChainState(found: copy)).map { (copy, $0) } }
+    /// - `following`: the statement this Mac followed last, at first its own Found or Add. At a
+    ///   fork without a choice the path keeps to its ancestry, or a chosen statement's, so the Mac
+    ///   still applies its branch while frozen; such a fork stays open.
+    public init(statements: some Sequence<SyncStatement>, verified: some Sequence<SyncStatement> = [], found: SyncDigest,
+                chosen: Set<SyncDigest> = [], following: SyncDigest) throws {
+        var records = Records(statements, verified: verified)
+        let roots = (records.copies[found] ?? []).lazy.compactMap { copy in (try? SyncChainState(found: copy)).map { (copy, $0) } }
         guard let (root, base) = roots.first else { throw SyncChainViolation.foundInvalid }
-        var byPredecessor = [SyncDigest: [SyncDigest]]()
-        for (digest, versions) in copies where versions[0].kind != .found {
-            byPredecessor[versions[0].predecessor, default: []].append(digest)
-        }
+        records.verdicts[found] = .success(root)
 
-        var links = [root.digest: Link(statement: root, state: base)]
-        var children = [SyncDigest: [SyncDigest]]()
-        var refusals = [SyncDigest: SyncChainViolation]()
-        var queue = [root.digest]
-        var index = 0
-        while index < queue.count {
-            let parent = queue[index]
-            index += 1
-            let state = links[parent]?.state
-            for digest in (byPredecessor[parent] ?? []).sorted() {
-                queue.append(digest)
-                // A statement is valid only if its predecessor is.
-                guard let state else {
-                    refusals[digest] = .invalidPredecessor
-                    continue
-                }
-                var violation: SyncChainViolation?
-                for copy in copies[digest] ?? [] {
-                    do {
-                        links[digest] = Link(statement: copy, state: try state.appending(copy))
-                        break
-                    } catch {
-                        violation = violation ?? (error as? SyncChainViolation) ?? .badSignature
-                    }
-                }
-                if links[digest] != nil {
-                    children[parent, default: []].append(digest)
-                } else {
-                    refusals[digest] = violation
-                }
-            }
+        let anchors = chosen.union([following])
+        var preferred: Set<SyncDigest> = [found]
+        for anchor in anchors { preferred.formUnion(try records.line(to: anchor, above: preferred)) }
+        // Followed again, keeping every child it already took, until the admissions that Removes on
+        // the chosen branch ended stop growing; they only grow, so this ends.
+        var removed = Set<SyncDigest>()
+        var walk = Walk(from: root, base, &records, chosen: chosen, preferred: preferred, removed: removed)
+        while !walk.targets.isSubset(of: removed) {
+            removed.formUnion(walk.targets)
+            preferred.formUnion(walk.path.map(\.digest))
+            walk = Walk(from: root, base, &records, chosen: chosen, preferred: preferred, removed: removed)
         }
 
         libraryID = root.libraryID
         self.found = root
-        self.links = links
-        self.children = children
-        self.refusals = refusals
-        unlinked = Set(copies.keys).subtracting(links.keys).subtracting(refusals.keys)
-        let preferred = chosen.union([following].compactMap { $0 }).reduce(into: Set<SyncDigest>()) { line, tip in
-            line.formUnion(Self.ancestry(of: tip, links: links) ?? [])
+        (path, state, forks, ignored) = (walk.path, walk.state, walk.forks, walk.ignored)
+        admitted = records.verdicts.compactMapValues { try? $0.get() }
+        var refusals = records.verdicts.compactMapValues { verdict in
+            if case .failure(let violation) = verdict { violation } else { nil }
         }
-        (path, forks, ignored) = Self.follow(from: root.digest, links: links, children: children, chosen: chosen,
-                                             preferred: preferred)
+        let refused = records.descendants(of: refusals.keys)
+        for digest in refused { refusals[digest] = .invalidPredecessor }
+        self.refusals = refusals
+        unexamined = records.descendants(of: Set(admitted.keys).subtracting(walk.path.map(\.digest)))
+        unlinked = Set(records.copies.keys).subtracting(admitted.keys).subtracting(refusals.keys).subtracting(unexamined)
+        self.records = records
+        for anchor in anchors where admitted[anchor] == nil {
+            guard state(after: anchor) != nil else { throw SyncChainViolation.unknownStatement }
+        }
     }
 
-    /// The state after the last statement on the followed path.
-    public var state: SyncChainState { links[path[path.count - 1].digest]!.state }
     /// The newest statement on the followed path.
     public var tip: SyncStatement { path[path.count - 1] }
     /// A fork that is not chosen freezes the Mac until the person chooses.
@@ -138,21 +123,28 @@ public struct SyncChain: Sendable {
         Int(exactly: position).flatMap { $0 < path.count ? path[$0] : nil }
     }
 
-    /// Whether the chain rule admits this statement, on any branch.
-    public func isValid(_ digest: SyncDigest) -> Bool { links[digest] != nil }
+    /// The state after a statement on any branch, or nil unless the chain rule admits it. Computed
+    /// anew for each call, along its ancestry.
+    public func state(after digest: SyncDigest) -> SyncChainState? {
+        guard let line = try? records.line(to: digest, above: [found.digest]),
+              var state = try? SyncChainState(found: found) else { return nil }
+        for digest in line {
+            guard let statement = try? records.verdict(on: digest, after: state).get(),
+                  let next = try? state.appending(statement, isVerified: true) else { return nil }
+            state = next
+        }
+        return state
+    }
 
-    /// The state after a valid statement on any branch, as a chooser or restore shows it.
-    public func state(after digest: SyncDigest) -> SyncChainState? { links[digest]?.state }
-
-    /// Where a valid statement lies; nil unless the chain rule admits it.
+    /// Where a statement lies; nil if its ancestry does not reach this chain's Found, or if the
+    /// chain rule refuses it or the statement where that ancestry leaves the path.
     public func branch(of digest: SyncDigest) -> Branch? {
-        guard let line = Self.ancestry(of: digest, links: links) else { return nil }
         let onPath = Set(path.map(\.digest))
-        guard let leaving = line.firstIndex(where: { !onPath.contains($0) }) else { return .followed }
-        let child = line[leaving]
+        guard let line = try? records.line(to: digest, above: onPath) else { return nil }
+        guard let child = line.first else { return .followed }
+        guard let leaving = admitted[child] else { return nil }
         if ignored.contains(child) { return .rejected }
-        let fork = forks.first { $0.predecessor == line[leaving - 1] }
-        return fork?.isChosen == true ? .rejected : .competing
+        return forks.first { $0.predecessor == leaving.predecessor }?.isChosen == true ? .rejected : .competing
     }
 
     /// The digests from position 0 to `digest` along predecessor links, or nil if a link is
@@ -171,66 +163,121 @@ public struct SyncChain: Sendable {
         }
         return line.reversed()
     }
+}
 
-    private static func ancestry(of digest: SyncDigest, links: [SyncDigest: Link]) -> [SyncDigest]? {
-        var line = [SyncDigest]()
-        var next = digest
-        while let link = links[next] {
-            line.append(next)
-            guard link.statement.position > 0 else { return line.reversed() }
-            next = link.statement.predecessor
-        }
-        return nil
+/// The statements a chain is built from, and what the chain rule said about those it examined.
+private struct Records: Sendable {
+    /// Copies of one digest share `U`, so they differ only in their pairs; the first copy in byte
+    /// order that the chain admits stands for the digest. A verified one stands alone.
+    let copies: [SyncDigest: [SyncStatement]]
+    private let verified: Set<SyncDigest>
+    /// Each statement's children by its predecessor field, ascending.
+    private let children: [SyncDigest: [SyncDigest]]
+    var verdicts = [SyncDigest: Result<SyncStatement, SyncChainViolation>]()
+
+    init(_ statements: some Sequence<SyncStatement>, verified: some Sequence<SyncStatement>) {
+        let kept = Dictionary(verified.map { ($0.digest, [$0]) }, uniquingKeysWith: { first, _ in first })
+        copies = Dictionary(grouping: statements, by: \.digest)
+            .mapValues { $0.sorted { $0.bytes.lexicographicallyPrecedes($1.bytes) } }
+            .merging(kept) { _, kept in kept }
+        self.verified = Set(kept.keys)
+        children = Dictionary(grouping: copies.values.map { $0[0] }.filter { $0.kind != .found }, by: \.predecessor)
+            .mapValues { $0.map(\.digest).sorted() }
     }
 
-    /// Follows the path from Found. At a fork it takes the chosen child, else the preferred one
-    /// (on the ancestry of a chosen statement or of this Mac's last followed one), else stops.
-    /// A fork's other children signed by an admission that a Remove on the chosen branch ended
-    /// are ignored. Removes are collected only while the path runs through a chosen branch: from
-    /// a fork with a chosen child until a later fork with no choice and more than one competing
-    /// child, so a Remove below a fork the person never chose cannot hide that fork. The path is
-    /// followed again, keeping every child it already took, until the collected admissions stop
-    /// growing; they only grow, so this ends.
-    private static func follow(from root: SyncDigest, links: [SyncDigest: Link], children: [SyncDigest: [SyncDigest]],
-                               chosen: Set<SyncDigest>, preferred: Set<SyncDigest>)
-        -> ([SyncStatement], [Fork], Set<SyncDigest>) {
-        var removed = Set<SyncDigest>()
-        var preferred = preferred
-        while true {
-            var path = [links[root]!.statement]
-            var forks = [Fork]()
-            var ignored = Set<SyncDigest>()
-            var targets = Set<SyncDigest>()
-            var onChosenBranch = false
-            var current = root
-            while let candidates = children[current], !candidates.isEmpty {
-                var next = candidates.count == 1 ? candidates[0] : nil
-                if candidates.count > 1 {
-                    let choice = candidates.first { chosen.contains($0) }
-                    let kept = choice ?? candidates.first { preferred.contains($0) }
-                    let competing = candidates.filter {
-                        $0 == kept || chosen.contains($0) || !removed.contains(links[$0]!.statement.signer)
-                    }
-                    ignored.formUnion(Set(candidates).subtracting(competing))
-                    if competing.count > 1 {
-                        forks.append(Fork(predecessor: current, children: competing, followed: kept, isChosen: choice != nil))
-                    }
-                    if choice != nil {
-                        onChosenBranch = true
-                    } else if competing.count > 1 {
-                        onChosenBranch = false
-                    }
-                    next = kept ?? (competing.count == 1 ? competing[0] : nil)
-                }
-                guard let next else { break }
-                let statement = links[next]!.statement
-                if onChosenBranch, let target = statement.removalTarget { targets.insert(target) }
-                path.append(statement)
-                current = next
+    func children(of digest: SyncDigest) -> [SyncDigest] { children[digest] ?? [] }
+
+    func descendants(of digests: some Sequence<SyncDigest>) -> Set<SyncDigest> {
+        var queue = digests.flatMap(children(of:))
+        var index = 0
+        while index < queue.count {
+            queue += children(of: queue[index])
+            index += 1
+        }
+        return Set(queue)
+    }
+
+    /// The digests from below `known` to `digest`, along predecessor fields alone. Throws unless
+    /// they reach `known`. A digest covers its predecessor, so the walk ends.
+    func line(to digest: SyncDigest, above known: Set<SyncDigest>) throws -> [SyncDigest] {
+        var line = [SyncDigest]()
+        var next = digest
+        while !known.contains(next) {
+            guard let statement = copies[next]?.first, statement.kind != .found else { throw SyncChainViolation.unknownStatement }
+            line.append(next)
+            next = statement.predecessor
+        }
+        return line.reversed()
+    }
+
+    /// The copy the chain rule admits after `state`, or why it refuses them all.
+    func verdict(on digest: SyncDigest, after state: SyncChainState) -> Result<SyncStatement, SyncChainViolation> {
+        if let known = verdicts[digest] { return known }
+        var violation: SyncChainViolation?
+        for copy in copies[digest] ?? [] {
+            do {
+                _ = try state.appending(copy, isVerified: verified.contains(digest))
+                return .success(copy)
+            } catch {
+                violation = violation ?? (error as? SyncChainViolation) ?? .badSignature
             }
-            if targets.isSubset(of: removed) { return (path, forks, ignored) }
-            removed.formUnion(targets)
-            preferred.formUnion(path.map(\.digest))
+        }
+        return .failure(violation ?? .unknownStatement)
+    }
+
+    /// The valid children of the statement that `state` follows, ascending.
+    mutating func validChildren(after state: SyncChainState) -> [SyncStatement] {
+        children(of: state.digest).compactMap {
+            let verdict = verdict(on: $0, after: state)
+            verdicts[$0] = verdict
+            return try? verdict.get()
+        }
+    }
+}
+
+/// The path from Found, followed once. At a fork it takes the chosen child, else the preferred one
+/// (on the ancestry of a chosen statement or of this Mac's last followed one), else stops. A
+/// fork's other children signed by an admission in `removed` are ignored. Removes are collected
+/// only while the path runs through a chosen branch: from a fork with a chosen child until a later
+/// fork with no choice and more than one competing child, so a Remove below a fork the person
+/// never chose cannot hide that fork.
+private struct Walk {
+    private(set) var path: [SyncStatement]
+    private(set) var state: SyncChainState
+    private(set) var forks = [SyncChain.Fork]()
+    private(set) var ignored = Set<SyncDigest>()
+    /// The admissions that Removes on the chosen branch end.
+    private(set) var targets = Set<SyncDigest>()
+
+    init(from root: SyncStatement, _ base: SyncChainState, _ records: inout Records, chosen: Set<SyncDigest>,
+         preferred: Set<SyncDigest>, removed: Set<SyncDigest>) {
+        (path, state) = ([root], base)
+        var onChosenBranch = false
+        while true {
+            let candidates = records.validChildren(after: state)
+            var next = candidates.first
+            if candidates.count > 1 {
+                let choice = candidates.first { chosen.contains($0.digest) }
+                let kept = choice ?? candidates.first { preferred.contains($0.digest) }
+                let competing = candidates.filter {
+                    $0.digest == kept?.digest || chosen.contains($0.digest) || !removed.contains($0.signer)
+                }
+                ignored.formUnion(Set(candidates.map(\.digest)).subtracting(competing.map(\.digest)))
+                if competing.count > 1 {
+                    forks.append(.init(predecessor: state.digest, children: competing.map(\.digest), followed: kept?.digest,
+                                       isChosen: choice != nil))
+                }
+                if choice != nil {
+                    onChosenBranch = true
+                } else if competing.count > 1 {
+                    onChosenBranch = false
+                }
+                next = kept ?? (competing.count == 1 ? competing[0] : nil)
+            }
+            guard let next, let after = try? state.appending(next, isVerified: true) else { return }
+            if onChosenBranch, let target = next.removalTarget { targets.insert(target) }
+            path.append(next)
+            state = after
         }
     }
 }

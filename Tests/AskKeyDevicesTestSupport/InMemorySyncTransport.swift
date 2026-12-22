@@ -67,12 +67,14 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         let failure: Failure?
         let hold: Hold?
 
-        /// One round trip. The server does its work only while the call has its authority. The
-        /// caller must take the answer under the authority too, which may have ended meanwhile.
+        /// One round trip. The server does its work only while the call has its authority, which may
+        /// have ended before the reply: an error is checked here, and the caller must take an answer
+        /// under the authority too.
         func roundTrip<T>(_ work: () throws -> T) async throws -> T {
             if let hold, hold.point == .request { await hold.wait() }
             let result = try authority.checked { Result(catching: work) }
             if let hold, hold.point == .reply { await hold.wait() }
+            if case .failure = result { try authority.checked {} }
             return try result.get()
         }
 
@@ -82,12 +84,12 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
             }
         }
 
-        /// Ends the call if it is to fail, after `progress` or at all. A timeout or cancel ends its
-        /// authority as well, as a real one does.
+        /// Ends the call if it is to fail, after `progress` or at all. A timeout, a cancel or a stale
+        /// permit ends its authority as well, as a real one does.
         func failIfAsked(after progress: Int? = nil) throws {
             guard let failure, progress == nil || progress == failure.progress else { return }
-            if failure.error == .timedOut || failure.error == .cancelled {
-                try authority.checked { () throws -> Void in throw failure.error }
+            try authority.checked {
+                if [.timedOut, .cancelled, .stalePermit].contains(failure.error) { throw failure.error }
             }
             throw failure.error
         }
@@ -99,7 +101,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         let delivery: SyncEngineDelivery
         // Both under the transport's lock.
         var state: Data?
-        weak var sink: AnyObject?
+        weak var sink: (any SyncInboundSink)?
 
         init(_ delivery: SyncEngineDelivery, state: Data?) {
             self.delivery = delivery
@@ -164,10 +166,10 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     }
 
     /// The last engine that fetched, retired or not, reports its state outside any call, to the sink
-    /// of that fetch if it is an object that still exists.
+    /// of that fetch if it still exists.
     public func reportEngineState() {
-        guard let engine = lock.withLock({ lastEngine }), let sink = engine.sink as? any SyncInboundSink else { return }
-        try? saveState(of: engine, in: sink)
+        guard let engine = lock.withLock({ lastEngine }) else { return }
+        try? saveState(of: engine)
     }
 
     // MARK: SyncTransport
@@ -175,14 +177,14 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     public func fetch(zone: SyncID, permit: SyncPermit, limit: Duration,
                       sink: any SyncInboundSink) async throws(SyncTransportError) {
         _ = try permit.accountPermit(for: zone)
-        lock.withLock { hasFetched = true }
         try await onEngine(.fetch, permit, limit: limit) { run, engine in
             let state = self.lock.withLock {
-                engine.sink = sink as AnyObject
+                self.hasFetched = true
+                engine.sink = sink
                 self.lastEngine = engine
                 return engine.state
             }
-            try await self.read(run, zone: zone, from: state) { page, state in
+            try await self.read(run, zone: zone, from: state, restarts: true) { page, state in
                 let staged = Result { try run.stage(page, in: sink) }
                 // It moves past a page that was dropped as well, and is then refused itself.
                 self.lock.withLock { engine.state = state }
@@ -215,7 +217,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
             let done = try await run.roundTrip { try self.server.apply(batch, first: count, in: permit.libraryID) }
             try run.authority.checked {
                 for (name, outcome) in done.prefix(run.failure?.reported ?? .max) {
-                    reported.outcomes[name] = self.withAsset(outcome, in: permit.libraryID)
+                    reported.outcomes[name] = self.withAsset(outcome, of: name, in: permit.libraryID)
                 }
             }
             try run.failIfAsked()
@@ -232,13 +234,13 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         }
     }
 
-    /// CloudKit leaves the asset out of a conflict, so such a record is read by name.
-    private func withAsset(_ outcome: SyncSendOutcome, in library: SyncID) -> SyncSendOutcome {
-        guard case .changedOnServer(let record) = outcome, SyncSealing.usesAsset(sealedCount: record.body?.count ?? 0),
-              let name = record.recordName else { return outcome }
-        if let error = unreadableRecords[record.name] { return .failed(error) }
-        let read = try? server.records(named: [name], in: library, for: device)[name]
-        return read.map(SyncSendOutcome.changedOnServer) ?? .failed(.other)
+    /// CloudKit leaves the asset out of a conflict, so such a record is read by name. It may be gone by then.
+    private func withAsset(_ outcome: SyncSendOutcome, of name: SyncRecordName, in library: SyncID) -> SyncSendOutcome {
+        guard case .changedOnServer(let record) = outcome,
+              SyncSealing.usesAsset(sealedCount: record.body?.count ?? 0) else { return outcome }
+        if let error = unreadableRecords[name.text] { return .failed(error) }
+        guard let read = try? server.records(named: [name], in: library, for: device) else { return .failed(.other) }
+        return read[name].map(SyncSendOutcome.changedOnServer) ?? .failed(.recordMissing)
     }
 
     public func fetchRecords(named names: [SyncRecordName], zone: SyncID,
@@ -315,17 +317,22 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         return try await work(run)
     }
 
-    private func saveState(of engine: Engine, in sink: any SyncInboundSink) throws {
+    /// Outside a call, the engine's own sink takes it.
+    private func saveState(of engine: Engine, in given: (any SyncInboundSink)? = nil) throws {
         try engine.delivery.checked {
-            guard let state = lock.withLock({ engine.state }) else { return }
+            let (state, own) = lock.withLock { (engine.state, engine.sink) }
+            guard let state, let sink = given ?? own else { return }
             try sink.saveTransportState(state)
             lock.withLock { committed = state }
         }
     }
 
-    /// Reads the zone's changes since `from`, page by page, starting over when that token expired.
-    private func read(_ run: Run, zone: SyncID, from: Data?, commit: (SyncInboundPage, Data) throws -> Void) async throws {
+    /// Reads the zone's changes since `from`, page by page. When a token expires it starts over, once
+    /// and only if `restarts`: what a scan has staged may be gone from the server.
+    private func read(_ run: Run, zone: SyncID, from: Data?, restarts: Bool = false,
+                      commit: (SyncInboundPage, Data) throws -> Void) async throws {
         var token = from
+        var mayRestart = restarts
         var pages = 0
         var moreComing = true
         while moreComing {
@@ -333,7 +340,8 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
             guard let changes = try await run.roundTrip({
                 try server.changes(in: zone, for: device, since: token, limit: pageSize)
             }) else {
-                token = nil
+                guard mayRestart else { throw SyncTransportError.other }
+                (token, mayRestart) = (nil, false)
                 continue
             }
             try commit(changes.page, changes.token)

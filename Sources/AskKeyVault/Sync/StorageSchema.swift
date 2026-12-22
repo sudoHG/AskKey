@@ -12,6 +12,8 @@ package enum SyncStorageError: Error, Equatable, Sendable {
     case keychainValueRefused
     /// A writer mark below the stored one for the same device.
     case writerMarkRegression
+    /// The library binding this work began under has ended: by a Leave, a removal or an identity reset.
+    case bindingEnded
 }
 
 /// What a store has confirmed about `askkey-0004-sync`. Only `.beforeSync`, which a

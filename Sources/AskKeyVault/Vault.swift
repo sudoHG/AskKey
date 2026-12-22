@@ -45,6 +45,7 @@ public final class Vault {
     private var _store: VaultStore?
     private var _openedLibraryURL: URL?
     private var _managementSessionExpiresAt: Date?
+    private var _managementSessionID: UInt64 = 0
     private var _accessRecordWriteFailed = false
     private var _agentAccessPolicyState: AgentAccessPolicyState?
     private var _policyKeyStore: AppKeyStore?
@@ -309,17 +310,17 @@ public final class Vault {
 
     public var isLocked: Bool { key == nil }
 
-    public var hasActiveManagementSession: Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return isManagementSessionValidLocked()
-    }
+    public var hasActiveManagementSession: Bool { managementSessionID != nil }
+
+    /// Another one each time the session is opened, nil once it has ended. Asking does not keep it open.
+    package var managementSessionID: UInt64? { stateLock.withLock { isManagementSessionValidLocked() ? _managementSessionID : nil } }
 
     public func beginManagementSession(using authenticator: ManagementAuthenticator) throws {
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         _ = try requireKey()
         stateLock.lock()
         _managementSessionExpiresAt = clock().addingTimeInterval(Self.managementSessionIdleLimit)
+        _managementSessionID &+= 1
         stateLock.unlock()
     }
 

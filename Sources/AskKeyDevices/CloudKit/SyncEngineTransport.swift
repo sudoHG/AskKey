@@ -53,11 +53,11 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     /// without a `state` there are none. `uploads` is a directory for the files that assets are
     /// uploaded from; the App deletes what is left in it at launch.
     public convenience init(containerIdentifier: String, state: (library: SyncID, data: Data)?,
-                            sink: any SyncInboundSink & AnyObject, uploads: URL) {
+                            sink: any SyncInboundSink, uploads: URL) {
         self.init(cloudKit: SyncCloudKitContainer(containerIdentifier: containerIdentifier), state: state, sink: sink, uploads: uploads)
     }
 
-    init(cloudKit: any SyncCloudKit, state: (library: SyncID, data: Data)?, sink: any SyncInboundSink & AnyObject, uploads: URL,
+    init(cloudKit: any SyncCloudKit, state: (library: SyncID, data: Data)?, sink: any SyncInboundSink, uploads: URL,
          slot: SyncEngineSlot<SyncEngineHandle> = processSlot, deadline: SyncTransportDeadline = SyncTransportDeadline()) {
         self.cloudKit = cloudKit
         self.uploads = uploads
