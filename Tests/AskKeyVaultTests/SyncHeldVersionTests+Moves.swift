@@ -121,7 +121,8 @@ extension SyncHeldVersionTests {
         XCTAssertNil(try record(library, item)?.payload.conflicts)
         XCTAssertEqual(try library.vault.syncConflicts(), [])
         XCTAssertEqual(try library.vault.syncCollisions().map(\.digest), [covering.version.digest])
-        XCTAssertEqual(try library.state(id).reasons.map(\.kind), [.collision])
+        XCTAssertEqual(try library.vault.syncHolds().map(\.digest), [removed.version.digest], "nothing covers it any more")
+        XCTAssertEqual(try library.state(id).reasons.map(\.kind), [.withdrawn, .collision])
     }
 
     /// R4 Fable R2-1: Discard of C's withdrawn version while an earlier decision's version is not confirmed yet. A

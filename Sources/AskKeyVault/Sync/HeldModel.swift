@@ -162,12 +162,13 @@ extension SyncTables {
     }
 
     /// This Mac's newest eligible version of `record` that dominates `version`, as covered arrivals are judged: a
-    /// version it built that stands for its side, its applied version or its fallback, each only while eligible.
-    func coveringOwnVersion(_ record: SyncItemRecord?, of version: SyncItemVersion,
-                            eligibility: SyncEligibility) throws -> SyncItemVersion? {
+    /// version it built that stands for its side (unless `countingBuilt` is false), its applied version or its
+    /// fallback, each only while eligible.
+    func coveringOwnVersion(_ record: SyncItemRecord?, of version: SyncItemVersion, eligibility: SyncEligibility,
+                            countingBuilt: Bool = true) throws -> SyncItemVersion? {
         guard let record else { return nil }
         var candidates: [(version: SyncItemVersion, epoch: UInt32)] = []
-        if let built = try builtVersion(record.itemID)?.value, try ownVersion(record)?.digest == built.version().digest {
+        if countingBuilt, let built = try builtVersion(record.itemID)?.value, try ownVersion(record)?.digest == built.version().digest {
             candidates.append((try built.version(), built.epoch))
         }
         for stored in [record.payload.applied, record.payload.fallback].compactMap({ $0 }) {

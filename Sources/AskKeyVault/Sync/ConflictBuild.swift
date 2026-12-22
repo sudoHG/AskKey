@@ -40,6 +40,10 @@ extension SyncTables {
         // waits for this conflict instead (Astra R2-2).
         guard try undecidedHeld(on: record.itemID).isEmpty else { return nil }
         let others = try conflicts.map { try $0.version() }
+        // A side that covers the withdrawn version this Mac's unsent change was made over is due to apply, and the
+        // change moves onto it (`coveringMoves`): no branch re-signs the withdrawn content first (#466 Fable R1-2).
+        if let base = try withdrawnPermissionChange(record)?.intent.base?.vector(),
+           others.contains(where: { $0.vector.compare(base) == .dominates }) { return nil }
         var merged = side.base
         for other in others { merged = try merged?.merged(with: other.vector) ?? other.vector }
         if let resolution = try automatic(record, side: side, others: others) {
@@ -196,6 +200,9 @@ extension VaultStore {
             guard var record = try tables.itemRecord(plan.itemID) else { return [] }
             let closed = try (record.payload.conflicts ?? []).map { try $0.version().digest.rawValue }
             record.payload.conflicts = nil
+            // No open branch of this Mac's reaches here. A closed one stood for its side only while the intent this
+            // consumed built on it (#466 Astra R2-1).
+            record.payload.ownBranch = nil
             try tables.save(record)
             guard let id = record.credentialID else { return [] }
             let change = try updateSyncPermission(tables.db, credentialID: id) { state in

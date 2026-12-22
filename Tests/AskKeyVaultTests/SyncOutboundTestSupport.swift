@@ -18,17 +18,17 @@ final class SyncTestCounters {
     }
 }
 
-/// A member library for the outbound tests: the chain founded by A, which adds B and this Mac ("Here"),
+/// A member library for the outbound tests: the chain founded by A, which adds B and this Mac ("Here") by default,
 /// with this Mac's binding stored, so its local changes record intents. Synthetic values only.
 class SyncOutboundTestCase: SyncApplyTestCase {
     typealias Macs = SyncApplyMacs
     let counters = SyncTestCounters()
 
-    func makeMember(allowRemote: Bool = true, now: @escaping () -> Date = Date.init) async throws
-        -> (SyncPermissionLibrary, SyncApplyMacs) {
+    func makeMember(adding others: [String] = ["B", "Here"], allowRemote: Bool = true,
+                    now: @escaping () -> Date = Date.init) async throws -> (SyncPermissionLibrary, SyncApplyMacs) {
         let library = try makeLibrary(approvals: BrokerApprovalStateMachine(authenticate: { _ in true }), now: now)
         let macs = try SyncApplyMacs(libraryID: library.libraryID)
-        try await macs.found("A", adding: ["B", "Here"])
+        try await macs.found("A", adding: others)
         try library.vault.saveSyncAllowRemote(allowRemote, libraryID: library.libraryID)
         try library.store.writeSyncTables {
             try $0.setState(.binding, SyncBindingPayload(libraryID: library.libraryID).encoded())
