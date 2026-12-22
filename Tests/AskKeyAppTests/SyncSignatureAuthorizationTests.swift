@@ -105,5 +105,9 @@ final class SyncSignatureAuthorizationTests: SyncCoordinatorTestCase {
             XCTAssertEqual(signature != nil, isSigned)
         }
         XCTAssertEqual(a.identity.approvals, 1)
+        let b = try mac("B")
+        let misplaced = SyncSigningIdentity(base: b.identity, grant: try await b.grant(.enrollmentConfirmation(a.card.deviceID, transcript: transcript)))
+        await assertThrows(DeviceIdentityError.authenticationCancelled) { try await misplaced.signWithApprovalKey(own, reason: "synthetic") }
+        XCTAssertEqual(b.identity.approvals, 0, "a Mac confirms only its own enrollment")
     }
 }

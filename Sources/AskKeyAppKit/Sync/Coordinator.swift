@@ -14,6 +14,8 @@ enum SyncCoordinatorError: Error, Equatable {
     case needsNewerVersion
     /// This Mac lacks the newest epoch key, so nobody could accept the envelopes it would issue.
     case epochKeyMissing
+    /// The draft's transcript or epoch keys do not fit its body, so its envelopes would be refused.
+    case invalidDraft
 }
 
 /// Credential sync with one library (credential-sync spec → Transport seam, Membership statements): it
@@ -88,8 +90,18 @@ actor SyncCoordinator {
         try await serialized { try await self.read($0) }
     }
 
+    /// Whom a stored Found admits. A flow that goes on with a founding asks consent for exactly this member,
+    /// head ID and name included.
+    var foundingMember: SyncStatement.Member? {
+        get throws {
+            guard let append = try vault.syncChainRows(binding: bindingID).append,
+                  case .found(let member) = try SyncStatement(bytes: append.statement).body else { return nil }
+            return member
+        }
+    }
+
     /// Creates the zone and appends this Mac's Found. Called again after a failure, or after a relaunch, it
-    /// sends the Found it stored and signs nothing, if `grant` covers that one.
+    /// sends the Found it stored and signs nothing, if `grant` covers that one (`foundingMember`).
     @discardableResult
     func found(_ member: SyncStatement.Member, approvedBy grant: SyncSignatureGrant) async throws -> SyncStatement {
         try await serialized { permit in
@@ -176,9 +188,12 @@ actor SyncCoordinator {
     /// it was signed under, or `grant`, which a relaunched flow has asked for anew. Without one, it is
     /// dropped unless a complete read finds it on the chain. A Found is then kept instead, for `found`:
     /// dropped, it could still arrive late, beside another one.
+    ///
+    /// A Leave that a refresh settled has ended the binding, and this with it: it shows in `pass` instead.
     func finishAppend(approvedBy grant: SyncSignatureGrant? = nil) async throws -> SyncStatement? {
         try await serialized { permit in
             let statement = try await self.send(permit, grant) ?? self.settled
+            if let statement { grant?.complete(statement.body) }
             self.settled = nil
             return statement
         }
@@ -199,10 +214,11 @@ actor SyncCoordinator {
         func saveTransportState(_ state: Data) throws { try vault.saveSyncTransportState(state, binding: binding) }
     }
 
-    private func permit() throws -> SyncPermit {
+    /// `isCovered` is asked at every check, under the gate lock.
+    private func permit(while isCovered: @escaping @Sendable () -> Bool = { true }) throws -> SyncPermit {
         do {
             let send = try vault.deviceAccess.permit { [sink] in
-                try !sink.isStopped && sink.vault.isSyncBindingLive(sink.binding)
+                try !sink.isStopped && isCovered() && sink.vault.isSyncBindingLive(sink.binding)
             }
             return SyncPermit(send, libraryID: libraryID, userRecordName: userRecordName)
         } catch { throw SyncTransportError.stalePermit }
@@ -256,7 +272,7 @@ actor SyncCoordinator {
 
     private func drop(_ permit: SyncPermit) throws {
         try permit.checked { try vault.storeSyncAppend(nil, binding: bindingID) }
-        (grants, settled) = ([], nil)
+        grants = []
     }
 
     /// Sends the stored append until the chain settles it. Each time it first asks where the tip is, because
@@ -269,6 +285,7 @@ actor SyncCoordinator {
         let statement = try SyncStatement(bytes: append.statement), isFound = statement.kind == .found
         let own = isFound ? try append.envelopes.map { SyncOwnEnvelope(try statement.envelopes(fromField: $0)[0]) } : nil
         let admission = isFound ? statement.digest : rows.binding.admission.flatMap(SyncDigest.init(rawValue:)) ?? .zero
+        if let grant, grant.covers(statement), !grants.contains(where: { $0 === grant }) { grants.append(grant) }
         if !isFound, pass == nil {
             // After a relaunch, what is staged may already hold it, or this Mac's removal.
             try follow(permit, admission: admission)
@@ -279,7 +296,6 @@ actor SyncCoordinator {
             ?? SyncEnvelope(bytes: own?.bytes ?? Data()).open(identity: identity, purpose: .member, transcript: nil, libraryID: libraryID)
             .membershipRecordKey
         let needsGrant = SyncApprovedOperation(statement.body) != nil
-        if let grant, grant.covers(statement), !grants.contains(where: { $0 === grant }) { grants.append(grant) }
         func maySend() -> Bool { !needsGrant || grants.contains { $0.covers(statement) } }
         func settle(_ systemFields: Data) throws -> SyncStatement {
             let record = SyncFetchedRecord(type: .member, name: statement.recordName.text, formatVersion: Int64(SyncLabel.formatVersion),
@@ -295,8 +311,13 @@ actor SyncCoordinator {
             let tip = there[.tip], existing = there[statement.recordName], named = tip.flatMap { Self.named(by: $0, key, libraryID) }
             if named == .current(statement.digest) { return try settle(existing?.systemFields ?? Data()) }
             let isAllowed = maySend()
-            if !isFound, !isAllowed || !isComplete || existing != nil || named != .current(statement.predecessor) {
+            if !isFound, !isAllowed || !isComplete || existing != nil || named != .current(statement.predecessor)
+                || pass?.chain.tip.digest != statement.predecessor {
                 try await read(permit)
+                // The read may leave out what this Mac saved itself.
+                if let existing, pass?.update.appended == nil, pass?.update.ended == nil {
+                    try follow(permit, admission: admission, arriving: existing)
+                }
                 if pass?.update.appended != nil { return statement }
                 if pass?.update.ended != nil { return nil }
                 guard maySend(), pass?.chain.tip.digest == statement.predecessor else {
@@ -305,8 +326,15 @@ actor SyncCoordinator {
                 }
             }
             if isFound, !isAllowed { return nil }
-            if named == .newer || pass?.needsNewerVersion == true { throw SyncCoordinatorError.needsNewerVersion }
+            if named == .newer || pass?.needsNewerVersion == true
+                || there.values.contains(where: { $0.formatVersion > Int64(SyncLabel.formatVersion) }) {
+                throw SyncCoordinatorError.needsNewerVersion
+            }
             if pass?.chain.stopsAtFork == true { throw SyncCoordinatorError.forkOpen }
+            // The grant may end before the transport hands the batch over, so that is asked there again.
+            let sending = try !needsGrant ? permit : permit.checked {
+                try self.permit { [grants] in grants.contains { $0.covers(statement) } }
+            }
             let outcomes = await transport.send(.statement(
                 SyncOutboundRecord(name: statement.recordName, epoch: 0, body: try statement.sealed(membershipRecordKey: key),
                                    envelopes: append.envelopes, enrollmentTag: append.enrollmentTag, systemFields: existing?.systemFields),
@@ -315,7 +343,7 @@ actor SyncCoordinator {
                 recoveryEnvelope: recovery.map {
                     SyncOutboundRecord(name: $0.recoveryRecordName, epoch: 0, body: $0.bytes,
                                        systemFields: there[$0.recoveryRecordName]?.systemFields)
-                }), permit: permit)
+                }), permit: sending)
             if case .saved = outcomes[.tip], case .saved(let fields)? = outcomes[statement.recordName] { return try settle(fields) }
             // The batch is saved whole or not at all: the record at fault says why, and the others `other`.
             let causes = outcomes.values.filter { $0 != .failed(.other) }

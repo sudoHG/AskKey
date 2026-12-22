@@ -60,8 +60,8 @@ struct SyncChainPass: Sendable {
     private let opened: [SyncDigest: SyncOpenedEnvelope]
     var update: SyncChainUpdate
 
-    /// `admission` is this Mac's own. `arriving` is a record that is not staged yet: an own statement the
-    /// server just took. `own` is the envelope of this Mac's Found or Add while it is not stored yet.
+    /// `admission` is this Mac's own. `arriving` is a record that is not staged: an own statement the server
+    /// just took, or has under its name. One that does not open does not count. `own` is the envelope of this Mac's Found or Add while it is not stored yet.
     init(_ rows: SyncChainRows, admission: SyncDigest, arriving: SyncFetchedRecord? = nil, opening own: SyncOwnEnvelope? = nil,
          after last: SyncChainPass? = nil, identity: any DeviceIdentity) throws {
         guard let libraryID = SyncID(rawValue: rows.binding.libraryID) else { throw SyncRecordError.malformed }
@@ -98,7 +98,7 @@ struct SyncChainPass: Sendable {
                 setAside.append(.init(recordName: row.name, systemFields: record.systemFields))
             }
         }
-        if let arriving, case .current(let statement) = try open(arriving) { copies.append((statement, arriving, nil)) }
+        if let arriving, case .current(let statement)? = try? open(arriving) { copies.append((statement, arriving, nil)) }
         let stored = try rows.chain.map { record in
             guard case .current(let statement) = try open(record) else { throw SyncRecordError.malformed }
             return (statement: statement, record: record)
@@ -129,6 +129,16 @@ struct SyncChainPass: Sendable {
             }
             if let sequence { processed.append(sequence) }
         }
+        if let append = rows.append {
+            let own = try SyncStatement(bytes: append.statement)
+            update.appended = chain.path.first { $0.digest == own.digest }
+            // The append goes with this update, and may hold the only envelopes left.
+            if update.appended != nil, var record = kept[own.digest], !own.isWhole(record) {
+                record.envelopes = append.envelopes
+                kept[own.digest] = record
+                update.statements.append((own, record))
+            }
+        }
 
         self.opened = Dictionary(opened.map { ($0.envelopeDigest, $0) }, uniquingKeysWith: { first, _ in first })
         (keyring, missingEnvelopes) = try Self.accept(zip(held, opened).map { ($0, $1) }, on: chain, records: kept, admission: admission,
@@ -136,10 +146,6 @@ struct SyncChainPass: Sendable {
         (evidence, update.claims) = Self.readHeads(rows, chain: chain, keyring: keyring, own: admission)
         needsNewerVersion = newer
         (update.processed, update.setAside) = (processed, setAside)
-        if let append = rows.append {
-            let own = try SyncStatement(bytes: append.statement).digest
-            update.appended = chain.path.first { $0.digest == own }
-        }
         switch chain.state.admission(admission)?.departure?.cause {
         case .left: update.ended = .left
         case .removed: update.ended = .removed

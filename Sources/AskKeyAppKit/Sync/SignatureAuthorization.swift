@@ -68,12 +68,12 @@ final class SyncSignatureGrant: @unchecked Sendable {
         if let operation = SyncApprovedOperation(body) { lock.withLock { _ = operations.removeValue(forKey: operation) } }
     }
 
-    /// Takes the signature over exactly these bytes, or throws and nothing is signed.
-    fileprivate func take(_ data: Data) throws {
+    /// Takes the signature of the Mac `signer` over exactly these bytes, or throws and nothing is signed.
+    fileprivate func take(_ data: Data, by signer: DeviceID?) throws {
         try lock.withLock {
             guard !hasEnded, isLive() else { throw DeviceIdentityError.authenticationCancelled }
             for case .enrollmentConfirmation(let joinerID, let transcript) in operations.keys
-            where data == SyncEnrollmentDerivation.confirmationBytes(libraryID: libraryID, joinerID: joinerID, transcript: transcript) {
+            where joinerID == signer && data == SyncEnrollmentDerivation.confirmationBytes(libraryID: libraryID, joinerID: joinerID, transcript: transcript) {
                 operations.removeValue(forKey: .enrollmentConfirmation(joinerID, transcript: transcript))
                 return
             }
@@ -146,7 +146,7 @@ struct SyncSigningIdentity: DeviceIdentity {
 
     func signWithApprovalKey(_ data: Data, reason: String) async throws -> Data {
         guard let grant else { throw DeviceIdentityError.authenticationCancelled }
-        try grant.take(data)
+        try grant.take(data, by: base.frozenCard?.deviceID)
         let signature = try await base.signWithApprovalKey(data, reason: reason)
         // The flow may have ended while the key was signing.
         try grant.requireLive()

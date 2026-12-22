@@ -138,6 +138,10 @@ final class SyncChainHostileInputTests: SyncCoordinatorTestCase {
         insert(newerTip)
         await assertStopped("a newer tip") { try await b.rotate() }
         XCTAssertNotNil(try b.stored)
+        newerTip = tip
+        newerTip.body = try SyncSealing.seal(Data([2]), key: await key(of: b), libraryID: SyncTestMac.libraryID, name: .tip, epoch: 0)
+        insert(newerTip)
+        await assertStopped("a tip that is newer once opened") { try await b.coordinator.finishAppend() }
         insert(tip)
         let rotation = try await b.coordinator.finishAppend()
         XCTAssertNotNil(rotation)
@@ -163,6 +167,23 @@ final class SyncChainHostileInputTests: SyncCoordinatorTestCase {
         XCTAssertEqual(a.identity.approvals, signed)
     }
 
+    /// Nor does a Found, which reads nothing first.
+    func testANewerRecordUnderItsNameStopsAFound() async throws {
+        let a = try mac("A")
+        try a.begin()
+        a.transport.failNext(.send, with: .timedOut, after: 1)
+        let grant = try await a.grant(.found(a.member))
+        await assertThrows(SyncTransportError.timedOut) { try await a.coordinator.found(a.member, approvedBy: grant) }
+        var newer = try record(SyncStatement(bytes: XCTUnwrap(a.stored)).recordName)
+        newer.formatVersion = 2
+        insert(newer)
+        server.deleteRecord(named: SyncRecordName.tip.text, in: SyncTestMac.libraryID)
+        let before = server.records(in: SyncTestMac.libraryID)
+        await assertThrows(SyncCoordinatorError.needsNewerVersion) { try await a.coordinator.found(a.member, approvedBy: grant) }
+        XCTAssertEqual(server.records(in: SyncTestMac.libraryID), before)
+        XCTAssertNotNil(try a.stored)
+    }
+
     /// The server replays the old tip while the Remove of this Mac is there to read. A stored append is not
     /// sent before the chain is.
     func testAReplayedTipDoesNotSendPastARemoval() async throws {
@@ -179,6 +200,23 @@ final class SyncChainHostileInputTests: SyncCoordinatorTestCase {
         XCTAssertNil(finished)
         XCTAssertEqual(server.records(in: SyncTestMac.libraryID), before)
         XCTAssertEqual(try a.vault.syncBinding()?.state, .removed)
+    }
+
+    /// The same once this Mac has followed the Remove of another one: nothing goes out beside it.
+    func testAReplayedTipDoesNotSendBesideAKnownRemove() async throws {
+        let macs = try await library("A", "B", "C")
+        let (a, b, c) = (macs[0], macs[1], macs[2])
+        a.transport.failNext(.send, with: .timedOut)
+        await assertThrows(SyncTransportError.timedOut) { try await a.rotate() }
+        let old = try record(.tip), removal = try await b.remove(c.admission)
+        try await a.coordinator.refresh()
+        insert(old)
+        let before = server.records(in: SyncTestMac.libraryID)
+        let finished = try await a.coordinator.finishAppend()
+        XCTAssertNil(finished)
+        XCTAssertEqual(server.records(in: SyncTestMac.libraryID), before)
+        let next = try await a.rotate()
+        XCTAssertEqual(next.predecessor, removal.digest)
     }
 
     /// Two Macs append after the same statement on a server that ignores change tags. Each keeps its own

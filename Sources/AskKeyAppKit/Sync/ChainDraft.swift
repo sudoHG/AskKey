@@ -10,14 +10,15 @@ struct SyncChainDraft: Sendable {
     /// What the envelopes hold: every epoch in use, and the new one if the body rotates. Empty when the
     /// body issues none.
     var epochKeys: [UInt32: SymmetricKey] = [:]
-    /// `T`, for an Add.
+    /// `T`, for an Add alone.
     var transcript: SyncDigest?
     /// The key whose public half the body sets.
     var recoveryKey: SyncRecoveryKey?
 
     /// Seals the envelopes and signs the statement in its place after `state`, or as a Found without
-    /// one. Throws, storing nothing, if the chain rule would refuse it, or if its envelopes would lack the
-    /// newest epoch.
+    /// one. Throws, storing nothing, if the chain rule would refuse it, or before it signs if a reader would
+    /// refuse its envelopes: without the newest epoch, with one beyond it, or under another transcript than
+    /// an Add's tag names.
     func signed(in libraryID: SyncID, after state: SyncChainState?, as admission: SyncDigest, membershipKey: SymmetricKey, at date: Date,
                 identity: SyncSigningIdentity) async throws -> SyncPendingAppend {
         let position = state.map { $0.position + 1 } ?? 0, predecessor = state?.digest ?? .zero
@@ -25,9 +26,14 @@ struct SyncChainDraft: Sendable {
             try .seal(SyncLibraryKeys(membershipKey: membershipKey, epochKeys: epochKeys), position: position,
                       predecessor: predecessor, libraryID: libraryID, to: recipient)
         }
+        var tag: SyncDigest?
+        if case .add(_, let added, _) = body { tag = added }
+        guard transcript.map(SyncEnrollmentDerivation.enrollmentTag) == tag else { throw SyncCoordinatorError.invalidDraft }
         let members = recipients(after: state), recoveryKeys = recoveryKeys(after: state)
-        guard members.isEmpty && recoveryKeys == nil || epochKeys[body.newEpoch ?? state?.newestEpoch ?? 1] != nil else {
-            throw SyncCoordinatorError.epochKeyMissing
+        if !members.isEmpty || recoveryKeys != nil {
+            let newest = body.newEpoch ?? state?.newestEpoch ?? 1
+            guard epochKeys[newest] != nil else { throw SyncCoordinatorError.epochKeyMissing }
+            guard epochKeys.keys.allSatisfy({ $0 >= 1 && $0 <= newest }) else { throw SyncCoordinatorError.invalidDraft }
         }
         let envelopes = try members.map { ($0.admission, try seal(to: .member($0.card, transcript: transcript))) }
         let recovery = try recoveryKeys.map { try seal(to: .recovery($0)) }
@@ -37,8 +43,6 @@ struct SyncChainDraft: Sendable {
             envelopes: envelopes.map { .init(recipient: $0.0, digest: $0.1.digest) }, recoveryEnvelope: recovery?.digest,
             recoveryKey: recoveryKey, foundDigest: state?.found, identity: identity, approvalReason: "")
         _ = try state?.appending(statement) ?? SyncChainState(found: statement)
-        var tag: SyncDigest?
-        if case .add(_, let added, _) = body { tag = added }
         return SyncPendingAppend(statement: statement.bytes,
                                  envelopes: envelopes.isEmpty ? nil : try statement.envelopesField(envelopes.map(\.1)),
                                  enrollmentTag: tag?.rawValue, recoveryEnvelope: recovery?.bytes)

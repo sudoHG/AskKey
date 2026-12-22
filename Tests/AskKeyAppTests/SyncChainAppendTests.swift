@@ -45,9 +45,58 @@ final class SyncChainAppendTests: SyncCoordinatorTestCase {
         let page = SyncInboundPage(records: [try record(SyncStatement(bytes: stored).recordName)])
         try a.vault.stageSyncPage(page, binding: XCTUnwrap(a.vault.syncBinding()?.id))
         try await a.relaunch()
-        let settled = try await a.coordinator.finishAppend()
+        let consent = try await a.consent(toAdd: c)
+        let settled = try await a.coordinator.finishAppend(approvedBy: consent)
         XCTAssertEqual(settled?.bytes, stored)
         XCTAssertNil(try a.stored)
+        XCTAssertFalse(consent.covers(try SyncStatement(bytes: stored)), "it has done its work")
+    }
+
+    /// The grant is asked again where the transport hands the batch over.
+    func testAGrantThatEndsBeforeTheHandoffSendsNothing() async throws {
+        let macs = try await library("A", "B"), a = macs[0], before = server.records(in: SyncTestMac.libraryID)
+        for endsSession in [false, true] {
+            let c = try mac("C \(endsSession)"), grant = try await a.consent(toAdd: c)
+            let hold = a.transport.holdNext(.send, at: .request)
+            let append = Task { try await a.add(c, approvedBy: grant) }
+            await hold.reached()
+            if endsSession { a.vault.endManagementSession() } else { grant.end() }
+            await hold.release()
+            await assertThrows(SyncTransportError.stalePermit) { try await append.value }
+            XCTAssertNotNil(try a.stored)
+            let dropped = try await a.coordinator.finishAppend()
+            XCTAssertNil(dropped)
+            XCTAssertNil(try a.stored)
+            XCTAssertEqual(server.records(in: SyncTestMac.libraryID), before)
+        }
+    }
+
+    /// The fetch may leave out what this Mac saved itself. Its statement counts if it is there by name and
+    /// opens.
+    func testAnOwnStatementTheFetchLeavesOutIsSettled() async throws {
+        let macs = try await library("A", "B")
+        let (a, b) = (macs[0], macs[1])
+        for opens in [true, false] {
+            let c = try mac("C \(opens)"), grant = try await a.consent(toAdd: c), tip = try record(.tip)
+            let stored = try await loseTheAdd(of: c, by: a, grant, reached: true), name = try SyncStatement(bytes: stored).recordName
+            grant.end()
+            if opens {
+                try await b.rotate()
+            } else {
+                var unreadable = try record(name)
+                unreadable.body = Data("synthetic".utf8)
+                for record in [unreadable, tip] { insert(record) }
+            }
+            let hold = a.transport.holdNext(.fetchRecords)
+            let finishing = Task { try await a.coordinator.finishAppend() }
+            await hold.reached()
+            server.withhold(from: "A") { $0 == name.text }
+            await hold.release()
+            let settled = try await finishing.value
+            XCTAssertEqual(settled?.bytes, opens ? stored : nil)
+            XCTAssertNil(try a.stored)
+            server.release(to: "A")
+        }
     }
 
     /// Once its flow has ended, a stored statement with an approval signature is not sent, whoever calls.
@@ -98,46 +147,89 @@ final class SyncChainAppendTests: SyncCoordinatorTestCase {
         XCTAssertNil(nothing)
         grant.end()
         await assertThrows(DeviceIdentityError.authenticationCancelled) { try await a.coordinator.found(a.member, approvedBy: grant) }
+        // A relaunched flow that draws another head ID or name cannot go on with it, and learns whom to ask for.
+        let redrawn = SyncStatement.Member(card: a.card, headID: .random(), displayName: "another name")
+        await assertThrows(DeviceIdentityError.authenticationCancelled) {
+            try await a.coordinator.found(redrawn, approvedBy: a.grant(.found(redrawn)))
+        }
         XCTAssertEqual(try a.stored, stored)
         XCTAssertEqual(names(), [])
-        let found = try await a.coordinator.found(a.member, approvedBy: a.grant(.found(a.member)))
+        let member = try await a.coordinator.foundingMember
+        XCTAssertEqual(member, a.member)
+        let founder = try XCTUnwrap(member), found = try await a.coordinator.found(founder, approvedBy: a.grant(.found(founder)))
         XCTAssertEqual(found.bytes, stored)
+        let settled = try await a.coordinator.foundingMember
+        XCTAssertNil(settled)
     }
 
-    /// A refresh that finds the statement on the chain first, or another append after it, neither hides it
-    /// from the caller nor leaves its approval to be used again.
+    /// A refresh that finds the statement on the chain first, or another append after it, refused or not,
+    /// neither hides it from the caller nor leaves its approval to be used again.
     func testARefreshSettlesForTheCaller() async throws {
         let macs = try await library("A", "B"), a = macs[0], c = try mac("C")
         let grant = try await a.consent(toAdd: c)
         let stored = try await loseTheAdd(of: c, by: a, grant, reached: true), signed = a.identity.approvals
         try await a.coordinator.refresh()
         XCTAssertNil(try a.stored)
+        a.transport.failNext(.send, with: .tooLarge)
+        await assertThrows(SyncTransportError.tooLarge) { try await a.rotate() }
         try await a.rotate()
-        let settled = try await a.coordinator.finishAppend(), nothing = try await a.coordinator.finishAppend()
+        let later = try await a.consent(toAdd: c)
+        let settled = try await a.coordinator.finishAppend(approvedBy: later), nothing = try await a.coordinator.finishAppend()
         XCTAssertEqual(settled?.bytes, stored)
         XCTAssertNil(nothing)
+        XCTAssertFalse(later.covers(try SyncStatement(bytes: stored)))
         await assertThrows(DeviceIdentityError.authenticationCancelled) { try await a.add(c, approvedBy: grant) }
         XCTAssertEqual(a.identity.approvals, signed)
     }
 
     /// The new epoch key was only in memory. It comes back from the stored envelopes, whatever the record on
-    /// the server has lost since.
+    /// the server has lost since, and whichever read settles the append.
     func testANewEpochKeyOutlivesARelaunch() async throws {
+        enum Settling: CaseIterable { case finish, refresh, stagedPage }
         let macs = try await library("A", "B")
         let (a, b) = (macs[0], macs[1])
-        a.transport.failNext(.send, with: .timedOut, after: 1)
-        await assertThrows(SyncTransportError.timedOut) { try await a.rotate() }
-        try await b.coordinator.refresh()
-        let name = try SyncStatement(bytes: try XCTUnwrap(try a.stored)).recordName
-        var stripped = try record(name)
-        stripped.envelopes = nil
-        insert(stripped)
-        try await a.relaunch()
-        _ = try await a.coordinator.finishAppend()
-        let (own, theirs) = (try await a.pass, try await b.pass)
-        XCTAssertEqual(own.missingEnvelopes, [])
-        XCTAssertEqual(Set(own.keyring.epochKeys.keys), [1, 2])
-        XCTAssertEqual(own.keyring.epochKeys, theirs.keyring.epochKeys)
+        for settling in Settling.allCases {
+            a.transport.failNext(.send, with: .timedOut, after: 1)
+            await assertThrows(SyncTransportError.timedOut) { try await a.rotate() }
+            try await b.coordinator.refresh()
+            let stored = try XCTUnwrap(try a.stored)
+            var stripped = try record(SyncStatement(bytes: stored).recordName)
+            stripped.envelopes = nil
+            insert(stripped)
+            if settling == .stagedPage {
+                try a.vault.stageSyncPage(SyncInboundPage(records: [stripped]), binding: XCTUnwrap(a.vault.syncBinding()?.id))
+            }
+            try await a.relaunch()
+            if settling == .refresh { try await a.coordinator.refresh() }
+            let settled = try await a.coordinator.finishAppend()
+            XCTAssertEqual(settled?.bytes, stored)
+            // Once more from storage, which the append has left by now.
+            try await a.relaunch()
+            try await a.coordinator.refresh()
+            let (own, theirs) = (try await a.pass, try await b.pass)
+            XCTAssertEqual(own.missingEnvelopes, [], "\(settling)")
+            XCTAssertEqual(own.keyring.epochKeys, theirs.keyring.epochKeys, "\(settling)")
+        }
+        let epochs = try await a.pass.keyring.epochKeys.keys.sorted()
+        XCTAssertEqual(epochs, [1, 2, 3, 4])
+    }
+
+    /// Envelopes their reader would refuse are never signed for.
+    func testADraftThatDoesNotFitSignsNothing() async throws {
+        let macs = try await library("A", "B"), a = macs[0], c = try mac("C"), member = c.member
+        let grant = try await a.consent(toAdd: c), signed = a.identity.approvals
+        let transcript = SyncTestMac.transcript(c.name), tag = SyncEnrollmentDerivation.enrollmentTag(transcript: transcript)
+        for (given, extra) in [(nil, []), (SyncTestMac.transcript("D"), []), (transcript, [2])] as [(SyncDigest?, [UInt32])] {
+            await assertThrows(SyncCoordinatorError.invalidDraft) {
+                try await a.coordinator.append(approvedBy: grant) { pass in
+                    let beyond = Dictionary(uniqueKeysWithValues: extra.map { ($0, SymmetricKey(size: .bits256)) })
+                    return SyncChainDraft(body: .add(member, enrollmentTag: tag, enrollerHeadCounter: 1),
+                                          epochKeys: pass.keyring.epochKeys.merging(beyond) { $1 }, transcript: given)
+                }
+            }
+        }
+        XCTAssertNil(try a.stored)
+        XCTAssertEqual(a.identity.approvals, signed)
     }
 
     /// A read by name that fails ends completeness like any other. A statement CloudKit finds too large fails
