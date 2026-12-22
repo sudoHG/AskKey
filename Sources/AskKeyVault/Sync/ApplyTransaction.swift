@@ -202,17 +202,17 @@ struct SyncApplyTransaction {
         if outcome == .applied { try tables.retireBuilt(supersededBy: version) }
         if outcome == .applied, let local { try moveLocalChange(local) }
         try settleHolds(after: outcome)
-        if outcome != .setAside { try keepSystemFields() }
+        if outcome != .setAside { try keepServerRecord() }
         return outcome
     }
 
-    /// Keeps the system fields of the record just fetched on its item's record, whatever Receiving did
-    /// with its content (`SyncRecordPayload.systemFields`); a version offered again from this Mac's own
-    /// rows carries older ones.
-    private func keepSystemFields() throws {
-        guard !environment.isLocalReoffer, let fields = item.systemFields,
-              var record = try tables.itemRecord(version.itemID), record.payload.systemFields != fields else { return }
-        record.payload.systemFields = fields
+    /// Keeps the record just fetched, by its system fields and version, on its item's record, whatever
+    /// Receiving did with its content; a version offered again from this Mac's own rows may carry older
+    /// fields.
+    private func keepServerRecord() throws {
+        guard !environment.isLocalReoffer, let server = SyncServerRecord(item),
+              var record = try tables.itemRecord(version.itemID), record.payload.server != server else { return }
+        record.payload.server = server
         try tables.save(record)
     }
 

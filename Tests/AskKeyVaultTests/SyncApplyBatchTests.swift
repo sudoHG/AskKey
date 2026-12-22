@@ -119,41 +119,51 @@ final class SyncApplyBatchTests: SyncConflictTestCase {
         local.isLocalReoffer = true
         XCTAssertEqual(try library.vault.applySyncItems([fetched(version, 1)], context: local), [.ignored])
         XCTAssertEqual(try record(library, item)?.payload.applied?.systemFields, Data([2]))
-        XCTAssertEqual(try library.vault.syncSystemFields(itemID: item), Data([2]))
+        XCTAssertEqual(try library.vault.syncServerRecord(itemID: item)?.systemFields, Data([2]))
     }
 
     /// #455 Fable R1-8: whatever Receiving did with its content, a record fetched for an item this Mac has a record
-    /// of leaves its system fields for the next save, and so does a confirmation.
-    func testEveryOutcomeKeepsTheNewestSystemFields() async throws {
+    /// of leaves its system fields for the next save, with the version they belong to, and so does a confirmation.
+    func testEveryOutcomeKeepsTheNewestServerRecord() async throws {
         let (library, macs) = try await makeMember()
         let item = Macs.id("fields")
         func version(_ counters: [String: UInt64], _ value: String, _ writer: String = "A") throws -> SyncItemVersion {
             try macs.item(writer, item, counters, content: Macs.credential("SYNTHETIC-FIELDS", value: value)).version
         }
+        func assertServer(_ version: SyncItemVersion, _ fields: UInt8, _ outcome: String) throws {
+            let server = try library.vault.syncServerRecord(itemID: version.itemID)
+            XCTAssertEqual(server?.systemFields, Data([fields]), outcome)
+            XCTAssertEqual(server?.version, SyncVersionReference(version), outcome)
+            XCTAssertEqual(server?.wrapEpoch, 1, outcome)
+        }
         let first = try version(["A": 2], "synthetic-a")
         XCTAssertEqual(try receive(library, macs, fetched(first, 1)), [.applied])
-        XCTAssertEqual(try library.vault.syncSystemFields(itemID: item), Data([1]))
-        XCTAssertEqual(try receive(library, macs, fetched(try version(["A": 1], "synthetic-old"), 2)), [.ignored])
-        XCTAssertEqual(try library.vault.syncSystemFields(itemID: item), Data([2]), "ignored")
+        try assertServer(first, 1, "applied")
+        let old = try version(["A": 1], "synthetic-old")
+        XCTAssertEqual(try receive(library, macs, fetched(old, 2)), [.ignored])
+        try assertServer(old, 2, "ignored")
         XCTAssertEqual(try record(library, item)?.payload.applied?.systemFields, Data([1]), "the applied version's own stay")
         let successor = try version(["A": 3], "synthetic-c")
         XCTAssertEqual(try receive(library, macs, fetched(successor, 3), frozen: true), [.restricted])
-        XCTAssertEqual(try library.vault.syncSystemFields(itemID: item), Data([3]), "restricted")
+        try assertServer(successor, 3, "restricted")
         _ = try library.vault.updateTextCredential(id: try credentialID(library, item),
                                                    .init(name: "SYNTHETIC-FIELDS", value: "synthetic-here"), using: .allow)
         XCTAssertEqual(try receive(library, macs, fetched(successor, 4)), [.conflict])
-        XCTAssertEqual(try library.vault.syncSystemFields(itemID: item), Data([4]), "conflict")
+        try assertServer(successor, 4, "conflict")
         _ = try library.vault.retrySyncCoveringMoves(context: macs.context(here: "Here"))
         try await macs.remove("B", by: "A")
-        XCTAssertEqual(try receive(library, macs, fetched(try version(["A": 1, "B": 1], "synthetic-b", "B"), 5)), [.held])
-        XCTAssertEqual(try library.vault.syncSystemFields(itemID: item), Data([5]), "held")
+        let removed = try version(["A": 1, "B": 1], "synthetic-b", "B")
+        XCTAssertEqual(try receive(library, macs, fetched(removed, 5)), [.held])
+        try assertServer(removed, 5, "held")
         let own = try remoteCredential(library, macs, name: "SYNTHETIC-SENT")
+        let arrived = try XCTUnwrap(try record(library, own.item)?.payload.applied?.version())
+        XCTAssertEqual(try receive(library, macs, fetched(arrived, 6)), [.wrapRefreshed])
         _ = try library.vault.updateTextCredential(id: own.id, .init(name: "SYNTHETIC-SENT", value: "synthetic-sent"), using: .allow)
         let built = try XCTUnwrap(try build(library, macs).first { $0.itemID == own.item })
         XCTAssertTrue(try library.vault.confirmSyncVersion(itemID: own.item, digest: built.digest, wrapEpoch: 1,
-                                                           systemFields: Data([6])))
-        XCTAssertEqual(try library.vault.syncSystemFields(itemID: own.item), Data([6]), "confirmed")
-        XCTAssertNil(try library.vault.syncSystemFields(itemID: Macs.id("unknown")))
+                                                           systemFields: Data([7])))
+        try assertServer(built, 7, "confirmed")
+        XCTAssertNil(try library.vault.syncServerRecord(itemID: Macs.id("unknown")))
     }
 
     // MARK: Helpers

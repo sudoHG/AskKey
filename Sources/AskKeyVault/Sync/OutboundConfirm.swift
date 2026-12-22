@@ -28,12 +28,12 @@ extension VaultStore {
         try tables.recordConfirmedExposureValues(of: version)
         let changed = try closeCoveredSyncHolds(tables, by: version)
         guard var record = try tables.itemRecord(itemID) else { return (true, changed) }
+        let item = SyncInboundItem(version: version, wrapEpoch: wrapEpoch, systemFields: systemFields)
         // The record as saved is what the next save is made against, whatever this version decides here.
-        if let systemFields, record.payload.systemFields != systemFields {
-            record.payload.systemFields = systemFields
+        if let server = SyncServerRecord(item), record.payload.server != server {
+            record.payload.server = server
             try tables.save(record)
         }
-        let item = SyncInboundItem(version: version, wrapEpoch: wrapEpoch, systemFields: systemFields)
         if built.value.restrictionOnly, try standInForLocalOnlyConflict(db, tables, &record, item) {
             return (true, changed)
         }
@@ -141,11 +141,10 @@ extension Vault {
         }
     }
 
-    /// The CloudKit system fields the next save of the item's record is made against
-    /// (`SyncRecordPayload.systemFields`). Nil when this Mac has no record of the item, or has neither fetched nor
-    /// saved one.
-    package func syncSystemFields(itemID: SyncID) throws -> Data? {
-        try store.readSyncTables { try $0.itemRecord(itemID)?.payload.systemFields }
+    /// What the next save of the item's record is made against, and what it must dominate. Nil when this Mac keeps
+    /// no record of the item, or has neither fetched nor saved one.
+    package func syncServerRecord(itemID: SyncID) throws -> SyncServerRecord? {
+        try store.readSyncTables { try $0.itemRecord(itemID)?.payload.server }
     }
 
     /// The pending intents, in queue order: the changes waiting to send.

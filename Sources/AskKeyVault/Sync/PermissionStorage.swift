@@ -2,6 +2,24 @@ import AskKeyDevices
 import Foundation
 import GRDB
 
+/// The record last fetched under an item's name, whatever Receiving did with its content, or last confirmed saved
+/// (credential-sync spec → Transport seam). The next save under the name is made against its system fields, and then
+/// replaces it. So only a version that dominates `version`, or the same digest under a newer wrap epoch, may be saved
+/// against them: anything else would remove a version this Mac did not take in.
+package struct SyncServerRecord: Codable, Equatable, Sendable {
+    package let systemFields: Data
+    package let version: SyncVersionReference
+    package let wrapEpoch: UInt32
+
+    /// Nil when the item carries no system fields.
+    init?(_ item: SyncInboundItem) {
+        guard let systemFields = item.systemFields else { return nil }
+        self.systemFields = systemFields
+        version = SyncVersionReference(item.version)
+        wrapEpoch = item.wrapEpoch
+    }
+}
+
 /// The sealed payload of a `sync_records` row (credential-sync spec → Local storage),
 /// a binary property list inside the row's versioned seal. Each part the spec lists is an
 /// optional field, added by the task that writes it, so a payload stored earlier reads as
@@ -13,10 +31,8 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
     package var applied: SyncStoredVersion?
     /// The version the applied one replaced, kept when another admission wrote it.
     package var fallback: SyncStoredVersion?
-    /// The CloudKit system fields of the record last fetched under this item's name, whatever Receiving did with
-    /// its content, or last confirmed saved: what the next save of the record is made against (credential-sync spec
-    /// → Transport seam).
-    package var systemFields: Data?
+    /// What CloudKit last held under this item's name, as far as this Mac knows.
+    package var server: SyncServerRecord?
     /// Concurrent versions of the original record still open as conflicts here.
     package var conflicts: [SyncStoredVersion]?
     /// A branch closed by a resolution naming it or by its cleanup tombstone.
