@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import AskKeyBroker
+import AskKeyDevices
 
 extension Vault {
     public func listRecycledTextCredentials() throws -> [ManagedTextCredential] {
@@ -36,7 +37,8 @@ extension Vault {
         }
     }
 
-    /// Returns the purged credential IDs.
+    /// The automatic purge of a workspace load. Returns the purged credential
+    /// IDs, none on a member of a synced library (`purgeOrAskForFetch`).
     @discardableResult
     public func purgeRecycledTextCredentials(
         olderThan now: Date,
@@ -45,24 +47,53 @@ extension Vault {
         try requireManagementSession()
         try authorizeManagement(authenticator, reason: CredentialManagementCopy.manageReason)
         _ = try requireKey()
-        let cutoff = now.addingTimeInterval(-30 * 24 * 60 * 60)
-        let removed = try store.purgeRecycledCredentials(
-            deletedOnOrBefore: sharedDateFormatter.string(from: cutoff)
-        )
+        let removed = try purgeOrAskForFetch(at: now)
         if !removed.isEmpty { notifySnapshotRelevantChange() }
         return removed
     }
 
-    /// Returns the purged credential IDs.
+    /// The automatic purge at launch and every hour. Returns the purged credential
+    /// IDs, none on a member of a synced library (`purgeOrAskForFetch`).
     @discardableResult
     public func purgeExpiredRecycledCredentials() throws -> [String] {
-        let wasPaused = try agentAccessGate.beginExclusiveChange()
+        try purgeUnderExclusiveChange(.management) { try purgeOrAskForFetch(at: currentDate) }
+    }
+
+    /// The automatic purge of a member, once a complete fetch has been applied:
+    /// another Mac may have restored the credential meanwhile (credential-sync
+    /// spec → Local storage → Purge). `permit` is that fetch's.
+    @discardableResult
+    package func purgeExpiredRecycledCredentials(afterFetchUnder permit: SyncPermit) throws -> [String] {
+        try purgeUnderExclusiveChange(.background) {
+            try permit.checked { try purge(at: currentDate, afterFetch: true) ?? [] }
+        }
+    }
+
+    /// What fetches and then purges when an automatic purge is due on a member:
+    /// the schedule of the running sync coordinator, which does nothing once it
+    /// has stopped. It is called on the purge's thread, so it only starts the work.
+    package func onSyncPurge(_ handler: @escaping @Sendable () -> Void) { deviceState.setPurgeHandler(handler) }
+
+    /// A Mac that is no member of a synced library purges. A member asks its
+    /// running coordinator to, and without one purges nothing.
+    private func purgeOrAskForFetch(at now: Date) throws -> [String] {
+        if let removed = try purge(at: now, afterFetch: false) { return removed }
+        deviceState.askForPurge()
+        return []
+    }
+
+    private func purge(at now: Date, afterFetch: Bool) throws -> [String]? {
+        let cutoff = now.addingTimeInterval(-30 * 24 * 60 * 60)
+        return try store.purgeRecycledCredentials(
+            deletedOnOrBefore: sharedDateFormatter.string(from: cutoff), afterFetch: afterFetch
+        )
+    }
+
+    private func purgeUnderExclusiveChange(_ kind: AgentAccessGate.ChangeKind, _ purge: () throws -> [String]) throws -> [String] {
+        let wasPaused = try agentAccessGate.beginExclusiveChange(kind)
         var changed = false
         defer { finishCredentialChange(wasPaused: wasPaused, snapshotChanged: changed) }
-        let cutoff = currentDate.addingTimeInterval(-30 * 24 * 60 * 60)
-        let removed = try store.purgeRecycledCredentials(
-            deletedOnOrBefore: sharedDateFormatter.string(from: cutoff)
-        )
+        let removed = try purge()
         changed = !removed.isEmpty
         return removed
     }

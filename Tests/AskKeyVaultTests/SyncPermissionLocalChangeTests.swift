@@ -85,9 +85,13 @@ final class SyncPermissionLocalChangeTests: SyncPermissionTestCase {
         for round in 0..<2 {
             let library = try makeLibrary()
             let vault = library.vault, store = try library.store
-            let purge: () throws -> [String] = round == 0
-                ? { try vault.purgeRecycledTextCredentials(olderThan: Date(), using: .allow) }
-                : { try vault.purgeExpiredRecycledCredentials() }
+            // On a member neither entry point purges; each leaves it to the purge after a fetch.
+            let purge: () throws -> [String] = {
+                let removed = round == 0 ? try vault.purgeRecycledTextCredentials(olderThan: Date(), using: .allow)
+                    : try vault.purgeExpiredRecycledCredentials()
+                XCTAssertEqual(removed, [], "round \(round)")
+                return try vault.purgeExpiredRecycledCredentials(afterFetchUnder: library.fetchPermit)
+            }
             let ids = try ["FREE", "UNBOUND", "HELD", "LOCAL-ONLY", "UNREADABLE"].map {
                 try library.create("SYNTHETIC-\(round)-\($0)", .ask)
             }
