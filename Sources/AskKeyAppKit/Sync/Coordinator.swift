@@ -143,7 +143,7 @@ actor SyncCoordinator {
     /// draft signed after it, with `grant` where the type needs an approval signature. If another statement
     /// takes the place, `draft` is asked again with the new chain and signed anew; it returns nil if the
     /// change no longer applies. When this throws after signing, the statement stays stored, because it may
-    /// have reached the server: `finishAppend` says what became of it.
+    /// have reached the server, unless its size was refused: `finishAppend` says what became of it.
     @discardableResult
     func append(approvedBy grant: SyncSignatureGrant? = nil,
                 _ draft: @escaping @Sendable (SyncChainPass) throws -> SyncChainDraft?) async throws -> SyncStatement {
