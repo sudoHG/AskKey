@@ -16,7 +16,8 @@ struct SyncChainDraft: Sendable {
     var recoveryKey: SyncRecoveryKey?
 
     /// Seals the envelopes and signs the statement in its place after `state`, or as a Found without
-    /// one. Throws, storing nothing, if the chain rule would refuse it.
+    /// one. Throws, storing nothing, if the chain rule would refuse it, or if its envelopes would lack the
+    /// newest epoch.
     func signed(in libraryID: SyncID, after state: SyncChainState?, as admission: SyncDigest, membershipKey: SymmetricKey, at date: Date,
                 identity: SyncSigningIdentity) async throws -> SyncPendingAppend {
         let position = state.map { $0.position + 1 } ?? 0, predecessor = state?.digest ?? .zero
@@ -24,8 +25,12 @@ struct SyncChainDraft: Sendable {
             try .seal(SyncLibraryKeys(membershipKey: membershipKey, epochKeys: epochKeys), position: position,
                       predecessor: predecessor, libraryID: libraryID, to: recipient)
         }
-        let envelopes = try recipients(after: state).map { ($0.admission, try seal(to: .member($0.card, transcript: transcript))) }
-        let recovery = try recoveryKeys(after: state).map { try seal(to: .recovery($0)) }
+        let members = recipients(after: state), recoveryKeys = recoveryKeys(after: state)
+        guard members.isEmpty && recoveryKeys == nil || epochKeys[body.newEpoch ?? state?.newestEpoch ?? 1] != nil else {
+            throw SyncCoordinatorError.epochKeyMissing
+        }
+        let envelopes = try members.map { ($0.admission, try seal(to: .member($0.card, transcript: transcript))) }
+        let recovery = try recoveryKeys.map { try seal(to: .recovery($0)) }
         // A Mac's approval key asks for no authentication of its own, so there is no reason to show.
         let statement = try await SyncStatement.make(
             libraryID: libraryID, position: position, predecessor: predecessor, signer: admission, createdAt: date, body: body,

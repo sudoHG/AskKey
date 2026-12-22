@@ -108,7 +108,8 @@ extension Vault {
     }
 
     /// Starts a binding for founding or joining a library, while no other stands. What the chain, the
-    /// transport and the inbound queue held for an earlier one goes; the item mapping stays.
+    /// transport and the inbound queue held for an earlier one goes. The item mapping stays, and so do the
+    /// earlier library's unsent versions and intents in `sync_outbound`, which are not for this one.
     package func beginSyncBinding(libraryID: SyncID, userRecordName: String) throws -> SyncBindingPayload {
         try requireManagementSession()
         return try store.writeSyncTables { tables in

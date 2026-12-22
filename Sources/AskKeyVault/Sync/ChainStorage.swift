@@ -99,8 +99,8 @@ package struct SyncChainUpdate: Sendable {
     package var setAside: [SyncSetAsideRecord] = []
     package var admission: SyncDigest
     package var following: SyncDigest
-    /// The stored append is on the chain.
-    package var appended = false
+    /// The stored append, once it is on the chain.
+    package var appended: SyncStatement?
     /// This Mac's own departure.
     package var ended: SyncBindingPayload.State?
 
@@ -184,7 +184,7 @@ extension Vault {
             for (member, claim) in update.claims { try tables.save(.heads, [member.rawValue], payload: encoded(claim)) }
             for sequence in update.processed { try tables.delete(.inbound, where: ["sequence": sequence]) }
             for record in update.setAside { try tables.mergeSetAside(record) }
-            if update.appended { try tables.deleteAppend() }
+            if update.appended != nil { try tables.deleteAppend() }
             var binding = binding
             (binding.admission, binding.following) = (update.admission.rawValue, update.following.rawValue)
             if let ended = update.ended { binding.state = ended }

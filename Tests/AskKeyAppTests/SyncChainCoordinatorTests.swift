@@ -56,28 +56,6 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
         }
     }
 
-    /// A send that ended without an answer may have succeeded. The stored bytes go out again, or the tip
-    /// already names them; either way nothing more is signed.
-    func testAnUnansweredAppendIsSettledWithoutSigning() async throws {
-        let macs = try await library("A", "B")
-        let a = macs[0]
-        for (index, hadReachedTheServer) in [false, true].enumerated() {
-            let c = try mac("C\(index)")
-            a.transport.failNext(.send, with: .timedOut, after: hadReachedTheServer ? 1 : 0)
-            await assertThrows(SyncTransportError.timedOut) { try await a.add(c) }
-            let stored = try XCTUnwrap(try a.stored), signed = a.identity.approvals
-            if index == 1 { try await a.relaunch() }
-            let settled = try await a.coordinator.finishAppend()
-            XCTAssertEqual(settled?.bytes, stored)
-            XCTAssertEqual(a.identity.approvals, signed)
-            let tip = try await a.pass.chain.tip
-            XCTAssertEqual(tip.bytes, stored)
-            try await c.join(addedBy: a)
-        }
-        let nothing = try await a.coordinator.finishAppend()
-        XCTAssertNil(nothing)
-    }
-
     /// What is staged when the App stops is followed after the relaunch, and a fetch that failed leaves
     /// this Mac incomplete until one succeeds.
     func testAnIncompleteFetchKeepsItsPages() async throws {
@@ -106,12 +84,12 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
         let macs = try await library("A", "B")
         let (a, b) = (macs[0], macs[1]), c = try mac("C")
         let hold = a.transport.holdNext(.send, at: .request)
-        async let added: Void = a.add(c)
+        async let added = a.add(c)
         await hold.reached()
         let dropped = try XCTUnwrap(try a.stored)
         let rotation = try await b.rotate()
         await hold.release()
-        try await added
+        _ = try await added
         let pass = try await a.pass
         XCTAssertEqual(pass.chain.path.map(\.kind), [.found, .add, .rotate, .add])
         XCTAssertEqual(pass.chain.tip.predecessor, rotation.digest)
@@ -178,7 +156,14 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
         try b.begin()
         let early = try await b.coordinator.join(transcript: SyncTestMac.transcript("B"), addedBy: a.card)
         XCTAssertFalse(early)
-        try await a.add(b)
+        // An Add whose record gives its envelope another length is none.
+        let add = try await a.add(b), good = try record(add.recordName)
+        var bad = good
+        bad.envelopes?.replaceSubrange(1..<5, with: Data(count: 4))
+        insert(bad)
+        let malformed = try await b.coordinator.join(transcript: SyncTestMac.transcript("B"), addedBy: a.card)
+        XCTAssertFalse(malformed)
+        insert(good)
         let grant = try await b.authorization.cancellationGrant(in: SyncTestMac.libraryID, until: b.clock.now().addingTimeInterval(60),
                                                                 clock: b.clock, reason: "synthetic")
         b.vault.endManagementSession()
@@ -281,6 +266,23 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
         macs[1].vault.agentAccessGate.endExclusiveChange(paused: wasPaused)
         let path = try await macs[1].pass.chain.path
         XCTAssertEqual(path.count, 4)
+    }
+
+    /// An operation that waits keeps the permit it asked with, so it does not run once the gate closed and
+    /// opened again.
+    func testAnOperationThatWaitedOverAClosedGateDoesNotRun() async throws {
+        let macs = try await library("A", "B"), a = macs[0]
+        let hold = a.transport.holdNext(.fetch, ignoringCancel: true)
+        let running = Task { try await a.coordinator.refresh() }
+        await hold.reached()
+        let waiting = Task { try await a.rotate() }
+        while await a.coordinator.waiting.isEmpty { await Task.yield() }
+        a.reopenGate()
+        await hold.release()
+        _ = await running.result
+        await assertThrows(SyncTransportError.stalePermit) { try await waiting.value }
+        XCTAssertNil(try a.stored)
+        XCTAssertEqual(server.records(in: SyncTestMac.libraryID).filter { $0.name.hasPrefix("s_") }.count, 2)
     }
 
     func testOperationsRunOneAtATime() async throws {

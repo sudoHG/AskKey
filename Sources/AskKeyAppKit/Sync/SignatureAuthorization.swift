@@ -14,9 +14,8 @@ enum SyncApprovedOperation: Hashable, Sendable {
     case removeRecoveryKey
     /// A Remove that also replaces the recovery key; any other needs no approval signature.
     case remove(SyncDigest, SyncStatement.Exposure, replacingRecoveryKeyWith: SyncRecoveryPublicKeys)
-    /// The joining Mac's kind 3, by the exact bytes it signs
-    /// (`SyncEnrollmentDerivation.confirmationBytes`).
-    case enrollmentConfirmation(Data)
+    /// The joining Mac's kind 3, over the grant's library, its own ID and the enrollment's `T`.
+    case enrollmentConfirmation(DeviceID, transcript: SyncDigest)
 
     init?(_ body: SyncStatement.Body) {
         switch body {
@@ -56,6 +55,14 @@ final class SyncSignatureGrant: @unchecked Sendable {
     /// The flow ended: its sheet closed or it was cancelled.
     func end() { lock.withLock { hasEnded = true } }
 
+    /// The grant is live and allows this statement, signed under it or an earlier one, to be sent.
+    func covers(_ statement: SyncStatement) -> Bool {
+        lock.withLock {
+            !hasEnded && isLive() && statement.libraryID == libraryID
+                && SyncApprovedOperation(statement.body).map(operations.keys.contains) == true
+        }
+    }
+
     /// The operation's statement is on the chain, so nothing replaces it.
     func complete(_ body: SyncStatement.Body) {
         if let operation = SyncApprovedOperation(body) { lock.withLock { _ = operations.removeValue(forKey: operation) } }
@@ -65,7 +72,11 @@ final class SyncSignatureGrant: @unchecked Sendable {
     fileprivate func take(_ data: Data) throws {
         try lock.withLock {
             guard !hasEnded, isLive() else { throw DeviceIdentityError.authenticationCancelled }
-            if operations.removeValue(forKey: .enrollmentConfirmation(data)) != nil { return }
+            for case .enrollmentConfirmation(let joinerID, let transcript) in operations.keys
+            where data == SyncEnrollmentDerivation.confirmationBytes(libraryID: libraryID, joinerID: joinerID, transcript: transcript) {
+                operations.removeValue(forKey: .enrollmentConfirmation(joinerID, transcript: transcript))
+                return
+            }
             guard let statement = SyncStatement.approved(by: data), statement.libraryID == libraryID,
                   let operation = SyncApprovedOperation(statement.body), let last = operations[operation],
                   last.map({ $0 < statement.position }) ?? true else { throw DeviceIdentityError.authenticationCancelled }

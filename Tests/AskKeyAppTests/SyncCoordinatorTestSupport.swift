@@ -125,11 +125,17 @@ final class SyncTestMac {
 
     nonisolated static func transcript(_ name: String) -> SyncDigest { digest("transcript \(name)") }
 
-    func add(_ other: SyncTestMac) async throws {
+    /// A consent to add `other`.
+    func consent(toAdd other: SyncTestMac) async throws -> SyncSignatureGrant {
+        try await grant(.add(other.member, enrollmentTag: SyncEnrollmentDerivation.enrollmentTag(transcript: Self.transcript(other.name))))
+    }
+
+    @discardableResult
+    func add(_ other: SyncTestMac, approvedBy grant: SyncSignatureGrant? = nil) async throws -> SyncStatement {
         let (member, transcript) = (other.member, Self.transcript(other.name))
         let tag = SyncEnrollmentDerivation.enrollmentTag(transcript: transcript)
-        let grant = try await grant(.add(member, enrollmentTag: tag))
-        try await coordinator.append(approvedBy: grant) { pass in
+        let consent = if let grant { grant } else { try await consent(toAdd: other) }
+        return try await coordinator.append(approvedBy: consent) { pass in
             SyncChainDraft(body: .add(member, enrollmentTag: tag, enrollerHeadCounter: 1), epochKeys: pass.keyring.epochKeys,
                            transcript: transcript)
         }

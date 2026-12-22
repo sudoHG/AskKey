@@ -74,8 +74,8 @@ struct SyncChainPass: Sendable {
         }
         guard let recordKey = opened.first?.membershipRecordKey else { throw SyncRecordError.doesNotOpen }
         func open(_ record: SyncFetchedRecord) throws -> SyncOpened<SyncStatement> {
-            guard let name = record.recordName, let body = record.body else { throw SyncRecordError.malformed }
-            return try SyncStatement.open(record: body, name: name, libraryID: libraryID, formatVersion: record.formatVersion,
+            guard let name = record.recordName else { throw SyncRecordError.malformed }
+            return try SyncStatement.open(record: record.body ?? Data(), name: name, libraryID: libraryID, formatVersion: record.formatVersion,
                                           epoch: record.epoch, enrollmentTag: record.enrollmentTag, membershipRecordKey: recordKey)
         }
 
@@ -138,7 +138,7 @@ struct SyncChainPass: Sendable {
         (update.processed, update.setAside) = (processed, setAside)
         if let append = rows.append {
             let own = try SyncStatement(bytes: append.statement).digest
-            update.appended = chain.path.contains { $0.digest == own }
+            update.appended = chain.path.first { $0.digest == own }
         }
         switch chain.state.admission(admission)?.departure?.cause {
         case .left: update.ended = .left
@@ -189,7 +189,7 @@ struct SyncChainPass: Sendable {
                   case .current(let head)? = try? SyncHead.open(
                       record: body, name: name, libraryID: chain.libraryID, formatVersion: record.formatVersion, epoch: record.epoch,
                       contentKey: SyncKeys.contentKey(epochKey: key, libraryID: chain.libraryID, epoch: epoch)),
-                  head.memberAdmission == member.digest,
+                  head.memberAdmission == member.digest, chain.branch(of: head.chainDigest) != .rejected,
                   head.counter > (claims[member.digest] ?? rows.claims[member.digest])?.counter ?? 0,
                   head.hasValidSignature(from: member.card) else { continue }
             claims[member.digest] = SyncHeadClaim(head)

@@ -10,6 +10,10 @@ enum SyncCoordinatorError: Error, Equatable {
     case forkOpen
     /// The server kept refusing the tip that it had just returned.
     case tipKeepsMoving
+    /// The chain goes on in a format this version cannot read, so it sends nothing.
+    case needsNewerVersion
+    /// This Mac lacks the newest epoch key, so nobody could accept the envelopes it would issue.
+    case epochKeyMissing
 }
 
 /// Credential sync with one library (credential-sync spec → Transport seam, Membership statements): it
@@ -35,8 +39,12 @@ actor SyncCoordinator {
     /// The chain as last followed; nil until this Mac's own Found or Add is on it.
     private(set) var pass: SyncChainPass?
     private var completed: SyncPermit?
+    /// The grants that cover the stored append, of those this run of the App was given.
+    private var grants: [SyncSignatureGrant] = []
+    /// An append that no caller was told is on the chain, until `finishAppend` tells it.
+    private var settled: SyncStatement?
     private var isBusy = false
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private(set) var waiting: [CheckedContinuation<Void, Never>] = []
 
     /// Nil unless a binding stands and `backend` has a sync transport. `identity` is this Mac's own, not
     /// the one wrapped for phone pairing; its approval key is reached only through a grant.
@@ -69,22 +77,22 @@ actor SyncCoordinator {
         vault.deviceAccess.serialized { sink.isStopped = true }
         vault.deviceAccess.onSyncTrafficStop(nil)
         transport.cancelAll()
-        await serialized {}
+        await turn()
+        passTurn()
     }
 
     /// Reads what changed and follows the chain: a member through the engine, a Mac that is founding or
     /// joining by a scan. An incomplete read throws why, after following what it staged. A read that finds
     /// this Mac's own departure ends the binding, which `pass` then shows.
     func refresh() async throws {
-        try await serialized { try await self.read(self.permit()) }
+        try await serialized { try await self.read($0) }
     }
 
     /// Creates the zone and appends this Mac's Found. Called again after a failure, or after a relaunch, it
-    /// sends the Found it stored and signs nothing.
+    /// sends the Found it stored and signs nothing, if `grant` covers that one.
     @discardableResult
     func found(_ member: SyncStatement.Member, approvedBy grant: SyncSignatureGrant) async throws -> SyncStatement {
-        try await serialized {
-            let permit = try self.permit()
+        try await serialized { permit in
             if let own = try self.vault.syncChainRows(binding: self.bindingID).binding.admission.flatMap(SyncDigest.init(rawValue:)) {
                 try self.follow(permit, admission: own)
                 if let chain = self.pass?.chain, chain.found.digest == own { return chain.found }
@@ -95,8 +103,8 @@ actor SyncCoordinator {
                 let draft = SyncChainDraft(body: .found(member), epochKeys: [1: SymmetricKey(size: .bits256)])
                 try await self.store(draft, after: nil, as: .zero, membershipKey: SymmetricKey(size: .bits256), grant, permit)
             }
-            guard let statement = try await self.send(permit) else { throw SyncCoordinatorError.changeNoLongerApplies }
-            grant.complete(statement.body)
+            guard let statement = try await self.send(permit, grant) else { throw DeviceIdentityError.authenticationCancelled }
+            self.settled = nil
             return statement
         }
     }
@@ -104,8 +112,7 @@ actor SyncCoordinator {
     /// Follows the library from this Mac's Add, by a complete scan. False while the Add is not there.
     /// `transcript` is the enrollment's `T`, and `memberCard` the card of the Mac that adds this one.
     func join(transcript: SyncDigest, addedBy memberCard: DeviceCard) async throws -> Bool {
-        try await serialized {
-            let permit = try self.permit()
+        try await serialized { permit in
             try await self.read(permit)
             if self.pass != nil { return true }
             let rows = try self.vault.syncChainRows(binding: self.bindingID)
@@ -119,7 +126,7 @@ actor SyncCoordinator {
                       case .current(let add)? = try? SyncStatement.open(
                           record: body, name: name, libraryID: self.libraryID, formatVersion: record.formatVersion, epoch: record.epoch,
                           enrollmentTag: record.enrollmentTag, membershipRecordKey: opened.membershipRecordKey),
-                      add.body.admitted?.card == self.identity.frozenCard,
+                      (try? add.envelopes(fromField: field)) != nil, add.body.admitted?.card == self.identity.frozenCard,
                       (try? opened.accept(add, signerCard: memberCard)) != nil else { continue }
                 try self.follow(permit, admission: add.digest, opening: SyncOwnEnvelope(envelope, transcript: transcript)) {
                     $0.chain.state(after: add.digest)?.admission(add.signer)?.card == memberCard
@@ -132,28 +139,28 @@ actor SyncCoordinator {
 
     /// Appends the statement that `draft` derives from the chain, and returns it once it is on the chain.
     ///
-    /// A stored append is finished first; a caller that tries a change again asks `finishAppend` before,
-    /// which says whether that made it. Then the chain is read to its end and the draft signed after
-    /// it, with `grant` where the type needs an approval signature. If another statement takes the place,
-    /// `draft` is asked again with the new chain and signed anew; it returns nil if the change no longer
-    /// applies. When this throws after signing, the statement stays stored, because it may have reached
-    /// the server: `finishAppend` settles it.
+    /// A stored append is finished first, as `finishAppend` does. Then the chain is read to its end and the
+    /// draft signed after it, with `grant` where the type needs an approval signature. If another statement
+    /// takes the place, `draft` is asked again with the new chain and signed anew; it returns nil if the
+    /// change no longer applies. When this throws after signing, the statement stays stored, because it may
+    /// have reached the server: `finishAppend` says what became of it.
     @discardableResult
     func append(approvedBy grant: SyncSignatureGrant? = nil,
                 _ draft: @escaping @Sendable (SyncChainPass) throws -> SyncChainDraft?) async throws -> SyncStatement {
-        try await serialized {
-            let permit = try self.permit()
-            if let earlier = try await self.send(permit) { grant?.complete(earlier.body) }
+        try await serialized { permit in
+            _ = try await self.send(permit, grant)
             try await self.read(permit)
+            let untold = self.settled
             for _ in 0..<Self.sendAttempts {
+                if self.pass?.needsNewerVersion == true { throw SyncCoordinatorError.needsNewerVersion }
                 guard let pass = self.pass, pass.update.ended == nil, let derived = try draft(pass) else {
                     throw SyncCoordinatorError.changeNoLongerApplies
                 }
                 if pass.chain.stopsAtFork { throw SyncCoordinatorError.forkOpen }
                 try await self.store(derived, after: pass.chain.state, as: pass.update.admission,
                                      membershipKey: pass.keyring.membershipKey, grant, permit)
-                if let statement = try await self.send(permit) {
-                    grant?.complete(statement.body)
+                if let statement = try await self.send(permit, grant) {
+                    self.settled = untold
                     return statement
                 }
             }
@@ -161,11 +168,20 @@ actor SyncCoordinator {
         }
     }
 
-    /// Settles an append that an earlier call, or an earlier run of the App, stored. Returns it once it is
-    /// on the chain, or nil if there is none, or if the chain went on without it and dropped it. Signs
-    /// nothing.
-    func finishAppend() async throws -> SyncStatement? {
-        try await serialized { try await self.send(self.permit()) }
+    /// Finishes the append that an earlier call, or an earlier run of the App, stored, and signs nothing.
+    /// Returns it once it is on the chain, also when another call found it there in between; nil if there is
+    /// none, or if it was dropped. It may be another caller's.
+    ///
+    /// A statement with an approval signature is sent again only under a live grant that covers it: the one
+    /// it was signed under, or `grant`, which a relaunched flow has asked for anew. Without one, it is
+    /// dropped unless a complete read finds it on the chain. A Found is then kept instead, for `found`:
+    /// dropped, it could still arrive late, beside another one.
+    func finishAppend(approvedBy grant: SyncSignatureGrant? = nil) async throws -> SyncStatement? {
+        try await serialized { permit in
+            let statement = try await self.send(permit, grant) ?? self.settled
+            self.settled = nil
+            return statement
+        }
     }
 
     // MARK: Reading
@@ -222,6 +238,9 @@ actor SyncCoordinator {
         try permit.checked { try vault.updateSyncChain(next.update, binding: bindingID) }
         next.update.statements = []
         pass = next
+        guard let appended = next.update.appended else { return }
+        for grant in grants { grant.complete(appended.body) }
+        (grants, settled) = ([], appended)
     }
 
     // MARK: Appending
@@ -232,45 +251,62 @@ actor SyncCoordinator {
         let append = try await draft.signed(in: libraryID, after: state, as: admission, membershipKey: membershipKey, at: clock.now(),
                                             identity: SyncSigningIdentity(base: identity, grant: grant))
         try permit.checked { try vault.storeSyncAppend(append, binding: bindingID) }
+        grants = [grant].compactMap { $0 }
+    }
+
+    private func drop(_ permit: SyncPermit) throws {
+        try permit.checked { try vault.storeSyncAppend(nil, binding: bindingID) }
+        (grants, settled) = ([], nil)
     }
 
     /// Sends the stored append until the chain settles it. Each time it first asks where the tip is, because
     /// an earlier send may have succeeded without an answer. It signs nothing: a retry seals the same bytes
-    /// anew under the tip's latest change tag. Nil if there is no append, or if the chain moved and left it out.
-    private func send(_ permit: SyncPermit) async throws -> SyncStatement? {
+    /// anew under the tip's latest change tag. Nil if there is no append, if the chain moved and left it out,
+    /// or if no live grant covers it (`finishAppend`).
+    private func send(_ permit: SyncPermit, _ grant: SyncSignatureGrant?) async throws -> SyncStatement? {
         let rows = try vault.syncChainRows(binding: bindingID)
         guard let append = rows.append else { return nil }
         let statement = try SyncStatement(bytes: append.statement), isFound = statement.kind == .found
         let own = isFound ? try append.envelopes.map { SyncOwnEnvelope(try statement.envelopes(fromField: $0)[0]) } : nil
         let admission = isFound ? statement.digest : rows.binding.admission.flatMap(SyncDigest.init(rawValue:)) ?? .zero
-        if !isFound, pass == nil { try follow(permit, admission: admission) }
+        if !isFound, pass == nil {
+            // After a relaunch, what is staged may already hold it, or this Mac's removal.
+            try follow(permit, admission: admission)
+            if pass?.update.appended != nil { return statement }
+            if pass?.update.ended != nil { return nil }
+        }
         let key = try pass.map { SyncKeys.membershipRecordKey(membershipKey: $0.keyring.membershipKey, libraryID: libraryID) }
             ?? SyncEnvelope(bytes: own?.bytes ?? Data()).open(identity: identity, purpose: .member, transcript: nil, libraryID: libraryID)
             .membershipRecordKey
+        let needsGrant = SyncApprovedOperation(statement.body) != nil
+        if let grant, grant.covers(statement), !grants.contains(where: { $0 === grant }) { grants.append(grant) }
+        func maySend() -> Bool { !needsGrant || grants.contains { $0.covers(statement) } }
         func settle(_ systemFields: Data) throws -> SyncStatement {
             let record = SyncFetchedRecord(type: .member, name: statement.recordName.text, formatVersion: Int64(SyncLabel.formatVersion),
                                            epoch: 0, body: try statement.sealed(membershipRecordKey: key), envelopes: append.envelopes,
                                            enrollmentTag: append.enrollmentTag, systemFields: systemFields)
             try follow(permit, admission: admission, arriving: record, opening: own)
-            guard pass?.update.appended == true else { throw SyncCoordinatorError.forkOpen }
+            guard pass?.update.appended != nil else { throw SyncCoordinatorError.forkOpen }
             return statement
         }
         for _ in 0..<Self.sendAttempts {
             let recovery = try append.recoveryEnvelope.map(SyncEnvelope.init(bytes:))
-            let names = [.tip, statement.recordName] + [recovery?.recoveryRecordName].compactMap { $0 }
-            let there = try await transport.fetchRecords(named: names, zone: libraryID, permit: permit)
+            let there = try await fetch([.tip, statement.recordName] + [recovery?.recoveryRecordName].compactMap { $0 }, permit)
             let tip = there[.tip], existing = there[statement.recordName], named = tip.flatMap { Self.named(by: $0, key, libraryID) }
-            if named == statement.digest { return try settle(existing?.systemFields ?? Data()) }
-            if !isFound, named != statement.predecessor || existing != nil {
+            if named == .current(statement.digest) { return try settle(existing?.systemFields ?? Data()) }
+            let isAllowed = maySend()
+            if !isFound, !isAllowed || !isComplete || existing != nil || named != .current(statement.predecessor) {
                 try await read(permit)
-                if pass?.update.appended == true { return statement }
+                if pass?.update.appended != nil { return statement }
                 if pass?.update.ended != nil { return nil }
-                guard let chain = pass?.chain, chain.tip.digest == statement.predecessor else {
-                    try permit.checked { try vault.storeSyncAppend(nil, binding: bindingID) }
+                guard maySend(), pass?.chain.tip.digest == statement.predecessor else {
+                    try drop(permit)
                     return nil
                 }
-                if chain.stopsAtFork { throw SyncCoordinatorError.forkOpen }
             }
+            if isFound, !isAllowed { return nil }
+            if named == .newer || pass?.needsNewerVersion == true { throw SyncCoordinatorError.needsNewerVersion }
+            if pass?.chain.stopsAtFork == true { throw SyncCoordinatorError.forkOpen }
             let outcomes = await transport.send(.statement(
                 SyncOutboundRecord(name: statement.recordName, epoch: 0, body: try statement.sealed(membershipRecordKey: key),
                                    envelopes: append.envelopes, enrollmentTag: append.enrollmentTag, systemFields: existing?.systemFields),
@@ -284,28 +320,53 @@ actor SyncCoordinator {
             // The batch is saved whole or not at all: the record at fault says why, and the others `other`.
             let causes = outcomes.values.filter { $0 != .failed(.other) }
             if causes.isEmpty { throw SyncTransportError.other }
-            for case .failed(let error) in causes where error != .recordMissing { throw error }
+            for case .failed(let error) in causes where error != .recordMissing {
+                // Nothing was saved, and the same bytes never will be.
+                if error == .tooLarge { try drop(permit) }
+                throw error
+            }
         }
         throw SyncCoordinatorError.tipKeepsMoving
     }
 
-    /// The statement a tip record names; nil for a record that is no tip of this library.
-    private static func named(by tip: SyncFetchedRecord, _ key: SymmetricKey, _ libraryID: SyncID) -> SyncDigest? {
-        guard let body = tip.body, case .current(let tip)? = try? SyncStatement.Tip.open(
-            record: body, name: .tip, libraryID: libraryID, formatVersion: tip.formatVersion, epoch: tip.epoch,
-            membershipRecordKey: key) else { return nil }
-        return tip.statementDigest
+    /// Reads by name. Any read that fails ends completeness.
+    private func fetch(_ names: [SyncRecordName], _ permit: SyncPermit) async throws -> [SyncRecordName: SyncFetchedRecord] {
+        do {
+            return try await transport.fetchRecords(named: names, zone: libraryID, permit: permit)
+        } catch {
+            completed = nil
+            throw error
+        }
+    }
+
+    /// The statement a tip record names, or `newer`; nil for a record that is no tip of this library.
+    private static func named(by tip: SyncFetchedRecord, _ key: SymmetricKey, _ libraryID: SyncID) -> SyncOpened<SyncDigest>? {
+        switch try? SyncStatement.Tip.open(record: tip.body ?? Data(), name: .tip, libraryID: libraryID, formatVersion: tip.formatVersion,
+                                           epoch: tip.epoch, membershipRecordKey: key) {
+        case .current(let tip): .current(tip.statementDigest)
+        case .newer: .newer
+        case nil: nil
+        }
     }
 
     // MARK: One at a time
 
-    /// Runs `body` once every operation that asked before it has ended.
-    private func serialized<T: Sendable>(_ body: () async throws -> T) async rethrows -> T {
+    /// Runs `body` once every operation that asked before it has ended, under the permit that stood when it
+    /// asked: one that waited while the gate closed and opened again does not run.
+    private func serialized<T: Sendable>(_ body: (SyncPermit) async throws -> T) async throws -> T {
+        let permit = try permit()
+        await turn()
+        defer { passTurn() }
+        try permit.checked {}
+        return try await body(permit)
+    }
+
+    private func turn() async {
         if isBusy { await withCheckedContinuation { waiting.append($0) } }
         isBusy = true
-        defer {
-            if waiting.isEmpty { isBusy = false } else { waiting.removeFirst().resume() }
-        }
-        return try await body()
+    }
+
+    private func passTurn() {
+        if waiting.isEmpty { isBusy = false } else { waiting.removeFirst().resume() }
     }
 }

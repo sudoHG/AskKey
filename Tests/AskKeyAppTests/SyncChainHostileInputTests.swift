@@ -55,6 +55,10 @@ final class SyncChainHostileInputTests: SyncCoordinatorTestCase {
         XCTAssertEqual(pass.chain.tip, rotation)
         XCTAssertEqual(pass.missingEnvelopes, [rotation.digest])
         XCTAssertEqual(Set(pass.keyring.epochKeys.keys), [1])
+        // Without the newest epoch key, B issues no envelope that its reader would have to refuse.
+        let c = try mac("C")
+        await assertThrows(SyncCoordinatorError.epochKeyMissing) { try await b.add(c) }
+        XCTAssertEqual(b.identity.approvals, 0)
         insert(good)
         try await b.coordinator.refresh()
         pass = try await b.pass
@@ -119,6 +123,64 @@ final class SyncChainHostileInputTests: SyncCoordinatorTestCase {
         }
     }
 
+    /// Whatever this Mac cannot read because it is newer, it neither writes beside nor over.
+    func testANewerFormatStopsAnAppend() async throws {
+        let macs = try await library("A", "B")
+        let (a, b) = (macs[0], macs[1])
+        func assertStopped(_ message: String, _ append: () async throws -> SyncStatement?) async {
+            let before = server.records(in: SyncTestMac.libraryID)
+            await assertThrows(SyncCoordinatorError.needsNewerVersion) { try await append() }
+            XCTAssertEqual(server.records(in: SyncTestMac.libraryID), before, message)
+        }
+        let tip = try record(.tip)
+        var newerTip = tip
+        (newerTip.formatVersion, newerTip.body) = (2, nil)
+        insert(newerTip)
+        await assertStopped("a newer tip") { try await b.rotate() }
+        XCTAssertNotNil(try b.stored)
+        insert(tip)
+        let rotation = try await b.coordinator.finishAppend()
+        XCTAssertNotNil(rotation)
+
+        // It arrives after this Mac read the chain and signed.
+        let hold = b.transport.holdNext(.fetchRecords, at: .request)
+        let append = Task { try await b.rotate() }
+        await hold.reached()
+        let next = try await a.rotate()
+        var newer = try record(next.recordName)
+        (newer.formatVersion, newer.body) = (2, nil)
+        insert(newer)
+        await assertStopped("a newer statement at the send") {
+            await hold.release()
+            return try await append.value
+        }
+        XCTAssertNotNil(try b.stored, "kept for a version that can read on")
+        await assertStopped("the same append again") { try await b.coordinator.finishAppend() }
+
+        let c = try mac("C"), signed = a.identity.approvals
+        await assertStopped("known before signing") { try await a.add(c) }
+        XCTAssertNil(try a.stored)
+        XCTAssertEqual(a.identity.approvals, signed)
+    }
+
+    /// The server replays the old tip while the Remove of this Mac is there to read. A stored append is not
+    /// sent before the chain is.
+    func testAReplayedTipDoesNotSendPastARemoval() async throws {
+        let macs = try await library("A", "B")
+        let (a, b) = (macs[0], macs[1])
+        a.transport.failNext(.send, with: .timedOut)
+        await assertThrows(SyncTransportError.timedOut) { try await a.rotate() }
+        let old = try record(.tip)
+        try await b.remove(a.admission)
+        insert(old)
+        let before = server.records(in: SyncTestMac.libraryID)
+        try await a.relaunch()
+        let finished = try await a.coordinator.finishAppend()
+        XCTAssertNil(finished)
+        XCTAssertEqual(server.records(in: SyncTestMac.libraryID), before)
+        XCTAssertEqual(try a.vault.syncBinding()?.state, .removed)
+    }
+
     /// Two Macs append after the same statement on a server that ignores change tags. Each keeps its own
     /// branch, and a third follows neither and adds nothing.
     func testAForkStopsAnAppend() async throws {
@@ -146,6 +208,30 @@ final class SyncChainHostileInputTests: SyncCoordinatorTestCase {
         let chain = try await c.pass.chain
         XCTAssertEqual(chain.forks.map(\.children), [[own.digest, second.digest].sorted()])
         XCTAssertEqual(chain.tip.kind, .add)
+    }
+
+    /// A Mac that joined after a fork took its Add's branch. A head on the other one counts as not updated.
+    func testAHeadOnARejectedBranchIsNotUpdated() async throws {
+        let macs = try await library("A", "B"), c = try mac("C"), d = try mac("D")
+        let (a, b) = (macs[0], macs[1]), admission = try b.admission
+        let fits = try await b.head()
+        server.ignoresChangeTags = true
+        let hold = b.transport.holdNext(.send, at: .request)
+        let other = Task { try await b.add(d) }
+        await hold.reached()
+        try await a.add(c)
+        await hold.release()
+        _ = try await other.value
+        insert(fits)
+        try await c.join(addedBy: a)
+        let rejected = try await b.head()
+        insert(rejected)
+        try await c.coordinator.refresh()
+        let pass = try await c.pass, theirs = try await b.pass.chain.tip
+        XCTAssertEqual(pass.chain.branch(of: theirs.digest), .rejected)
+        XCTAssertEqual(pass.evidence, [:])
+        let binding = try XCTUnwrap(c.vault.syncBinding()?.id)
+        XCTAssertEqual(try c.vault.syncChainRows(binding: binding).claims[admission]?.counter, 1)
     }
 
     /// Heads as evidence of the chain, the last of each member only, and none of a Mac that left.

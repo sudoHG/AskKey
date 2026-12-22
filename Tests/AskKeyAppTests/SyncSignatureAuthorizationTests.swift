@@ -88,13 +88,19 @@ final class SyncSignatureAuthorizationTests: SyncCoordinatorTestCase {
         }
     }
 
-    /// Kind 3, by its exact bytes. Phone pairing's approval bytes never pass.
+    /// Kind 3, for the grant's library, this joiner and this enrollment alone. Phone pairing's approval bytes
+    /// never pass.
     func testTheConfirmationIsSignedOnce() async throws {
         let a = try mac("A")
         let transcript = SyncTestMac.transcript("A")
-        let bytes = SyncEnrollmentDerivation.confirmationBytes(libraryID: SyncTestMac.libraryID, joinerID: a.card.deviceID, transcript: transcript)
-        let signer = SyncSigningIdentity(base: a.identity, grant: try await a.grant(.enrollmentConfirmation(bytes)))
-        for (data, isSigned) in [(bytes + [0], false), (Data("AskKey pairing".utf8), false), (bytes, true), (bytes, false)] {
+        func bytes(_ library: SyncID, _ transcript: SyncDigest) -> Data {
+            SyncEnrollmentDerivation.confirmationBytes(libraryID: library, joinerID: a.card.deviceID, transcript: transcript)
+        }
+        let own = bytes(SyncTestMac.libraryID, transcript)
+        let grant = try await a.grant(.enrollmentConfirmation(a.card.deviceID, transcript: transcript))
+        let signer = SyncSigningIdentity(base: a.identity, grant: grant)
+        for (data, isSigned) in [(own + [0], false), (Data("AskKey pairing".utf8), false), (bytes(.random(), transcript), false),
+                                 (bytes(SyncTestMac.libraryID, SyncTestMac.transcript("B")), false), (own, true), (own, false)] {
             let signature = try? await signer.signWithApprovalKey(data, reason: "synthetic")
             XCTAssertEqual(signature != nil, isSigned)
         }
