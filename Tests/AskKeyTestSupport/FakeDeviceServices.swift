@@ -156,7 +156,7 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
         set { lock.withLock { syncTransportFactory = newValue } }
     }
 
-    package func makeSyncTransport(state: (library: SyncID, data: Data)?, sink: any SyncInboundSink & AnyObject) -> (any SyncTransport)? {
+    package func makeSyncTransport(state: (library: SyncID, data: Data)?, sink: any SyncInboundSink) -> (any SyncTransport)? {
         syncTransport?(state)
     }
 

@@ -75,9 +75,40 @@ final class SyncTransportCloudKitAccountTests: SyncTransportCloudKitTestCase {
 
     /// As the coordinator does.
     private func cancelWhenTheGateCloses(_ mac: Mac) {
-        mac.access.onGateChange { [weak mac] change in
-            if case .closed = change { mac?.transport.cancelAll() }
+        mac.access.onSyncTrafficStop { [weak mac] in mac?.transport.cancelAll() }
+    }
+
+    /// The gate cancels under its own lock, which every call that it cancels takes too.
+    func testAGateThatClosesCancelsWhatRuns() async throws {
+        for operation in Self.operations {
+            let mac = makeMac()
+            cancelWhenTheGateCloses(mac)
+            let (running, ended) = try await start(operation, mac)
+            mac.access.invalidateAccount()
+            while !running.isCancelled { await Task.yield() }
+            operation.report(running, CKError(.operationCancelled))
+            operation.finish(running)
+            let reason = await ended.value
+            XCTAssertEqual(reason, .cancelled, operation.name)
         }
+        let mac = mac, batch = SyncOutboundBatch.records(from: [SyncSample.outbound(items[0])])
+        cancelWhenTheGateCloses(mac)
+        for sends in [false, true] {
+            let (started, start) = AsyncStream<Void>.makeStream()
+            let run: @Sendable (Engine) async throws -> Void = { _ in
+                start.finish()
+                await Self.untilCancelled()
+            }
+            if sends { cloudKit.onSend = run } else { cloudKit.onFetch = run }
+            mac.access.setAvailable(true)
+            let ended = Task { sends ? try await mac.send(batch) == [self.items[0]: .failed(.cancelled)] : try await mac.fetch() == .cancelled }
+            for await _ in started {}
+            mac.access.invalidateAccount()
+            let isCancelled = try await ended.value
+            XCTAssertTrue(isCancelled, "sends: \(sends)")
+        }
+        XCTAssertEqual(cloudKit.cancelCount, 2)
+        XCTAssertNil(cloudKit.engine)
     }
 
     func testAnAuthenticationFailureClosesTheGateBeforeItsOperationEnds() async throws {

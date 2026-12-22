@@ -22,9 +22,9 @@ public protocol SyncTransport: Sendable {
     /// batch names, and they are final. A call that failed as a whole is reported in each of them.
     /// A record that `failed` may still have reached the server.
     ///
-    /// A statement batch sent before the transport's first `fetch` goes out as a plain operation,
-    /// without an engine: the founder's Found, and the Leave of a joining Mac that cancels. A member
-    /// always fetches before it sends.
+    /// A statement batch sent before the transport's first `fetch` of that library goes out as a
+    /// plain operation, without an engine: the founder's Found, and the Leave of a joining Mac that
+    /// cancels. A member always fetches before it sends.
     func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome]
 
     /// The records with these names. A name the server says has no record is left out.

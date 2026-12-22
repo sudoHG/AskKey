@@ -39,17 +39,24 @@ final class SyncChainAppendTests: SyncCoordinatorTestCase {
     }
 
     /// The App stopped after the statement came back in a page, and before that page was followed.
+    /// The consent the relaunched flow brings has then done its work, whichever call finds it out.
     func testAStagedPageSettlesAfterARelaunch() async throws {
-        let macs = try await library("A", "B"), a = macs[0], c = try mac("C")
-        let stored = try await loseTheAdd(of: c, by: a, a.consent(toAdd: c), reached: true)
-        let page = SyncInboundPage(records: [try record(SyncStatement(bytes: stored).recordName)])
-        try a.vault.stageSyncPage(page, binding: XCTUnwrap(a.vault.syncBinding()?.id))
-        try await a.relaunch()
-        let consent = try await a.consent(toAdd: c)
-        let settled = try await a.coordinator.finishAppend(approvedBy: consent)
-        XCTAssertEqual(settled?.bytes, stored)
-        XCTAssertNil(try a.stored)
-        XCTAssertFalse(consent.covers(try SyncStatement(bytes: stored)), "it has done its work")
+        let macs = try await library("A", "B"), a = macs[0]
+        for finishes in [true, false] {
+            let c = try mac("C \(finishes)"), stored = try await loseTheAdd(of: c, by: a, a.consent(toAdd: c), reached: true)
+            let page = SyncInboundPage(records: [try record(SyncStatement(bytes: stored).recordName)])
+            try a.vault.stageSyncPage(page, binding: XCTUnwrap(a.vault.syncBinding()?.id))
+            try await a.relaunch()
+            let consent = try await a.consent(toAdd: c), signed = a.identity.approvals
+            if !finishes {
+                await assertThrows(DeviceIdentityError.authenticationCancelled) { try await a.add(c, approvedBy: consent) }
+            }
+            let settled = try await a.coordinator.finishAppend(approvedBy: finishes ? consent : nil)
+            XCTAssertEqual(settled?.bytes, stored)
+            XCTAssertNil(try a.stored)
+            XCTAssertFalse(consent.covers(try SyncStatement(bytes: stored)))
+            XCTAssertEqual(a.identity.approvals, signed)
+        }
     }
 
     /// The grant is asked again where the transport hands the batch over.

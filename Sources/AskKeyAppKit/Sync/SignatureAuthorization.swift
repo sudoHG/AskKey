@@ -73,7 +73,8 @@ final class SyncSignatureGrant: @unchecked Sendable {
         try lock.withLock {
             guard !hasEnded, isLive() else { throw DeviceIdentityError.authenticationCancelled }
             for case .enrollmentConfirmation(let joinerID, let transcript) in operations.keys
-            where joinerID == signer && data == SyncEnrollmentDerivation.confirmationBytes(libraryID: libraryID, joinerID: joinerID, transcript: transcript) {
+            where joinerID == signer
+                && data == SyncEnrollmentDerivation.confirmationBytes(libraryID: libraryID, joinerID: joinerID, transcript: transcript) {
                 operations.removeValue(forKey: .enrollmentConfirmation(joinerID, transcript: transcript))
                 return
             }

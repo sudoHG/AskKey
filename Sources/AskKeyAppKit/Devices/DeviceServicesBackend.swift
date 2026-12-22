@@ -31,12 +31,12 @@ package protocol DeviceServicesBackend: AnyObject, Sendable {
     func isSyncPushHint(_ userInfo: [AnyHashable: Any]) -> Bool
     /// The transport for credential sync, or nil if this backend has none. `state` is what `sink`
     /// last committed for that library, and `sink` is held weakly.
-    func makeSyncTransport(state: (library: SyncID, data: Data)?, sink: any SyncInboundSink & AnyObject) -> (any SyncTransport)?
+    func makeSyncTransport(state: (library: SyncID, data: Data)?, sink: any SyncInboundSink) -> (any SyncTransport)?
 }
 
 package extension DeviceServicesBackend {
     func isSyncPushHint(_ userInfo: [AnyHashable: Any]) -> Bool { false }
-    func makeSyncTransport(state: (library: SyncID, data: Data)?, sink: any SyncInboundSink & AnyObject) -> (any SyncTransport)? { nil }
+    func makeSyncTransport(state: (library: SyncID, data: Data)?, sink: any SyncInboundSink) -> (any SyncTransport)? { nil }
 }
 
 /// One device's inbox: the message transport plus the account and inbox
@@ -101,7 +101,7 @@ package final class CloudKitDeviceServicesBackend: DeviceServicesBackend {
         CKNotification(fromRemoteNotificationDictionary: userInfo).map(SyncSubscription.isPush) ?? false
     }
 
-    package func makeSyncTransport(state: (library: SyncID, data: Data)?, sink: any SyncInboundSink & AnyObject) -> (any SyncTransport)? {
+    package func makeSyncTransport(state: (library: SyncID, data: Data)?, sink: any SyncInboundSink) -> (any SyncTransport)? {
         CKSyncEngineSyncTransport(containerIdentifier: containerIdentifier, state: state, sink: sink, uploads: Self.syncUploads)
     }
 

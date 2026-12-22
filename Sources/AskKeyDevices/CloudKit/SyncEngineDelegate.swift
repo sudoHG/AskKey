@@ -26,16 +26,11 @@ final class SyncEnginePosition: @unchecked Sendable {
     var state: Data?
     /// The sink of the last fetch. Before one, the sink the transport was made with, if it was made
     /// with a state of this library. Weak, because a sink usually owns its transport.
-    private weak var lastSink: AnyObject?
+    weak var sink: (any SyncInboundSink)?
 
-    init(state: Data? = nil, sink: (any SyncInboundSink & AnyObject)? = nil) {
+    init(state: Data? = nil, sink: (any SyncInboundSink)? = nil) {
         self.state = state
-        lastSink = sink
-    }
-
-    var sink: (any SyncInboundSink)? {
-        get { lastSink as? any SyncInboundSink }
-        set { lastSink = newValue as AnyObject? }
+        self.sink = sink
     }
 }
 

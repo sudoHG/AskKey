@@ -61,7 +61,8 @@ struct SyncChainPass: Sendable {
     var update: SyncChainUpdate
 
     /// `admission` is this Mac's own. `arriving` is a record that is not staged: an own statement the server
-    /// just took, or has under its name. One that does not open does not count. `own` is the envelope of this Mac's Found or Add while it is not stored yet.
+    /// just took, or has under its name. One that does not open does not count. `own` is the envelope of this
+    /// Mac's Found or Add while it is not stored yet.
     init(_ rows: SyncChainRows, admission: SyncDigest, arriving: SyncFetchedRecord? = nil, opening own: SyncOwnEnvelope? = nil,
          after last: SyncChainPass? = nil, identity: any DeviceIdentity) throws {
         guard let libraryID = SyncID(rawValue: rows.binding.libraryID) else { throw SyncRecordError.malformed }

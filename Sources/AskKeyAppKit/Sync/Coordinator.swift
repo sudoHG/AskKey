@@ -331,7 +331,9 @@ actor SyncCoordinator {
                 throw SyncCoordinatorError.needsNewerVersion
             }
             if pass?.chain.stopsAtFork == true { throw SyncCoordinatorError.forkOpen }
-            // The grant may end before the transport hands the batch over, so that is asked there again.
+            // The grant may end before the transport hands the batch over, so that is asked there again. It is
+            // also done once the statement settles, which makes this permit stale: the engine retires, and the
+            // next call builds one from the last committed state.
             let sending = try !needsGrant ? permit : permit.checked {
                 try self.permit { [grants] in grants.contains { $0.covers(statement) } }
             }
