@@ -1,0 +1,191 @@
+import Foundation
+
+/// Carries sealed sync records between this Mac and the account's private database
+/// (credential-sync spec → Transport seam). `zone` is the library whose zone is meant.
+///
+/// A transport is created with the transport state its sink last committed, or none, and never
+/// retries by itself. Each engine call or plain operation it makes has a deadline. A reply that
+/// arrives after `permit` went stale is dropped and reported as `stalePermit`, whatever the server
+/// did. Nothing a transport returns is trusted until its reader has opened and verified it.
+public protocol SyncTransport: Sendable {
+    /// Hands every change since the last committed transport state to `sink`. Returns only from a
+    /// complete fetch: every page up to the server's current state staged, and the last transport
+    /// state committed. Any error means an incomplete fetch, which keeps the pages it committed.
+    /// An expired change token restarts inside the call and reads the whole zone, which reports no
+    /// deletions from before the restart.
+    func fetch(zone: SyncID, permit: SyncPermit, sink: any SyncInboundSink) async throws(SyncTransportError)
+
+    /// One outcome for every record the batch names; a call that failed as a whole is reported in
+    /// each of them. A record that `failed` may still have reached the server.
+    func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome]
+
+    /// The records with these names. A name the server says has no record is left out.
+    func fetchRecords(named names: [SyncRecordName], zone: SyncID,
+                      permit: SyncPermit) async throws(SyncTransportError) -> [SyncRecordName: SyncFetchedRecord]
+
+    /// Stages the whole zone page by page, without a transport state. Returns only once all of it
+    /// was read. A caller with a `SyncPermit` passes its `accountPermit`.
+    func scanZone(zone: SyncID, permit: SyncAccountPermit, sink: any SyncInboundSink) async throws(SyncTransportError)
+
+    /// Succeeds, changing nothing, when the zone exists.
+    func createZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError)
+
+    /// A zone that is already gone counts as deleted.
+    func deleteZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError)
+
+    /// The libraries that have a zone in the account.
+    func libraryZones(permit: SyncAccountPermit) async throws(SyncTransportError) -> [SyncID]
+
+    /// Cancels every running call; each ends with `cancelled` unless it finished first.
+    func cancelAll()
+}
+
+/// Takes what a fetch or scan reads. The transport makes each call under the permit's gate lock, so
+/// both are synchronous and keep to local storage. If one throws, the transport drops the rest of
+/// the fetch, and the next fetch delivers it again from the last committed state.
+public protocol SyncInboundSink: Sendable {
+    /// Commits the page, with its transport state if it has one, in one transaction. A page can
+    /// arrive again if its transport state was not committed.
+    func stage(_ page: SyncInboundPage) throws
+    /// Commits a transport state that covers only pages already staged.
+    func saveTransportState(_ state: Data) throws
+}
+
+public struct SyncInboundPage: Equatable, Sendable {
+    public var records: [SyncFetchedRecord]
+    /// The names of deleted records, as received.
+    public var deletions: [String]
+    public var transportState: Data?
+
+    public init(records: [SyncFetchedRecord], deletions: [String] = [], transportState: Data? = nil) {
+        self.records = records
+        self.deletions = deletions
+        self.transportState = transportState
+    }
+}
+
+/// A record as the server returned it, not yet opened. Every field is the server's claim.
+public struct SyncFetchedRecord: Equatable, Sendable {
+    public var type: SyncRecordType
+    /// As received, so that a record without a valid name can still be set aside.
+    public var name: String
+    /// 0, which every reader refuses, when the record has none.
+    public var formatVersion: Int64
+    public var epoch: Int64
+    /// The sealed bytes, from the field or the asset. Nil when the record has both or neither, or
+    /// an asset over `SyncSealing.maximumSealedCount(for:)`, which is never read.
+    public var body: Data?
+    public var envelopes: Data?
+    public var enrollmentTag: Data?
+    /// Opaque, with the record's change tag: what a save that replaces this record passes back.
+    public var systemFields: Data
+
+    public init(type: SyncRecordType, name: String, formatVersion: Int64, epoch: Int64, body: Data?,
+                envelopes: Data? = nil, enrollmentTag: Data? = nil, systemFields: Data) {
+        self.type = type
+        self.name = name
+        self.formatVersion = formatVersion
+        self.epoch = epoch
+        self.body = body
+        self.envelopes = envelopes
+        self.enrollmentTag = enrollmentTag
+        self.systemFields = systemFields
+    }
+
+    /// The parsed name, or nil when it is not canonical or belongs to another record type.
+    public var recordName: SyncRecordName? {
+        guard let parsed = SyncRecordName(text: name), parsed.recordType == type else { return nil }
+        return parsed
+    }
+}
+
+/// A record to save, in the current format. The transport puts a body over
+/// `SyncSealing.assetThreshold` into an asset.
+public struct SyncOutboundRecord: Equatable, Sendable {
+    public let name: SyncRecordName
+    /// The wrap epoch of an item or head, 0 for every other record.
+    public let epoch: UInt32
+    public let body: Data
+    public let envelopes: Data?
+    public let enrollmentTag: Data?
+    /// The system fields of the server's record that this one replaces; nil creates the record.
+    public let systemFields: Data?
+
+    public init(name: SyncRecordName, epoch: UInt32, body: Data, envelopes: Data? = nil, enrollmentTag: Data? = nil,
+                systemFields: Data?) {
+        self.name = name
+        self.epoch = epoch
+        self.body = body
+        self.envelopes = envelopes
+        self.enrollmentTag = enrollmentTag
+        self.systemFields = systemFields
+    }
+}
+
+/// What one send carries. A batch names each record once.
+public struct SyncOutboundBatch: Equatable, Sendable {
+    public let saves: [SyncOutboundRecord]
+    public let deletions: [SyncRecordName]
+    /// Saved whole or not at all, and never split.
+    public let atomic: Bool
+
+    private init(saves: [SyncOutboundRecord] = [], deletions: [SyncRecordName] = [], atomic: Bool = false) {
+        self.saves = saves
+        self.deletions = deletions
+        self.atomic = atomic
+    }
+
+    /// Records that are each saved or refused on their own.
+    public static func records(_ saves: [SyncOutboundRecord]) -> SyncOutboundBatch {
+        SyncOutboundBatch(saves: saves)
+    }
+
+    /// An append, atomic. When it is refused, the record at fault says why and the others are
+    /// `failed(other)`; a tip that moved is `changedOnServer`.
+    public static func statement(_ statement: SyncOutboundRecord, tip: SyncOutboundRecord,
+                                 recoveryEnvelope: SyncOutboundRecord? = nil) -> SyncOutboundBatch {
+        SyncOutboundBatch(saves: [tip, statement] + (recoveryEnvelope.map { [$0] } ?? []), atomic: true)
+    }
+
+    /// Superseded recovery envelopes, the only records a member deletes.
+    public static func deletion(ofRecoveryEnvelopes digests: [SyncDigest]) -> SyncOutboundBatch {
+        SyncOutboundBatch(deletions: digests.map(SyncRecordName.recoveryEnvelope))
+    }
+
+    /// The outcomes of a call that ended with `error`: records already reported keep theirs, and
+    /// the others are `failed(error)`.
+    public func outcomes(reported: [SyncRecordName: SyncSendOutcome],
+                         otherwise error: SyncTransportError) -> [SyncRecordName: SyncSendOutcome] {
+        var outcomes: [SyncRecordName: SyncSendOutcome] = [:]
+        for name in saves.map(\.name) + deletions { outcomes[name] = reported[name] ?? .failed(error) }
+        return outcomes
+    }
+}
+
+public enum SyncSendOutcome: Equatable, Sendable {
+    /// Saved; the system fields are the ones to save against next.
+    case saved(systemFields: Data)
+    case deleted
+    /// Not saved: the server holds another version than the one the save was to replace.
+    case changedOnServer(SyncFetchedRecord)
+    case failed(SyncTransportError)
+}
+
+public enum SyncTransportError: Error, Equatable, Sendable {
+    case networkUnavailable
+    /// The transport's own deadline of 600 s passed.
+    case timedOut
+    /// `cancelAll()` or the calling task's cancellation.
+    case cancelled
+    /// Signed out, or signed in to another account.
+    case accountUnavailable
+    case quotaExceeded
+    case rateLimited(retryAfter: TimeInterval?)
+    /// The library's zone does not exist, or no longer does.
+    case zoneMissing
+    /// CloudKit refused the request for its size.
+    case tooLarge
+    /// The permit no longer holds, or is for another account or library.
+    case stalePermit
+    case other
+}
