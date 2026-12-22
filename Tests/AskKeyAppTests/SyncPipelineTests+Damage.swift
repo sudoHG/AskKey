@@ -126,14 +126,16 @@ extension SyncPipelineTests {
         XCTAssertEqual(try b.stagedItems, [])
         XCTAssertEqual(try b.vault.syncApplyFailures(), [:])
         let isApplied = await b.coordinator.isApplied, damaged = try await unreadable(b)
+        let failure = try await b.coordinator.items.get().buildFailure
         XCTAssertTrue(isApplied)
+        XCTAssertNil(failure)
         XCTAssertEqual(Set(damaged.map(\.itemID)), [branch, group])
         XCTAssertEqual(damaged.map(\.credentialID), [nil, nil])
     }
 
-    /// The last copy of a record says whether its pass failed. A copy decided between two that fail starts the count over
-    /// and does not hide the second; a copy that only stays by rule before one that fails leaves the count alone, so that
-    /// record is kept by rule after the third pass too.
+    /// The last copy of a record says whether its pass failed. A copy that is processed after one that fails ends the
+    /// failure, and one between two that fail starts the count over and does not hide the second; a copy that only stays
+    /// by rule before one that fails leaves the count alone, so that record is kept by rule after the third pass too.
     func testAFailureAfterADecidedCopyCounts() async throws {
         let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2], id = Mac.id("item")
         let name = SyncRecordName.item(id).text
@@ -154,14 +156,24 @@ extension SyncPipelineTests {
             let isApplied = await b.coordinator.isApplied
             XCTAssertEqual(isApplied, count >= 3, "pass \(count)")
         }
+        let later: [SyncFetchedRecord] = [try await a.item(id, [(a, 4)], "SYNTHETIC-ONE", "synthetic-4"),
+                                          try await a.item(id, [(a, 5)], "SYNTHETIC-ONE", "synthetic-5")]
+        try stage(later, on: b)
+        try damageStaged(2)
+        try await b.coordinator.refresh()
+        XCTAssertEqual(try b.vault.syncApplyFailures(), [name: 1], "the count starts over")
+        try stage([later[1]], on: b)
+        try await b.coordinator.refresh()
+        XCTAssertEqual(try b.vault.syncApplyFailures(), [:])
+        XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-5, ask"])
+        let isDecided = await b.coordinator.isApplied
+        XCTAssertTrue(isDecided)
 
         // C left, so its version waits for the Rotate, and the copy after it is damaged.
-        try b.write(#"DELETE FROM "sync_inbound""#)
-        try stage([try await c.item(id, [(a, 2), (c, 1)], "SYNTHETIC-ONE", "synthetic-c"), copies[2]], on: b)
+        try stage([try await c.item(id, [(a, 5), (c, 1)], "SYNTHETIC-ONE", "synthetic-c"), copies[2]], on: b)
         try damageStaged(1)
         let grant = try await c.grant(.leave(.leaveSync))
         try await c.coordinator.append(approvedBy: grant) { _ in SyncChainDraft(body: .leave(.leaveSync, finalHead: nil)) }
-        try b.write(#"DELETE FROM "sync_state" WHERE "key" = 'failing'"#)
         for count in 1...3 {
             try await b.coordinator.refresh()
             XCTAssertEqual(try b.vault.syncApplyFailures(), [name: count])
