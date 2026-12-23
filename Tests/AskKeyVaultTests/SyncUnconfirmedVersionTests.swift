@@ -88,7 +88,7 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
     }
 
     /// CloudKit may have a version under every epoch that a send used, and one that it replaced as well, however the epochs
-    /// went on. Nothing else here says so.
+    /// went on. Nothing else here says so, and all of them are in use. In another library they are not.
     func testTheEpochsThatSendsUsed() async throws {
         let (library, macs) = try await makeMember(), id = try library.create(Self.name, .allowed)
         try build(library, macs)
@@ -100,6 +100,15 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
         XCTAssertEqual(try waiting(library).sentEpochs, [1, 3])
         XCTAssertEqual(try library.vault.handOverSyncVersions(queue(library, macs), under: 4).count, 1)
         XCTAssertEqual(try waiting(library).sentEpochs, [1, 3, 4])
+        XCTAssertEqual(try library.vault.syncWrapEpochs(libraryID: library.libraryID).items, [1, 3, 4])
+
+        let next = SyncID.random()
+        try library.store.writeSyncTables { try $0.setState(.binding, SyncBindingPayload(libraryID: next).encoded()) }
+        XCTAssertEqual(try library.vault.syncWrapEpochs(libraryID: next).items, [])
+        try save(library, id, value: "synthetic-third")
+        try build(library, macs, libraryID: next)
+        XCTAssertNil(try waiting(library).replaced)
+        XCTAssertEqual(try library.vault.syncWrapEpochs(libraryID: next).items, [1])
     }
 
     /// A frozen Mac sends the restriction of what it has not sent yet, or of what it never got an answer for, and keeps the

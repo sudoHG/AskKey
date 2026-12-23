@@ -92,6 +92,8 @@ final class SyncUnconfirmedTests: SyncCoordinatorTestCase {
             } else {
                 await a.coordinator.wait.note(SyncTransportError.networkUnavailable, at: a.clock.now())
             }
+            // CKSyncEngine's fetches leave out what this Mac saved, so only another send of it finds the answer.
+            a.leavesOutOwnSaves = isSaved && error == .cancelled
             try await a.send()
             log.onSend(nil)
             XCTAssertEqual(log.items.isEmpty, error == nil, what)

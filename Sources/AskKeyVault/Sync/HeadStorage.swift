@@ -223,6 +223,9 @@ extension SyncTables {
     /// The epoch of each last head read, by admission. A row that does not open says none.
     func headEpochs() throws -> [SyncDigest: UInt32] { try scannedHeads { try $0.stored()?.epoch }.readable }
 
+    /// The epochs of the heads sent since the last one read, by admission. Only this Mac's own row has any.
+    func sentHeadEpochs() throws -> [SyncDigest: [UInt32]] { try scannedHeads { $0.sent?.epochs }.readable }
+
     func saveHeadClaim(_ row: SyncHeadRow, of member: SyncDigest) throws {
         try updateHead(member) { ($0.claim, $0.unopened) = (row.claim, row.unopened) }
     }

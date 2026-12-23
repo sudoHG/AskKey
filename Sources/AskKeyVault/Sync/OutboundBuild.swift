@@ -325,13 +325,15 @@ extension SyncTables {
             resolves: plan.resolves.sorted(), contentFormat: plan.contentFormat, content: plan.content,
             identity: context.identity)
         let superseded = try builtVersion(plan.itemID)
+        // What was sent into an earlier library is not in this one's zone.
+        let earlier = try superseded.flatMap { try $0.value.version().libraryID == context.libraryID ? $0.value : nil }
         let built = SyncBuiltVersion(bytes: version.bytes, epoch: context.epoch, restrictionOnly: plan.restrictionOnly,
                                      decision: plan.decision, withoutRevision: plan.withoutRevision ? true : nil,
                                      choosesPermission: plan.choosesPermission ? true : nil,
-                                     sentEpochs: superseded?.value.sentEpochs,
+                                     sentEpochs: earlier?.sentEpochs,
                                      // CloudKit never confirmed the version replaced, so what that one was built on counts.
                                      baseCounter: superseded.map { $0.value.baseCounter } ?? plan.base?.counter(for: me),
-                                     replaced: try superseded?.value.unconfirmed())
+                                     replaced: try earlier?.unconfirmed())
         if let superseded { try deleteOutbound(sequence: superseded.sequence) }
         try saveBuilt(built, itemID: plan.itemID)
         if let sequence = plan.clears { try deleteOutbound(sequence: sequence) }

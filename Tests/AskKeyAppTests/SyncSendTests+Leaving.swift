@@ -158,7 +158,8 @@ extension SyncSendTests {
         XCTAssertGreaterThan(last, 3)
     }
 
-    /// A Leave names the head that this Mac saved for it in the same operation, so its versions count for the others.
+    /// A Leave names the head that this Mac saved for it in the same operation, so its versions count for the others. They
+    /// have all of them then, and the Rotate waits for nothing.
     func testALeaveNamesTheHeadThatWasSaved() async throws {
         for isLost in [false, true] {
             try await startOver()
@@ -169,12 +170,13 @@ extension SyncSendTests {
             if isLost { c.transport.failNext(.send, with: .timedOut, after: 1) }
             let head = try await coordinator.leave(approvedBy: grant)
             try await a.coordinator.refresh()
-            let state = try await a.pass.chain.state
-            XCTAssertTrue(SyncEligibility(state: state).isFinalHead(head))
+            let chain = try await a.pass.chain
+            XCTAssertEqual(chain.tip.kind, .rotate)
+            XCTAssertTrue(SyncEligibility(state: chain.state).isFinalHead(head))
             XCTAssertEqual(try a.keptHead(admission), head)
             XCTAssertEqual(try a.credentials, ["SYNTHETIC-ONE = synthetic-value, ask"])
-            try await a.rotate()
             try await assertSame([a, b], ["SYNTHETIC-ONE = synthetic-value, ask"])
+            for mac in [a, b] { XCTAssertEqual(try mac.vault.syncHolds(), [], mac.name) }
         }
     }
 

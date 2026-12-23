@@ -66,6 +66,26 @@ extension SyncRotationTests {
                 _ = try b.vault.buildSyncVersions(try await b.buildContext)
                 XCTAssertEqual(try b.vault.syncBuiltVersions().map(\.epoch), [1])
             }),
+            // Built again under the second epoch, over one that CloudKit may have under the first.
+            Trace(name: "a version sent without an answer", before: { _, b, _ in
+                try b.create(name)
+                _ = try b.vault.buildSyncVersions(try await b.buildContext)
+                let queue = try b.vault.syncSendQueue(as: b.admission, under: 1)
+                XCTAssertEqual(try b.vault.handOverSyncVersions(queue, under: 1).count, 1)
+            }, then: { _, b, _ in
+                try b.change(name, to: "synthetic-local")
+                _ = try b.vault.buildSyncVersions(try await b.buildContext)
+                XCTAssertEqual(try b.vault.syncBuiltVersions().map(\.epoch), [2])
+            }),
+            Trace(name: "a head sent without an answer", then: { _, b, _ in
+                let head = try await b.signedHead(1_000, epoch: 1)
+                try b.vault.handOverSyncHead(head, binding: XCTUnwrap(b.vault.syncBinding()?.id))
+            }),
+            // As under an earlier admission of this Mac's.
+            Trace(name: "another's head sent without an answer", expected: [2], then: { a, b, _ in
+                let head = try await a.signedHead(1_000, epoch: 1)
+                try b.vault.handOverSyncHead(head, binding: XCTUnwrap(b.vault.syncBinding()?.id))
+            }),
             Trace(name: "a staged item", then: { a, _, _ in self.insert(newer(try await a.item(item, [(a, 1)], name))) }),
             Trace(name: "a staged head", then: { a, _, _ in self.insert(newer(try await a.head(epoch: 1))) }),
             Trace(name: "a staged item under the second", expected: [2], then: { a, _, _ in
