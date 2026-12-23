@@ -16,6 +16,8 @@ enum SyncCoordinatorError: Error, Equatable {
     case epochKeyMissing
     /// The draft's transcript or epoch keys do not fit its body, so its envelopes would be refused.
     case invalidDraft
+    /// The last complete fetch is not applied, so this Mac does not rely on what its library holds.
+    case notApplied
 }
 
 /// Credential sync with one library (credential-sync spec → Transport seam, Membership statements, Receiving): it
@@ -44,14 +46,32 @@ actor SyncCoordinator {
     /// The chain as last followed; nil until this Mac's own Found or Add is on it.
     private(set) var pass: SyncChainPass?
     private var completed: SyncPermit?
-    /// What the last item pass reports, or why it ended.
+    /// What the item pass of the last read reports, or why it ended. Empty while a read runs.
     private(set) var items: Result<SyncItemPass.Report, any Error> = .success(.init())
+    /// The same of the last pass that ended, for the status, which must not change with every fetch that starts.
+    private var reported: Result<SyncItemPass.Report, any Error> = .success(.init())
     /// The grants that cover the stored append, of those this run of the App was given.
     private var grants: [SyncSignatureGrant] = []
     /// An append that no caller was told is on the chain, until `finishAppend` tells it.
     private var settled: SyncStatement?
     private var isBusy = false
     private(set) var waiting: [CheckedContinuation<Void, Never>] = []
+
+    /// The deadline of the next scheduled fetch, or of a joining Mac's next scan (credential-sync spec → Sending → Slow
+    /// fetches). It is above the standard one while the connection is slow.
+    private(set) var fetchLimit = SyncTransportDeadline.standard
+    private var isFetchingSlowly = false
+    /// A read of this coordinator has reached the server's current state.
+    private var hasFetched = false
+    /// Why the last fetch failed; nil once one succeeded.
+    private var fetchFailure: SyncTransportError?
+    /// CloudKit refused the last save for its quota.
+    private var isOverQuota = false
+    /// By member, the items its last head lists in a version that is not here, each since the applied fetch that first
+    /// missed it. Empty until a fetch of this run is applied.
+    private var missing: [SyncDigest: [SyncID: Date]] = [:]
+    /// How many pages had been committed when a pass last processed all that was staged.
+    private var processedPages = 0
 
     /// Nil unless a binding stands and `backend` has a sync transport. `identity` is this Mac's own, not
     /// the one wrapped for phone pairing; its approval key is reached only through a grant.
@@ -90,6 +110,31 @@ actor SyncCoordinator {
     /// or while a member's last head has another statement at a position this Mac knows.
     var isFrozen: Bool { pass.map { $0.chain.hasOpenFork || $0.evidence.values.contains(.differs) } ?? false }
 
+    /// What there is to say about sync now. It asks nobody and changes nothing, but it opens every stored row, so ask
+    /// after a fetch and not all the time.
+    var status: SyncStatus {
+        get throws {
+            let stored = try vault.syncStoredStatus(), now = clock.now()
+            let report = try? reported.get()
+            let isStorageFailing = if case .failure(let error) = reported { !(error is SyncTransportError) } else { false }
+            let isBound = vault.deviceAccess.isVerified(account: userRecordName)
+            let isWaiting = processedPages != vault.deviceAccess.serialized { sink.pages }
+            return SyncStatus(
+                account: isBound.map { $0 ? .bound : .other } ?? .unverified, fetchFailure: fetchFailure, isOverQuota: isOverQuota,
+                isSlow: fetchLimit > SyncTransportDeadline.standard, lastSync: stored.lastSync,
+                needsNewerVersion: pass?.needsNewerVersion ?? false,
+                newerFormatCount: (report?.newerFormats ?? 0) + stored.newerContentCount, setAsideCount: stored.setAsideCount,
+                undecidedCount: report?.undecided ?? 0,
+                failing: stored.failures.filter { $0.value >= SyncItemPass.failureLimit }.keys.sorted(),
+                failedOfferCount: report?.failedOffers ?? 0, unreadableItems: stored.unreadableItems,
+                unreadableHeads: stored.unreadableHeads, isCounterMarkRefused: report?.isCounterMarkRefused ?? false,
+                isStorageFailing: isStorageFailing,
+                missingChanges: isWaiting ? [] : Set(missing.filter { _, items in
+                    items.values.contains { now.timeIntervalSince($0) >= SyncStatus.missingWait }
+                }.keys))
+        }
+    }
+
     /// Cancels what is running, and returns once it has ended. Nothing runs afterwards. Stop one
     /// coordinator before creating the next.
     func stop() async {
@@ -100,14 +145,24 @@ actor SyncCoordinator {
         passTurn()
     }
 
-    /// Reads what changed, follows the chain and applies the items: a member through the engine. A Mac that is
+    /// Reads what changed, follows the chain, reads the heads and applies the items: a member through the engine. A Mac that is
     /// founding or joining reads by a scan and applies nothing. An incomplete read throws why, after doing the same
     /// with what it staged, and a complete one why its items could not be applied. A read that finds this Mac's own
-    /// departure ends the binding, which `pass` then shows.
-    func refresh() async throws {
+    /// departure ends the binding, which `pass` then shows. It may take as long as the connection needs, unless a send
+    /// waits for it.
+    func refresh(beforeSend: Bool = false) async throws {
         try await serialized {
-            try await self.read($0)
+            try await self.read($0, within: beforeSend ? SyncTransportDeadline.standard : self.fetchLimit)
             _ = try self.items.get()
+        }
+    }
+
+    /// A member's automatic purge of the Recycle Bin, after a fetch: only if that one is applied and nothing has ended it
+    /// since (credential-sync spec → Local storage → Purge).
+    func purgeRecycled() async throws {
+        try await serialized { permit in
+            guard self.isApplied else { return }
+            try self.vault.purgeExpiredRecycledCredentials(afterFetchUnder: permit)
         }
     }
 
@@ -146,7 +201,7 @@ actor SyncCoordinator {
     /// `transcript` is the enrollment's `T`, and `memberCard` the card of the Mac that adds this one.
     func join(transcript: SyncDigest, addedBy memberCard: DeviceCard) async throws -> Bool {
         try await serialized { permit in
-            try await self.read(permit)
+            try await self.read(permit, within: self.fetchLimit)
             if self.pass != nil { return true }
             let rows = try self.vault.syncChainRows(binding: self.bindingID)
             let tag = SyncEnrollmentDerivation.enrollmentTag(transcript: transcript)
@@ -180,10 +235,15 @@ actor SyncCoordinator {
     /// have reached the server, unless its size was refused: `finishAppend` says what became of it. A grant
     /// that ends before the handoff, or before the answer, shows as `stalePermit`, like any other end of the
     /// permit; `finishAppend` then tells whether the statement got through.
+    ///
+    /// It does not wait for a fetch that was given longer than the standard deadline: that one is cancelled and keeps
+    /// the pages it committed. Before the first complete fetch it waits, because only that longer one may ever bring the
+    /// chain that the append needs.
     @discardableResult
     func append(approvedBy grant: SyncSignatureGrant? = nil,
                 _ draft: @escaping @Sendable (SyncChainPass) throws -> SyncChainDraft?) async throws -> SyncStatement {
-        try await serialized { permit in
+        if isFetchingSlowly, hasFetched { transport.cancelAll() }
+        return try await serialized { permit in
             _ = try await self.send(permit, grant)
             try await self.read(permit)
             let untold = self.settled
@@ -223,18 +283,29 @@ actor SyncCoordinator {
         }
     }
 
+    /// This Mac's head as it stands, under a fresh counter, for the send that comes next (T10b).
+    func makeHead() throws -> SyncHead {
+        guard isApplied, let pass else { throw SyncCoordinatorError.notApplied }
+        return try pass.makeHead(of: vault, counter: counters.next, at: clock.now(), identity: identity)
+    }
+
     // MARK: Reading
 
     /// `sync_inbound` and the transport state, each written in a transaction of its own.
     private final class Sink: SyncInboundSink, @unchecked Sendable {
         let vault: Vault
         let binding: Data
-        /// Under the gate lock.
+        // Under the gate lock.
         var isStopped = false
+        /// How many pages it has committed.
+        var pages = 0
 
         init(vault: Vault, binding: Data) { (self.vault, self.binding) = (vault, binding) }
 
-        func stage(_ page: SyncInboundPage) throws { try vault.stageSyncPage(page, binding: binding) }
+        func stage(_ page: SyncInboundPage) throws {
+            try vault.stageSyncPage(page, binding: binding)
+            pages += 1
+        }
         func saveTransportState(_ state: Data) throws { try vault.saveSyncTransportState(state, binding: binding) }
     }
 
@@ -251,16 +322,19 @@ actor SyncCoordinator {
     }
 
     /// Throws for an incomplete read, and when the chain cannot be followed. What the items meet is in `items` alone, so
-    /// that it never stops an append, which may be the Remove of a lost Mac.
-    private func read(_ permit: SyncPermit) async throws {
+    /// that it never stops an append, which may be the Remove of a lost Mac. `limit` is the fetch's deadline; what comes
+    /// before a send never has a longer one than the standard.
+    private func read(_ permit: SyncPermit, within limit: Duration = SyncTransportDeadline.standard) async throws {
         (completed, items) = (nil, .success(.init()))
         var failure: (any Error)?
         do {
             if try vault.syncBinding()?.isMember == true {
-                try await transport.fetch(zone: libraryID, permit: permit, sink: sink)
+                try await fetch(within: limit) { try await transport.fetch(zone: libraryID, permit: permit, limit: limit, sink: sink) }
             } else {
                 try permit.checked { try vault.clearSyncStage(binding: bindingID) }
-                try await transport.scanZone(zone: libraryID, permit: permit.accountPermit, sink: sink)
+                try await fetch(within: limit) {
+                    try await transport.scanZone(zone: libraryID, permit: permit.accountPermit, limit: limit, sink: sink)
+                }
             }
         } catch { failure = error }
         if let own = try vault.syncBinding()?.admission.flatMap(SyncDigest.init(rawValue:)) {
@@ -275,6 +349,27 @@ actor SyncCoordinator {
         if let failure { throw failure }
     }
 
+    /// Runs a fetch or scan and sets the next one's deadline: twice this one's after a timeout that committed no page, up
+    /// to an hour, and the standard one after a committed page, or once all is read. Anything else says nothing about
+    /// the connection.
+    private func fetch(within limit: Duration, _ body: () async throws -> Void) async throws {
+        let before = vault.deviceAccess.serialized { sink.pages }
+        isFetchingSlowly = limit > SyncTransportDeadline.standard
+        do {
+            try await body()
+            (fetchFailure, hasFetched) = (nil, true)
+        } catch {
+            fetchFailure = error as? SyncTransportError ?? .other
+        }
+        isFetchingSlowly = false
+        if fetchFailure == nil || vault.deviceAccess.serialized({ sink.pages }) > before {
+            fetchLimit = SyncTransportDeadline.standard
+        } else if fetchFailure == .timedOut {
+            fetchLimit = min(max(fetchLimit, limit * 2), .seconds(3_600))
+        }
+        if let fetchFailure { throw fetchFailure }
+    }
+
     /// After a statement of this Mac's own: what it removes is withdrawn at once, and nothing was fetched.
     private func applyDepartures(_ permit: SyncPermit) {
         applyItems(permit) {
@@ -283,14 +378,36 @@ actor SyncCoordinator {
         }
     }
 
-    /// Runs the item pass, or a step of it, after a commit of the chain, on a Mac that is a member and still is one.
+    /// Reads the staged heads and runs the item pass, or a step of it, after a commit of the chain, on a Mac that is a
+    /// member and still is one.
     private func applyItems(_ permit: SyncPermit, _ step: (SyncItemPass) throws -> SyncItemPass.Report?) {
         do {
             guard let pass, try vault.syncBinding()?.isMember == true else { return }
-            let report = try step(SyncItemPass(vault: vault, binding: bindingID, permit: permit, identity: identity, counters: counters,
-                                               chain: pass, isFrozen: isFrozen, isComplete: completed != nil, budget: budget))
-            if let report { items = .success(report) }
+            let heads = SyncHeadPass(vault: vault, binding: bindingID, permit: permit, chain: pass, isComplete: completed != nil,
+                                     budget: budget)
+            let undecided = try heads.run()
+            try heads.checkBranches()
+            guard var report = try step(SyncItemPass(
+                vault: vault, binding: bindingID, permit: permit, identity: identity, counters: counters, chain: pass,
+                isFrozen: isFrozen, isComplete: completed != nil, budget: budget)) else { return }
+            try heads.checkBranches()
+            report.undecided += undecided
+            if report.isProcessed { processedPages = vault.deviceAccess.serialized { sink.pages } }
+            try noteMissing(pass, startsWaits: report.isApplied)
+            if report.isApplied { try permit.checked { try vault.saveSyncDate(clock.now(), binding: bindingID) } }
+            items = .success(report)
         } catch { items = .failure(error) }
+        reported = items
+    }
+
+    /// Whatever has arrived ends its wait, and only an applied fetch starts one: what the members' heads list should be
+    /// here by then.
+    private func noteMissing(_ pass: SyncChainPass, startsWaits: Bool) throws {
+        guard startsWaits || !missing.isEmpty else { return }
+        let start = startsWaits ? clock.now() : nil, others = pass.chain.state.members.map(\.digest).filter { $0 != pass.update.admission }
+        missing = try vault.syncMissingItems(listedBy: others).reduce(into: [:]) { missing, listed in
+            for item in listed.value { missing[listed.key, default: [:]][item] = self.missing[listed.key]?[item] ?? start }
+        }
     }
 
     private func load(_ row: SyncStagedRow) throws -> SyncStagedRecord { try vault.syncStagedRecord(row, binding: bindingID) }
@@ -407,6 +524,7 @@ actor SyncCoordinator {
                     SyncOutboundRecord(name: $0.recoveryRecordName, epoch: 0, body: $0.bytes,
                                        systemFields: there[$0.recoveryRecordName]?.systemFields)
                 }), permit: sending)
+            noteSend(outcomes)
             if case .saved = outcomes[.tip], case .saved(let fields)? = outcomes[statement.recordName] { return try settle(fields) }
             // The batch is saved whole or not at all: the record at fault says why, and the others `other`.
             let causes = outcomes.values.filter { $0 != .failed(.other) }
@@ -418,6 +536,14 @@ actor SyncCoordinator {
             }
         }
         throw SyncCoordinatorError.tipKeepsMoving
+    }
+
+    private func noteSend(_ outcomes: [SyncRecordName: SyncSendOutcome]) {
+        if outcomes.values.contains(.failed(.quotaExceeded)) {
+            isOverQuota = true
+        } else if outcomes.values.contains(where: { if case .saved = $0 { true } else { false } }) {
+            isOverQuota = false
+        }
     }
 
     /// Reads by name. Any read that fails ends completeness.

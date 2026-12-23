@@ -58,6 +58,12 @@ final class SyncCounterSource: @unchecked Sendable {
         }
     }
 
+    /// The Keychain mark does not open, so `next` gives no counter.
+    var isMarkRefused: Bool {
+        do { _ = try vault.syncWriterMark() } catch { return error as? SyncStorageError == .keychainValueRefused }
+        return false
+    }
+
     /// What this Mac's own entry in a fetched vector or head counts for.
     static func floor(_ counter: UInt64) -> UInt64 { counter < limit ? counter : 0 }
 }

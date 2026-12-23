@@ -385,8 +385,7 @@ extension SyncPipelineTests {
         try await b.coordinator.refresh()
         try assertNothingBuilt("the chain goes on beyond what this Mac has")
         insert(try await a.head())
-        let grant = try await c.grant(.leave(.leaveSync))
-        try await c.coordinator.append(approvedBy: grant) { _ in SyncChainDraft(body: .leave(.leaveSync, finalHead: nil)) }
+        try await c.leave()
         try await b.coordinator.refresh()
         try assertNothingBuilt("a pending Leave")
 

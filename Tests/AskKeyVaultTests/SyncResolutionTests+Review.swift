@@ -178,8 +178,8 @@ extension SyncResolutionTests {
         XCTAssertEqual(try library.vault.listRecycledTextCredentials(), [])
         XCTAssertNil(try stored(library, id).expiresAt)
         XCTAssertNil(try clockRow(library, id))
-        XCTAssertEqual(try library.vault.purgeRecycledTextCredentials(olderThan: Date(timeIntervalSince1970: 4_000_000_000),
-                                                                      using: .allow), [])
+        XCTAssertEqual(try library.store.purgeRecycledCredentials(
+            deletedOnOrBefore: sharedDateFormatter.string(from: Date(timeIntervalSince1970: 4_000_000_000)), afterFetch: true), [])
     }
 
     // MARK: Names, freezes and stale choices (Astra R1-11, Fable R1-8, Astra R1-7)

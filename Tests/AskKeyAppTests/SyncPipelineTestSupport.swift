@@ -59,11 +59,12 @@ extension SyncTestMac {
 
     /// A version this Mac signs, with the counters each Mac holds in its vector. Nil content is a tombstone.
     func version(_ itemID: SyncID, _ counters: [(SyncTestMac, UInt64)], kind: SyncItemKind = .credential, origin: SyncID? = nil,
-                 content: Data?, contentFormat: UInt16? = nil, epoch: UInt32 = 1) throws -> SyncItemVersion {
+                 resolves: [SyncDigest] = [], content: Data?, contentFormat: UInt16? = nil, epoch: UInt32 = 1) throws -> SyncItemVersion {
         try SyncItemVersion.make(
             kind: kind, libraryID: Self.libraryID, itemID: itemID, originID: origin, writerAdmission: admission, firstEpoch: epoch,
             writtenAt: clock.now(), vector: SyncVersionVector(Dictionary(uniqueKeysWithValues: counters.map { ($0.identity.deviceID, $1) })),
-            resolves: [], contentFormat: contentFormat ?? (content == nil ? 0 : 1), content: content ?? Data(), identity: identity)
+            resolves: resolves.sorted(), contentFormat: contentFormat ?? (content == nil ? 0 : 1), content: content ?? Data(),
+            identity: identity)
     }
 
     /// The version as the record that holds it, under `epoch`'s content key.
@@ -128,13 +129,36 @@ extension SyncTestMac {
     func observe(_ observer: SyncCommitObserver) throws { try vault.store.db.add(transactionObserver: observer, extent: .databaseLifetime) }
     func stopObserving(_ observer: SyncCommitObserver) throws { try vault.store.db.remove(transactionObserver: observer) }
 
-    /// The names of the staged item rows, in fetch order.
-    var stagedItems: [String] {
-        get throws {
-            try vault.store.db.read {
-                try String.fetchAll($0, sql: #"SELECT "record_name" FROM "sync_inbound" WHERE "record_name" LIKE 'i%' ORDER BY "sequence""#)
-            }
+    /// How many commits a refresh with nothing to fetch makes before its heads and items: those of the fetch and the
+    /// chain. The last one of an applied fetch is its date.
+    func commitsBeforeItems() async throws -> Int {
+        let counting = SyncCommitObserver()
+        try observe(counting)
+        try await coordinator.refresh()
+        try stopObserving(counting)
+        return counting.count - 1
+    }
+
+    /// The names of the staged item rows, and of the staged heads, in fetch order.
+    var stagedItems: [String] { get throws { try staged("i") } }
+    var stagedHeads: [String] { get throws { try staged("h") } }
+
+    private func staged(_ prefix: String) throws -> [String] {
+        try vault.store.db.read {
+            try String.fetchAll($0, sql: #"SELECT "record_name" FROM "sync_inbound" WHERE "record_name" LIKE ? ORDER BY "sequence""#,
+                                arguments: [prefix + "%"])
         }
+    }
+
+    /// The last head of the member with this admission that is kept here.
+    func keptHead(_ admission: SyncDigest) throws -> SyncHead? { try vault.syncHeads(of: [admission]).first }
+
+    /// The names of the records set aside.
+    var setAside: [String] { get throws { try vault.syncSetAsideRecords().map(\.recordName) } }
+
+    /// Damages the row of a member's head on disk, so that it no longer opens.
+    func damageHead(_ admission: SyncDigest) throws {
+        try write(#"UPDATE "sync_heads" SET "sealed" = x'00' WHERE "member" = ?"#, [admission.rawValue])
     }
 
     func credentialID(_ itemID: SyncID) throws -> String? {

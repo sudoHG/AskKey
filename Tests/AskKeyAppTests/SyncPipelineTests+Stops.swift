@@ -95,15 +95,6 @@ extension SyncPipelineTests {
         }
     }
 
-    /// How many commits a refresh with nothing to fetch makes before its items: those of the fetch and the chain.
-    private func commitsBeforeItems(_ mac: SyncTestMac) async throws -> Int {
-        let counting = SyncCommitObserver()
-        try mac.observe(counting)
-        try await mac.coordinator.refresh()
-        try mac.stopObserving(counting)
-        return counting.count
-    }
-
     /// The gate closes once the first of two arrivals has committed, or the binding ends with it: the second is not
     /// applied, both rows stay, and the next pass finishes both. So does the gate that closes after the second: their
     /// rows are not let go of any more.
@@ -112,7 +103,7 @@ extension SyncPipelineTests {
         for (endsBinding, applies) in [(false, 1), (false, 2), (true, 1)] {
             try await startOver()
             let macs = try await library("A", "B"), a = macs[0], b = macs[1]
-            let before = try await commitsBeforeItems(b)
+            let before = try await b.commitsBeforeItems()
             for name in ["first", "second"] { insert(try await a.item(Mac.id(name), [(a, 1)], "SYNTHETIC-\(name)")) }
             let access = b.vault.deviceAccess
             // The page's own commit comes with this fetch.
@@ -241,7 +232,7 @@ extension SyncPipelineTests {
         for names in [["only"], ["first", "second", "third"]] {
             try await startOver()
             let macs = try await library("A", "B"), a = macs[0], b = macs[1]
-            let before = try await commitsBeforeItems(b)
+            let before = try await b.commitsBeforeItems()
             var records = [SyncFetchedRecord]()
             for name in names { records.append(try await a.item(Mac.id(name), [(a, 1)], "SYNTHETIC-\(name)")) }
             try stage(records, on: b)

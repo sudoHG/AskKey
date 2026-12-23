@@ -86,17 +86,17 @@ final class SyncTestMac {
     /// Starts a binding and its coordinator.
     func begin(over wrap: (@Sendable (any SyncTransport) -> any SyncTransport)? = nil) throws {
         _ = try vault.beginSyncBinding(libraryID: Self.libraryID, userRecordName: Self.account)
-        if let wrap, let make = backend.syncTransport { backend.syncTransport = { wrap(make($0)) } }
-        try launch()
+        try launch(over: wrap)
     }
 
     /// A new coordinator and transport over what is stored, as after a crash.
-    func relaunch() async throws {
+    func relaunch(over wrap: (@Sendable (any SyncTransport) -> any SyncTransport)? = nil) async throws {
         await coordinator.stop()
-        try launch()
+        try launch(over: wrap)
     }
 
-    private func launch() throws {
+    private func launch(over wrap: (@Sendable (any SyncTransport) -> any SyncTransport)?) throws {
+        if let wrap, let make = backend.syncTransport { backend.syncTransport = { wrap(make($0)) } }
         coordinator = try XCTUnwrap(SyncCoordinator(vault: vault, backend: backend, identity: identity, budget: budget))
     }
 
@@ -171,23 +171,47 @@ final class SyncTestMac {
         }
     }
 
+    /// Leaves, and names `finalHead`.
+    @discardableResult
+    func leave(naming finalHead: SyncHead? = nil) async throws -> SyncStatement {
+        let named = finalHead.map { SyncStatement.FinalHead(counter: $0.counter, digest: $0.digest) }
+        return try await coordinator.append(approvedBy: try await grant(.leave(.leaveSync))) { _ in
+            SyncChainDraft(body: .leave(.leaveSync, finalHead: named))
+        }
+    }
+
     /// A head this Mac writes about its chain, or about any position and digest, and as its own or, as a
-    /// forgery, as another member's.
-    func head(at position: UInt32? = nil, digest: SyncDigest? = nil, epoch: UInt32? = nil,
-              as claimed: SyncTestMac? = nil) async throws -> SyncFetchedRecord {
-        let pass = try await pass
-        headCounter += 1
-        let author = claimed ?? self
-        let head = try SyncHead.make(libraryID: Self.libraryID, headID: author.member.headID, memberAdmission: author.admission,
-                                     counter: claimed == nil ? headCounter : 100,
-                                     epoch: epoch ?? pass.chain.state.newestEpoch, chainPosition: position ?? pass.chain.state.position,
-                                     chainDigest: digest ?? pass.chain.tip.digest, writtenAt: clock.now(), versions: [], branches: [],
-                                     identity: identity)
-        let key = try XCTUnwrap(pass.keyring.epochKeys[head.epoch] ?? pass.keyring.epochKeys[1])
+    /// forgery, as another member's. Without a `counter` it is the next one.
+    func signedHead(_ counter: UInt64? = nil, listing versions: [SyncHead.Version] = [], branches: [SyncHead.Branch] = [],
+                    at position: UInt32? = nil, digest: SyncDigest? = nil, epoch: UInt32? = nil,
+                    as claimed: SyncTestMac? = nil) async throws -> SyncHead {
+        let pass = try await pass, author = claimed ?? self
+        if claimed == nil { headCounter = counter ?? headCounter + 1 }
+        return try SyncHead.make(libraryID: Self.libraryID, headID: author.member.headID, memberAdmission: author.admission,
+                                 counter: claimed == nil ? headCounter : counter ?? 100,
+                                 epoch: epoch ?? pass.chain.state.newestEpoch, chainPosition: position ?? pass.chain.state.position,
+                                 chainDigest: digest ?? pass.chain.tip.digest, writtenAt: clock.now(), versions: versions,
+                                 branches: branches, identity: identity)
+    }
+
+    /// The head as the record that holds it. For an epoch this Mac lacks it is sealed under the first one's key.
+    func sealed(_ head: SyncHead) async throws -> SyncFetchedRecord {
+        let keys = try await pass.keyring.epochKeys, key = try XCTUnwrap(keys[head.epoch] ?? keys[1])
         let sealed = try head.sealed(contentKey: SyncKeys.contentKey(epochKey: key, libraryID: Self.libraryID, epoch: head.epoch))
         return SyncFetchedRecord(type: .head, name: SyncRecordName.head(head.headID).text, formatVersion: 1, epoch: Int64(head.epoch),
                                  body: sealed, systemFields: Data())
     }
+
+    func head(_ counter: UInt64? = nil, listing versions: [SyncHead.Version] = [], branches: [SyncHead.Branch] = [],
+              at position: UInt32? = nil, digest: SyncDigest? = nil, epoch: UInt32? = nil,
+              as claimed: SyncTestMac? = nil) async throws -> SyncFetchedRecord {
+        try await sealed(signedHead(counter, listing: versions, branches: branches, at: position, digest: digest, epoch: epoch, as: claimed))
+    }
+}
+
+extension SyncItemVersion {
+    /// This version in a head's list.
+    var listing: SyncHead.Version { .init(itemID: itemID, vector: vector, digest: digest) }
 }
 
 private extension SyncDigest {
@@ -250,4 +274,44 @@ class SyncCoordinatorTestCase: XCTestCase {
     }
 
     func insert(_ record: SyncFetchedRecord) { server.insert(record, in: SyncTestMac.libraryID) }
+
+    /// Stages records as a fetch would, several copies of one included.
+    func stage(_ records: [SyncFetchedRecord], deletions: [String] = [], on mac: SyncTestMac) throws {
+        let binding = try XCTUnwrap(mac.vault.syncBinding()?.id)
+        for (index, record) in records.enumerated() {
+            var record = record
+            record.systemFields = Data("staged \(index)".utf8)
+            try mac.vault.stageSyncPage(SyncInboundPage(records: [record]), binding: binding)
+        }
+        if !deletions.isEmpty { try mac.vault.stageSyncPage(SyncInboundPage(records: [], deletions: deletions), binding: binding) }
+    }
+}
+
+/// Calls `starting` with the deadline of each fetch or scan, and `then` once it has returned.
+struct SyncObservedReads: SyncTransport {
+    let base: any SyncTransport
+    var starting: @Sendable (Duration) -> Void = { _ in }
+    var then: @Sendable () -> Void = {}
+
+    func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
+        starting(limit)
+        try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
+        then()
+    }
+    func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
+        starting(limit)
+        try await base.fetch(zone: zone, permit: permit, limit: limit, sink: sink)
+        then()
+    }
+    func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome] {
+        await base.send(batch, permit: permit)
+    }
+    func fetchRecords(named names: [SyncRecordName], zone: SyncID,
+                      permit: SyncPermit) async throws(SyncTransportError) -> [SyncRecordName: SyncFetchedRecord] {
+        try await base.fetchRecords(named: names, zone: zone, permit: permit)
+    }
+    func createZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) { try await base.createZone(zone, permit: permit) }
+    func deleteZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) { try await base.deleteZone(zone, permit: permit) }
+    func libraryZones(permit: SyncAccountPermit) async throws(SyncTransportError) -> [SyncID] { try await base.libraryZones(permit: permit) }
+    func cancelAll() { base.cancelAll() }
 }

@@ -1,5 +1,6 @@
 import AskKeyBroker
 import AskKeyDevices
+import AskKeyDevicesTestSupport
 import Foundation
 import GRDB
 import XCTest
@@ -25,6 +26,11 @@ final class SyncPermissionLibrary {
     }
 
     func close() throws { try library.close() }
+
+    /// The permit of a fetch that has been applied.
+    var fetchPermit: SyncPermit {
+        get throws { SyncPermit(try DeviceUpgradeAccess(enabled: true).permit(), libraryID: libraryID, userRecordName: "synthetic-account") }
+    }
 
     /// Creates a text credential named `name` and returns its ID.
     @discardableResult

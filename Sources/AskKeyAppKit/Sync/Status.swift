@@ -1,0 +1,53 @@
+import AskKeyDevices
+import AskKeyVault
+import Foundation
+
+/// What a member can say about its sync, as values (credential-sync spec → Mac App and copy). The views choose what to
+/// show, and the copy is theirs.
+struct SyncStatus: Equatable, Sendable {
+    enum Account: Equatable, Sendable {
+        /// The library's own iCloud account is signed in.
+        case bound
+        case other
+        /// Nobody is signed in, or a check runs: the device services know which.
+        case unverified
+    }
+
+    /// How long a listed version may be missing after an applied fetch before the person is told.
+    static let missingWait: TimeInterval = 10 * 60
+
+    var account: Account
+    /// Why the last fetch failed; nil once one succeeded. `zoneMissing` means that the library is gone from iCloud, and
+    /// `notResponding` that sync stopped until the App restarts, or until the call returns after all.
+    var fetchFailure: SyncTransportError?
+    /// CloudKit refused the last save because the storage is full.
+    var isOverQuota: Bool
+    /// The last fetches timed out before a page arrived, so the next one gets longer.
+    var isSlow: Bool
+    /// When a complete fetch was last applied, also by an earlier run of the App.
+    var lastSync: Date?
+    /// The chain goes on in a format that only an update reads, so this Mac sends nothing.
+    var needsNewerVersion: Bool
+    /// The item records and versions that only an update reads.
+    var newerFormatCount: Int
+    /// The records that did not open or verify, but for those the person ignored.
+    var setAsideCount: Int
+    /// The records that stay staged because the chain may still explain them.
+    var undecidedCount: Int
+    /// The records whose apply has failed so often that nothing waits for them any more, by name.
+    var failing: [String]
+    /// The versions held here that failed when they were last offered again.
+    var failedOfferCount: Int
+    /// The credentials, groups and branches whose own row does not open.
+    var unreadableItems: [SyncUnreadableRecord]
+    /// The members of which the last head does not open, by admission.
+    var unreadableHeads: [SyncDigest]
+    /// The Keychain counter mark does not open, so this Mac sends nothing until its identity is reset.
+    var isCounterMarkRefused: Bool
+    /// The last items could not be applied, or not to their end: the storage failed.
+    var isStorageFailing: Bool
+    /// The members with changes that have not arrived, by admission: their last head lists a version that is still not
+    /// here ten minutes after an applied fetch of this run. It says nothing while something that was fetched is not
+    /// processed yet, and it never means that anything was deleted.
+    var missingChanges: Set<SyncDigest>
+}

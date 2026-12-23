@@ -72,8 +72,8 @@ package struct SyncHeadClaim: Codable, Equatable, Sendable {
     }
 }
 
-/// A row of `sync_heads`: what is known of one member's heads.
-package struct SyncHeadRow: Codable, Equatable, Sendable {
+/// What the chain pass keeps of one member's heads, in its `sync_heads` row.
+package struct SyncHeadRow: Equatable, Sendable {
     package var claim: SyncHeadClaim?
     /// The epoch the last head's record names, while it is beyond this Mac's and the head does not open. Kept here,
     /// it outlives the staged row.
@@ -161,12 +161,7 @@ extension Vault {
                     return try SyncRawRecordPayload(row, in: .chain).record(named: SyncRecordName.statement(digest).text)
                 },
                 envelopes: try tables.rows(.envelopes).map { try decoded(SyncOwnEnvelope.self, $0, .envelopes) },
-                heads: try Dictionary(uniqueKeysWithValues: tables.rows(.heads).map { row in
-                    guard case .blob(let raw) = row.columns[0].storage, let member = SyncDigest(rawValue: raw) else {
-                        throw refused(.heads)
-                    }
-                    return (member, try decoded(SyncHeadRow.self, row, .heads))
-                }),
+                heads: try tables.headClaims().readable,
                 staged: try tables.stagedRows(orderedBy: #""sequence""#),
                 append: try tables.pendingAppend())
         }
@@ -182,7 +177,7 @@ extension Vault {
             for own in update.envelopes {
                 try tables.save(.envelopes, [SyncEnvelope(bytes: own.bytes).digest.rawValue], payload: encoded(own))
             }
-            for (member, head) in update.heads { try tables.save(.heads, [member.rawValue], payload: encoded(head)) }
+            for (member, head) in update.heads { try tables.saveHeadClaim(head, of: member) }
             try tables.raiseCounters(seen: update.ownCounter)
             for sequence in update.processed { try tables.delete(.inbound, where: ["sequence": sequence]) }
             for record in update.setAside { try tables.mergeSetAside(record) }

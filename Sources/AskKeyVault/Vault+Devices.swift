@@ -70,6 +70,7 @@ final class VaultDeviceState: @unchecked Sendable {
     private var registry: (epoch: UInt64, value: PairedDeviceRegistry)?
     private var authorizedPeer: DeviceID?
     private var stopHandler: (@Sendable () -> Void)?
+    private var purgeHandler: (@Sendable () -> Void)?
 
     func withLock<T>(_ body: () throws -> T) rethrows -> T {
         try access.serialized(body)
@@ -78,6 +79,8 @@ final class VaultDeviceState: @unchecked Sendable {
     var currentEpoch: UInt64 { access.storageGeneration }
 
     func setStopHandler(_ handler: (@Sendable () -> Void)?) { withLock { stopHandler = handler } }
+    func setPurgeHandler(_ handler: @escaping @Sendable () -> Void) { withLock { purgeHandler = handler } }
+    func askForPurge() { withLock { purgeHandler }?() }
 
     func registry(_ make: (UInt64) -> PairedDeviceRegistry) -> PairedDeviceRegistry {
         withLock {

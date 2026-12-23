@@ -208,6 +208,7 @@ extension SyncConflictTests {
 
         try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
         let hidden = try XCTUnwrap(try build(library, macs).first)
+        XCTAssertEqual(try listed(library, item), other.version.digest, "CloudKit has the other side")
         XCTAssertEqual(hidden.itemID, item)
         XCTAssertEqual(hidden.kind, .credential)
         try assertFresh(hidden, over: [other.version.vector], macs)
@@ -216,6 +217,7 @@ extension SyncConflictTests {
         XCTAssertEqual(try intent(library, credential: id).base?.digest, remote.version.digest.rawValue)
         try confirm(library, [hidden])
         XCTAssertEqual(try record(library, item)?.payload.conflicts?.map(\.bytes), [hidden.bytes])
+        XCTAssertEqual(try listed(library, item), hidden.digest, "and now the Hide")
         XCTAssertEqual(try library.state(id).reasons, [.conflict(source: hidden.digest.rawValue, cap: .hidden, isLocalOnly: true)])
         XCTAssertEqual(try record(library, item)?.payload.applied?.bytes, remote.version.bytes)
         XCTAssertEqual(try intent(library, credential: id).base?.digest, remote.version.digest.rawValue, "left alone")
@@ -238,5 +240,23 @@ extension SyncConflictTests {
             XCTAssertEqual(try library.row(id), .hidden)
         }
         }
+    }
+
+    /// The other side of an ordinary conflict is listed from its arrival on, also once this Mac's branch is saved. One
+    /// that is concurrent with the version applied here is not: this Mac's own version, saved before, is.
+    func testAHeadListsTheOtherSideOnlyIfItIsTheNewer() async throws {
+        let (library, macs) = try await makeMember()
+        let (remote, other, _) = try conflictOnTheOriginal(library, macs, "SYNTHETIC-OTHER-SIDE")
+        XCTAssertEqual(try listed(library, remote.version.itemID), other.version.digest)
+        let branch = try XCTUnwrap(try send(library, macs).first { $0.kind == .branch })
+        XCTAssertEqual(try listed(library, remote.version.itemID), other.version.digest)
+        XCTAssertEqual(try listed(library, branch.itemID), branch.digest)
+
+        let (item, id) = try remoteCredential(library, macs, "SYNTHETIC-CONCURRENT")
+        _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-CONCURRENT", value: "synthetic-local"), using: .allow)
+        let own = try XCTUnwrap(try send(library, macs).first { $0.itemID == item.version.itemID })
+        let late = try macs.item("B", own.itemID, ["B": 2], content: Macs.credential("SYNTHETIC-CONCURRENT", value: "synthetic-b"))
+        XCTAssertEqual(try receive(library, macs, late), [.conflict])
+        XCTAssertEqual(try listed(library, own.itemID), own.digest)
     }
 }

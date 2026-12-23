@@ -66,24 +66,12 @@ final class SyncCounterTests: SyncCoordinatorTestCase {
             contentFormat: 1, content: Mac.content("SYNTHETIC-THREE"), identity: a.identity)
         try await assertFloor(30_000, try await a.sealed(unknown), "set aside")
         let listed = try SyncHead.Version(itemID: Mac.id("item"), vector: SyncVersionVector([own: 40_000]), digest: Mac.digest("version"))
-        try await assertFloor(40_000, try await Self.head(of: a, listing: [listed]), "a head's list")
-        try await assertFloor(50_000, try await Self.head(of: b, counter: 50_000), "this Mac's own head")
+        try await assertFloor(40_000, try await a.head(1, listing: [listed]), "a head's list")
+        try await assertFloor(50_000, try await b.head(50_000), "this Mac's own head")
         try await a.remove(c.admission)
         let held = try await c.item(Mac.id("held"), [(b, 60_000), (c, 1)], "SYNTHETIC-HELD")
         try await assertFloor(60_000, held, "held")
         XCTAssertEqual(try b.vault.syncHolds().map(\.itemID), [Mac.id("held")])
-    }
-
-    private static func head(of mac: Mac, counter: UInt64 = 1,
-                             listing versions: [SyncHead.Version] = []) async throws -> SyncFetchedRecord {
-        let pass = try await mac.pass
-        let head = try SyncHead.make(libraryID: Mac.libraryID, headID: mac.member.headID, memberAdmission: mac.admission, counter: counter,
-                                     epoch: 1, chainPosition: pass.chain.state.position, chainDigest: pass.chain.tip.digest,
-                                     writtenAt: mac.clock.now(), versions: versions, branches: [], identity: mac.identity)
-        let key = try XCTUnwrap(pass.keyring.epochKeys[1])
-        return SyncFetchedRecord(type: .head, name: SyncRecordName.head(head.headID).text, formatVersion: 1, epoch: 1,
-                                 body: try head.sealed(contentKey: SyncKeys.contentKey(epochKey: key, libraryID: Mac.libraryID, epoch: 1)),
-                                 systemFields: Data())
     }
 
     /// The Keychain mark counts when the database is an old copy, and the database copy when the Keychain has none.

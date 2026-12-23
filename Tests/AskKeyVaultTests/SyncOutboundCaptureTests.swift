@@ -162,7 +162,7 @@ final class SyncOutboundCaptureTests: SyncOutboundTestCase {
         let (remote, id) = try remoteCredential(library, macs, "SYNTHETIC-PURGED")
         try library.vault.deleteTextCredential(id: id, using: .allow)
         try advance(clock, library, by: 31 * 24 * 60 * 60)
-        XCTAssertEqual(try library.vault.purgeExpiredRecycledCredentials(), [id])
+        XCTAssertEqual(try library.vault.purgeExpiredRecycledCredentials(afterFetchUnder: macs.permit), [id])
         let deletion = try intent(library, credential: id)
         XCTAssertEqual(deletion.action, .delete)
         XCTAssertEqual(deletion.base?.digest, remote.version.digest.rawValue)
