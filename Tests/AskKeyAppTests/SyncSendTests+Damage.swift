@@ -32,6 +32,24 @@ extension SyncSendTests {
         try await assertSame(macs, ["SYNTHETIC-BAD = synthetic-second, ask", "SYNTHETIC-GOOD = synthetic-second, ask"])
     }
 
+    /// A version that cannot be sealed, alone in its batch, rests, and those after it go.
+    func testAVersionThatCannotBeSealedHoldsNothingUp() async throws {
+        let macs = try await library("A", "B"), a = macs[0], log = try await a.logged()
+        let bad = try a.create("SYNTHETIC-BAD"), good = try a.create("SYNTHETIC-GOOD", large())
+        try a.create("SYNTHETIC-OTHER", large() + large())
+        // Its row is damaged after the queue was read.
+        a.clock.onNow { [vault = a.vault] in
+            guard (try? vault.syncBuiltVersions().count) == 3 else { return }
+            try? vault.store.db.write {
+                try $0.execute(sql: #"UPDATE "sync_outbound" SET "sealed" = x'00' WHERE "record_name" = ?"#,
+                               arguments: [SyncRecordName.item(bad).text])
+            }
+        }
+        try await a.send()
+        a.clock.onNow(nil)
+        XCTAssertEqual(log.items, [[.item(good)], [try name(a, "SYNTHETIC-OTHER")]])
+    }
+
     /// Rows of the queue that do not open are counted, and the others go: a change, and a version that is built.
     func testARowOfTheQueueThatDoesNotOpenIsCounted() async throws {
         let macs = try await library("A", "B"), a = macs[0], b = macs[1]

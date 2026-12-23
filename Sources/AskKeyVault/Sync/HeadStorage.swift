@@ -141,7 +141,7 @@ extension Vault {
         try store.readSyncTables { tables in
             var versions: [SyncHead.Version] = []
             var branches: [SyncHead.Branch] = []
-            for id in try Data.fetchAll(tables.db, sql: #"SELECT "item_id" FROM "sync_records""#).compactMap(SyncID.init(rawValue:)) {
+            for id in try tables.recordedItems() {
                 try autoreleasepool {
                     guard let record = try tables.ifReadable({ try tables.itemRecord(id) }) ?? nil,
                           let version = try tables.savedVersion(of: record, in: libraryID) else { return }

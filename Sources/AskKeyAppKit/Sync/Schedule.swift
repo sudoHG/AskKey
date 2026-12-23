@@ -25,6 +25,8 @@ actor SyncSchedule {
     private(set) var next: Date?
     /// The earliest time that a trigger asks for.
     private var wanted: Date?
+    /// The earliest time that something to send asks for. A fetch for that alone is one before a send.
+    private var wantedToSend: Date?
     private var hasHint = false
     /// When the last fetch that answered a hint started.
     private var lastHinted: Date?
@@ -110,16 +112,19 @@ actor SyncSchedule {
         if running == nil { want(at: clock.now()) }
     }
 
-    func want(at time: Date) {
-        wanted = min(wanted ?? time, time)
+    func want(at time: Date, beforeSend: Bool = false) {
+        if beforeSend { wantedToSend = min(wantedToSend ?? time, time) } else { wanted = min(wanted ?? time, time) }
         plan()
     }
+
+    /// When the next scheduled fetch is due.
+    private var scheduled: Date? { [wanted, lastEnded.map { $0 + Self.interval }].compactMap { $0 }.min() }
 
     /// Sets the timer for the next fetch; while one runs, that one's end does it.
     private func plan() {
         timer?.cancel()
         (timer, next) = (nil, nil)
-        guard !isStopped, running == nil, var due = [wanted, lastEnded.map({ $0 + Self.interval })].compactMap({ $0 }).min() else { return }
+        guard !isStopped, running == nil, var due = [scheduled, wantedToSend].compactMap({ $0 }).min() else { return }
         due = max(due, coordinator.wait.end ?? due)
         next = due
         timer = Task { [clock, weak self] in
@@ -131,12 +136,12 @@ actor SyncSchedule {
     private func fire() {
         // A cancel after the sleep has returned does not show as its error.
         guard !Task.isCancelled, !isStopped, running == nil else { return }
-        _ = start(beforeSend: false)
+        _ = start(beforeSend: scheduled.map { clock.now() < $0 } ?? true)
     }
 
     func start(beforeSend: Bool) -> Task<Void, any Error> {
         timer?.cancel()
-        (timer, next, wanted) = (nil, nil, nil)
+        (timer, next, wanted, wantedToSend) = (nil, nil, nil, nil)
         if hasHint { (lastHinted, hasHint) = (clock.now(), false) }
         let fetch = Task { try await self.fetch(beforeSend: beforeSend) }
         running = (fetch, beforeSend)
@@ -153,7 +158,7 @@ actor SyncSchedule {
             startSending()
         } catch let held as SyncHeldBack {
             // It never started, so what asked for it is still to be answered.
-            wanted = clock.now()
+            if beforeSend { wantedToSend = clock.now() } else { wanted = clock.now() }
             throw held.reason
         } catch {
             retryChange()

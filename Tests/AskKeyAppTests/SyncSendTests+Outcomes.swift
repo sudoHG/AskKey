@@ -59,7 +59,9 @@ extension SyncSendTests {
     /// at the wait's end, without another fetch.
     func testAWaitHoldsTheCycleAndEveryOtherCall() async throws {
         let cases: [(error: SyncTransportError, wait: TimeInterval)] = [
-            (.rateLimited(retryAfter: 120), 120), (.rateLimited(retryAfter: nil), 30), (.networkUnavailable, 30)
+            (.rateLimited(retryAfter: 120), 120), (.rateLimited(retryAfter: nil), 30), (.networkUnavailable, 30),
+            // Without any wait, the same batch would go again and again.
+            (.rateLimited(retryAfter: 0), 1)
         ]
         let macs = try await library("A", "B"), a = macs[0], log = try await a.logged()
         for (index, item) in cases.enumerated() {
@@ -146,6 +148,17 @@ extension SyncSendTests {
         XCTAssertNil(wait.reason(at: start + 120))
         wait.note(SyncTransportError.networkUnavailable, at: start + 121)
         XCTAssertEqual(wait.end, start + 151)
+    }
+
+    /// CloudKit's time counts, however long. What is no time, or less than a second, does not end the wait at once.
+    func testEveryWaitTakesTime() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        for (asked, expected) in [(0, 1), (-120, 1), (0.5, 1), (86_400, 86_400), (.nan, 30), (.infinity, 30), (-.infinity, 30)]
+            as [(TimeInterval, TimeInterval)] {
+            let wait = SyncTransportWait()
+            wait.note(SyncTransportError.rateLimited(retryAfter: asked), at: start)
+            XCTAssertEqual(wait.end, start + expected, "\(asked)")
+        }
     }
 
     /// CloudKit no longer has the record that a save was to replace: the same version creates it. Neither an earlier fetch

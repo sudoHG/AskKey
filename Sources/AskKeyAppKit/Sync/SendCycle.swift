@@ -24,12 +24,11 @@ extension SyncSchedule {
         cycle = Task { await send() }
     }
 
-    /// The fetch of a change failed. Where a wait is the reason, another one comes at its end, once, and not only with the
-    /// next scheduled one.
+    /// The fetch of a change failed. Where a wait is the reason, another one comes at the end of each wait until one has
+    /// succeeded, and not only with the next scheduled one.
     func retryChange() {
         guard hasChange, coordinator.isWaiting(at: clock.now()) else { return }
-        hasChange = false
-        want(at: clock.now())
+        want(at: clock.now(), beforeSend: true)
     }
 
     private func send() async {
@@ -40,6 +39,6 @@ extension SyncSchedule {
         } while sendsAgain && !isStopped
         cycle = nil
         // What is due and has to wait, for CloudKit or as a head does, goes after another fetch at that time.
-        if !isStopped, let time = await coordinator.nextSend { want(at: time) }
+        if !isStopped, let time = await coordinator.nextSend { want(at: time, beforeSend: true) }
     }
 }

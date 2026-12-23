@@ -119,42 +119,56 @@ final class SyncSendTests: SyncCoordinatorTestCase {
     }
 
     /// A frozen Mac sends what only restricts, and neither content, nor what was built before the freeze, nor its head.
-    /// The rest goes once the freeze ends.
+    /// The rest, the head included, goes once the freeze ends. It is the same whatever froze it.
     func testAFrozenMacSendsOnlyRestrictions() async throws {
-        let macs = try await library("A", "B"), a = macs[0], b = macs[1]
-        for name in ["edit", "hide", "both", "gone"] { try a.create("SYNTHETIC-\(name)", permission: .allowed) }
-        try await assertSame(macs)
-        let log = try await a.logged()
-        // Built, and never answered.
-        try a.change("SYNTHETIC-edit", to: "synthetic-second")
-        a.transport.failNext(.send, with: .timedOut)
-        try await a.send()
-        XCTAssertEqual(try a.vault.syncBuiltVersions().count, 1)
+        let evidence: [(SyncFreezeReason, (Mac) async throws -> SyncFetchedRecord)] = [
+            (.differs, { try await $0.head(1_000, at: 1, digest: Mac.digest("other")) }),
+            (.ahead, { try await $0.head(1_000, at: 9, digest: Mac.digest("other")) }),
+            (.unopened, { try await $0.head(1_000, epoch: 3) })
+        ]
+        for (reason, head) in evidence {
+            try await startOver()
+            let macs = try await library("A", "B"), a = macs[0], b = macs[1]
+            for name in ["edit", "hide", "both", "gone"] { try a.create("SYNTHETIC-\(name)", permission: .allowed) }
+            try await assertSame(macs)
+            let log = try await a.logged()
+            // Built, and never answered.
+            try a.change("SYNTHETIC-edit", to: "synthetic-second")
+            a.transport.failNext(.send, with: .timedOut)
+            try await a.send()
+            XCTAssertEqual(try a.vault.syncBuiltVersions().count, 1)
 
-        insert(try await b.head(1_000, at: 1, digest: Mac.digest("other")))
-        a.clock.advance(by: 60)
-        try a.set("SYNTHETIC-hide", .hidden)
-        try a.set("SYNTHETIC-both", .hidden)
-        try a.change("SYNTHETIC-both", to: "synthetic-third")
-        try a.create("SYNTHETIC-new")
-        try a.delete("SYNTHETIC-gone")
-        let restricted = Set(try ["hide", "both"].map { try name(a, "SYNTHETIC-\($0)") })
-        log.clear()
-        try await a.sync()
-        let isFrozen = await a.coordinator.isFrozen
-        XCTAssertTrue(isFrozen)
-        XCTAssertEqual(log.batches.count, 1)
-        XCTAssertTrue(Set(log.items.flatMap { $0 }).isSuperset(of: restricted))
-        XCTAssertEqual(log.items.flatMap { $0 }.count, 3)
-        XCTAssertEqual(log.headCount, 0)
-        try await b.coordinator.refresh()
-        XCTAssertEqual(try b.credentials.filter { !$0.hasSuffix("(deleted)") },
-                       ["SYNTHETIC-both = synthetic-value, hidden", "SYNTHETIC-edit = synthetic-value, allowed",
-                        "SYNTHETIC-hide = synthetic-value, hidden"])
+            insert(try await head(b))
+            a.clock.advance(by: 60)
+            try a.set("SYNTHETIC-hide", .hidden)
+            try a.set("SYNTHETIC-both", .hidden)
+            try a.change("SYNTHETIC-both", to: "synthetic-third")
+            try a.create("SYNTHETIC-new")
+            let names = try ["edit", "hide", "both", "gone", "new"].map { try self.name(a, "SYNTHETIC-\($0)") }
+            try a.delete("SYNTHETIC-gone")
+            log.clear()
+            try await a.sync()
+            let status = try await a.status
+            XCTAssertEqual(status.freeze, reason)
+            XCTAssertEqual(log.batches.count, 1, "\(reason)")
+            XCTAssertEqual(Set(log.items.flatMap { $0 }), Set(names[1...3]))
+            XCTAssertEqual(log.headCount, 0)
+            try await b.coordinator.refresh()
+            XCTAssertEqual(try b.credentials.filter { !$0.hasSuffix("(deleted)") },
+                           ["SYNTHETIC-both = synthetic-value, hidden", "SYNTHETIC-edit = synthetic-value, allowed",
+                            "SYNTHETIC-hide = synthetic-value, hidden"])
 
-        insert(try await b.head(1_001))
-        try await assertSame(macs, ["SYNTHETIC-both = synthetic-third, hidden", "SYNTHETIC-edit = synthetic-second, allowed",
-                                    "SYNTHETIC-hide = synthetic-value, hidden", "SYNTHETIC-new = synthetic-value, ask"])
+            insert(try await b.head(1_001))
+            log.clear()
+            try await a.sync()
+            let isFrozen = await a.coordinator.isFrozen
+            XCTAssertFalse(isFrozen)
+            // The frozen Mac could say only that the last of the restricted ones is in the Recycle Bin.
+            XCTAssertEqual(Set(log.items.flatMap { $0 }), Set([names[0]] + names[2...]))
+            XCTAssertEqual(log.headCount, 1)
+            try await assertSame(macs, ["SYNTHETIC-both = synthetic-third, hidden", "SYNTHETIC-edit = synthetic-second, allowed",
+                                        "SYNTHETIC-hide = synthetic-value, hidden", "SYNTHETIC-new = synthetic-value, ask"], "\(reason)")
+        }
     }
 
     /// A removed Mac sends nothing more, and neither does one whose chain needs an update.

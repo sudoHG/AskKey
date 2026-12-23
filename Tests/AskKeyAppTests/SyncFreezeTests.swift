@@ -68,16 +68,16 @@ final class SyncFreezeTests: SyncCoordinatorTestCase {
             try await startOver()
             let (a, b) = try await pair()
             insert(try await head(a))
-            b.transport.failNext(.fetch, with: .networkUnavailable, after: 1)
-            await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+            b.transport.failNext(.fetch, with: .other, after: 1)
+            await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
             var evidence = try await b.pass.evidence.values.count
             XCTAssertEqual(evidence, 1)
             try await assertFreeze(nil, on: b, "\(reason)")
             XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, allowed"])
             try await b.coordinator.refresh()
             try await assertFreeze(reason, on: b)
-            b.transport.failNext(.fetch, with: .networkUnavailable)
-            await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+            b.transport.failNext(.fetch, with: .other)
+            await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
             try await assertFreeze(reason, on: b)
 
             // Before a head that fits, the next statement comes in a format that only an update reads.

@@ -49,7 +49,7 @@ extension SyncFreezeTests {
             XCTAssertEqual(names(other), ["A", "B", "C", "D"])
             await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await c.coordinator.choose(shown, using: .allow) }
             XCTAssertNil(try c.vault.syncBinding()?.chosen)
-            c.transport.failNext(.send, with: .networkUnavailable)
+            c.transport.failNext(.send, with: .other)
             try await c.coordinator.choose(now, using: .allow)
             let chain = try await c.pass.chain
             XCTAssertEqual(chain.tip, second)
@@ -102,7 +102,7 @@ extension SyncFreezeTests {
     /// longer read.
     func testTheRotateWaitsForTheThaw() async throws {
         let fork = try await forked(), (a, c) = (fork.a, fork.c)
-        c.transport.failNext(.send, with: .networkUnavailable)
+        c.transport.failNext(.send, with: .other)
         try await choose(fork.ofA, on: c)
         insert(try await a.head(at: 9, digest: Mac.digest("other")))
         try await c.coordinator.refresh()
@@ -146,8 +146,8 @@ extension SyncFreezeTests {
     func testAChoiceAfterAnIncompleteFetchEndsTheFreeze() async throws {
         let fork = try await forked(), (a, c) = (fork.a, fork.c)
         insert(try await a.head(at: 9, digest: Mac.digest("other")))
-        c.transport.failNext(.fetch, with: .networkUnavailable, after: 1)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await c.coordinator.refresh() }
+        c.transport.failNext(.fetch, with: .other, after: 1)
+        await assertThrows(SyncTransportError.other) { try await c.coordinator.refresh() }
         let evidence = try await c.pass.evidence
         XCTAssertEqual(evidence, [try a.admission: .ahead])
         try await choose(fork.ofA, on: c)

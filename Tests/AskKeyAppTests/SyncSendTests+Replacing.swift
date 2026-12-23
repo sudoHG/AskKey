@@ -197,7 +197,7 @@ extension SyncSendTests {
             switch there {
             case "gone": server.deleteRecord(named: name.text, in: Mac.libraryID)
             case "covered": insert(first)
-            case "unreadable": a.transport.unreadableRecords = [name.text: .other]
+            case "unreadable": a.transport.unreadableRecords = [name.text: .timedOut]
             default: break
             }
             let before = server.records(in: Mac.libraryID).first { $0.name == name.text }
@@ -210,6 +210,8 @@ extension SyncSendTests {
             case "unreadable":
                 XCTAssertEqual(try record(name), before)
                 XCTAssertEqual(log.items, [])
+                let status = try await a.status
+                XCTAssertEqual(status.notSynced, [:], "no send has timed out")
                 a.transport.unreadableRecords = [:]
                 try await assertConflict(on: id, macs, there)
             default:

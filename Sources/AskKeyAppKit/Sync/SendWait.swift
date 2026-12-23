@@ -25,7 +25,8 @@ final class SyncTransportWait: @unchecked Sendable {
     func note(_ error: any Error, at now: Date) {
         let length: TimeInterval
         switch error as? SyncTransportError {
-        case .rateLimited(let asked)?: length = asked ?? Self.standard
+        // Without a wait at all, the same batch would go again and again.
+        case .rateLimited(let asked)?: length = asked.flatMap { $0.isFinite ? max($0, 1) : nil } ?? Self.standard
         case .networkUnavailable?: length = Self.standard
         default: return
         }

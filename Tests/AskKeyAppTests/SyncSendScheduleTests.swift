@@ -31,12 +31,13 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
         }
     }
 
-    /// Returns once no fetch and no cycle runs, and the tasks that a change has started have reached the schedule.
+    /// Returns once no fetch and no cycle runs, and the tasks that a change has started have reached the schedule. A fetch
+    /// that is due by now and has not started is not over either.
     private func rest(_ schedule: SyncSchedule, line: UInt = #line) async throws {
         for _ in 0..<20 { await Task.yield() }
         try await until("it rests", line: line) {
-            let (isFetching, cycle, next) = await (schedule.isFetching, schedule.cycle, schedule.next)
-            return !isFetching && cycle == nil && next != nil
+            let (isFetching, cycle, next, now) = await (schedule.isFetching, schedule.cycle, schedule.next, schedule.clock.now())
+            return !isFetching && cycle == nil && next.map { $0 > now } ?? false
         }
     }
 
@@ -275,23 +276,132 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
         }
     }
 
-    /// The network is not there when the change is made. It goes once the short wait is over, not with the next scheduled
-    /// fetch. After another failure it goes with that one.
+    /// The network is not there when the change is made, once or for longer. It goes at the end of the first wait after which
+    /// the network is there, without another trigger, and not with the next scheduled fetch. After any other failure it goes
+    /// with that one.
     func testAChangeWithoutTheNetworkGoesOnceItsWaitIsOver() async throws {
-        for (error, wait) in [(SyncTransportError.networkUnavailable, 30), (.other, 300)] as [(SyncTransportError, TimeInterval)] {
+        for (errors, wait) in [([.networkUnavailable], 30), ([.networkUnavailable, .networkUnavailable], 30),
+                               ([.networkUnavailable, .networkUnavailable, .networkUnavailable], 30), ([.other], 300), ([.timedOut], 300)]
+            as [([SyncTransportError], TimeInterval)] {
             try await startOver()
-            let macs = try await library("A", "B"), a = macs[0], (schedule, log) = try await started(a)
-            a.transport.failNext(.fetch, with: error)
+            let macs = try await library("A", "B"), a = macs[0], (schedule, log) = try await started(a), what = "\(errors)"
+            for error in errors { a.transport.failNext(.fetch, with: error) }
             try a.create("SYNTHETIC-ONE")
-            try await until("the fetch failed") { try await a.status.fetchFailure == error }
-            try await rest(schedule)
-            let next = await next(schedule, a)
-            XCTAssertEqual(next, wait, "\(error)")
-            XCTAssertEqual(log.batches, [], "\(error)")
-            try await pass(wait, schedule, a)
+            for count in 1...errors.count {
+                try await until("fetch \(count) failed") { log.fetchCount == count }
+                try await rest(schedule)
+                let next = await next(schedule, a), failure = try await a.status.fetchFailure
+                XCTAssertEqual(failure, errors[count - 1], what)
+                XCTAssertEqual(next, wait, what)
+                XCTAssertEqual(log.batches, [], what)
+                try await pass(wait, schedule, a)
+            }
             try await until("it is sent") { try a.isIdle }
+            XCTAssertEqual(log.fetchCount, errors.count + 1, what)
             await schedule.stop()
             try await rest(stopped: schedule)
+        }
+    }
+
+    /// A send may take 600 seconds, and a scheduled fetch comes after 300, so one is waiting when a send times out. It does
+    /// not let the version go again that has just timed out: what is after it in the queue goes, the head too. The version
+    /// goes once more after the next scheduled fetch.
+    func testASendThatTimesOutLetsTheOthersGo() async throws {
+        // A restriction in an asset before an edit, and two versions that take a batch each.
+        for (name, first, second) in [("a restriction", 1_000_000, 10), ("a batch", 300_000, 350_000)] {
+            try await startOver()
+            let macs = try await library("A", "B"), a = macs[0]
+            try a.create("SYNTHETIC-1", String(repeating: "1", count: first), permission: .allowed)
+            try a.create("SYNTHETIC-2", String(repeating: "2", count: 10))
+            try await assertSame(macs)
+            let (schedule, log) = try await started(a), items = try [1, 2].map { try a.item("SYNTHETIC-\($0)") }.map(SyncRecordName.item)
+            let coordinator = a.coordinator!, fetching = a.transport.holdNext(.fetch)
+            if name == "a restriction" { try a.set("SYNTHETIC-1", .hidden) } else { try a.change("SYNTHETIC-1", to: String(repeating: "3", count: first)) }
+            try a.change("SYNTHETIC-2", to: String(repeating: "4", count: second))
+            await fetching.reached()
+            let sending = a.transport.holdNext(.send, at: .request)
+            await fetching.release()
+            await sending.reached()
+            let sent = Set(log.items[0])
+            XCTAssertEqual(sent.count, 1, name)
+            a.clock.advance(by: 300)
+            try await until("the scheduled fetch waits") { await !coordinator.waiting.isEmpty }
+            let next = a.transport.holdNext(.send)
+            a.clock.advance(by: 300)
+            a.awake.advance(by: SyncTransportDeadline.standard)
+            await next.reached()
+            XCTAssertEqual(log.items.map(Set.init), [sent, Set(items).subtracting(sent)], name)
+            await next.release()
+            try await until("the head is there") { log.headCount == 1 }
+            try await rest(schedule)
+            XCTAssertEqual(log.items.count, 2, name)
+            let status = try await a.status
+            XCTAssertEqual(status.notSynced.map(\.value), [.timedOut], name)
+            try await pass(300, schedule, a)
+            try await until("it goes again") { try a.isIdle }
+            XCTAssertEqual(log.items.map(Set.init).last, sent, name)
+            await schedule.stop()
+            try await rest(stopped: schedule)
+            try await assertSame(macs)
+        }
+    }
+
+    /// The fetch that a cycle asks for, here for the head's minute, is no scheduled one: what rests goes on resting.
+    func testTheCyclesOwnFetchIsNoScheduledOne() async throws {
+        let macs = try await library("A", "B"), a = macs[0], (schedule, log) = try await started(a)
+        for name in ["SYNTHETIC-1", "SYNTHETIC-2"] { try a.create(name) }
+        // CloudKit saved one of the two and told of it.
+        a.transport.failNext(.send, with: .other, after: 1, reporting: 1)
+        try await until("they are sent") { log.items.count == 1 }
+        try await rest(schedule)
+        var next = await next(schedule, a)
+        XCTAssertEqual(next, 60)
+        try await pass(60, schedule, a)
+        XCTAssertEqual(log.headCount, 1)
+        XCTAssertEqual(log.items.count, 1)
+        next = await self.next(schedule, a)
+        XCTAssertEqual(next, 300)
+        try await pass(300, schedule, a)
+        try await until("the other goes again") { try a.isIdle }
+        XCTAssertEqual(log.items.count, 2)
+        await schedule.stop()
+        try await rest(stopped: schedule)
+        try await assertSame(macs)
+    }
+
+    /// A fetch that a wait holds back, or that brings one, comes again at its end, and is of the same kind then: one for a
+    /// change lets nothing go that rests, and a scheduled one does.
+    func testAFetchThatComesAgainIsOfTheSameKind() async throws {
+        for isScheduled in [false, true] {
+            try await startOver()
+            let macs = try await library("A", "B"), a = macs[0], (schedule, log) = try await started(a), coordinator = a.coordinator!
+            a.transport.failNext(.send, with: .other)
+            let first = SyncRecordName.item(try a.create("SYNTHETIC-1"))
+            try await until("it is sent") { log.items.count == 1 }
+            try await rest(schedule)
+            if isScheduled {
+                // The wait comes while the fetch waits for its turn.
+                a.transport.failNext(.send, with: .networkUnavailable, after: 1)
+                let hold = a.transport.holdNext(.send)
+                try a.create("SYNTHETIC-2")
+                await hold.reached()
+                await schedule.macWoke()
+                try await until("the fetch waits") { await !coordinator.waiting.isEmpty }
+                await hold.release()
+            } else {
+                let count = log.fetchCount
+                a.transport.failNext(.fetch, with: .networkUnavailable)
+                try a.create("SYNTHETIC-2")
+                try await until("the fetch fails") { log.fetchCount == count + 1 }
+            }
+            try await rest(schedule)
+            let next = await next(schedule, a)
+            XCTAssertEqual(next, 30)
+            try await pass(30, schedule, a)
+            XCTAssertEqual(log.items.flatMap { $0 }.count { $0 == first }, isScheduled ? 2 : 1, "scheduled: \(isScheduled)")
+            await schedule.stop()
+            try await rest(stopped: schedule)
+            try await assertSame(macs)
         }
     }
 

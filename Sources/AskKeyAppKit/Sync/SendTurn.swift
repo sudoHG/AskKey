@@ -43,7 +43,7 @@ extension SyncCoordinator {
     private func turn(_ queue: [SyncQueuedSend], _ head: SyncDueHead?, _ pass: SyncChainPass, _ permit: SyncPermit) async throws -> Bool {
         // A head that a statement waits for is of the first class. Any other is of the last, before the bodies that take
         // long: it is small, unless the library is very large.
-        if let head, head.isAwaited || (queue.first.map { !$0.restricts && $0.usesAsset } ?? true) {
+        if let head, head.awaitedBy != nil || (queue.first.map { !$0.restricts && $0.usesAsset } ?? true) {
             return try await sendHead(over: head, pass, permit)
         }
         guard let first = queue.first else { return false }
@@ -69,12 +69,15 @@ extension SyncCoordinator {
     /// Sends as many of `sends` as one batch takes.
     private func send(_ sends: [SyncQueuedSend], _ pass: SyncChainPass, _ permit: SyncPermit) async throws -> Bool {
         // Sealed one at a time, because the batch says how many it takes, and all of them may be far more.
-        var rest = sends.prefix(sending.recordLimit)
+        var rest = sends.prefix(sending.recordLimit), hasFailed = false
         let queue = AnyIterator<SyncOutboundRecord> {
             while let send = rest.popFirst() {
                 do {
                     if let record = try self.sealed(send, pass) { return record }
-                } catch { self.sending.leaveUnanswered(send, .other) }
+                } catch {
+                    hasFailed = true
+                    self.sending.rest(send)
+                }
             }
             return nil
         }
@@ -83,11 +86,12 @@ extension SyncCoordinator {
         // The last word before the transport: a decision or a deletion may have taken a version back since it was chosen.
         let wanted = try permit.checked { try vault.handOverSyncVersions(taken) }
         let sent = taken.filter { wanted.contains($0.itemID) }
-        // Whatever took all of them back has announced itself, so the cycle goes round again for the rest.
-        guard !sent.isEmpty else { return false }
+        // Whatever took all of them back has announced itself, so the cycle goes round again for the rest. What cannot be
+        // sealed rests, and the others are next.
+        guard !sent.isEmpty else { return hasFailed }
         let batch = SyncOutboundBatch.records(from: chosen.saves.filter { record in sent.contains { $0.name == record.name } })
         let outcomes = await transport.send(batch, permit: permit)
-        return try await settle(outcomes, of: sent.map(SyncSentRecord.version), permit)
+        return try await settle(outcomes, of: sent.map(SyncSentRecord.version), under: pass.chain.state.newestEpoch, permit)
     }
 
     /// Nil when the item no longer has that version.
@@ -117,7 +121,8 @@ extension SyncCoordinator {
             throw SyncTransportError.stalePermit
         } catch {
             // It says nothing about the other records, unless `call` has found that nothing can be sent now.
-            if !isWaiting { sending.leaveUnanswered(send, error as? SyncTransportError ?? .other) }
+            // Nor was the version sent.
+            if !isWaiting { sending.rest(send) }
             return true
         }
         if let record = there[send.name] {

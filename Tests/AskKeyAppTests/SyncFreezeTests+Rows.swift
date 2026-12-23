@@ -81,8 +81,8 @@ extension SyncFreezeTests {
             let (a, b, rotation) = try await damaged()
             insert(try await a.head(at: rotation.position, digest: rotation.digest, epoch: 1))
             for _ in 0..<2 {
-                b.transport.failNext(.fetchRecords, with: .networkUnavailable)
-                await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+                b.transport.failNext(.fetchRecords, with: .other)
+                await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
                 let pass = try await b.pass, isComplete = await b.coordinator.isComplete, isApplied = await b.coordinator.isApplied
                 XCTAssertEqual(pass.damaged.count, 2)
                 XCTAssertFalse(pass.isCurrent(afterCompleteFetch: true, for: 1))
@@ -119,7 +119,7 @@ extension SyncFreezeTests {
         record.name = "s_synthetic"
         try stage([record], on: b)
         try b.write(#"UPDATE "sync_inbound" SET "sealed" = x'00'"#)
-        b.transport.failNext(.fetchRecords, with: .networkUnavailable)
+        b.transport.failNext(.fetchRecords, with: .other)
         try await b.coordinator.refresh()
         XCTAssertEqual(try stagedStatements(b), [])
         let isApplied = await b.coordinator.isApplied

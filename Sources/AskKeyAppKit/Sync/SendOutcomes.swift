@@ -18,13 +18,14 @@ enum SyncSentRecord {
 /// What becomes of each record of a batch (credential-sync spec → Transport seam). Every write is under the permit of
 /// the turn that sent it, so an answer that comes after its end changes nothing here.
 extension SyncCoordinator {
-    /// Returns whether the cycle goes on.
-    func settle(_ outcomes: [SyncRecordName: SyncSendOutcome], of sent: [SyncSentRecord], _ permit: SyncPermit) async throws -> Bool {
+    /// Returns whether the cycle goes on. `epoch` is the one that the batch was sealed under.
+    func settle(_ outcomes: [SyncRecordName: SyncSendOutcome], of sent: [SyncSentRecord], under epoch: UInt32,
+                _ permit: SyncPermit) async throws -> Bool {
         noteSend(outcomes)
         var goesOn = true, met: [(sent: SyncSentRecord, record: SyncFetchedRecord)] = []
         for record in sent {
             switch outcomes[record.name] ?? .failed(.other) {
-            case .saved(let fields): try confirm(record, fields, permit)
+            case .saved(let fields): try confirm(record, fields, under: epoch, permit)
             case .changedOnServer(let there): met.append((record, there))
             case .deleted: leave(record, .other)
             case .failed(let error):
@@ -60,12 +61,12 @@ extension SyncCoordinator {
         if isFull { sending.noteFullStorage() } else if isSaved { sending.noteSaved() }
     }
 
-    private func confirm(_ sent: SyncSentRecord, _ systemFields: Data, _ permit: SyncPermit) throws {
+    private func confirm(_ sent: SyncSentRecord, _ systemFields: Data, under epoch: UInt32, _ permit: SyncPermit) throws {
         try store(sent) {
             switch sent {
             case .version(let send):
-                try vault.confirmSyncVersion(itemID: send.itemID, digest: send.digest, wrapEpoch: pass?.chain.state.newestEpoch ?? 0,
-                                             systemFields: systemFields, permit: permit)
+                try vault.confirmSyncVersion(itemID: send.itemID, digest: send.digest, wrapEpoch: epoch, systemFields: systemFields,
+                                             permit: permit)
                 sending.confirm(send)
             case .head(let head):
                 var settlement = SyncHeadSettlement()
@@ -106,7 +107,7 @@ extension SyncCoordinator {
     private func leave(_ sent: SyncSentRecord, _ error: SyncTransportError) {
         switch sent {
         case .version(let send): sending.leaveUnanswered(send, error)
-        case .head: sending.isHeadResting = true
+        case .head: sending.restHead()
         }
     }
 

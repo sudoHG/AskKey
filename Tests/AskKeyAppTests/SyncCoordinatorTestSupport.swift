@@ -55,6 +55,8 @@ final class SyncTestMac {
     let library: AgentAccessPolicyTestLibrary
     let identity = Identity()
     let clock = ManualDeviceClock(Date(timeIntervalSince1970: 1_800_000_000))
+    /// The time that the transport's deadlines run on.
+    let awake = ManualAwakeClock()
     let backend: FakeDeviceServicesBackend
     let server: InMemorySyncServer
     private(set) var transport: InMemorySyncTransport!
@@ -79,8 +81,8 @@ final class SyncTestMac {
         backend = FakeDeviceServicesBackend(clock: clock)
         try vault.beginManagementSession(using: .allow)
         openGate()
-        backend.syncTransport = { [weak self] state in
-            let transport = InMemorySyncTransport(server: server, device: name, state: state?.data, clock: ManualAwakeClock())
+        backend.syncTransport = { [weak self, awake] state in
+            let transport = InMemorySyncTransport(server: server, device: name, state: state?.data, clock: awake)
             XCTAssertEqual(state?.library ?? Self.libraryID, Self.libraryID)
             MainActor.assumeIsolated { self?.transport = transport }
             return transport

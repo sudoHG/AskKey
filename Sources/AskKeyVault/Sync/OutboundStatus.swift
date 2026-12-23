@@ -50,12 +50,16 @@ extension Vault {
                 }
             }
             let library = try tables.boundLibraryID()
-            for record in try tables.scannedRecords().readable where record.kind != .branch && record.payload.deleted != true {
-                let applied = try tables.ifReadable { try record.payload.applied?.version() } ?? nil
-                if let applied, try tables.ifReadable({ try SyncItemContent(applied).isGone }) == true { continue }
-                let isConfirmed = applied.map { $0.libraryID == library } ?? false
-                if isConfirmed { status.confirmedCount += 1 }
-                if isConfirmed || status.waiting.contains(record.itemID) { status.itemCount += 1 }
+            for id in try tables.recordedItems() {
+                try autoreleasepool {
+                    guard let record = try tables.ifReadable({ try tables.itemRecord(id) }) ?? nil,
+                          record.kind != .branch, record.payload.deleted != true else { return }
+                    let applied = try tables.ifReadable { try record.payload.applied?.version() } ?? nil
+                    if let applied, try tables.ifReadable({ try SyncItemContent(applied).isGone }) == true { return }
+                    let isConfirmed = applied.map { $0.libraryID == library } ?? false
+                    if isConfirmed { status.confirmedCount += 1 }
+                    if isConfirmed || status.waiting.contains(id) { status.itemCount += 1 }
+                }
             }
             return status
         }

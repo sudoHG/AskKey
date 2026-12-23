@@ -6,8 +6,8 @@ import Foundation
 struct SyncDueHead {
     /// The record that it replaces; nil creates it.
     let systemFields: Data?
-    /// A statement names a head of this Mac's that CloudKit does not have yet, so it goes before everything else.
-    let isAwaited: Bool
+    /// The statement that names a head of this Mac's that CloudKit does not have yet, so it goes before everything else.
+    let awaitedBy: SyncDigest?
 }
 
 /// This Mac's head (credential-sync spec → Heads; Sending → Unconfirmed versions). Whether one is due follows from what
@@ -16,22 +16,23 @@ struct SyncDueHead {
 /// with a fresh counter.
 extension SyncCoordinator {
     /// Nil when nothing is due, or not yet; then `nextSend` says when. At most one goes out in a minute, but for one that a
-    /// statement waits for.
+    /// new statement waits for: that goes at once, whatever became of those before it. If it is lost itself, the next one
+    /// has its minute too, and waits for no fetch.
     func headDue(_ pass: SyncChainPass) throws -> SyncDueHead? {
-        guard !sending.isHeadResting, let own = pass.chain.state.admission(pass.update.admission), own.isCurrent else { return nil }
+        guard let own = pass.chain.state.admission(pass.update.admission), own.isCurrent else { return nil }
         let last = try vault.syncOwnHead(of: own.digest, named: .head(own.member.headID))
         guard !last.isHeldBack else { return nil }
-        let isAwaited = pass.chain.path.contains { statement in
+        let awaitedBy = pass.chain.path.last { statement in
             guard statement.signer == own.digest, case .add(_, _, let counter) = statement.body else { return false }
             // The chain pass has taken it as a floor, so the next head's is above it.
             return SyncCounterSource.floor(counter) > last.head?.counter ?? 0
-        }
-        guard try isAwaited || hasNews(pass, since: last.head) else { return nil }
-        if !isAwaited, let sent = sending.lastHead, clock.now() < sent + SyncSendState.headInterval {
-            sending.next = sent + SyncSendState.headInterval
+        }?.digest
+        guard try awaitedBy != nil || !sending.isHeadResting && hasNews(pass, since: last.head) else { return nil }
+        if let sent = sending.lastHead, awaitedBy == nil || awaitedBy == sent.awaitedBy, clock.now() < sent.time + SyncSendState.headInterval {
+            sending.next = sent.time + SyncSendState.headInterval
             return nil
         }
-        return SyncDueHead(systemFields: sending.headFields ?? last.systemFields, isAwaited: isAwaited)
+        return SyncDueHead(systemFields: sending.headFields ?? last.systemFields, awaitedBy: awaitedBy)
     }
 
     /// Whether a head made now says something else than `last` of the chain or the library. The epoch changes only with the
@@ -42,6 +43,8 @@ extension SyncCoordinator {
     }
 
     func sendHead(over due: SyncDueHead, _ pass: SyncChainPass, _ permit: SyncPermit) async throws -> Bool {
+        // Also for one that cannot be made, or an awaited one would be tried without an end.
+        sending.lastHead = (clock.now(), due.awaitedBy)
         let head: SyncHead, record: SyncOutboundRecord
         do {
             head = try makeHead()
@@ -49,11 +52,10 @@ extension SyncCoordinator {
                                         systemFields: due.systemFields)
         } catch {
             // It must not hold up the items.
-            sending.isHeadResting = true
+            sending.restHead()
             return true
         }
-        sending.lastHead = clock.now()
         let outcomes = await transport.send(.records(from: [record]), permit: permit)
-        return try await settle(outcomes, of: [.head(head)], permit)
+        return try await settle(outcomes, of: [.head(head)], under: head.epoch, permit)
     }
 }

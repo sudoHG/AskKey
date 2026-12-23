@@ -158,10 +158,11 @@ actor SyncCoordinator {
     /// departure ends the binding, which `pass` then shows. It may take as long as the connection needs, unless a send
     /// waits for it.
     func refresh(beforeSend: Bool = false) async throws {
+        let number = sending.ask()
         try await serialized {
             if let reason = self.wait.reason(at: self.clock.now()) { throw SyncHeldBack(reason: reason) }
             try await self.read($0, within: beforeSend ? SyncTransportDeadline.standard : self.fetchLimit)
-            self.sending.offerAgain(at: self.clock.now(), isScheduled: !beforeSend)
+            self.sending.offerAgain(after: number, at: self.clock.now(), isScheduled: !beforeSend)
             try await self.rotateIfDue($0)
             _ = try self.items.get()
         }

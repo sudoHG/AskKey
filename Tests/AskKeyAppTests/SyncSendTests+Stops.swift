@@ -148,7 +148,7 @@ extension SyncSendTests {
         guard subject != .branch else { return (macs, name) }
         try await a.send()
         try a.decide(subject == .copy ? .keepBoth : .keepThisMacs)
-        return (macs, name)
+        return (macs, subject == .copy ? "\(name) (copy 1)" : name)
     }
 
     /// Every way a send can end without an answer, with CloudKit having saved it and not, before each thing that the person
@@ -184,13 +184,14 @@ extension SyncSendTests {
                     XCTAssertEqual(try a.vault.syncConflicts().count, 1, what)
                     try a.decide(.keepThisMacs)
                 }
+                let value = subject == .copy ? "synthetic-other" : "synthetic-mine"
                 var expected = switch next {
-                case .nothing, .unhide: ["\(name) = synthetic-mine, ask"]
-                case .hide: ["\(name) = synthetic-mine, hidden"]
+                case .nothing, .unhide: ["\(name) = \(value), ask"]
+                case .hide: ["\(name) = \(value), hidden"]
                 case .delete: [String]()
                 case .edit: ["\(name) = m, ask"]
                 }
-                if subject == .copy { expected.insert("\(name) (copy 1) = synthetic-other, ask", at: 0) }
+                if subject == .copy { expected.append("SYNTHETIC-ONE = synthetic-mine, ask") }
                 try await assertSame(macs, expected, what)
             }
         }
