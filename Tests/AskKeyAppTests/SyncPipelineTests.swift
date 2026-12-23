@@ -208,8 +208,15 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
     }
 
     /// Staged statements that can never join the chain do not keep it from being current: those below a branch that C's
-    /// own Add rejected, and those of a second Found.
+    /// own Add rejected, and those of a second Found, also when each is read in a window of its own and they came in the
+    /// wrong order.
     func testAStatementThatCannotLinkKeepsNothingWaiting() async throws {
+        try await assertStraysKeepNothingWaiting(budget: SyncStagedRow.budget, isReversed: false)
+        try await startOver()
+        try await assertStraysKeepNothingWaiting(budget: 1, isReversed: true)
+    }
+
+    private func assertStraysKeepNothingWaiting(budget: Int, isReversed: Bool) async throws {
         let macs = try await library("A", "B"), c = try mac("C"), d = try mac("D"), a = macs[0], b = macs[1]
         server.ignoresChangeTags = true
         let hold = b.transport.holdNext(.send, at: .request)
@@ -220,7 +227,7 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
         _ = try await other.value
         try await b.rotate()
         let key = SyncKeys.membershipRecordKey(membershipKey: try await a.pass.keyring.membershipKey, libraryID: Mac.libraryID)
-        var stray = SyncDigest.zero
+        var stray = SyncDigest.zero, strays = [SyncFetchedRecord]()
         let bodies: [SyncStatement.Body] = [.found(b.member), .leave(.leaveSync, finalHead: nil)]
         for (position, body) in bodies.enumerated() {
             let statement = try await SyncStatement.make(
@@ -228,10 +235,13 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
                 createdAt: b.clock.now(), body: body,
                 envelopes: position == 0 ? [.init(recipient: .zero, digest: Mac.digest("envelope"))] : [], recoveryEnvelope: nil,
                 identity: b.identity, approvalReason: "")
-            insert(SyncFetchedRecord(type: .member, name: statement.recordName.text, formatVersion: 1, epoch: 0,
-                                     body: try statement.sealed(membershipRecordKey: key), systemFields: Data()))
+            strays.append(SyncFetchedRecord(type: .member, name: statement.recordName.text, formatVersion: 1, epoch: 0,
+                                            body: try statement.sealed(membershipRecordKey: key), systemFields: Data()))
             stray = statement.digest
         }
+        if isReversed { strays.reverse() }
+        strays.forEach(insert)
+        c.budget = budget
         try await c.join(addedBy: a)
         var bad = try await a.item(Mac.id("item"), [(a, 1)], "SYNTHETIC-ONE")
         bad.body = Data(count: 64)

@@ -14,7 +14,8 @@ import Foundation
 ///    there is offered again, and changes nothing: it is the applied version, a stored conflict side or held already.
 /// 4. The offers from this Mac's own rows, one transaction each, whose rows stay until one of them decides it; then,
 ///    as in step 3, the staged branches that met no original before.
-/// 5. One transaction per branch, which stores the branch with the conflict it answers.
+/// 5. The thaw, if a freeze has ended. Until then each pass offers again what it held back (`SyncFreeze`).
+/// 6. One transaction per branch, which stores the branch with the conflict it answers.
 ///
 /// Every one of them runs under `permit`. When that ends, or the storage fails, the pass throws, and what it has not
 /// reached stays staged.
@@ -47,18 +48,20 @@ struct SyncItemPass {
     let identity: any DeviceIdentity
     let counters: SyncCounterSource
     let chain: SyncChainPass
-    let isFrozen: Bool
+    let freeze: SyncFreeze
     /// The fetch before it staged everything.
     let isComplete: Bool
     /// The most sealed bytes it holds at once.
     let budget: Int
 
     /// Records Credentials to Change, and withdraws what a new departure ends. It comes before any item: applied
-    /// first, an item could replace the version that covers a hold, or one that the departed Mac could read.
+    /// first, an item could replace the version that covers a hold, or one that the departed Mac could read. A held row
+    /// that does not open is a reason to look again: what this Mac still has of the version is held anew, so that the
+    /// person can decide it.
     func settleDepartures() throws {
         let state = chain.chain.state
         guard !state.exposures.isEmpty else { return }
-        guard try vault.syncBinding()?.departuresSettled != state.digest.rawValue else {
+        guard try vault.syncBinding()?.departuresSettled != state.digest.rawValue || !vault.syncUnreadableHolds().isEmpty else {
             return try permit.checked { try vault.recordSyncExposures(state.exposures) }
         }
         try vault.withdrawSyncVersions(context: context())
@@ -81,6 +84,8 @@ struct SyncItemPass {
         // The original of a staged branch may be here only now: its name sorts after the branch's, or one of the offers
         // above brought it. The branch's restrictions are due in this pass.
         try offer(stage.waiting, context, &stage)
+        // What a freeze held back has applied.
+        try freeze.lift()
         let isProcessed = stage.failing.keys.allSatisfy { stage.failureCount($0) >= Self.failureLimit }
         var report = Report(isProcessed: isProcessed, isApplied: isComplete && isProcessed,
                             failedOffers: offers.count { $0 == .failed }, undecided: stage.undecided.count,
@@ -90,7 +95,7 @@ struct SyncItemPass {
         do {
             try vault.buildSyncConflictSides(SyncBuildContext(
                 permit: permit, libraryID: chain.chain.libraryID, writerAdmission: chain.update.admission,
-                epoch: chain.chain.state.newestEpoch, identity: identity, frozen: isFrozen, nextCounter: counters.next))
+                epoch: chain.chain.state.newestEpoch, identity: identity, frozen: freeze.isFrozen, nextCounter: counters.next))
         } catch let ended as SyncTransportError {
             throw ended
         } catch {
@@ -270,6 +275,6 @@ struct SyncItemPass {
         return SyncApplyContext(permit: permit,
                                 eligibility: SyncEligibility(state: state, finalHeads: try SyncHeadPass.finalHeads(state, in: vault),
                                                              departureExclusions: try vault.syncHeldDigests()),
-                                frozen: isFrozen, ownDevice: counters.device)
+                                frozen: freeze.isFrozen, ownDevice: counters.device)
     }
 }

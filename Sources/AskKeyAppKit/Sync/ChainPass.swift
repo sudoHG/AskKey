@@ -19,44 +19,31 @@ struct SyncKeyring: Sendable {
     }
 }
 
-/// What a member's last head says that this Mac's chain does not (credential-sync spec → Freeze and
-/// branch choice, Triggers). T9c decides when it freezes the Mac.
-enum SyncHeadEvidence: Hashable, Sendable {
-    /// Another statement at a position this Mac has.
-    case differs
-    /// A position beyond this Mac's. It counts only once a complete fetch cannot reach it.
-    case ahead
-    /// The head's record names an epoch beyond this Mac's, so it does not open: the server's word alone,
-    /// but also all that a Mac sees whose removal is withheld.
-    case unopened
-}
-
-extension SyncChain {
-    /// The path ends at a fork this Mac follows neither child of.
-    var stopsAtFork: Bool { forks.last?.predecessor == tip.digest }
-
-    /// Nil when the claim fits this chain, or comes from a branch this Mac rejected.
-    func evidence(in claim: SyncHeadClaim) -> SyncHeadEvidence? {
-        guard let digest = SyncDigest(rawValue: claim.digest), branch(of: digest) != .rejected else { return nil }
-        guard let own = statement(at: claim.position) else { return .ahead }
-        return own.digest == digest ? nil : .differs
-    }
-}
-
 /// One pass over everything stored and staged about the chain (credential-sync spec → Receiving, steps 2
 /// and 3): what this Mac now follows, and the update that makes it so. It writes nothing itself, so a crash
 /// before the update leaves the same pass to be made again. Staged statements that do not all fit into the
-/// budget are read in `windows`, one pass each; the verified chain itself is always whole in memory.
+/// budget are read in `windows`, one pass each; the verified chain itself is always whole in memory. Only the last window
+/// decides what those before it could not know yet: where the path goes on at a fork, whether this Mac has departed, what
+/// became of its own append, and what the heads say.
 struct SyncChainPass: Sendable {
     let chain: SyncChain
     let keyring: SyncKeyring
+    /// The children this Mac takes at forks: the ancestry of its own Found or Add, and what the person chose.
+    let chosen: Set<SyncDigest>
     /// By admission: what the other members' last heads say against this chain.
     let evidence: [SyncDigest: SyncHeadEvidence]
     /// A statement in a format this version cannot read: the chain may go on past its end.
-    private(set) var needsNewerVersion: Bool
+    let needsNewerVersion: Bool
     /// A staged statement is not on the chain and could still join it, once its predecessor or a good copy of
     /// that one arrives. One below a second Found or on a rejected branch never will.
-    private(set) var mayStillGrow = false
+    let mayStillGrow: Bool
+    /// The staged statements whose row does not open. Each may be any statement, so this Mac does not know the chain to
+    /// its end until the server has said by name what they hold (`SyncCoordinator.readAgain`).
+    let damaged: [SyncStagedRow]
+    /// What this Mac never follows, over all windows so far.
+    let rejected: SyncRejectedStatements
+    /// The members of whom nothing says what their last head was, because the stored row does not open.
+    let unreadableHeads: Set<SyncDigest>
     /// Statements on the path that owe this Mac an envelope it has not received or could not accept, so
     /// it lacks an epoch key.
     let missingEnvelopes: Set<SyncDigest>
@@ -69,19 +56,26 @@ struct SyncChainPass: Sendable {
     /// `window` is what it reads of the staged statements, and `load` reads one staged row. `admission` is this
     /// Mac's own. `arriving` is a record that is not staged: an own statement the server just took, or has under
     /// its name. One that does not open does not count. `own` is the envelope of this Mac's Found or Add while it
-    /// is not stored yet.
-    init(_ rows: SyncChainRows, window: [SyncStagedRow], load: Load, admission: SyncDigest, arriving: SyncFetchedRecord? = nil,
-         opening own: SyncOwnEnvelope? = nil, after last: SyncChainPass? = nil, identity: any DeviceIdentity) throws {
+    /// is not stored yet. `child` is the branch that the person has just chosen. `earlier` is the pass over the window
+    /// before this one.
+    init(_ rows: SyncChainRows, window: [SyncStagedRow], isLast: Bool = true, continuing earlier: SyncChainPass? = nil, load: Load,
+         admission: SyncDigest, arriving: SyncFetchedRecord? = nil, opening own: SyncOwnEnvelope? = nil, choosing child: SyncDigest? = nil,
+         after last: SyncChainPass? = nil, identity: any DeviceIdentity) throws {
         let (held, opened, open) = try Self.reader(of: rows, opening: own, after: last, identity: identity)
 
         // Every readable copy of each statement, with the row that carried it.
         var copies = [(statement: SyncStatement, record: SyncFetchedRecord, sequence: Int64?)]()
         // The tip is only a hint, read when appending.
         var processed = rows.staged.filter { $0.name == SyncRecordName.tip.text }.map(\.sequence)
-        var setAside = [SyncSetAsideRecord](), newer = false
+        var setAside = [SyncSetAsideRecord](), newer = earlier?.needsNewerVersion ?? false, damaged = earlier?.damaged ?? []
         for row in window {
+            guard let staged = try Self.readable(row, load) else {
+                // Its own name says which statement it was. Under a name of no kind the server has nothing to say.
+                if SyncRecordName(text: row.name) == nil { processed.append(row.sequence) } else { damaged.append(row) }
+                continue
+            }
             // A deletion never forgets a statement.
-            guard let record = try load(row).record else {
+            guard let record = staged.record else {
                 processed.append(row.sequence)
                 continue
             }
@@ -104,9 +98,14 @@ struct SyncChainPass: Sendable {
         let statements = stored.map(\.statement) + copies.map(\.statement)
         // This Mac's own Found or Add chose the branch it lies on at every earlier fork.
         guard let ancestry = SyncChain.ancestry(of: admission, in: statements) else { throw SyncChainViolation.unknownStatement }
-        chain = try SyncChain(statements: copies.map(\.statement), verified: stored.map(\.statement), found: ancestry[0],
-                              chosen: Set(ancestry), following: rows.binding.following.flatMap(SyncDigest.init(rawValue:)) ?? admission)
-        update = SyncChainUpdate(admission: admission, following: chain.tip.digest)
+        let choices = (rows.binding.chosen ?? []).compactMap(SyncDigest.init(rawValue:)) + [child].compactMap { $0 }
+        let followed = rows.binding.following.flatMap(SyncDigest.init(rawValue:)) ?? admission
+        chosen = Set(ancestry + choices)
+        let chain = try SyncChain(statements: copies.map(\.statement), verified: stored.map(\.statement), found: ancestry[0],
+                                  chosen: chosen, following: followed)
+        self.chain = chain
+        // A later window may hold the other child of a fork, so until the last one the path is followed no further.
+        update = SyncChainUpdate(admission: admission, following: isLast ? chain.tip.digest : followed)
 
         // Keep the admitted statements, with a record that carries all their envelopes once there is one.
         var kept = Dictionary(uniqueKeysWithValues: stored.map { ($0.statement.digest, $0.record) })
@@ -128,9 +127,11 @@ struct SyncChainPass: Sendable {
             }
             if let sequence { processed.append(sequence) }
         }
-        if let append = rows.append {
+        if isLast, let append = rows.append {
             let own = try SyncStatement(bytes: append.statement)
             update.appended = chain.path.first { $0.digest == own.digest }
+            // On the branch not chosen, or to be appended to it, it will never be on the chain.
+            update.dropsAppend = update.appended == nil && [own.digest, own.predecessor].contains { chain.branch(of: $0) == .rejected }
             // The append goes with this update, and may hold the only envelopes left.
             if update.appended != nil, var record = kept[own.digest], !own.isWhole(record) {
                 record.envelopes = append.envelopes
@@ -142,11 +143,20 @@ struct SyncChainPass: Sendable {
         self.opened = Dictionary(opened.map { ($0.envelopeDigest, $0) }, uniquingKeysWith: { first, _ in first })
         (keyring, missingEnvelopes) = try Self.accept(zip(held, opened).map { ($0, $1) }, on: chain, records: kept, admission: admission,
                                                       identity: identity, storing: &update, isNew: { !rows.envelopes.contains($0) })
-        evidence = try Self.readHeads(rows, load: load, chain: chain, keyring: keyring, own: admission,
-                                      device: DeviceID(messagePublicKey: identity.messagePublicKey), storing: &update)
-        needsNewerVersion = newer
-        mayStillGrow = Self.mayStillJoin(waiting, chain)
+        var rejected = earlier?.rejected ?? .init()
+        mayStillGrow = rejected.add(statements, waiting: waiting, on: chain) || earlier?.mayStillGrow == true
         (update.processed, update.setAside) = (processed, setAside)
+        (needsNewerVersion, self.damaged, self.rejected) = (newer, damaged, rejected)
+        guard isLast else {
+            (evidence, unreadableHeads) = ([:], [])
+            return
+        }
+        evidence = try Self.readHeads(rows, load: load, chain: chain, rejected: rejected, keyring: keyring, own: admission,
+                                      device: DeviceID(messagePublicKey: identity.messagePublicKey), storing: &update)
+        // One that a staged head has just replaced is known again.
+        unreadableHeads = Set(chain.state.members.map(\.digest)).intersection(rows.unreadableHeads).subtracting([admission])
+            .subtracting(update.heads.keys)
+        update.chosen = child
         switch chain.state.admission(admission)?.departure?.cause {
         case .left: update.ended = .left
         case .removed: update.ended = .removed
@@ -154,55 +164,47 @@ struct SyncChainPass: Sendable {
         }
     }
 
+    /// The staged record, or nil for a row that does not open.
+    static func readable(_ row: SyncStagedRow, _ load: Load) throws -> SyncStagedRecord? {
+        do { return try load(row) } catch SyncStorageError.rowRefused(table: SyncTable.inbound.rawValue) { return nil }
+    }
+
     /// *Current* (credential-sync spec → Receiving, step 4.1), defined here alone: whether this Mac knows the chain as
     /// far as a record under `epoch` needs it, so that one which does not open, or whose writer it does not know, will
     /// not later either. An open fork counts against it, because the branch chosen may name other members.
     func isCurrent(afterCompleteFetch isComplete: Bool, for epoch: Int64) -> Bool {
-        isComplete && !needsNewerVersion && missingEnvelopes.isEmpty && !mayStillGrow && !chain.hasOpenFork
+        isComplete && !needsNewerVersion && missingEnvelopes.isEmpty && !mayStillGrow && damaged.isEmpty && !chain.hasOpenFork
             && epoch <= Int64(chain.state.newestEpoch)
     }
 
-    /// Whether this Mac may write versions under its newest epoch: it has that epoch's key, no pending Leave waits for
-    /// its Rotate, and nothing says that the chain goes on beyond what it knows (credential-sync spec → Sending).
+    /// Whether this Mac may write versions under its newest epoch: it has that epoch's key, and neither a pending Leave
+    /// nor a choice waits for its Rotate (credential-sync spec → Sending). What the heads say against the chain is the
+    /// freeze's to judge, which still lets restrictions out.
     var allowsBuilding: Bool {
-        !needsNewerVersion && missingEnvelopes.isEmpty && chain.state.pendingLeaves.isEmpty && evidence.isEmpty
-    }
-
-    /// Takes over what the windows before this one found in the same pass.
-    mutating func follow(_ earlier: SyncChainPass) {
-        needsNewerVersion = needsNewerVersion || earlier.needsNewerVersion
-        mayStillGrow = mayStillGrow || earlier.mayStillGrow
-        update.appended = update.appended ?? earlier.update.appended
-    }
-
-    private static func mayStillJoin(_ waiting: [SyncStatement], _ chain: SyncChain) -> Bool {
-        var foreign = Set<SyncDigest>()
-        return waiting.sorted { $0.position < $1.position }.contains { statement in
-            if statement.kind == .found || foreign.contains(statement.predecessor) {
-                foreign.insert(statement.digest)
-                return false
-            }
-            return chain.branch(of: statement.digest) != .rejected
-        }
+        !needsNewerVersion && missingEnvelopes.isEmpty && chain.state.pendingLeaves.isEmpty && !owesRotation
     }
 
     /// The staged statements, in windows of at most `limit` sealed bytes that are read one after another, so that
     /// statements which never link neither fill the memory nor keep a later one from being read. They all fit into one
     /// as a rule. Otherwise each comes after the statement it names, which takes reading every one of them once, alone:
     /// first, while it is not stored yet, the ancestry of this Mac's own Found or Add, in a window of its own whatever
-    /// its size, because no chain can be built without it; then what links to a known statement; last the rest.
+    /// its size, because no chain can be built without it; then what links to a known statement; last the rest, by its
+    /// position.
     static func windows(_ rows: SyncChainRows, limit: Int, load: Load, admission: SyncDigest, opening own: SyncOwnEnvelope?,
                         after last: SyncChainPass?, identity: any DeviceIdentity) throws -> [[SyncStagedRow]] {
         let staged = rows.staged.filter { $0.name.hasPrefix("s_") }
         guard staged.reduce(0, { $0 + $1.byteCount }) > limit else { return [staged] }
         let open = try reader(of: rows, opening: own, after: last, identity: identity).open
-        var links = [SyncDigest: [SyncStagedRow]](), predecessors = [SyncDigest: SyncDigest]()
+        var links = [SyncDigest: [SyncStagedRow]](), predecessors = [SyncDigest: SyncDigest](), positions = [Int64: UInt32]()
+        // In fetch order, so that the same rows make the same windows.
+        var statements = [SyncDigest]()
         for row in staged {
-            guard let record = try load(row).record, case .current(let statement)? = try? open(record) else { continue }
+            guard let record = try readable(row, load)?.record, case .current(let statement)? = try? open(record) else { continue }
             links[statement.digest, default: []].append(row)
-            predecessors[statement.digest] = statement.predecessor
+            if predecessors.updateValue(statement.predecessor, forKey: statement.digest) == nil { statements.append(statement.digest) }
+            positions[row.sequence] = statement.position
         }
-        let children = Dictionary(grouping: predecessors.keys) { predecessors[$0] }
+        let children = Dictionary(grouping: statements) { predecessors[$0] }
         let stored = rows.chain.compactMap { record -> SyncDigest? in
             if case .statement(let digest)? = record.recordName { digest } else { nil }
         }
@@ -221,8 +223,22 @@ struct SyncChainPass: Sendable {
         }
         let own = ancestry.reversed().flatMap { links[$0] ?? [] }
         let placed = Set((own + linked).map(\.sequence))
-        return ([own] + SyncStagedRow.batches(linked + staged.filter { !placed.contains($0.sequence) }, limit: limit))
-            .filter { !$0.isEmpty }
+        let rest = staged.filter { !placed.contains($0.sequence) }
+            .sorted { (positions[$0.sequence] ?? .max, $0.sequence) < (positions[$1.sequence] ?? .max, $1.sequence) }
+        return ([own] + SyncStagedRow.batches(linked + rest, limit: limit)).filter { !$0.isEmpty }
+    }
+
+    /// The stored statements, and those of the first window of the staged ones: all of them, as a rule.
+    func statements(_ rows: SyncChainRows, limit: Int, load: Load, identity: any DeviceIdentity) throws
+        -> (stored: [SyncStatement], staged: [SyncStatement]) {
+        let open = try Self.reader(of: rows, opening: nil, after: self, identity: identity).open
+        func opened(_ record: SyncFetchedRecord?) -> SyncStatement? {
+            guard let record, case .current(let statement)? = try? open(record) else { return nil }
+            return statement
+        }
+        let window = try Self.windows(rows, limit: limit, load: load, admission: update.admission, opening: nil, after: self,
+                                      identity: identity).first ?? []
+        return (rows.chain.compactMap(opened), try window.compactMap { opened(try Self.readable($0, load)?.record) })
     }
 
     private typealias Held = (own: SyncOwnEnvelope, opened: SyncOpenedEnvelope)
@@ -276,40 +292,6 @@ struct SyncChainPass: Sendable {
         return (keyring, missing)
     }
 
-    /// The last verified head of each member, and what it says against the chain. Staged heads are read one at a time,
-    /// and only those whose ID the chain assigned to somebody: a flood under other names is never loaded. They stay for
-    /// the head pass, which reads their version lists and lets them go; what they say outlives them in `sync_heads`.
-    private static func readHeads(_ rows: SyncChainRows, load: Load, chain: SyncChain, keyring: SyncKeyring, own: SyncDigest,
-                                  device: DeviceID, storing update: inout SyncChainUpdate) throws -> [SyncDigest: SyncHeadEvidence] {
-        let known = Dictionary(uniqueKeysWithValues: chain.state.admissions.map { (SyncRecordName.head($0.member.headID).text, $0) })
-        let others = Set(chain.state.members.map(\.digest)).subtracting([own])
-        var heads = rows.heads.filter { others.contains($0.key) }, seen: UInt64 = 0
-        for row in rows.staged {
-            guard let member = known[row.name] else { continue }
-            try autoreleasepool {
-                let staged: SyncFetchedRecord?
-                do { staged = try load(row).record } catch SyncStorageError.rowRefused(table: SyncTable.inbound.rawValue) { return }
-                guard let record = staged, let name = record.recordName else { return }
-                if others.contains(member.digest) {
-                    heads[member.digest, default: .init()].unopened = record.epoch > chain.state.newestEpoch ? record.epoch : nil
-                }
-                guard let body = record.body, let epoch = UInt32(exactly: record.epoch), let key = keyring.epochKeys[epoch],
-                      case .current(let head)? = try? SyncHead.open(
-                          record: body, name: name, libraryID: chain.libraryID, formatVersion: record.formatVersion, epoch: record.epoch,
-                          contentKey: SyncKeys.contentKey(epochKey: key, libraryID: chain.libraryID, epoch: epoch)) else { return }
-                if head.memberDevice == device { seen = max(seen, SyncCounterSource.floor(head.counter)) }
-                for version in head.versions { seen = max(seen, SyncCounterSource.floor(version.vector.counter(for: device))) }
-                guard others.contains(member.digest), head.memberAdmission == member.digest,
-                      chain.branch(of: head.chainDigest) != .rejected,
-                      head.counter > heads[member.digest]?.claim?.counter ?? 0, head.hasValidSignature(from: member.card) else { return }
-                heads[member.digest]?.claim = SyncHeadClaim(head)
-            }
-        }
-        for (member, head) in heads where head.unopened.map({ $0 <= chain.state.newestEpoch }) == true { heads[member]?.unopened = nil }
-        update.heads = heads.filter { $0.value != rows.heads[$0.key] ?? .init() }
-        update.ownCounter = seen
-        return heads.compactMapValues { $0.claim.flatMap(chain.evidence(in:)) ?? ($0.unopened == nil ? nil : .unopened) }
-    }
 }
 
 private extension SyncStatement {
