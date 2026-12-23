@@ -127,14 +127,15 @@ extension SyncApplyTransaction {
     /// successor of it, has not applied here and the applied version is not current. The original then keeps the
     /// branch's vector (`SyncRecordPayload.awaitedResolution`), and no conflicting side offered again, local change or
     /// confirmation fulfils the Hide intent before that version decides at its apply (#467 Fable R1-1, R1-2). Once the
-    /// applied version dominates it, the intent is fulfilled if its Hidden version is current. A resolution that did not
-    /// take in the branch's last version ends the wait and leaves the intent to a Hidden version published over it.
+    /// applied version dominates it, or is the resolution or a successor of it, the wait is over: the intent is fulfilled if
+    /// that version is current and Hidden, and else once the Hidden version published over it is confirmed.
     func awaitResolution(of origin: SyncItemRecord, branchVersion: SyncItemVersion?) throws {
         guard let branchVersion, var record = try tables.itemRecord(origin.itemID) else { return }
         let cleanup = SyncAwaitedCleanup(version)
         if let applied = try? record.payload.applied?.version() {
-            if applied.vector.compare(branchVersion.vector) == .dominates { return try tables.fulfillHideIntentIfCurrent(origin.itemID) }
-            if cleanup.follows(applied, seen: applied.vector) { return }
+            if applied.vector.compare(branchVersion.vector) == .dominates || cleanup.follows(applied, seen: applied.vector) {
+                return try tables.fulfillHideIntentIfCurrent(origin.itemID)
+            }
         }
         var marker = SyncVersionReference(branchVersion)
         if let earlier = record.payload.awaitedResolution {

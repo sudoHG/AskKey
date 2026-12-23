@@ -179,22 +179,24 @@ extension SyncUnconfirmedTests {
 
     // MARK: Stops
 
-    /// A with changes over versions that CloudKit has or not, and that nobody heard of: each step is made good after a stop.
+    /// A with changes over versions that CloudKit has or not, and that nobody heard of, one of them in an asset: each step is
+    /// made good after a stop.
     private func interrupted(isSaved: Bool) async throws -> [Mac] {
         let macs = try await library("A", "B"), a = macs[0]
-        for name in ["hide", "gone", "edit", "asset"] { try a.create("SYNTHETIC-\(name)", permission: .allowed) }
+        for name in ["hide", "gone", "asset"] { try a.create("SYNTHETIC-\(name)", permission: .allowed) }
         try a.create("SYNTHETIC-unhide", permission: .hidden)
         try await assertSame(macs)
-        for name in ["hide", "gone", "edit"] { try a.change("SYNTHETIC-\(name)", to: "synthetic-second") }
+        for name in ["hide", "gone"] { try a.change("SYNTHETIC-\(name)", to: "synthetic-second") }
         try a.set("SYNTHETIC-unhide", .allowed)
-        a.transport.failNext(.send, with: .other, after: isSaved ? 200 : 0)
-        a.clock.advance(by: 60)
+        try a.change("SYNTHETIC-asset", to: large())
+        // The batch of the small ones, and the asset's. No head goes between them within the minute of the last one.
+        for _ in 0..<2 { a.transport.failNext(.send, with: .other, after: isSaved ? 200 : 0) }
         try await a.send()
+        XCTAssertEqual(try a.vault.syncBuiltVersions().count { $0.handedOver == true }, 4)
         try a.set("SYNTHETIC-hide", .hidden)
         try a.set("SYNTHETIC-unhide", .hidden)
         try a.delete("SYNTHETIC-gone")
-        try a.change("SYNTHETIC-edit", to: "synthetic-third")
-        try a.change("SYNTHETIC-asset", to: large())
+        try a.change("SYNTHETIC-asset", to: large("y"))
         try a.set("SYNTHETIC-asset", .hidden)
         a.clock.advance(by: 60)
         return macs
@@ -202,8 +204,8 @@ extension SyncUnconfirmedTests {
 
     /// After every third commit, from the one that `first` names, so that no test takes long.
     private func stopAfterCommits(isSaved: Bool, from first: Int) async throws {
-        let expected = ["SYNTHETIC-asset = \(large()), hidden", "SYNTHETIC-edit = synthetic-third, allowed",
-                        "SYNTHETIC-hide = synthetic-second, hidden", "SYNTHETIC-unhide = synthetic-value, hidden"]
+        let expected = ["SYNTHETIC-asset = \(large("y")), hidden", "SYNTHETIC-hide = synthetic-second, hidden",
+                        "SYNTHETIC-unhide = synthetic-value, hidden"]
         let undisturbed = try await interrupted(isSaved: isSaved), counting = SyncCommitObserver()
         try undisturbed[0].observe(counting)
         try await undisturbed[0].send()

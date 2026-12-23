@@ -244,6 +244,37 @@ extension SyncUnconfirmedTests {
         }
     }
 
+    /// So does a statement that an earlier call stored and got no answer for, when it is finished. With none stored there is
+    /// nothing to send, and the upload goes on.
+    func testAStoredStatementMakesRoomForItself() async throws {
+        for isStored in [true, false] {
+            try await startOver()
+            let macs = try await library("A", "B"), a = macs[0], what = "stored: \(isStored)"
+            try a.create(Self.one)
+            try await assertSame(macs)
+            let log = try await a.logged(), coordinator = a.coordinator!
+            if isStored {
+                a.transport.failNext(.send, with: .other)
+                await assertThrows(SyncTransportError.other) { try await a.rotate() }
+            }
+            log.clear()
+            try a.change(Self.one, to: large())
+            let (hold, turn) = await sending(a, ignoringCancel: true)
+            let finishing = Task { try await coordinator.finishAppend() }
+            try await until("it waits") { await !coordinator.waiting.isEmpty }
+            let hasYielded = try await hasYielded(a)
+            XCTAssertEqual(hasYielded, isStored, what)
+            await hold.release()
+            _ = try await turn.value
+            let statement = try await finishing.value
+            XCTAssertEqual(statement?.kind, isStored ? .rotate : nil, what)
+            try await a.send()
+            let one = try name(a, Self.one)
+            XCTAssertEqual(log.items, isStored ? [[one], [one]] : [[one]], what)
+            try await assertSame(macs)
+        }
+    }
+
     // MARK: A slow fetch
 
     /// A Hide does not wait for a fetch that was given longer than the standard deadline: another one takes its place at

@@ -85,8 +85,9 @@ extension SyncTables {
     ///
     /// A version awaiting confirmation counts as what the other Macs may have (credential-sync spec → Sending →
     /// Unconfirmed versions): a restriction is due over it too, even one that says what the applied version says,
-    /// and what that version carries goes back into the intent. Where this Mac's side has no confirmed version,
-    /// its content is the unconfirmed one's, which a frozen Mac never sends.
+    /// and what that version carries goes back into the intent. It is due only for what the change or the Hide asks
+    /// for, and then loosens nothing in any respect that the version awaiting confirmation restricted. Where this
+    /// Mac's side has no confirmed version, its content is the unconfirmed one's, which a frozen Mac never sends.
     ///
     /// While only local-only conflicts are open, a Hide is published at once over the other side (the planner's
     /// decision on #462): a restriction-only version of the conflicting version, its content unchanged but
@@ -97,39 +98,32 @@ extension SyncTables {
         if let other = try localOnlySide(record) { return try localOnlyHide(record, over: other, change: change, hidden: hidden) }
         guard let side = try restrictionSide(record), side.isConfirmed || rule == .undecided,
               case .credential(var object)? = try? SyncItemContent(side.source) else { return .none }
-        let source = SyncVersionLimits(object)
         if rule == .beforeContent {
             // One in an asset itself would take as long.
             guard !SyncWriterCap.usesAsset(innerCount: side.source.bytes.count) else { return .none }
         } else if change?.resolves != nil, side.awaited == nil {
             return .none
         }
-        let permission = hidden ? CredentialPermission.hidden : change?.permission
-        if let permission, permission.strictness > object.permission.strictness { object.permission = permission }
-        if object.deletedAt == nil, let change {
-            if change.action == .delete {
-                object.deletedAt = now
-            } else if let recycled = try Self.recycleTime(change.recycledAt) {
-                object.deletedAt = recycled
-            }
+        let hides = hidden || record.payload.permission?.hasHideIntent == true, deletes = change?.action == .delete
+        let recycledAt = try deletes ? now : Self.recycleTime(change?.recycledAt)
+        let expiresAt: Date? = try change == nil || deletes ? nil : ownCredentialObject(record)?.expiresAt
+        let asked = SyncVersionLimits(permission: hides ? .hidden : change?.permission ?? .allowed, isRecycled: recycledAt != nil,
+                                      expiresAt: expiresAt)
+        let said = try side.awaited.flatMap { try SyncVersionLimits($0.version()) }
+        let others = try [SyncVersionLimits(object)] + (side.awaited?.unconfirmed().compactMap(\.limits) ?? [])
+        // The applied version may be stricter than an unconfirmed one that loosened it, which nobody asks to take back.
+        guard others.contains(where: asked.isStricter) else { return .none }
+        object.tighten(to: asked, recycledAt: recycledAt ?? now)
+        if rule != .beforeContent, let awaited = side.awaited {
+            // Only what goes before new content takes back a restriction of this Mac's that CloudKit may have.
+            let last = awaited.restrictionOnly || awaited.handedOver == true ? [said] : (awaited.replaced ?? []).map(\.limits)
+            for case let limits? in last where limits != .deletion { object.tighten(to: limits, recycledAt: recycledAt ?? now) }
         }
-        if let change, change.action != .delete, let expiry = try ownCredentialObject(record)?.expiresAt,
-           object.expiresAt.map({ expiry < $0 }) ?? true {
-            object.expiresAt = expiry
-        }
-        let limits = SyncVersionLimits(object)
-        var vector = side.source.vector, others = [source]
+        var vector = side.source.vector
         if let awaited = side.awaited {
-            let version = try awaited.version()
-            if awaited.restrictionOnly || !side.isConfirmed, let said = try SyncVersionLimits(version) {
-                if limits == said { return .awaitsConfirmation }
-                // Only what goes before new content may take back what an earlier restriction said.
-                if rule != .beforeContent, !limits.isStricter(than: said) { return .none }
-            }
-            others += try awaited.unconfirmed().compactMap(\.limits)
-            vector = try vector.merged(with: version.vector)
+            if awaited.restrictionOnly || !side.isConfirmed, SyncVersionLimits(object) == said { return .awaitsConfirmation }
+            vector = try vector.merged(with: awaited.version().vector)
         }
-        guard others.contains(where: limits.isStricter) else { return .none }
         // What follows it is built on this vector or above it, a decision's base included.
         if rule == .beforeContent, let base = try change?.base?.vector() { vector = try vector.merged(with: base) }
         let carriesAll = Self.carriesAll(of: change, object)
@@ -226,5 +220,14 @@ extension SyncTables {
             guard record.payload.permission?.hasHideIntent == true else { return false }
             return (try? pendingIntent(record.itemID) == nil && hiddenRepublish(record, now: now) != nil) ?? true
         }.map(\.itemID)
+    }
+}
+
+private extension BackupSnapshot.Credential {
+    /// Takes over what `limits` says that is stricter.
+    mutating func tighten(to limits: SyncVersionLimits, recycledAt: Date) {
+        if limits.permission.strictness > permission.strictness { permission = limits.permission }
+        if limits.isRecycled, deletedAt == nil { deletedAt = recycledAt }
+        if let expiry = limits.expiresAt, expiresAt.map({ expiry < $0 }) ?? true { expiresAt = expiry }
     }
 }

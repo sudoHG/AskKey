@@ -5,36 +5,38 @@ import XCTest
 @testable import AskKeyVault
 
 /// A later change to an item whose last version CloudKit has not confirmed (credential-sync spec → Sending → Unconfirmed
-/// versions): what replaces it, and what is still owed. A member library ("Here") with A and B. Synthetic values only.
+/// versions): what replaces it, and what is still owed. A member library ("Here") with A and B. What a restriction may not
+/// take back, and what a cleanup and a Hide wait for, is in `SyncUnconfirmedVersionTests+Decisions.swift`. Synthetic values
+/// only.
 final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
-    private static let name = "SYNTHETIC-ONE"
-    private let large = String(repeating: "x", count: 1_000_000)
+    static let name = "SYNTHETIC-ONE"
+    let large = String(repeating: "x", count: 1_000_000)
 
-    private func queue(_ library: SyncPermissionLibrary, _ macs: Macs) throws -> [SyncQueuedSend] {
+    func queue(_ library: SyncPermissionLibrary, _ macs: Macs) throws -> [SyncQueuedSend] {
         try library.vault.syncSendQueue(as: try XCTUnwrap(macs.admissions["Here"]), under: 1)
     }
 
-    private func save(_ library: SyncPermissionLibrary, _ id: String, value: String = "synthetic-value",
-                      _ permission: CredentialPermission = .allowed, expiresAt: Date? = nil) throws {
+    func save(_ library: SyncPermissionLibrary, _ id: String, value: String = "synthetic-value",
+              _ permission: CredentialPermission = .allowed, expiresAt: Date? = nil) throws {
         _ = try library.vault.updateTextCredential(id: id, .init(name: Self.name, value: value, permission: permission, expiresAt: expiresAt),
                                                    using: .allow)
     }
 
-    private func delete(_ library: SyncPermissionLibrary, _ id: String) throws {
+    func delete(_ library: SyncPermissionLibrary, _ id: String) throws {
         try library.vault.deleteTextCredential(id: id, using: .allow)
         try library.vault.permanentlyDeleteRecycledTextCredential(id: id, using: .allow)
     }
 
     /// Builds what is due and hands it over, as a send does that ends without an answer.
     @discardableResult
-    private func sendWithoutAnswer(_ library: SyncPermissionLibrary, _ macs: Macs) throws -> [SyncItemVersion] {
+    func sendWithoutAnswer(_ library: SyncPermissionLibrary, _ macs: Macs) throws -> [SyncItemVersion] {
         let built = try build(library, macs), sends = try queue(library, macs)
         XCTAssertEqual(try library.vault.handOverSyncVersions(sends, under: 1), Set(sends.map(\.itemID)))
         return built
     }
 
     /// The only version that awaits confirmation.
-    private func waiting(_ library: SyncPermissionLibrary, line: UInt = #line) throws -> SyncBuiltVersion {
+    func waiting(_ library: SyncPermissionLibrary, line: UInt = #line) throws -> SyncBuiltVersion {
         let built = try library.vault.syncBuiltVersions()
         XCTAssertEqual(built.count, 1, line: line)
         return try XCTUnwrap(built.first, line: line)
@@ -276,6 +278,7 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
             XCTAssertEqual(next.resolves, [remote.version.digest, theirs.version.digest].sorted())
             XCTAssertEqual(try object(next.content).components.map(\.value), [.text(large)])
             XCTAssertEqual(try object(next.content).permission, .hidden)
+            XCTAssertEqual(try build(library, macs), [], "no cleanup while only the restriction is confirmed")
             try confirm(library, [next])
             let cleanup = try XCTUnwrap(build(library, macs).first)
             XCTAssertEqual([cleanup.itemID], [theirs.version.itemID])
@@ -481,6 +484,17 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
         XCTAssertEqual(try library.vault.syncItemsWrapped(before: 1), [])
         XCTAssertEqual(try library.vault.syncItemsWrapped(before: 2), [remote.version.itemID])
         XCTAssertEqual(Set(try library.vault.syncItemsWrapped(before: 3)), [remote.version.itemID, mine.itemID])
+
+        // The rows of an earlier library stay, and none of their records is in this one.
+        let next = SyncID.random()
+        try library.store.writeSyncTables { try $0.setState(.binding, SyncBindingPayload(libraryID: next).encoded()) }
+        XCTAssertEqual(try library.vault.syncItemsWrapped(before: 3), [])
+        let id = try credentialID(library, mine.itemID)
+        try save(library, id, value: "synthetic-second")
+        let here = try XCTUnwrap(build(library, macs, libraryID: next).first)
+        XCTAssertTrue(try library.vault.confirmSyncVersion(itemID: here.itemID, digest: here.digest, wrapEpoch: 2, systemFields: Data([3]),
+                                                           permit: permit))
+        XCTAssertEqual(try library.vault.syncItemsWrapped(before: 3), [mine.itemID])
     }
 
     // MARK: The status

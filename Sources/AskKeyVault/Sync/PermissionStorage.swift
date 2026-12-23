@@ -10,6 +10,8 @@ package struct SyncServerRecord: Codable, Equatable, Sendable {
     package let systemFields: Data
     package let version: SyncVersionReference
     package let wrapEpoch: UInt32
+    /// The library that the record is in. The row stays when this Mac joins another one.
+    package let library: Data?
 
     /// Nil when the item carries no system fields.
     init?(_ item: SyncInboundItem) {
@@ -17,6 +19,7 @@ package struct SyncServerRecord: Codable, Equatable, Sendable {
         self.systemFields = systemFields
         version = SyncVersionReference(item.version)
         wrapEpoch = item.wrapEpoch
+        library = item.version.libraryID.rawValue
     }
 }
 

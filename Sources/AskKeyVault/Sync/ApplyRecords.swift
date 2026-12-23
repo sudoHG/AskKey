@@ -83,7 +83,7 @@ struct SyncItemRecord {
             payload.awaitedCleanups = cleanups
             if cleanups.isEmpty { (payload.awaitedResolution, payload.awaitedCleanups) = (nil, nil) }
         }
-        return true
+        return payload.awaitedResolution != nil
     }
 }
 

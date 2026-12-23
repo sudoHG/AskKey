@@ -119,8 +119,12 @@ extension SyncCoordinator {
     /// dropped, it could still arrive late, beside another one.
     ///
     /// A Leave that a refresh settled has ended the binding, and this with it: it shows in `pass` instead.
+    ///
+    /// With a statement stored, it does not wait for an upload or a slow fetch, like a new append (`makeRoom`). With none
+    /// it has nothing to send, so it ends nothing.
     func finishAppend(approvedBy grant: SyncSignatureGrant? = nil) async throws -> SyncStatement? {
-        try await serialized { permit in
+        if (try? vault.syncChainRows(binding: bindingID))?.append != nil { makeRoom(for: .statement, readsItself: true) }
+        return try await serialized { permit in
             let statement = try await self.send(permit, grant) ?? self.settled
             if let statement { grant?.complete(statement.body) }
             self.settled = nil

@@ -158,11 +158,14 @@ extension Vault {
         }
     }
 
-    /// The items whose newest record in CloudKit is wrapped under an older epoch than `epoch`, whoever wrapped it. A lost
-    /// answer leaves one when the epoch changed meanwhile, and so does a server that returns an older copy.
+    /// The items of the bound library whose newest record in CloudKit is wrapped under an older epoch than `epoch`, whoever
+    /// wrapped it. A lost answer leaves one when the epoch changed meanwhile, and so does a server that returns an older copy.
     package func syncItemsWrapped(before epoch: UInt32) throws -> [SyncID] {
         try store.readSyncTables { tables in
-            try tables.scannedRecords().readable.filter { $0.payload.server.map { $0.wrapEpoch < epoch } ?? false }.map(\.itemID)
+            guard let library = try tables.boundLibraryID()?.rawValue else { return [] }
+            return try tables.scannedRecords().readable.filter { record in
+                record.payload.server.map { $0.library == library && $0.wrapEpoch < epoch } ?? false
+            }.map(\.itemID)
         }
     }
 }
