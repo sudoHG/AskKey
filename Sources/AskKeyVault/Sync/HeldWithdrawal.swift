@@ -74,7 +74,8 @@ extension VaultStore {
         guard let stored else { return nil }
         let version = try stored.version()
         guard case .held = environment.eligibility.verdict(for: version, wrapEpoch: stored.wrapEpoch) else { return nil }
-        let existing = try tables.heldRow(itemID: version.itemID, digest: version.digest)
+        // One whose row does not open is held anew, undecided.
+        let existing = try tables.ifReadable { try tables.heldRow(itemID: version.itemID, digest: version.digest) } ?? nil
         if existing?.arrival.decided == true { return nil }
         if existing?.reason != .endedAdmission {
             try tables.hold(SyncInboundItem(version: version, wrapEpoch: stored.wrapEpoch, systemFields: stored.systemFields),

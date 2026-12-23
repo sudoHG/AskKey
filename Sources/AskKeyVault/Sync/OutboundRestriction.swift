@@ -40,15 +40,14 @@ extension SyncTables {
     /// item, or of a branch of it, in a newer content format, held unapplied, for any kind. A group's
     /// hold from an ended admission builds its automatic Discard instead (`HeldBuild.swift`).
     func holdStopsBuilds(_ record: SyncItemRecord) throws -> Bool {
-        for row in try rows(.held) {
-            guard case .int64(let raw) = row.columns[2].storage, let reason = SyncHeldReason(rawValue: raw),
-                  let held = try? PropertyListDecoder().decode(SyncHeldArrival.self, from: row.payload) else {
-                throw SyncStorageError.rowRefused(table: SyncTable.held.rawValue)
-            }
-            guard !held.decided else { continue }
-            let version = try held.version.version()
+        // A newer format of the item whose row does not open is no less newer.
+        let scanned = try scannedRows(.held, where: ["item_id": record.itemID.rawValue,
+                                                     "reason": SyncHeldReason.newerFormat.rawValue])
+        if scanned.contains(where: { $0.opened == nil }) { return true }
+        for row in try heldRows() where !row.arrival.decided {
+            let version = try row.version
             // A newer content format stops builds whatever its writer's admission (Astra R1-4).
-            guard reason == .newerFormat || (reason == .endedAdmission && version.meaning == .newerContent) else {
+            guard row.reason == .newerFormat || (row.reason == .endedAdmission && version.meaning == .newerContent) else {
                 continue
             }
             if version.itemID == record.itemID || version.originID == record.itemID { return true }

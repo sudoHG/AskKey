@@ -53,7 +53,11 @@ extension SyncApplyTransaction {
         for source in try closeCollisions(of: record.itemID, liftingReasons: false, where: version.supersedes) {
             state.remove(.collision, source: source)
         }
-        if previous == nil { try tables.attachOpenDecisions(of: version.itemID, to: &state) }
+        if previous == nil {
+            try tables.attachOpenDecisions(of: version.itemID, to: &state)
+            // The freeze that ends with this pass still stands: the thaw lifts it from this row with the others.
+            if try tables.freezesNewRows() { state.add(.freeze) }
+        }
         // A branch a cleanup closed before what decides it applied here leaves the intent to that version (#467 Fable
         // R1-1): a conflicting side offered again after the cleanup never fulfils it.
         if !record.awaitsResolution(after: version.vector) {

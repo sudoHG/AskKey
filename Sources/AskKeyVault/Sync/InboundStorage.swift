@@ -73,6 +73,15 @@ extension Vault {
         }
     }
 
+    /// Puts what the server holds by name in the place of staged rows that do not open, in one transaction, so that a stop
+    /// never leaves neither. A record the server does not have leaves nothing.
+    package func replaceSyncStage(_ rows: [SyncStagedRow], with records: [SyncFetchedRecord], binding: Data) throws {
+        try writeSync(binding) { tables, _ in
+            for row in rows { try tables.delete(.inbound, where: ["sequence": row.sequence]) }
+            for record in records { try tables.stage(record) }
+        }
+    }
+
     package func settleSyncStage(_ settlement: SyncStageSettlement, binding: Data) throws {
         try writeSync(binding) { tables, _ in
             for (name, sequence) in settlement.settled { try tables.deleteStaged(name, through: sequence) }
@@ -99,6 +108,9 @@ extension Vault {
     package func syncUnreadableRecords() throws -> [SyncUnreadableRecord] {
         try store.readSyncTables { try $0.scannedRecords().refused }
     }
+
+    /// The items with a version held here whose row does not open.
+    package func syncUnreadableHolds() throws -> [SyncID] { try store.readSyncTables { try $0.unreadableHolds() } }
 
     /// The departures on the chain up to the statement `tip` have been applied to what this Mac held
     /// (`SyncBindingPayload.departuresSettled`).

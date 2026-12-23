@@ -20,7 +20,7 @@ final class SyncPermissionFollowUpTests: SyncConflictTestCase {
         let ask = try macs.item("A", item, ["A": 2], content: Macs.credential("SYNTHETIC-RESTRICTED", value: "held"))
         XCTAssertEqual(try receive(library, macs, ask, frozen: true), [.restricted])
         XCTAssertEqual(try library.state(id).synced, .allowed, "the version it did not replace yet")
-        try library.vault.turnOnSyncAllowRemote(libraryID: library.libraryID, frozen: false, using: .allow)
+        try library.vault.turnOnSyncAllowRemote(libraryID: library.libraryID, using: .allow)
         XCTAssertEqual(try library.row(id), .ask, "the restriction stays")
         XCTAssertEqual(try library.state(id).base, .ask)
         XCTAssertEqual(try receive(library, macs, ask), [.applied])
@@ -28,8 +28,8 @@ final class SyncPermissionFollowUpTests: SyncConflictTestCase {
         XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 3], content: Macs.credential(
             "SYNTHETIC-RESTRICTED", value: "later", permission: .allowed))), [.applied])
         XCTAssertEqual(try library.row(id), .allowed, "a version that applies in full ends it")
-        try library.vault.turnOffSyncAllowRemote(libraryID: library.libraryID, frozen: false)
-        try library.vault.turnOnSyncAllowRemote(libraryID: library.libraryID, frozen: false, using: .allow)
+        try library.vault.turnOffSyncAllowRemote(libraryID: library.libraryID)
+        try library.vault.turnOnSyncAllowRemote(libraryID: library.libraryID, using: .allow)
         XCTAssertEqual(try library.row(id), .allowed, "nothing of the ended restriction is left")
     }
 

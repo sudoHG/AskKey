@@ -163,6 +163,18 @@ final class SyncUnreadableRowTests: SyncConflictTestCase {
         return payload?.entries.first { $0.itemID == item.rawValue }?.values ?? []
     }
 
+    /// A credential whose own row no longer authenticates keeps no other from a freeze or a thaw.
+    func testATamperedCredentialStopsNoFreeze() async throws {
+        let (library, macs) = try await makeMember()
+        let (_, tampered) = try remoteCredential(library, macs, "SYNTHETIC-TAMPERED")
+        let (_, other) = try remoteCredential(library, macs, "SYNTHETIC-WHOLE", permission: .allowed)
+        try tamper(library, tampered)
+        for isFrozen in [true, false] {
+            try library.vault.setSyncFreeze(isFrozen, libraryID: library.libraryID)
+            XCTAssertEqual(try library.row(other), isFrozen ? .ask : .allowed)
+        }
+    }
+
     /// Changes the credential's row outside the app, so it no longer authenticates.
     private func tamper(_ library: SyncPermissionLibrary, _ id: String) throws {
         let store = try library.store

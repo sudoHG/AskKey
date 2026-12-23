@@ -67,7 +67,9 @@ extension SyncApplyTransaction {
 
     /// Whether this arrival is an open collision here.
     func isOpenCollision() throws -> Bool {
-        guard let held = try tables.heldArrival(itemID: version.itemID, digest: version.digest) else { return false }
+        guard let held = try tables.ifReadable({
+            try tables.heldArrival(itemID: version.itemID, digest: version.digest)
+        }) ?? nil else { return false }
         return held.reason == .collision && !held.arrival.decided
     }
 
@@ -106,27 +108,16 @@ extension SyncApplyTransaction {
 extension SyncTables {
     /// The open collisions held for `itemID`, in key order.
     func collisions(on itemID: SyncID) throws -> [SyncStoredVersion] {
-        try heldVersions(where: ["item_id": itemID.rawValue, "reason": SyncHeldReason.collision.rawValue])
+        try heldRows(reason: .collision, on: itemID).filter { !$0.arrival.decided }.map(\.arrival.version)
     }
 
     /// Every open collision, as the arrival to offer again after a fetch.
     func collisionArrivals() throws -> [SyncInboundItem] {
-        try heldVersions(where: ["reason": SyncHeldReason.collision.rawValue]).map {
-            SyncInboundItem(version: try $0.version(), wrapEpoch: $0.wrapEpoch, systemFields: $0.systemFields)
-        }
+        try heldRows(reason: .collision).filter { !$0.arrival.decided }.map { try $0.item }
     }
 
     func deleteHeld(itemID: SyncID, digest: SyncDigest) throws {
         try delete(.held, where: ["item_id": itemID.rawValue, "digest": digest.rawValue])
-    }
-
-    private func heldVersions(where filter: [String: DatabaseValueConvertible?]) throws -> [SyncStoredVersion] {
-        try rows(.held, where: filter).compactMap { row in
-            guard let held = try? PropertyListDecoder().decode(SyncHeldArrival.self, from: row.payload) else {
-                throw SyncStorageError.rowRefused(table: SyncTable.held.rawValue)
-            }
-            return held.decided ? nil : held.version
-        }
     }
 }
 

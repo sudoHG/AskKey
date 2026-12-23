@@ -60,6 +60,19 @@ final class SyncOutboundBindingTests: SyncOutboundTestCase {
         XCTAssertEqual(try library.boundRecords(), [])
     }
 
+    /// A credential bound while the Mac is frozen takes the freeze, though no other row is bound that could show it.
+    func testABindingWhileFrozenTakesTheFreeze() throws {
+        let library = try makeLibrary()
+        let id = try library.create("SYNTHETIC-BOUND", .allowed)
+        try library.bind([])
+        try library.vault.setSyncFreeze(true, libraryID: library.libraryID)
+        try library.bind([id])
+        XCTAssertTrue(try library.state(id).contains(.freeze))
+        XCTAssertEqual(try library.row(id), .ask)
+        try library.vault.setSyncFreeze(false, libraryID: library.libraryID)
+        XCTAssertEqual(try library.row(id), .allowed)
+    }
+
     /// Astra R1-5: an empty group from before founding is an item created here.
     func testAStoredGroupFromBeforeFoundingOutlivesARemoteRemoval() async throws {
         let (library, macs) = try await makeSyncLibrary("A", adding: ["B", "Here"])

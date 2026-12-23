@@ -158,11 +158,21 @@ extension VaultStore {
         return try storeEffectivePermission(db, credentialID: credentialID, state: state)
     }
 
-    /// `updateSyncPermission` for every credential bound to an item, in key order.
+    /// `updateSyncPermission` for every credential bound to an item, in key order. One whose item row or own row does not
+    /// open is passed over, so that it never keeps the others from a freeze: it keeps the permission stored in its own
+    /// row (`syncUnreadableRecords`), and no reader takes one that fails its authentication.
     func updateAllSyncPermissions(_ db: Database,
                                   _ change: (inout SyncPermissionState) throws -> Void) throws -> [SyncPermissionChange] {
         guard let tables = try syncTables(in: db) else { return [] }
-        return try tables.boundRecords().compactMap { try updateSyncPermission(db, credentialID: $0.credentialID, change) }
+        return try tables.readableRecords(kind: .credential).compactMap(\.credentialID).compactMap { id in
+            do {
+                return try updateSyncPermission(db, credentialID: id, change)
+            } catch SyncStorageError.rowRefused {
+                return nil
+            } catch is CredentialRecordAuthenticationError {
+                return nil
+            }
+        }
     }
 
     /// Binds an existing credential to an item on a new binding, with the state the
@@ -179,7 +189,8 @@ extension VaultStore {
         if existing == nil, try tables.row(.records, where: ["item_id": itemID.rawValue]) != nil { throw refused }
         var record = existing ?? SyncBoundRecord(itemID: itemID, kind: Int64(SyncItemKind.credential.rawValue),
                                                  credentialID: credentialID, payload: SyncRecordPayload())
-        let state = SyncPermissionTable.initial(binding, own: own, allowRemote: allowRemote)
+        var state = SyncPermissionTable.initial(binding, own: own, allowRemote: allowRemote)
+        if try tables.freezesNewRows() { state.add(.freeze) }
         record.payload.permission = state
         try tables.save(record)
         if binding == .local { try recordSyncLocalBinding(tables, itemID: itemID, row: row, publishing: state.synced) }

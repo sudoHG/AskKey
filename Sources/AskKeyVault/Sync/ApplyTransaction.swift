@@ -334,9 +334,12 @@ struct SyncApplyTransaction {
     }
 
     /// An arrival already in `sync_held` is held once: decided, it is ignored; otherwise it
-    /// stays as it was held, except that a collision goes on, so name ownership decides it again.
+    /// stays as it was held, except that a collision goes on, so name ownership decides it again. One whose row does not
+    /// open goes on as a new arrival, which is held again if it was held for a departure, and undecided.
     func alreadyHeld() throws -> SyncApplyOutcome? {
-        guard let held = try tables.heldArrival(itemID: version.itemID, digest: version.digest) else { return nil }
+        guard let held = try tables.ifReadable({
+            try tables.heldArrival(itemID: version.itemID, digest: version.digest)
+        }) ?? nil else { return nil }
         if held.arrival.decided { return .ignored }
         switch held.reason {
         case .collision: return nil

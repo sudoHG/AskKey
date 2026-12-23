@@ -205,24 +205,19 @@ extension SyncTables {
     /// The digests of undecided holds from ended admissions on `itemID` or on a branch whose
     /// origin it is: the holds a credential bound to that item must carry.
     func undecidedHolds(on itemID: SyncID) throws -> [Data] {
-        try rows(.held, where: ["reason": SyncHeldReason.endedAdmission.rawValue]).compactMap { row in
-            guard let held = try? PropertyListDecoder().decode(SyncHeldArrival.self, from: row.payload) else {
-                throw SyncStorageError.rowRefused(table: SyncTable.held.rawValue)
-            }
-            let version = try held.version.version()
-            guard !held.decided, version.itemID == itemID || version.originID == itemID else { return nil }
+        try heldRows(reason: .endedAdmission).compactMap { row in
+            let version = try row.version
+            guard !row.arrival.decided, version.itemID == itemID || version.originID == itemID else { return nil }
             return version.digest.rawValue
         }
     }
 
     /// Every version held from an ended admission. Exclusions are final, so these are what
-    /// `SyncEligibility` takes as `departureExclusions`.
+    /// `SyncEligibility` takes as `departureExclusions`. The columns say so in plaintext, so a row that does not open
+    /// still excludes its version.
     package func heldDigests() throws -> Set<SyncDigest> {
-        Set(try rows(.held, where: ["reason": SyncHeldReason.endedAdmission.rawValue]).compactMap {
-            guard case .blob(let raw) = $0.columns[1].storage else {
-                throw SyncStorageError.rowRefused(table: SyncTable.held.rawValue)
-            }
-            return SyncDigest(rawValue: raw)
+        Set(try scannedRows(.held, where: ["reason": SyncHeldReason.endedAdmission.rawValue]).compactMap {
+            Data.fromDatabaseValue($0.columns[1]).flatMap(SyncDigest.init(rawValue:))
         })
     }
 }

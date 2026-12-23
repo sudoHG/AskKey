@@ -89,6 +89,8 @@ package struct SyncChainRows: Sendable {
     package let chain: [SyncFetchedRecord]
     package let envelopes: [SyncOwnEnvelope]
     package let heads: [SyncDigest: SyncHeadRow]
+    /// The members of which that row does not open.
+    package let unreadableHeads: [SyncDigest]
     package let staged: [SyncStagedRow]
     package let append: SyncPendingAppend?
 }
@@ -107,6 +109,10 @@ package struct SyncChainUpdate: Sendable {
     package var following: SyncDigest
     /// The stored append, once it is on the chain.
     package var appended: SyncStatement?
+    /// The stored append lies on a branch this Mac rejected, so it never will be, and it goes.
+    package var dropsAppend = false
+    /// The child of a fork that the person has just chosen.
+    package var chosen: SyncDigest?
     /// This Mac's own departure.
     package var ended: SyncBindingPayload.State?
 
@@ -121,9 +127,7 @@ package struct SyncChainUpdate: Sendable {
 extension Vault {
     package func stageSyncPage(_ page: SyncInboundPage, binding: Data) throws {
         try writeSync(binding) { tables, _ in
-            for record in page.records {
-                try tables.append(.inbound, [record.name], payload: encoded(SyncRawRecordPayload(record)))
-            }
+            for record in page.records { try tables.stage(record) }
             for name in page.deletions { try tables.append(.inbound, [name], payload: Data()) }
         }
     }
@@ -153,7 +157,8 @@ extension Vault {
 
     package func syncChainRows(binding: Data) throws -> SyncChainRows {
         try store.readSyncTables { tables in
-            SyncChainRows(
+            let heads = try tables.headClaims()
+            return SyncChainRows(
                 binding: try tables.liveBinding(binding),
                 chain: try tables.rows(.chain).map { row in
                     guard case .blob(let raw) = row.columns[0].storage, let digest = SyncDigest(rawValue: raw)
@@ -161,7 +166,7 @@ extension Vault {
                     return try SyncRawRecordPayload(row, in: .chain).record(named: SyncRecordName.statement(digest).text)
                 },
                 envelopes: try tables.rows(.envelopes).map { try decoded(SyncOwnEnvelope.self, $0, .envelopes) },
-                heads: try tables.headClaims().readable,
+                heads: heads.readable, unreadableHeads: heads.refused,
                 staged: try tables.stagedRows(orderedBy: #""sequence""#),
                 append: try tables.pendingAppend())
         }
@@ -181,9 +186,10 @@ extension Vault {
             try tables.raiseCounters(seen: update.ownCounter)
             for sequence in update.processed { try tables.delete(.inbound, where: ["sequence": sequence]) }
             for record in update.setAside { try tables.mergeSetAside(record) }
-            if update.appended != nil { try tables.deleteAppend() }
+            if update.appended != nil || update.dropsAppend { try tables.deleteAppend() }
             var binding = binding
             (binding.admission, binding.following) = (update.admission.rawValue, update.following.rawValue)
+            if let chosen = update.chosen { binding.chosen = (binding.chosen ?? []) + [chosen.rawValue] }
             if let ended = update.ended { binding.state = ended }
             try tables.setState(.binding, binding.encoded())
         }
@@ -191,6 +197,10 @@ extension Vault {
 }
 
 extension SyncTables {
+    func stage(_ record: SyncFetchedRecord) throws {
+        try append(.inbound, [record.name], payload: encoded(SyncRawRecordPayload(record)))
+    }
+
     /// The name of the row in `sync_outbound` starts with `s_`; item sends never do.
     private func appendRows() throws -> [Int64] {
         try Int64.fetchAll(db, sql: #"SELECT "sequence" FROM "sync_outbound" WHERE substr("record_name", 1, 2) = 's_'"#)

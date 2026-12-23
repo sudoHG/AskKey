@@ -65,7 +65,7 @@ extension Vault {
             try context.permit.checked {
                 try store.writeSyncTables { tables in
                     for item in refused {
-                        guard try tables.heldRow(itemID: item.version.itemID, digest: item.version.digest)?.reason == .newerFormat
+                        guard try tables.heldReason(itemID: item.version.itemID, digest: item.version.digest) == .newerFormat
                         else { continue }
                         try tables.deleteHeld(itemID: item.version.itemID, digest: item.version.digest)
                         // An existing marker for the same record keeps its Ignore (R4 Fable R1-9 = Astra R1-6).
@@ -81,14 +81,14 @@ extension Vault {
 
 extension SyncTables {
     /// Whether what a send met still holds it back: an undecided held version of the item, or a set-aside record
-    /// the person has not ignored.
+    /// the person has not ignored. A held version whose row does not open is not decided.
     func holdsBack(_ wait: SyncSendWait, itemID: SyncID) throws -> Bool {
         switch wait {
         case .held(let raw):
-            guard let digest = SyncDigest(rawValue: raw), let row = try heldRow(itemID: itemID, digest: digest) else {
+            guard let digest = SyncDigest(rawValue: raw), try heldReason(itemID: itemID, digest: digest) != nil else {
                 return false
             }
-            return !row.arrival.decided
+            return try ifReadable { try heldRow(itemID: itemID, digest: digest)?.arrival.decided } != true
         case .setAside(let name):
             guard let record = try setAsideRecord(name) else { return false }
             return !record.ignored
