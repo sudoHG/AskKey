@@ -11,6 +11,8 @@ public final class InMemorySyncServer: @unchecked Sendable {
         var records: [String: SyncFetchedRecord] = [:]
         /// The sequence of each name's last change, deletions included.
         var changes: [String: Int] = [:]
+        /// The device that made each name's last change, if one did.
+        var writers: [String: String] = [:]
     }
 
     private struct View {
@@ -92,8 +94,9 @@ public final class InMemorySyncServer: @unchecked Sendable {
 
     var libraries: [SyncID] { lock.withLock { zones.keys.sorted() } }
 
-    /// Nil when the token has expired. A read from no token reports no deletion that came before it.
-    func changes(in id: SyncID, for device: String, since token: Data?, limit: Int?) throws -> Changes? {
+    /// Nil when the token has expired. A read from no token reports no deletion that came before it. With
+    /// `leavingOutOwn`, one from a token leaves out what the device saved itself.
+    func changes(in id: SyncID, for device: String, since token: Data?, limit: Int?, leavingOutOwn: Bool = false) throws -> Changes? {
         try lock.withLock {
             guard let zone = zones[id] else { throw SyncTransportError.zoneMissing }
             var start = sequence, position = 0
@@ -104,6 +107,7 @@ public final class InMemorySyncServer: @unchecked Sendable {
             }
             let view = views[device] ?? View()
             let changed = zone.changes
+                .filter { !leavingOutOwn || token == nil || zone.writers[$0.key] != device }
                 .map { (name: $0.key, sequence: max($0.value, view.released[id]?[$0.key] ?? 0)) }
                 .filter { $0.sequence > position && (zone.records[$0.name] != nil || $0.sequence > start) }
                 .sorted { $0.sequence < $1.sequence }
@@ -131,7 +135,8 @@ public final class InMemorySyncServer: @unchecked Sendable {
 
     /// Applies the batch's first `count` records, or all of an atomic one, and says what happened
     /// to each, in the batch's order.
-    func apply(_ batch: SyncOutboundBatch, first count: Int, in id: SyncID) throws -> [(SyncRecordName, SyncSendOutcome)] {
+    func apply(_ batch: SyncOutboundBatch, first count: Int, in id: SyncID,
+               by device: String) throws -> [(SyncRecordName, SyncSendOutcome)] {
         try lock.withLock {
             let names = batch.saves.map(\.name) + batch.deletions
             precondition(Set(names).count == names.count, "a batch names each record once")
@@ -143,10 +148,10 @@ public final class InMemorySyncServer: @unchecked Sendable {
                 return zip(saves, refusals).map { ($0.name, $1 ?? .failed(.other)) }
             }
             let saved = zip(saves, refusals).map { save, refusal in
-                (save.name, refusal ?? .saved(systemFields: store(SyncFetchedRecord(save), in: &zone)))
+                (save.name, refusal ?? .saved(systemFields: store(SyncFetchedRecord(save), in: &zone, by: device)))
             }
             return saved + batch.deletions.prefix(count).map { name in
-                remove(name.text, from: &zone)
+                remove(name.text, from: &zone, by: device)
                 return (name, .deleted)
             }
         }
@@ -160,17 +165,18 @@ public final class InMemorySyncServer: @unchecked Sendable {
         return current.map(SyncSendOutcome.changedOnServer) ?? .failed(.recordMissing)
     }
 
-    private func store(_ record: SyncFetchedRecord, in zone: inout Zone) -> Data {
+    private func store(_ record: SyncFetchedRecord, in zone: inout Zone, by device: String? = nil) -> Data {
         var record = record
         let change = next()
         record.systemFields = Data("change tag \(change)".utf8)
         zone.records[record.name] = record
         zone.changes[record.name] = change
+        zone.writers[record.name] = device
         return record.systemFields
     }
 
-    private func remove(_ name: String, from zone: inout Zone) {
-        if zone.records.removeValue(forKey: name) != nil { zone.changes[name] = next() }
+    private func remove(_ name: String, from zone: inout Zone, by device: String? = nil) {
+        if zone.records.removeValue(forKey: name) != nil { (zone.changes[name], zone.writers[name]) = (next(), device) }
     }
 
     private func next() -> Int {

@@ -111,26 +111,41 @@ extension Vault {
     /// The items of which a version that these members' last heads list is not here, by member (credential-sync spec →
     /// Heads). One is here when this Mac's version of the item dominates it or is it. So is one that has arrived and
     /// waits, with a notice of its own or for more of the chain: a conflict side, a held version, or a staged record
-    /// that is kept by rule. A record whose apply fails is not here.
+    /// that is kept by rule, and one that would change nothing here. A record whose apply fails is not here.
     package func syncMissingItems(listedBy members: [SyncDigest]) throws -> [SyncDigest: Set<SyncID>] {
         try store.readSyncTables { tables in
             let failing = try tables.applyFailures()
             let staged = Set(try tables.stagedRows(orderedBy: #""sequence""#).map(\.name))
-            var here: [SyncID: [SyncHead.Version]?] = [:]
+            var here = SyncItemsHere(tables)
             var missing: [SyncDigest: Set<SyncID>] = [:]
             for member in members {
                 guard let head = try tables.ifReadable({ try tables.headPayload(member)?.stored() }) ?? nil else { continue }
+                let origins = head.origins
                 for listed in head.versions {
                     let name = SyncRecordName.item(listed.itemID).text
                     if staged.contains(name), failing[name] == nil { continue }
-                    let versions = try here[listed.itemID] ?? autoreleasepool { try tables.versionsHere(of: listed.itemID) }
-                    here[listed.itemID] = versions
                     // Nothing says which version a damaged row holds; what arrives for it fails.
-                    let isHere = versions.map { $0.contains { $0.covers(listed) } } ?? (failing[name] == nil)
+                    let isHere = try here.has(listed, origin: origins[listed.itemID]) ?? (failing[name] == nil)
                     if !isHere { missing[member, default: []].insert(listed.itemID) }
                 }
             }
             return missing
+        }
+    }
+
+    /// Whether a version that a leaver's final head names is still to be processed (credential-sync spec → Membership
+    /// statements → Pending Leaves). Unlike for `syncMissingItems`, one that is staged is, whatever keeps it there, and one
+    /// whose record was set aside is not.
+    package func syncAwaitsVersions(namedBy head: SyncHead) throws -> Bool {
+        try store.readSyncTables { tables in
+            // A marker stays while a later copy of its record fails, and says nothing about that one.
+            let setAside = Set(try String.fetchAll(tables.db, sql: #"SELECT "record_name" FROM "sync_set_aside""#))
+                .subtracting(try tables.applyFailures().keys)
+            let origins = head.origins
+            var here = SyncItemsHere(tables)
+            return try head.versions.contains { listed in
+                try here.has(listed, origin: origins[listed.itemID]) != true && !setAside.contains(SyncRecordName.item(listed.itemID).text)
+            }
         }
     }
 
@@ -172,17 +187,6 @@ private extension SyncHeadPayload {
     }
 }
 
-private extension SyncHead.Version {
-    /// The one listed under the same item is this version or older than it.
-    func covers(_ listed: SyncHead.Version) -> Bool {
-        switch vector.compare(listed.vector) {
-        case .dominates: true
-        case .equal: digest == listed.digest
-        case .dominated, .concurrent: false
-        }
-    }
-}
-
 extension SyncTables {
     /// What the chain pass keeps of each member's heads, and the members whose row does not open.
     func headClaims() throws -> (readable: [SyncDigest: SyncHeadRow], refused: [SyncDigest]) {
@@ -192,6 +196,9 @@ extension SyncTables {
             return row
         }
     }
+
+    /// The epoch of each last head read, by admission. A row that does not open says none.
+    func headEpochs() throws -> [SyncDigest: UInt32] { try scannedHeads { try $0.stored()?.epoch }.readable }
 
     func saveHeadClaim(_ row: SyncHeadRow, of member: SyncDigest) throws {
         try updateHead(member) { ($0.claim, $0.unopened) = (row.claim, row.unopened) }
@@ -250,21 +257,5 @@ extension SyncTables {
         for side in try (record.payload.conflicts ?? []).compactMap(eligible)
         where newest.map({ side.vector.compare($0.vector) == .dominates }) ?? true { newest = side }
         return newest
-    }
-
-    /// Every version of the item that is here: applied, a conflict side or held. Nil when the item's own row does not open.
-    fileprivate func versionsHere(of itemID: SyncID) throws -> [SyncHead.Version]? {
-        guard var stored = try ifReadable({ () -> [SyncStoredVersion] in
-            guard let payload = try itemRecord(itemID)?.payload else { return [] }
-            return [payload.applied].compactMap { $0 } + (payload.conflicts ?? [])
-        }) else { return nil }
-        for held in try scannedRows(.held, where: ["item_id": itemID.rawValue]) {
-            if let row = held.opened, let arrival = try? PropertyListDecoder().decode(SyncHeldArrival.self, from: row.payload) {
-                stored.append(arrival.version)
-            }
-        }
-        return try stored.compactMap { stored in
-            try ifReadable { try stored.version() }.map { .init(itemID: itemID, vector: $0.vector, digest: $0.digest) }
-        }
     }
 }

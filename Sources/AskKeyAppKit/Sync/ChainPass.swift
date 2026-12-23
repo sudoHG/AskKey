@@ -40,6 +40,9 @@ struct SyncChainPass: Sendable {
     /// The staged statements whose row does not open. Each may be any statement, so this Mac does not know the chain to
     /// its end until the server has said by name what they hold (`SyncCoordinator.readAgain`).
     let damaged: [SyncStagedRow]
+    /// The stored append while it is not on the chain and still may join it. The server may have it, since an answer can
+    /// be lost, and need not say so in a fetch, which may leave out what this Mac saved itself.
+    let unsettledAppend: SyncStatement?
     /// What this Mac never follows, over all windows so far.
     let rejected: SyncRejectedStatements
     /// The members of whom nothing says what their last head was, because the stored row does not open.
@@ -127,11 +130,13 @@ struct SyncChainPass: Sendable {
             }
             if let sequence { processed.append(sequence) }
         }
+        var unsettled: SyncStatement?
         if isLast, let append = rows.append {
             let own = try SyncStatement(bytes: append.statement)
             update.appended = chain.path.first { $0.digest == own.digest }
             // On the branch not chosen, or to be appended to it, it will never be on the chain.
             update.dropsAppend = update.appended == nil && [own.digest, own.predecessor].contains { chain.branch(of: $0) == .rejected }
+            if update.appended == nil, !update.dropsAppend { unsettled = own }
             // The append goes with this update, and may hold the only envelopes left.
             if update.appended != nil, var record = kept[own.digest], !own.isWhole(record) {
                 record.envelopes = append.envelopes
@@ -140,6 +145,7 @@ struct SyncChainPass: Sendable {
             }
         }
 
+        unsettledAppend = unsettled
         self.opened = Dictionary(opened.map { ($0.envelopeDigest, $0) }, uniquingKeysWith: { first, _ in first })
         (keyring, missingEnvelopes) = try Self.accept(zip(held, opened).map { ($0, $1) }, on: chain, records: kept, admission: admission,
                                                       identity: identity, storing: &update, isNew: { !rows.envelopes.contains($0) })

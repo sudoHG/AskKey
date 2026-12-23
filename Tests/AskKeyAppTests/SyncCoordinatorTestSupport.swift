@@ -64,6 +64,8 @@ final class SyncTestMac {
     private var headCounter: UInt64 = 0
     /// The most sealed bytes one pass of the next coordinator holds.
     var budget = SyncStagedRow.budget
+    /// Its fetches leave out what this Mac saved, as CKSyncEngine's do, also after a relaunch.
+    var leavesOutOwnSaves = false { didSet { transport?.leavesOutOwnSaves = leavesOutOwnSaves } }
 
     var vault: Vault { library.vault }
     var card: DeviceCard { identity.frozenCard! }
@@ -84,7 +86,10 @@ final class SyncTestMac {
         backend.syncTransport = { [weak self, awake] state in
             let transport = InMemorySyncTransport(server: server, device: name, state: state?.data, clock: awake)
             XCTAssertEqual(state?.library ?? Self.libraryID, Self.libraryID)
-            MainActor.assumeIsolated { self?.transport = transport }
+            MainActor.assumeIsolated {
+                transport.leavesOutOwnSaves = self?.leavesOutOwnSaves ?? false
+                self?.transport = transport
+            }
             return transport
         }
     }
@@ -149,14 +154,15 @@ final class SyncTestMac {
         try await grant(.add(other.member, enrollmentTag: SyncEnrollmentDerivation.enrollmentTag(transcript: Self.transcript(other.name))))
     }
 
+    /// Its envelope holds every epoch, or `epochs` when the others are retired.
     @discardableResult
-    func add(_ other: SyncTestMac, approvedBy grant: SyncSignatureGrant? = nil) async throws -> SyncStatement {
+    func add(_ other: SyncTestMac, holding epochs: Set<UInt32>? = nil, approvedBy grant: SyncSignatureGrant? = nil) async throws -> SyncStatement {
         let (member, transcript) = (other.member, Self.transcript(other.name))
         let tag = SyncEnrollmentDerivation.enrollmentTag(transcript: transcript)
         let consent = if let grant { grant } else { try await consent(toAdd: other) }
         return try await coordinator.append(approvedBy: consent) { pass in
-            SyncChainDraft(body: .add(member, enrollmentTag: tag, enrollerHeadCounter: 1), epochKeys: pass.keyring.epochKeys,
-                           transcript: transcript)
+            SyncChainDraft(body: .add(member, enrollmentTag: tag, enrollerHeadCounter: 1),
+                           epochKeys: pass.keyring.epochKeys.filter { epochs?.contains($0.key) ?? true }, transcript: transcript)
         }
     }
 

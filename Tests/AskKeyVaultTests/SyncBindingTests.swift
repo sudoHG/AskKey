@@ -39,6 +39,29 @@ final class SyncBindingTests: SyncOutboundTestCase {
         }
     }
 
+    /// Under these names and values an update finds the freeze and the choices that this version stored. Under any other, it
+    /// would let content flow on a frozen Mac, or freeze it again at a fork that the person has decided.
+    func testTheStoredFreezeAndTheChoicesKeepTheirNames() throws {
+        let names: [(SyncFreezeReason, String)] = [(.fork, "fork"), (.differs, "differs"), (.ahead, "ahead"), (.unopened, "unopened")]
+        for (reason, name) in names {
+            var binding = SyncBindingPayload(libraryID: .random())
+            (binding.freeze, binding.freezeCapsRows, binding.chosen) = (reason, true, [Data([1]), Data([2])])
+            let plist: [String: Any] = ["libraryID": binding.libraryID, "freeze": name, "freezeCapsRows": true,
+                                        "chosen": [Data([1]), Data([2])]]
+            let written = try PropertyListSerialization.propertyList(from: binding.encoded(), format: nil)
+            XCTAssertEqual(written as? NSDictionary, plist as NSDictionary)
+            let stored = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+            XCTAssertEqual(try SyncBindingPayload(encoded: stored), binding)
+        }
+        // The bytes of such a row, which this version and every later one must read. A plist keeps no order of its keys, so
+        // what is written is compared by its content above.
+        let row = "YnBsaXN0MDDUAQIDBAUICQpWY2hvc2VuVmZyZWV6ZV5mcmVlemVDYXBzUm93c1lsaWJyYXJ5SUSiBgdBAUECWHVub3BlbmVkCU8Q"
+            + "EAABAgMEBQYHCAkKCwwNDg8IERgfLjg7PT9ISQAAAAAAAAEBAAAAAAAAAAsAAAAAAAAAAAAAAAAAAABc"
+        var binding = try SyncBindingPayload(libraryID: XCTUnwrap(SyncID(rawValue: Data(0..<16))))
+        (binding.freeze, binding.freezeCapsRows, binding.chosen) = (.unopened, true, [Data([1]), Data([2])])
+        XCTAssertEqual(try SyncBindingPayload(encoded: XCTUnwrap(Data(base64Encoded: row))), binding)
+    }
+
     func testABindingThisReaderCannotReadKeepsCaptureOnAndTheSettingOff() throws {
         let library = try makeLibrary(), store = try library.store
         try store.writeSyncTables { try $0.setState(.binding, Data("synthetic".utf8)) }

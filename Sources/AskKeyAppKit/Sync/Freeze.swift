@@ -56,16 +56,22 @@ extension SyncCoordinator {
         do { return try vault.syncBinding()?.freeze != nil } catch { return true }
     }
 
-    /// Reads the staged statements whose rows do not open again by name, and follows the chain with what the server has.
-    /// Returns why it could not: then the rows stay, and the read counts as incomplete. A statement that the server does
-    /// not have leaves nothing to wait for.
+    /// Reads by name what the fetch did not give this Mac to read, and follows the chain with what the server has: the
+    /// staged statements whose rows do not open, and the stored append, which is only settled here and never sent. Without
+    /// it, the head of a member that has followed the append would freeze this Mac over its own statement. Returns why it
+    /// could not: then the rows stay, and the read counts as incomplete. A statement that the server does not have leaves
+    /// nothing to wait for.
     func readAgain(_ permit: SyncPermit, admission: SyncDigest) async throws -> (any Error)? {
-        guard let damaged = pass?.damaged, !damaged.isEmpty else { return nil }
+        guard let pass, pass.update.ended == nil else { return nil }
+        let damaged = pass.damaged, names = Set(damaged.map(\.name) + [pass.unsettledAppend?.recordName.text].compactMap { $0 })
+        guard !names.isEmpty else { return nil }
+        let records: [SyncRecordName: SyncFetchedRecord]
         do {
-            let records = try await fetch(Set(damaged.map(\.name)).sorted().compactMap(SyncRecordName.init(text:)), permit)
+            records = try await fetch(names.sorted().compactMap(SyncRecordName.init(text:)), permit)
             try permit.checked { try vault.replaceSyncStage(damaged, with: Array(records.values), binding: bindingID) }
         } catch { return error }
         try follow(permit, admission: admission)
+        try dropOvertakenRotate(permit, answered: records)
         return nil
     }
 }

@@ -150,9 +150,62 @@ extension SyncFreezeTests {
         await assertThrows(SyncTransportError.other) { try await c.coordinator.refresh() }
         let evidence = try await c.pass.evidence
         XCTAssertEqual(evidence, [try a.admission: .ahead])
-        try await choose(fork.ofA, on: c)
+        try await choose(fork.ofA, on: c, fetches: false)
         try await assertFreeze(nil, on: c)
         try await c.coordinator.refresh()
         try await assertFreeze(.ahead, on: c)
+    }
+
+    // MARK: The Rotate that follows
+
+    /// The freeze over a head that says more cannot be stored, so the binding goes on saying that nothing is held back. The
+    /// Rotate would still make a fork, whether that head came with the refresh or with the read of the append itself.
+    func testTheRotateWaitsForAFreezeThatIsNotStored() async throws {
+        for inAppend in [false, true] {
+            try await startOver()
+            let fork = try await forked(), (a, c) = (fork.a, fork.c), server = server, reads = SyncReadCount()
+            try await choose(fork.ofA, on: c, fetches: false)
+            let head = try await a.head(at: 9, digest: Mac.digest("other")), last = inAppend ? 2 : 1
+            try await c.relaunch {
+                SyncObservedReads(base: $0, starting: { _ in if reads.next() == last { server.insert(head, in: Mac.libraryID) } })
+            }
+            try c.fail(Mac.id("item"))
+            do { try await c.coordinator.refresh() } catch { XCTAssertFalse(error is SyncTransportError) }
+            XCTAssertEqual(reads.count, last)
+            try await assertFreeze(nil, on: c)
+            let evidence = try await c.pass.evidence
+            XCTAssertEqual(evidence, [try a.admission: .ahead])
+            XCTAssertEqual(statementCount, 5)
+            try c.repair(Mac.id("item"))
+            try await c.coordinator.refresh()
+            try await assertFreeze(.ahead, on: c)
+            insert(try await a.head())
+            try await c.coordinator.refresh()
+            try await assertFreeze(nil, on: c)
+            XCTAssertEqual(statementCount, 6)
+        }
+    }
+
+    /// Nobody has to ask for the fetch that brings the Rotate: the choice is a change, and the schedule starts one for it.
+    func testTheScheduleBringsTheRotateAfterAChoice() async throws {
+        let fork = try await forked(), c = fork.c, schedule = SyncSchedule(c.coordinator, vault: c.vault, clock: c.clock)
+        func rests() async -> Bool {
+            for _ in 0..<20 { await Task.yield() }
+            let (isFetching, cycle, next) = await (schedule.isFetching, schedule.cycle, schedule.next)
+            return !isFetching && cycle == nil && next.map { $0 > c.clock.now() } == true
+        }
+        await schedule.appLaunched()
+        for count in [5, 6] {
+            let end = ContinuousClock.now + .seconds(20)
+            while !(await rests()) || statementCount < count {
+                guard ContinuousClock.now < end else { return XCTFail("still waiting for \(count) statements") }
+            }
+            XCTAssertEqual(statementCount, count)
+            if count == 5 { try await choose(fork.ofA, on: c, fetches: false) }
+        }
+        let tip = try await c.pass.chain.tip
+        XCTAssertEqual(tip.kind, .rotate)
+        try await assertFreeze(nil, on: c)
+        await schedule.stop()
     }
 }

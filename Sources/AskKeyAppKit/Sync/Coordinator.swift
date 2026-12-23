@@ -66,9 +66,11 @@ actor SyncCoordinator {
     let wait = SyncTransportWait()
     /// What the send cycle keeps between two batches (`SendState.swift`).
     var sending = SyncSendState()
-    /// By member, the items its last head lists in a version that is not here, each since the applied fetch that first
-    /// missed it. Empty until a fetch of this run is applied.
+    /// By member, or by a Mac that left with a final head, the items its last head lists in a version that is not here, each
+    /// since the applied fetch that first missed it. Empty until a fetch of this run is applied.
     private var missing: [SyncDigest: [SyncID: Date]] = [:]
+    /// Since when each pending Leave waits for its final head, or for a version that one names (`Rotation.swift`).
+    var leaveWaits: [SyncDigest: Date] = [:]
     /// How many pages had been committed when a pass last processed all that was staged.
     private var processedPages = 0
 
@@ -155,15 +157,20 @@ actor SyncCoordinator {
     /// Reads what changed, follows the chain, reads the heads and applies the items: a member through the engine. A Mac that is
     /// founding or joining reads by a scan and applies nothing. An incomplete read throws why, after doing the same
     /// with what it staged, and a complete one why its items could not be applied. A read that finds this Mac's own
-    /// departure ends the binding, which `pass` then shows. It may take as long as the connection needs, unless a send
-    /// waits for it.
+    /// departure ends the binding, which `pass` then shows. A Rotate that is due follows. If that fails, this throws why
+    /// only when nothing else went wrong. It may take as long as the connection needs, unless a send waits for it.
     func refresh(beforeSend: Bool = false) async throws {
         let number = sending.ask()
         try await serialized {
             if let reason = self.wait.reason(at: self.clock.now()) { throw SyncHeldBack(reason: reason) }
             try await self.read($0, within: beforeSend ? SyncTransportDeadline.standard : self.fetchLimit)
             self.sending.offerAgain(after: number, at: self.clock.now(), isScheduled: !beforeSend)
-            try await self.rotateIfDue($0)
+            // The Rotate reads once more, which forgets them.
+            let items = self.items
+            do { try await self.rotateIfDue($0) } catch {
+                _ = try items.get()
+                throw error
+            }
             _ = try self.items.get()
         }
     }
@@ -235,7 +242,11 @@ actor SyncCoordinator {
         if let own = try vault.syncBinding()?.admission.flatMap(SyncDigest.init(rawValue:)) {
             do {
                 try follow(permit, admission: own)
-                if failure == nil { failure = try await readAgain(permit, admission: own) }
+                if failure == nil {
+                    failure = try await readAgain(permit, admission: own)
+                    // It is part of the fetch, and why sync does not go on until the next one.
+                    if let failure { fetchFailure = failure as? SyncTransportError ?? .other }
+                }
             } catch { throw failure ?? error }
         }
         if failure == nil, pass?.update.ended == nil {
@@ -298,17 +309,22 @@ actor SyncCoordinator {
             report.undecided += undecided
             if report.isProcessed { processedPages = vault.deviceAccess.serialized { sink.pages } }
             try noteMissing(pass, startsWaits: report.isApplied)
-            if report.isApplied { try permit.checked { try vault.saveSyncDate(clock.now(), binding: bindingID) } }
+            if report.isApplied {
+                try noteLeaves(pass)
+                try permit.checked { try vault.saveSyncDate(clock.now(), binding: bindingID) }
+            }
             items = .success(report)
         } catch { items = .failure(error) }
         reported = items
     }
 
-    /// Whatever has arrived ends its wait, and only an applied fetch starts one: what the members' heads list should be
-    /// here by then.
+    /// Whatever has arrived ends its wait, and only an applied fetch starts one: what the members' heads list, and the final
+    /// heads of those that left, should be here by then.
     private func noteMissing(_ pass: SyncChainPass, startsWaits: Bool) throws {
         guard startsWaits || !missing.isEmpty else { return }
-        let start = startsWaits ? clock.now() : nil, others = pass.chain.state.members.map(\.digest).filter { $0 != pass.update.admission }
+        let state = pass.chain.state, start = startsWaits ? clock.now() : nil
+        let others = state.members.map(\.digest).filter { $0 != pass.update.admission }
+            + (try SyncHeadPass.finalHeads(state, in: vault).filter(SyncEligibility(state: state).isFinalHead).map(\.memberAdmission))
         missing = try vault.syncMissingItems(listedBy: others).reduce(into: [:]) { missing, listed in
             for item in listed.value { missing[listed.key, default: [:]][item] = self.missing[listed.key]?[item] ?? start }
         }

@@ -76,8 +76,9 @@ extension SyncCoordinator {
     /// decided. Needs the management session and fresh system authentication.
     ///
     /// When the chosen branch removed this Mac, the binding has ended, which `pass` then shows. A stored append of the
-    /// other branch is gone, and its grant has ended. The Rotate that comes before any content is appended at once if
-    /// that is possible, and otherwise after a later fetch, so its failure is none of the choice.
+    /// other branch is gone, and its grant has ended. This asks the network for nothing, though it waits for its turn while an
+    /// ordinary fetch runs. The Rotate that comes before any content follows the next fetch, and the choice is a change
+    /// for which the schedule starts one (`SyncSchedule.localChange`).
     nonisolated func choose(_ branch: SyncForkBranch, using authenticator: ManagementAuthenticator) async throws {
         // Before the actor, which would do nothing else while the system asks.
         try await choose(branch, in: try vault.authorizeSyncChoice(using: authenticator))
@@ -95,7 +96,6 @@ extension SyncCoordinator {
             // An append that nobody was told of is not on the chain any more if it lies on the other branch.
             if let settled = self.settled, self.pass?.chain.branch(of: settled.digest) != .followed { self.settled = nil }
             self.applyStaged(permit)
-            try? await self.rotateIfDue(permit)
         }
     }
 }

@@ -43,7 +43,8 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
         insert(try await c.item(leaver, [(c, 1)], "SYNTHETIC-LEAVER"))
         insert(try await a.sealed(try a.version(branch, [(a, 2)], kind: .branch, origin: origin,
                                                 content: Mac.content("SYNTHETIC-ORIGIN", "synthetic-branch"))))
-        try await c.leave()
+        // Its final head never arrives, so the Leave stays pending.
+        try await c.leave(naming: c.signedHead())
         for _ in 0..<2 {
             try await b.coordinator.refresh()
             let isApplied = await b.coordinator.isApplied
@@ -52,7 +53,6 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
             XCTAssertEqual(try b.credentials, [])
             insert(try record(.item(leaver)))
         }
-        try await a.coordinator.refresh()
         try await a.rotate()
         insert(try await a.item(origin, [(a, 1)], "SYNTHETIC-ORIGIN"))
         try await b.coordinator.refresh()
@@ -129,13 +129,12 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
 
         // C's version waits for the Rotate, and its record goes meanwhile.
         try stage([try await c.item(id, [(a, 2), (c, 1)], "SYNTHETIC-ONE", "synthetic-leaver")], deletions: [name], on: b)
-        try await c.leave()
+        try await c.leave(naming: c.signedHead())
         for _ in 0..<2 {
             try await b.coordinator.refresh()
             XCTAssertNil(try b.vault.syncServerRecord(itemID: id))
             XCTAssertEqual(try b.stagedItems, [name, name])
         }
-        try await a.coordinator.refresh()
         try await a.rotate()
         try await b.coordinator.refresh()
         XCTAssertNil(try b.vault.syncServerRecord(itemID: id))

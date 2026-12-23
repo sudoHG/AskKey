@@ -150,6 +150,26 @@ extension SyncStatement {
             }
         }
 
+        /// A Remove or Rotate that lists `versions` in place of its own departed entries: all of them, or the longest prefix
+        /// of the sorted list that fits the body (Departed entries). Other bodies list none.
+        public func listing(_ versions: some Sequence<DepartedVersion>) -> Body {
+            func body(_ departed: [DepartedVersion]) -> Body {
+                switch self {
+                case .remove(let target, let exposure, let epoch, _, let change):
+                    .remove(target: target, exposure: exposure, newEpoch: epoch, departed: departed, recoveryKey: change)
+                case .rotate(let leaves, let epoch, _, let change):
+                    .rotate(leaves: leaves, newEpoch: epoch, departed: departed, recoveryKey: change)
+                case .found, .add, .leave, .recovery: self
+                }
+            }
+            var rest = ByteWriter()
+            body([]).write(to: &rest)
+            let anchorCount = recoveryKeysSet == nil ? 0 : SyncDigest.byteCount
+            let room = (SyncStatement.maximumBodyCount - anchorCount - rest.data.count) / DepartedVersion.byteCount
+            let sorted = Set(versions).map { ($0.bytes, $0) }.sorted { $0.0.lexicographicallyPrecedes($1.0) }
+            return body(sorted.prefix(room).map(\.1))
+        }
+
         /// Found, Add, Leave, Recovery, and a Remove that replaces the recovery key carry an approval pair.
         public var requiresApproval: Bool {
             switch self {

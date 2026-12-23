@@ -193,4 +193,76 @@ extension SyncFreezeTests {
             }
         }
     }
+
+    // MARK: This Mac's own statement
+
+    /// B rotated and never heard that it got through. A has followed the Rotate and writes under its epoch.
+    private func lostAnswer(reached: Bool = true) async throws -> (a: Mac, b: Mac, own: SyncStatement) {
+        let (a, b) = try await pair()
+        b.leavesOutOwnSaves = true
+        b.transport.failNext(.send, with: .timedOut, after: reached ? 1 : 0)
+        await assertThrows(SyncTransportError.timedOut) { try await b.rotate() }
+        try await a.coordinator.refresh()
+        insert(try await a.head())
+        return (a, b, try SyncStatement(bytes: XCTUnwrap(b.stored)))
+    }
+
+    /// A fetch leaves out what this Mac saved itself, so the append is asked for by name before the freeze is judged. Until
+    /// the server has answered, the read is not complete.
+    func testAnOwnAppendWhoseAnswerWasLostFreezesNobody() async throws {
+        let (a, b, own) = try await lostAnswer(), signed = b.identity.approvals
+        b.transport.failNext(.fetchRecords, with: .other)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
+        let isComplete = await b.coordinator.isComplete
+        XCTAssertFalse(isComplete)
+        XCTAssertEqual(try b.stored, own.bytes)
+        try await assertFreeze(nil, on: b)
+        var failure = try await b.coordinator.status.fetchFailure
+        XCTAssertEqual(failure, .other)
+        try await b.coordinator.refresh()
+        failure = try await b.coordinator.status.fetchFailure
+        XCTAssertNil(failure)
+        let pass = try await b.pass, settled = await b.coordinator.settled
+        XCTAssertEqual(pass.chain.tip, own)
+        XCTAssertEqual(pass.evidence, [:])
+        XCTAssertEqual(settled, own)
+        XCTAssertNil(try b.stored)
+        XCTAssertNotNil(try b.keptHead(a.admission))
+        XCTAssertEqual(b.identity.approvals, signed)
+        try await assertFreeze(nil, on: b)
+        // Nothing is left to ask for.
+        b.transport.failNext(.fetchRecords, with: .networkUnavailable)
+        try await b.coordinator.refresh()
+    }
+
+    /// Nor is anything asked for when the fetch brings it.
+    func testAnOwnAppendThatTheFetchBringsIsNotAskedFor() async throws {
+        let (_, b, own) = try await lostAnswer()
+        b.leavesOutOwnSaves = false
+        b.transport.failNext(.fetchRecords, with: .networkUnavailable)
+        try await b.coordinator.refresh()
+        let tip = try await b.pass.chain.tip
+        XCTAssertEqual(tip, own)
+    }
+
+    /// One that did not get through is not sent by that: only its flow does.
+    func testAnOwnAppendThatIsNotThereStays() async throws {
+        let (_, b, own) = try await lostAnswer(reached: false)
+        for _ in 0..<2 {
+            try await b.coordinator.refresh()
+            let isApplied = await b.coordinator.isApplied, tip = try await b.pass.chain.tip
+            XCTAssertTrue(isApplied)
+            XCTAssertEqual(tip.digest, own.predecessor)
+            XCTAssertEqual(try b.stored, own.bytes)
+            XCTAssertFalse(server.records(in: Mac.libraryID).contains { $0.name == own.recordName.text })
+            try await b.relaunch()
+        }
+    }
+
+    /// Stopped after any commit of that read, no stop leaves the Mac frozen over its own statement.
+    func testAStopWhileTheOwnAppendIsSettled() async throws {
+        try await stopEverywhere({ try await self.lostAnswer().b }, atLeast: 5) { b, message in
+            XCTAssertNil(try b.vault.syncBinding()?.freeze, message)
+        }
+    }
 }

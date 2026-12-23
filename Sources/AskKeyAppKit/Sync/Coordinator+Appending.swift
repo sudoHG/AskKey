@@ -143,6 +143,16 @@ extension SyncCoordinator {
         grants = []
     }
 
+    /// Lets go of a stored Rotate that did not get through while another statement took its place, once the server has
+    /// `answered` that it is not there: it never fits the chain again. No flow comes back for a Rotate, because another one
+    /// is derived when one is due, so it would stay and be asked for by name with every fetch. Any other append is its own
+    /// flow's to end, with its grant (`finishAppend`).
+    func dropOvertakenRotate(_ permit: SyncPermit, answered: [SyncRecordName: SyncFetchedRecord]) throws {
+        guard let pass, pass.update.ended == nil, let own = pass.unsettledAppend, own.kind == .rotate,
+              own.predecessor != pass.chain.tip.digest, answered[own.recordName] == nil else { return }
+        try drop(permit)
+    }
+
     /// Sends the stored append until the chain settles it. Each time it first asks where the tip is, because
     /// an earlier send may have succeeded without an answer. It signs nothing: a retry seals the same bytes
     /// anew under the tip's latest change tag. Nil if there is no append, if the chain moved and left it out,
@@ -184,11 +194,6 @@ extension SyncCoordinator {
             if !isFound, !isAllowed || !isComplete || existing != nil || named != .current(statement.predecessor)
                 || pass?.chain.tip.digest != statement.predecessor {
                 try await read(permit)
-                // The read may leave out what this Mac saved itself.
-                if let existing, pass?.update.appended == nil, pass?.update.ended == nil {
-                    try follow(permit, admission: admission, arriving: existing)
-                    applyDepartures(permit)
-                }
                 if pass?.update.appended != nil { return statement }
                 if pass?.update.ended != nil { return nil }
                 guard maySend(), pass?.chain.tip.digest == statement.predecessor else {

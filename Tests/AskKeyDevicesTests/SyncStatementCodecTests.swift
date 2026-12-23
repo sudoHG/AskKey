@@ -200,6 +200,34 @@ final class SyncStatementCodecTests: XCTestCase {
         }
     }
 
+    /// The longest prefix of the sorted entries that the rest of the body leaves room for, each of them once.
+    func testAListOverTheBodyLimitKeepsItsLongestPrefix() throws {
+        func entry(_ index: UInt32) -> SyncStatement.DepartedVersion {
+            .init(writerAdmission: T.digest("target"), itemID: SyncID(rawValue: Data(count: 12) + T.be(index))!, versionDigest: T.digest("version"))
+        }
+        let sorted = (0..<UInt32(104_900)).map(entry), stale = [entry(200_000)]
+        // Only the second of each pair is filled, which takes seconds.
+        func bodies(_ departed: [SyncStatement.DepartedVersion]) throws -> [(SyncStatement.Body, room: Int)] {
+            let leaves = ["first", "second"].map(T.digest).sorted(), key = try T.recoveryKey().publicKeys
+            return [
+                (.rotate(leaves: [leaves[0]], newEpoch: 2, departed: departed, recoveryKey: .clear), 104_857),
+                (.rotate(leaves: leaves, newEpoch: 2, departed: departed, recoveryKey: .keep), 104_856),
+                (.remove(target: T.digest("target"), exposure: .replacedOrReset, newEpoch: 3, departed: departed, recoveryKey: .keep), 104_857),
+                (.remove(target: T.digest("target"), exposure: .lostOrOutOfControl, newEpoch: 3, departed: departed, recoveryKey: .replace(key)), 104_841)
+            ]
+        }
+        let few = try bodies(Array(sorted.prefix(3)))
+        for (index, body) in try bodies(stale).enumerated() {
+            XCTAssertEqual(body.0.listing(sorted.prefix(3).reversed() + sorted.prefix(2)), few[index].0)
+            guard index % 2 == 1 else { continue }
+            let full = body.0.listing(sorted.reversed())
+            XCTAssertEqual(full.departed.count, body.room)
+            XCTAssertEqual(full.departed, Array(sorted.prefix(body.room)))
+        }
+        let leave = SyncStatement.Body.leave(.leaveSync, finalHead: nil)
+        XCTAssertEqual(leave.listing(sorted.prefix(1)), leave)
+    }
+
     func testEachPairVerifiesUnderItsOwnKeysAndLabel() async throws {
         let (identity, card) = try T.signer()
         let (other, otherCard) = try T.signer()
