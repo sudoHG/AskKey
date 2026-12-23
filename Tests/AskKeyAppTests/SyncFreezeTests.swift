@@ -112,11 +112,17 @@ final class SyncFreezeTests: SyncCoordinatorTestCase {
         let ended = try await b.pass.update.ended
         XCTAssertEqual(ended, .removed)
         XCTAssertEqual(try b.vault.syncBinding()?.state, .removed)
-        XCTAssertNil(try b.vault.syncStoredStatus().freeze)
+        try await assertFreeze(nil, on: b, "nothing acts on it any more")
+        XCTAssertNil(try b.vault.syncBinding()?.freezeCapsRows)
         // No thaw comes any more, so the person's own choice counts from here on.
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, ask"])
         let id = try XCTUnwrap(b.credentialID(Mac.id("item"))), tag = try XCTUnwrap(b.vault.store.credentialRowTag(id: id))
         try b.vault.updateCredentialPermission(id: id, expectedTag: tag, permission: .allowed, using: .allow)
+        XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, allowed"])
+        // Nor does Use Allow from other Macs bring the freeze back, in either direction.
+        try b.vault.turnOffSyncAllowRemote(libraryID: Mac.libraryID)
+        XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, allowed"])
+        try b.vault.turnOnSyncAllowRemote(libraryID: Mac.libraryID, using: .allow)
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, allowed"])
     }
 
@@ -130,8 +136,11 @@ final class SyncFreezeTests: SyncCoordinatorTestCase {
         try await b.coordinator.refresh()
         try await assertFreeze(.unopened, on: b)
         XCTAssertEqual(try b.setAside, [])
+        XCTAssertEqual(try stagedHeadEpochs(b), [2])
         server.release(to: "B")
+        // The same head opens in the pass that brings the key, so one refresh is enough and A has nothing to send again.
         try await b.coordinator.refresh()
+        XCTAssertEqual(try b.stagedHeads, [])
         try await assertFreeze(nil, on: b)
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-edit, allowed"])
     }
@@ -158,25 +167,33 @@ final class SyncFreezeTests: SyncCoordinatorTestCase {
                 insert(copy)
                 try await b.coordinator.refresh()
                 try await assertFreeze(reason, on: b, "copy \(index)")
+                XCTAssertEqual(try stagedHeadEpochs(b).contains(3), reason != nil, "copy \(index)")
             }
         }
         insert(try await a.head())
         try await b.coordinator.refresh()
         try await assertFreeze(nil, on: b)
+        XCTAssertEqual(try b.stagedHeads, [])
     }
 
-    /// The newest copy says which epoch, and the chain ends it by reaching that one.
+    /// The newest copy says which epoch, and the row of the one before goes, or it would say its own again once the other
+    /// has opened.
     func testTheEpochOfTheNewestCopyCounts() async throws {
         let (a, b) = try await pair()
-        for epoch in [4, 2] as [UInt32] {
-            insert(try await a.head(epoch: epoch))
-            try await b.coordinator.refresh()
-            try await assertFreeze(.unopened, on: b)
-        }
-        // Only the newer copy is still staged, or the other one would say 4 again.
-        try await a.rotate()
+        server.withhold(from: "B") { $0.hasPrefix("s_") }
+        insert(try await a.head(epoch: 4))
         try await b.coordinator.refresh()
-        try await assertFreeze(nil, on: b)
+        try await assertFreeze(.unopened, on: b)
+        try await a.rotate()
+        insert(try await a.head())
+        try await b.coordinator.refresh()
+        try await assertFreeze(.unopened, on: b)
+        XCTAssertEqual(try stagedHeadEpochs(b), [2])
+        server.release(to: "B")
+        for _ in 0..<2 {
+            try await b.coordinator.refresh()
+            try await assertFreeze(nil, on: b)
+        }
     }
 
     /// A copy under a later epoch and a newer one that opens come with one fetch. Wherever the pass is stopped, the first says

@@ -128,6 +128,15 @@ actor SyncCoordinator {
         }
     }
 
+    /// What the person has to choose between, the first fork first; empty without an open one. It asks nobody and changes
+    /// nothing.
+    var openForks: [SyncOpenFork] {
+        get throws {
+            guard let pass, pass.chain.hasOpenFork else { return [] }
+            return try pass.openForks(try vault.syncChainRows(binding: bindingID), limit: budget, load: load, identity: identity)
+        }
+    }
+
     /// Cancels what is running, and returns once it has ended. Nothing runs afterwards. Stop one
     /// coordinator before creating the next.
     func stop() async {

@@ -10,8 +10,8 @@ enum SyncHeadEvidence: Hashable, Sendable {
     case differs
     /// A position beyond this Mac's. It counts only once a complete fetch cannot reach it.
     case ahead
-    /// The head's record names an epoch beyond this Mac's, so it does not open: the server's word alone,
-    /// but also all that a Mac sees whose removal is withheld.
+    /// The head's record names an epoch beyond this Mac's, or one that a statement kept from it, so it does not open:
+    /// the server's word alone, but also all that a Mac sees whose removal is withheld.
     case unopened
 }
 
@@ -34,7 +34,7 @@ struct SyncRejectedStatements: Sendable {
     private var foreign = Set<SyncDigest>()
     /// The waiting ones on a branch this Mac rejected.
     private var waiting = Set<SyncDigest>()
-    /// By admission, the epochs beyond this Mac's that a statement on a rejected branch gave to it.
+    /// By admission, the epochs that a statement on a rejected branch gave to it.
     private var epochs = [SyncDigest: Set<UInt32>]()
 
     /// Takes in the statements of one window, and returns whether one of those that wait could still join the chain.
@@ -49,9 +49,9 @@ struct SyncRejectedStatements: Sendable {
                 mayStillJoin = true
             }
         }
-        for statement in statements {
-            guard let epoch = statement.body.newEpoch, epoch > chain.state.newestEpoch, contains(statement.digest, on: chain)
-            else { continue }
+        let followed = Set(chain.path.map(\.digest))
+        for statement in statements where !followed.contains(statement.digest) {
+            guard let epoch = statement.body.newEpoch, contains(statement.digest, on: chain) else { continue }
             for envelope in statement.envelopes { epochs[envelope.recipient, default: []].insert(epoch) }
         }
         return mayStillJoin
@@ -74,21 +74,26 @@ extension SyncChainPass {
     /// and only those whose ID the chain assigned to somebody: a flood under other names is never loaded. They stay for
     /// the head pass, which reads their version lists and lets them go; what they say outlives them in `sync_heads`.
     ///
-    /// A copy under an epoch beyond this Mac's says that it exists, until the chain reaches it or a later copy, newer
-    /// than the last head read, opens after all. Each takes the place of the one before, whose row goes, so that a pass
-    /// which reads the stage again does not find what was over already. Only a copy that could be such a head counts: not
-    /// one without a body, in a newer format, or under an epoch that no chain reaches.
+    /// A copy under an epoch beyond this Mac's, or under one that a statement of the chain brought without the envelope
+    /// for this Mac, says that there is more, until a copy newer than the last head read opens after all. That the chain
+    /// has reached the epoch does not end it: an epoch is only a number, and a Mac whose removal is withheld could rotate
+    /// to the same one. The statement that explains the head brings the key that opens it, in the same pass, since it is
+    /// still staged. Each copy takes the place of the one before, whose row goes, so that a pass which reads the stage
+    /// again does not find what was over already. Only a copy that could be such a head counts: not one without a body,
+    /// in a newer format, or under an epoch that no chain reaches.
     static func readHeads(_ rows: SyncChainRows, load: Load, chain: SyncChain, rejected: SyncRejectedStatements, keyring: SyncKeyring,
-                          own: SyncDigest, device: DeviceID, storing update: inout SyncChainUpdate) throws -> [SyncDigest: SyncHeadEvidence] {
+                          missing: Set<SyncDigest>, own: SyncDigest, device: DeviceID,
+                          storing update: inout SyncChainUpdate) throws -> [SyncDigest: SyncHeadEvidence] {
         let known = Dictionary(uniqueKeysWithValues: chain.state.admissions.map { (SyncRecordName.head($0.member.headID).text, $0) })
         let others = Set(chain.state.members.map(\.digest)).subtracting([own]), newest = chain.state.newestEpoch
+        let lacking = Set(chain.path.filter { missing.contains($0.digest) }.compactMap(\.body.newEpoch)).subtracting(keyring.epochKeys.keys)
         var heads = rows.heads.filter { others.contains($0.key) }, seen: UInt64 = 0, beyond = [SyncDigest: Int64]()
         for row in rows.staged {
             guard let member = known[row.name] else { continue }
             try autoreleasepool {
                 guard let record = try readable(row, load)?.record, let name = record.recordName, let body = record.body,
                       record.formatVersion == Int64(SyncLabel.formatVersion), let epoch = UInt32(exactly: record.epoch) else { return }
-                if epoch > newest, others.contains(member.digest) {
+                if epoch > newest || lacking.contains(epoch), others.contains(member.digest) {
                     heads[member.digest, default: .init()].unopened = record.epoch
                     if let earlier = beyond.updateValue(row.sequence, forKey: member.digest) { update.processed.append(earlier) }
                 }
@@ -108,7 +113,7 @@ extension SyncChainPass {
                 if let earlier = beyond.removeValue(forKey: member.digest) { update.processed.append(earlier) }
             }
         }
-        for (member, head) in heads where head.unopened.map({ $0 <= newest }) == true { heads[member]?.unopened = nil }
+        for (member, head) in heads where head.unopened.map({ rejected.gave($0, to: member) }) == true { heads[member]?.unopened = nil }
         update.heads = heads.filter { $0.value != rows.heads[$0.key] ?? .init() }
         update.ownCounter = seen
         return heads.reduce(into: [:]) { evidence, entry in
@@ -116,7 +121,7 @@ extension SyncChainPass {
             if let claim = head.claim, let says = chain.evidence(in: claim),
                SyncDigest(rawValue: claim.digest).map({ rejected.contains($0, on: chain) }) != true {
                 evidence[member] = says
-            } else if let epoch = head.unopened, !rejected.gave(epoch, to: member) {
+            } else if head.unopened != nil {
                 evidence[member] = .unopened
             }
         }

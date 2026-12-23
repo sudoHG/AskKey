@@ -286,8 +286,8 @@ extension SyncPipelineTests {
         XCTAssertEqual(try b.vault.syncConflicts(), [])
     }
 
-    /// A head under an epoch this Mac lacks is evidence after its staged row is gone and after a relaunch, until the chain
-    /// has the epoch.
+    /// A head under an epoch this Mac lacks is evidence after its staged row is gone and after a relaunch, also once the
+    /// chain has the epoch, until the member's next head opens.
     func testAnUnopenedHeadOutlivesItsRow() async throws {
         let macs = try await library("A", "B"), a = macs[0], b = macs[1], admission = try a.admission
         insert(try await a.head(epoch: 2))
@@ -298,6 +298,10 @@ extension SyncPipelineTests {
         var evidence = try await b.pass.evidence
         XCTAssertEqual(evidence, [admission: .unopened])
         try await a.rotate()
+        try await b.coordinator.refresh()
+        evidence = try await b.pass.evidence
+        XCTAssertEqual(evidence, [admission: .unopened])
+        insert(try await a.head())
         try await b.coordinator.refresh()
         evidence = try await b.pass.evidence
         XCTAssertEqual(evidence, [:])

@@ -151,8 +151,8 @@ struct SyncChainPass: Sendable {
             (evidence, unreadableHeads) = ([:], [])
             return
         }
-        evidence = try Self.readHeads(rows, load: load, chain: chain, rejected: rejected, keyring: keyring, own: admission,
-                                      device: DeviceID(messagePublicKey: identity.messagePublicKey), storing: &update)
+        evidence = try Self.readHeads(rows, load: load, chain: chain, rejected: rejected, keyring: keyring, missing: missingEnvelopes,
+                                      own: admission, device: DeviceID(messagePublicKey: identity.messagePublicKey), storing: &update)
         // One that a staged head has just replaced is known again.
         unreadableHeads = Set(chain.state.members.map(\.digest)).intersection(rows.unreadableHeads).subtracting([admission])
             .subtracting(update.heads.keys)
@@ -228,17 +228,20 @@ struct SyncChainPass: Sendable {
         return ([own] + SyncStagedRow.batches(linked + rest, limit: limit)).filter { !$0.isEmpty }
     }
 
-    /// The stored statements, and those of the first window of the staged ones: all of them, as a rule.
-    func statements(_ rows: SyncChainRows, limit: Int, load: Load, identity: any DeviceIdentity) throws
-        -> (stored: [SyncStatement], staged: [SyncStatement]) {
+    /// Calls `body` with the stored statements and with those of one window of the staged ones after another, as `follow`
+    /// would read them.
+    func eachWindow(of rows: SyncChainRows, limit: Int, load: Load, identity: any DeviceIdentity,
+                    _ body: (_ stored: [SyncStatement], _ staged: [SyncStatement]) throws -> Void) throws {
         let open = try Self.reader(of: rows, opening: nil, after: self, identity: identity).open
         func opened(_ record: SyncFetchedRecord?) -> SyncStatement? {
             guard let record, case .current(let statement)? = try? open(record) else { return nil }
             return statement
         }
-        let window = try Self.windows(rows, limit: limit, load: load, admission: update.admission, opening: nil, after: self,
-                                      identity: identity).first ?? []
-        return (rows.chain.compactMap(opened), try window.compactMap { opened(try Self.readable($0, load)?.record) })
+        let stored = rows.chain.compactMap(opened)
+        for window in try Self.windows(rows, limit: limit, load: load, admission: update.admission, opening: nil, after: self,
+                                       identity: identity) {
+            try body(stored, try window.compactMap { opened(try Self.readable($0, load)?.record) })
+        }
     }
 
     private typealias Held = (own: SyncOwnEnvelope, opened: SyncOpenedEnvelope)

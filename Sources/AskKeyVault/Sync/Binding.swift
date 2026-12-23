@@ -66,6 +66,12 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
 
     package var isMember: Bool { state == nil || state == .member }
     package var hasEnded: Bool { !isMember && state != .joining }
+
+    /// No pass judges the freeze of a binding that has ended, so nothing may act on it any more, as a change of Use Allow
+    /// from other Macs would. The bound rows keep their `freeze` reason until the person chooses a permission.
+    mutating func end(as state: State) {
+        (self.state, freeze, freezeCapsRows) = (state, nil, nil)
+    }
 }
 
 package enum SyncChoiceCopy {
@@ -147,7 +153,7 @@ extension SyncTables {
     func endBinding(_ state: SyncBindingPayload.State) throws {
         guard var binding = try binding() else { return try deleteState(.binding) }
         guard !binding.hasEnded else { return }
-        binding.state = state
+        binding.end(as: state)
         try setState(.binding, binding.encoded())
     }
 }

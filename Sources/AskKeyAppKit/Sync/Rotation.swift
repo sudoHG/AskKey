@@ -29,9 +29,10 @@ extension SyncChainPass {
 
 extension SyncCoordinator {
     /// Appends the Rotate that a choice owes, and applies what waited for it. Only after a complete fetch, so that a choice
-    /// made without a connection does not wait for one. A Mac that is still joining writes nothing.
+    /// made without a connection does not wait for one, and not while the Mac is frozen. A Mac that is still joining writes
+    /// nothing.
     func rotateIfDue(_ permit: SyncPermit) async throws {
-        guard isComplete, let pass, !pass.needsNewerVersion, pass.rotationAfterChoice != nil,
+        guard isComplete, !isFrozen, let pass, !pass.needsNewerVersion, pass.rotationAfterChoice != nil,
               try vault.syncBinding()?.isMember == true else { return }
         do {
             try await append(permit) { $0.rotationAfterChoice }

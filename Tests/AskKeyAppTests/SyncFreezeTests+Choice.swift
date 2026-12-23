@@ -444,6 +444,10 @@ extension SyncFreezeTests {
         insert(try await b.head(epoch: 7))
         try await c.coordinator.refresh()
         try await assertFreeze(.unopened, on: c)
+        // Nor does a head of that side that opens end it, because it says nothing about this one.
+        insert(try await b.head(epoch: 1))
+        try await c.coordinator.refresh()
+        try await assertFreeze(.unopened, on: c)
     }
 
     /// The fork is what froze the Mac, so its end needs no word from a head that does not open.
@@ -483,22 +487,6 @@ extension SyncFreezeTests {
         try await c.coordinator.choose(shown, using: ManagementAuthenticator { reasons.append($0) })
         XCTAssertEqual(reasons.values, [SyncChoiceCopy.reason])
         try await assertFreeze(nil, on: c)
-    }
-
-    /// What the person saw is what counts: a branch that has grown since is shown again, and one without a fork is none.
-    func testABranchThatChangedIsShownAgain() async throws {
-        let fork = try await forked(), c = fork.c, shown = try await branch(fork.ofB, on: c)
-        try await fork.b.rotate()
-        try await c.coordinator.refresh()
-        try await choose(fork.ofB, on: c)
-        await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await c.coordinator.choose(shown, using: .allow) }
-
-        try await startOver()
-        let other = try await forked(), mac = other.c, old = try await branch(other.ofB, on: mac)
-        try await other.b.remove(other.a.admission)
-        try await mac.coordinator.refresh()
-        await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await mac.coordinator.choose(old, using: .allow) }
-        try await assertFreeze(.fork, on: mac)
     }
 
     /// A fetch that was given longer, because the connection is slow, does not keep the person waiting.

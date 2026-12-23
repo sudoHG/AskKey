@@ -190,7 +190,7 @@ extension Vault {
             var binding = binding
             (binding.admission, binding.following) = (update.admission.rawValue, update.following.rawValue)
             if let chosen = update.chosen { binding.chosen = (binding.chosen ?? []) + [chosen.rawValue] }
-            if let ended = update.ended { binding.state = ended }
+            if let ended = update.ended { binding.end(as: ended) }
             try tables.setState(.binding, binding.encoded())
         }
     }

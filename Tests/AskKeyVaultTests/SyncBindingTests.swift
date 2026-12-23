@@ -25,8 +25,11 @@ final class SyncBindingTests: SyncOutboundTestCase {
             try library.bind([])
             XCTAssertTrue(try isBound())
             XCTAssertEqual(try library.vault.syncBinding()?.id, id)
+            try store.writeSyncTables { try $0.saveFreeze(.differs, capsRows: true) }
             try store.writeSyncTables { end == .reset ? try $0.deleteIdentityState() : try $0.endBinding(end) }
             XCTAssertEqual(try library.vault.syncBinding()?.state, end)
+            XCTAssertNil(try library.vault.syncBinding()?.freeze, "nothing acts on it any more")
+            XCTAssertNil(try library.vault.syncBinding()?.freezeCapsRows)
             XCTAssertFalse(try isBound())
             XCTAssertNil(try store.readSyncTables { try $0.boundLibraryID() })
             XCTAssertThrowsError(try library.bind([]), "an ended binding takes no credentials")

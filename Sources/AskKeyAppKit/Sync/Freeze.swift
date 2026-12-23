@@ -28,16 +28,17 @@ struct SyncFreeze {
 
     /// A head that is ahead, or does not open, says that the server has more than this Mac does. That is evidence once a
     /// complete fetch has not brought it. It starts no freeze over a statement that only an update reads, which explains
-    /// it. A freeze that stands goes on while its evidence does, though the last fetch was not complete.
+    /// it. A freeze that it started goes on while it stands, whatever such a statement or an incomplete fetch leaves open.
     private static func reason(_ pass: SyncChainPass, isComplete: Bool, stored: SyncFreezeReason?) -> SyncFreezeReason? {
         let evidence = Set(pass.evidence.values)
         if pass.chain.hasOpenFork { return .fork }
         if evidence.contains(.differs) { return .differs }
-        if !evidence.isEmpty, stored != nil || (isComplete && !pass.needsNewerVersion) {
+        if !evidence.isEmpty, stored == .ahead || stored == .unopened || (isComplete && !pass.needsNewerVersion) {
             return evidence.contains(.ahead) ? .ahead : .unopened
         }
-        // The head that said so can no longer be read, which takes nothing back. Its member's next one decides.
-        return stored == .fork || pass.unreadableHeads.isEmpty ? nil : stored
+        // The choice alone ends a fork. Any other freeze ends after a complete fetch, and not while the head that caused it
+        // may be one that can no longer be read, which takes nothing back. Its member's next one decides.
+        return stored == .fork || (isComplete && pass.unreadableHeads.isEmpty) ? nil : stored
     }
 
     func begin() throws {
