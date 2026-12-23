@@ -242,7 +242,11 @@ actor SyncCoordinator {
         if let own = try vault.syncBinding()?.admission.flatMap(SyncDigest.init(rawValue:)) {
             do {
                 try follow(permit, admission: own)
-                if failure == nil { failure = try await readAgain(permit, admission: own) }
+                if failure == nil {
+                    failure = try await readAgain(permit, admission: own)
+                    // It is part of the fetch, and why sync does not go on until the next one.
+                    if let failure { fetchFailure = failure as? SyncTransportError ?? .other }
+                }
             } catch { throw failure ?? error }
         }
         if failure == nil, pass?.update.ended == nil {

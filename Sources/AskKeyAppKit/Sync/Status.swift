@@ -64,8 +64,8 @@ struct SyncStatus: Equatable, Sendable {
     var unreadableSendCount: Int
     /// A version could not be built, so a change stays here until the next try.
     var isBuildFailing: Bool
-    /// The members with changes that have not arrived, by admission: their last head lists a version that is still not
-    /// here ten minutes after an applied fetch of this run. It says nothing while something that was fetched is not
-    /// processed yet, and it never means that anything was deleted.
+    /// The members, and the Macs that left with a final head, with changes that have not arrived, by admission: their last
+    /// head lists a version that is still not here ten minutes after an applied fetch of this run. It says nothing while
+    /// something that was fetched is not processed yet, and it never means that anything was deleted.
     var missingChanges: Set<SyncDigest>
 }

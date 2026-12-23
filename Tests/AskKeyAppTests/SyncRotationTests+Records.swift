@@ -214,4 +214,53 @@ extension SyncRotationTests {
         XCTAssertEqual(try b.credentials, before)
         XCTAssertEqual(try b.vault.syncConflicts().count, 0)
     }
+
+    /// A version that this Mac built is here, though it never heard that CloudKit took it. A member that has it lists it,
+    /// leaves and names it in its final head. Nothing is sent while the Leave is pending, so nothing else would tell.
+    func testAVersionWhoseSaveWasNotAnsweredIsProcessed() async throws {
+        let macs = try await library("A", "B", "C"), b = macs[1], c = macs[2], admission = try c.admission
+        try await b.sync()
+        b.leavesOutOwnSaves = true
+        let item = try b.create("SYNTHETIC-ONE")
+        b.transport.failNext(.send, with: .timedOut, after: 1)
+        try await b.sync()
+        try await c.coordinator.refresh()
+        XCTAssertEqual(try c.credentials, ["SYNTHETIC-ONE = synthetic-value, ask"])
+        let final = try await c.coordinator.makeHead()
+        XCTAssertEqual(final.versions.map(\.itemID), [item])
+        insert(try await c.sealed(final))
+        try await b.coordinator.refresh()
+        XCTAssertEqual(try b.vault.syncBuiltVersions().map { try $0.version().itemID }, [item], "not confirmed")
+        XCTAssertNotNil(try b.keptHead(admission))
+        XCTAssertEqual(try b.vault.syncMissingItems(listedBy: [admission]), [:])
+        let leave = try await c.leave(naming: final)
+        try await b.coordinator.refresh()
+        try await assertRotate([leave], listing: [], on: b)
+    }
+
+    /// A record was set aside, and a good copy that came after it fails. The marker is still there, but it says nothing
+    /// about that copy, so the version is not processed, also once the failures no longer keep a fetch from being applied.
+    func testAVersionThatFailsAfterItsRecordWasSetAsideIsAwaited() async throws {
+        let macs = try await library("A", "B", "C"), b = macs[1], c = macs[2]
+        let version = try c.version(Mac.id("item"), [(c, 1)], content: Mac.content("SYNTHETIC-ONE")), good = try await c.sealed(version)
+        var bad = good
+        bad.body = Data(count: 64)
+        insert(bad)
+        try await b.coordinator.refresh()
+        XCTAssertEqual(try b.setAside, [bad.name])
+        let final = try await c.signedHead(listing: [version.listing])
+        for record in [good, try await c.sealed(final)] { insert(record) }
+        let leave = try await c.leave(naming: final)
+        try b.fail(version.itemID)
+        for count in 1...4 {
+            try await b.coordinator.refresh()
+            let isApplied = await b.coordinator.isApplied
+            XCTAssertEqual(isApplied, count >= 3)
+            try await assertRotates(0, on: b, "\(count) failures")
+        }
+        XCTAssertEqual(try b.setAside, [bad.name])
+        try b.repair(version.itemID)
+        try await b.coordinator.refresh()
+        try await assertRotate([leave], listing: [version], on: b)
+    }
 }

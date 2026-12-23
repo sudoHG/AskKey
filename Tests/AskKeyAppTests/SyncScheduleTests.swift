@@ -72,7 +72,7 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
         let triggers: [(String, () async -> Void)] = [
             ("launch", { await schedule.appLaunched() }), ("wake", { await schedule.macWoke() }),
             ("unlock", { await schedule.screenUnlocked() }), ("window", { await schedule.managementWindowOpened() }),
-            ("choice", { await schedule.branchChosen() }), ("hint", { await schedule.syncHintReceived() })
+            ("hint", { await schedule.syncHintReceived() })
         ]
         var next = await self.next(schedule, b)
         XCTAssertNil(next)
@@ -82,21 +82,21 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
             XCTAssertEqual(next, 300, trigger.0)
             b.clock.advance(by: 100)
         }
-        for count in 7...8 {
+        for count in 6...7 {
             b.clock.advance(by: 199)
             next = await self.next(schedule, b)
-            XCTAssertEqual(next, count == 7 ? 1 : 101)
-            b.clock.advance(by: count == 7 ? 1 : 101)
+            XCTAssertEqual(next, count == 6 ? 1 : 101)
+            b.clock.advance(by: count == 6 ? 1 : 101)
             next = try await wait(schedule, b, for: count, reads)
             XCTAssertEqual(next, 300)
         }
-        XCTAssertEqual(reads.given, Array(repeating: standard, count: 8))
+        XCTAssertEqual(reads.given, Array(repeating: standard, count: 7))
     }
 
     /// One fetch at a time: what asks while one runs is answered by it. Only a hint is not, because that fetch may have
-    /// read past the change it is about, nor a choice, which that fetch did not know of.
+    /// read past the change it is about.
     func testAFetchAnswersWhatAsksWhileItRuns() async throws {
-        for (hasHint, hasChoice) in [(false, false), (true, false), (false, true)] {
+        for hasHint in [false, true] {
             try await startOver()
             let (_, b, schedule, reads) = try await scheduled()
             let hold = b.transport.holdNext(.fetch)
@@ -108,10 +108,9 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
             let sends = [Task { try await schedule.fetchBeforeSend() }, Task { try await schedule.fetchBeforeSend() }]
             await arrive(schedule)
             if hasHint { await schedule.syncHintReceived() }
-            if hasChoice { await schedule.branchChosen() }
             await hold.release()
             for send in sends { try await send.value }
-            let next = try await wait(schedule, b, for: hasHint || hasChoice ? 2 : 1, reads)
+            let next = try await wait(schedule, b, for: hasHint ? 2 : 1, reads)
             XCTAssertEqual(next, 300)
         }
     }

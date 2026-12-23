@@ -217,7 +217,11 @@ extension SyncFreezeTests {
         XCTAssertFalse(isComplete)
         XCTAssertEqual(try b.stored, own.bytes)
         try await assertFreeze(nil, on: b)
+        var failure = try await b.coordinator.status.fetchFailure
+        XCTAssertEqual(failure, .other)
         try await b.coordinator.refresh()
+        failure = try await b.coordinator.status.fetchFailure
+        XCTAssertNil(failure)
         let pass = try await b.pass, settled = await b.coordinator.settled
         XCTAssertEqual(pass.chain.tip, own)
         XCTAssertEqual(pass.evidence, [:])

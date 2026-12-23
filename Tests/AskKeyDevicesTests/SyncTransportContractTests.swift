@@ -321,7 +321,9 @@ final class SyncTransportContractTests: XCTestCase {
     func testOnlyRecoveryEnvelopesAreDeleted() async throws {
         let digests = [1, 2].map { SyncDigest(rawValue: Data(repeating: $0, count: 32))! }
         let old = SyncRecordName.recoveryEnvelope(digests[0])
-        try await a.save(old, "envelope")
+        // A deletion by another device is none of its own saves.
+        b.transport.leavesOutOwnSaves = true
+        try await b.save(old, "envelope")
         _ = try await b.fetch()
         let outcomes = try await a.send(.deletions(from: digests))
         XCTAssertEqual(outcomes, [old: .deleted, .recoveryEnvelope(digests[1]): .deleted])

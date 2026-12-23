@@ -222,9 +222,11 @@ extension SyncRotationTests {
 
     // MARK: No longer possible
 
-    /// Nothing is signed for this Mac itself, for a Mac that is gone, or while a Leave is pending.
+    /// Nothing is signed for this Mac itself, for a Mac that is gone, or while a Leave is pending, with either key.
     func testARemoveThatDoesNotApplySignsNothing() async throws {
         let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2]
+        let messages = SyncReadCount(), approvals = b.identity.approvals
+        b.identity.onMessageSignature { _ = messages.next() }
         await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await remove(b, by: b) }
         // Keeps the Leave pending.
         try await c.leave(naming: c.signedHead())
@@ -232,5 +234,7 @@ extension SyncRotationTests {
         await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await remove(c, by: b) }
         XCTAssertNil(try b.stored)
         XCTAssertEqual(statementCount, 4)
+        XCTAssertEqual(messages.count, 0)
+        XCTAssertEqual(b.identity.approvals, approvals)
     }
 }

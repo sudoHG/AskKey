@@ -6,9 +6,11 @@ import XCTest
 /// A Rotate that stops anywhere, and rows that do not open.
 extension SyncRotationTests {
     /// B before the fetch that brings C's Leave with a bit of everything: a version that applies, one that meets this Mac's
-    /// own unsent edit, one whose name is taken, and one that the final head leaves out.
-    private func eventful() async throws -> Mac {
+    /// own unsent edit, one whose name is taken, and one that the final head leaves out. B's fetches may leave out what it
+    /// saved itself, as CKSyncEngine's do.
+    private func eventful(leavingOutOwn: Bool) async throws -> Mac {
         let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2]
+        b.leavesOutOwnSaves = leavingOutOwn
         insert(try await a.item(Mac.id("edit"), [(a, 1)], "SYNTHETIC-EDIT"))
         insert(try await a.item(Mac.id("taken"), [(a, 1)], "SYNTHETIC-TAKEN"))
         try await b.coordinator.refresh()
@@ -47,12 +49,14 @@ extension SyncRotationTests {
 
     /// The App stops after each commit in turn, before and after the Rotate reached the server. The next run ends where an
     /// undisturbed one does, with one Rotate.
-    func testAStopAfterAnyCommitEndsWithOneRotate() async throws { try await stopAfterCommits(from: 0) }
-    func testAStopAfterAnyOtherCommitEndsWithOneRotate() async throws { try await stopAfterCommits(from: 1) }
+    func testAStopAfterAnyCommitEndsWithOneRotate() async throws { try await stopAfterCommits(from: 0, leavingOutOwn: false) }
+    func testAStopAfterAnyOtherCommitEndsWithOneRotate() async throws { try await stopAfterCommits(from: 1, leavingOutOwn: false) }
+    func testAStopAfterAnyCommitWithoutOwnSavesInTheFetch() async throws { try await stopAfterCommits(from: 0, leavingOutOwn: true) }
+    func testAStopAfterAnyOtherCommitWithoutOwnSavesInTheFetch() async throws { try await stopAfterCommits(from: 1, leavingOutOwn: true) }
 
     /// Every other commit, from the `first`: one test may not take too long.
-    private func stopAfterCommits(from first: Int) async throws {
-        let undisturbed = try await eventful(), counting = SyncCommitObserver()
+    private func stopAfterCommits(from first: Int, leavingOutOwn: Bool) async throws {
+        let undisturbed = try await eventful(leavingOutOwn: leavingOutOwn), counting = SyncCommitObserver()
         try undisturbed.observe(counting)
         try await undisturbed.coordinator.refresh()
         try undisturbed.stopObserving(counting)
@@ -60,7 +64,7 @@ extension SyncRotationTests {
         XCTAssertGreaterThan(counting.count, 15)
         for allowed in stride(from: first, to: counting.count, by: 2) {
             try await startOver()
-            let b = try await eventful(), stop = SyncCommitObserver(allowing: allowed)
+            let b = try await eventful(leavingOutOwn: leavingOutOwn), stop = SyncCommitObserver(allowing: allowed)
             try b.observe(stop)
             try? await b.coordinator.refresh()
             XCTAssertEqual(stop.count, allowed)
@@ -73,18 +77,64 @@ extension SyncRotationTests {
 
     /// The answer to the Rotate is lost, whether or not it arrived. The next fetch finds it or sends the same bytes.
     func testALostAnswerEndsWithOneRotate() async throws {
-        for (reached, relaunches) in [(false, false), (true, false), (false, true), (true, true)] {
-            try await startOver()
-            let b = try await eventful()
-            b.transport.failNext(.send, with: .timedOut, after: reached ? 1 : 0)
-            await assertThrows(SyncTransportError.timedOut) { try await b.coordinator.refresh() }
-            let stored = try XCTUnwrap(b.stored)
-            if relaunches { try await b.relaunch() }
-            try await b.coordinator.refresh()
-            try await assertSettled(b, "reached \(reached), relaunched \(relaunches)")
-            let tip = try await b.pass.chain.tip
-            XCTAssertEqual(tip.bytes, stored)
+        for leavingOutOwn in [false, true] {
+            for (reached, relaunches) in [(false, false), (true, false), (false, true), (true, true)] {
+                try await startOver()
+                let b = try await eventful(leavingOutOwn: leavingOutOwn)
+                b.transport.failNext(.send, with: .timedOut, after: reached ? 1 : 0)
+                await assertThrows(SyncTransportError.timedOut) { try await b.coordinator.refresh() }
+                let stored = try XCTUnwrap(b.stored)
+                if relaunches { try await b.relaunch() }
+                try await b.coordinator.refresh()
+                try await assertSettled(b, "reached \(reached), relaunched \(relaunches), left out \(leavingOutOwn)")
+                let tip = try await b.pass.chain.tip
+                XCTAssertEqual(tip.bytes, stored)
+            }
         }
+    }
+
+    /// A Rotate did not get through, and another member's took its place. Nobody comes back for it, so once the server has
+    /// answered that it is not there, it goes, and no later fetch asks for it. A record under its name that says nothing is
+    /// no such answer.
+    func testAnOvertakenRotateIsDropped() async throws {
+        let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2], leave = try await c.leave()
+        b.transport.failNext(.send, with: .other)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
+        let own = try SyncStatement(bytes: XCTUnwrap(b.stored))
+        XCTAssertEqual(own.kind, .rotate)
+        try await a.coordinator.refresh()
+        try await assertRotate([leave], listing: [], on: a)
+
+        b.transport.failNext(.fetchRecords, with: .other)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
+        XCTAssertEqual(try b.stored, own.bytes, "the server has not answered")
+        var unreadable = try record(.tip)
+        (unreadable.type, unreadable.name, unreadable.body) = (.member, own.recordName.text, Data("synthetic".utf8))
+        insert(unreadable)
+        try await b.coordinator.refresh()
+        XCTAssertEqual(try b.stored, own.bytes, "something is there")
+        server.deleteRecord(named: own.recordName.text, in: Mac.libraryID)
+        try await b.coordinator.refresh()
+        XCTAssertNil(try b.stored)
+        try await assertRotate([leave], listing: [], on: b)
+        b.transport.failNext(.fetchRecords, with: .other)
+        try await b.coordinator.refresh()
+    }
+
+    /// An Add in the same place stays, because the flow that asked the person for it still has to end it.
+    func testAnOvertakenAddStays() async throws {
+        let macs = try await library("A", "B"), a = macs[0], b = macs[1], c = try mac("C"), grant = try await b.consent(toAdd: c)
+        b.transport.failNext(.send, with: .other)
+        await assertThrows(SyncTransportError.other) { try await b.add(c, approvedBy: grant) }
+        let own = try XCTUnwrap(b.stored)
+        try await a.rotate()
+        for _ in 0..<2 {
+            try await b.coordinator.refresh()
+            XCTAssertEqual(try b.stored, own)
+        }
+        let finished = try await b.coordinator.finishAppend()
+        XCTAssertNil(finished)
+        XCTAssertNil(try b.stored)
     }
 
     /// Rows that no longer open list nothing and stop nothing. Which version they hold cannot be told, so the Rotate waits

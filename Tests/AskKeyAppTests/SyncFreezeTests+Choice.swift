@@ -51,7 +51,7 @@ extension SyncFreezeTests {
         return try XCTUnwrap(forks.flatMap(\.branches).first { $0.child == statement.digest })
     }
 
-    /// The person chooses this branch, and then the schedule fetches (`SyncSchedule.branchChosen`), which brings the Rotate.
+    /// The person chooses this branch, and then the schedule fetches (`SyncSchedule.localChange`), which brings the Rotate.
     /// Its failure is none of the choice.
     func choose(_ statement: SyncStatement, on mac: Mac, fetches: Bool = true) async throws {
         try await mac.coordinator.choose(try await branch(statement, on: mac), using: .allow)
@@ -61,7 +61,7 @@ extension SyncFreezeTests {
     private func rotations(on mac: Mac) async throws -> Int { try await mac.pass.chain.path.count { $0.kind == .rotate } }
 
     /// The statements on the server.
-    private var statementCount: Int { server.records(in: Mac.libraryID).count { $0.name.hasPrefix("s_") } }
+    var statementCount: Int { server.records(in: Mac.libraryID).count { $0.name.hasPrefix("s_") } }
 
     // MARK: Showing
 

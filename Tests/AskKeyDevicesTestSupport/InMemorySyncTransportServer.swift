@@ -151,7 +151,7 @@ public final class InMemorySyncServer: @unchecked Sendable {
                 (save.name, refusal ?? .saved(systemFields: store(SyncFetchedRecord(save), in: &zone, by: device)))
             }
             return saved + batch.deletions.prefix(count).map { name in
-                remove(name.text, from: &zone)
+                remove(name.text, from: &zone, by: device)
                 return (name, .deleted)
             }
         }
@@ -175,8 +175,8 @@ public final class InMemorySyncServer: @unchecked Sendable {
         return record.systemFields
     }
 
-    private func remove(_ name: String, from zone: inout Zone) {
-        if zone.records.removeValue(forKey: name) != nil { zone.changes[name] = next() }
+    private func remove(_ name: String, from zone: inout Zone, by device: String? = nil) {
+        if zone.records.removeValue(forKey: name) != nil { (zone.changes[name], zone.writers[name]) = (next(), device) }
     }
 
     private func next() -> Int {

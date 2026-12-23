@@ -119,6 +119,8 @@ final class SyncStatusTests: SyncCoordinatorTestCase {
         let conflict = try version("conflict", 2, nil, "synthetic-remote"), collision = try version("z collision", 1, "SYNTHETIC-applied")
         let branch = try version("branch", 3, kind: .branch, origin: Mac.id("nowhere"))
         let failing = try version("failing", 1), unread = try version("unread", 1), damaged = try version("damaged", 1)
+        // Its original is here in a row that does not open, so nobody can tell whether that one covers it.
+        let side = try version("x side", 1, kind: .branch, origin: damaged.itemID)
         let damagedNext = try version("struck", 2), withdrawn = try c.version(Mac.id("withdrawn"), [(c, 1)], content: Mac.content("SYNTHETIC-C"))
         let first: [SyncItemVersion] = [applied, newer, older, try version("conflict", 1), damaged, try version("struck", 1), withdrawn]
         for version in first { insert(try await a.sealed(version)) }
@@ -134,8 +136,9 @@ final class SyncStatusTests: SyncCoordinatorTestCase {
 
         let absent = try version("absent", 1), twin = try version("applied", 1, nil, "synthetic-twin")
         let listed: [SyncItemVersion] = [applied, try version("newer", 1), try version("older", 2), conflict, collision, branch, failing, unread,
-                                         damaged, damagedNext, withdrawn, absent]
-        insert(try await a.head(9, listing: listed.map(\.listing).sorted { $0.itemID < $1.itemID }))
+                                         damaged, damagedNext, withdrawn, absent, side]
+        insert(try await a.head(9, listing: listed.map(\.listing).sorted { $0.itemID < $1.itemID },
+                                branches: [.init(originID: damaged.itemID, branchID: side.itemID)]))
         for _ in 0..<3 { try await b.coordinator.refresh() }
         let isApplied = await b.coordinator.isApplied
         XCTAssertTrue(isApplied)

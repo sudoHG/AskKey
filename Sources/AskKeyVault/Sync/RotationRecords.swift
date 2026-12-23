@@ -13,7 +13,8 @@ package struct SyncWrapEpochs: Equatable, Sendable {
 }
 
 /// What a Remove or a Rotate derives from the library (credential-sync spec → Membership statements → Departed entries, New
-/// epochs). Both only read, one item at a time, since its versions may be of 32 MiB.
+/// epochs). Both only read, the items one at a time, since the versions of one may be of 32 MiB. The held rows and the
+/// versions built here are read all at once (T18).
 extension Vault {
     /// The versions written by `admissions`, whose departure a statement is about to list: those that this Mac applied and
     /// that were eligible just before, and those a final head names that this Mac verified and keeps for the person, as a

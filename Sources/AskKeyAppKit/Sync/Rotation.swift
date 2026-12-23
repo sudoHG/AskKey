@@ -16,7 +16,8 @@ extension SyncChainPass {
     /// New epochs): what departs, a fresh key for the next epoch, and envelopes with it and the epochs in use, which
     /// `SyncChainDraft` seals for exactly the members left. An append asks for it again on each attempt, so that all of it
     /// comes from the chain and the library as they are then. Nil when the target is no other member any more. While a Leave
-    /// is pending the chain refuses a Remove, so a flow that removes a Mac appends the Rotate first.
+    /// is pending a Remove throws `leavePending`, as the chain refuses it, so a flow that removes a Mac appends the Rotate
+    /// first.
     func draft(for rotation: SyncRotation, in vault: Vault) throws -> SyncChainDraft? {
         let state = chain.state
         let epoch = state.newestEpoch + 1, departing: Set<SyncDigest>, body: SyncStatement.Body
@@ -28,6 +29,8 @@ extension SyncChainPass {
             body = .rotate(leaves: state.pendingLeaves, newEpoch: epoch, departed: [], recoveryKey: clears ? .clear : .keep)
         case .remove(let target, let exposure, let recoveryKey):
             guard state.isMember(target), target != update.admission else { return nil }
+            // Before the library is read and anything is signed.
+            guard state.pendingLeaves.isEmpty else { throw SyncChainViolation.leavePending }
             departing = [target]
             body = .remove(target: target, exposure: exposure, newEpoch: epoch, departed: [], recoveryKey: recoveryKey)
         }
@@ -97,10 +100,11 @@ extension SyncCoordinator {
     }
 
     /// Whether a Rotate comes next and nothing speaks against it. While frozen this Mac waits: it may have been removed, and
-    /// its statement would make a fork, and what a leaver wrote stays staged, though a Rotate is to list it. Without every
-    /// key, the others would have to do without some epoch as well.
+    /// its statement would make a fork, and what a leaver wrote stays staged, though a Rotate is to list it. What a head says
+    /// counts also when the freeze could not be stored. Without every key, the others would have to do without some epoch
+    /// as well.
     private func owesRotate(_ pass: SyncChainPass) throws -> Bool {
-        guard !isFrozen, pass.missingEnvelopes.isEmpty else { return false }
+        guard !isFrozen, pass.evidence.isEmpty, pass.missingEnvelopes.isEmpty else { return false }
         guard !pass.chain.state.pendingLeaves.isEmpty else { return pass.owesRotation }
         guard isApplied else { return false }
         let now = clock.now()

@@ -63,13 +63,15 @@ extension SyncCoordinator {
     /// nothing to wait for.
     func readAgain(_ permit: SyncPermit, admission: SyncDigest) async throws -> (any Error)? {
         guard let pass, pass.update.ended == nil else { return nil }
-        let damaged = pass.damaged, names = Set(damaged.map(\.name) + [pass.unsettledAppend?.text].compactMap { $0 })
+        let damaged = pass.damaged, names = Set(damaged.map(\.name) + [pass.unsettledAppend?.recordName.text].compactMap { $0 })
         guard !names.isEmpty else { return nil }
+        let records: [SyncRecordName: SyncFetchedRecord]
         do {
-            let records = try await fetch(names.sorted().compactMap(SyncRecordName.init(text:)), permit)
+            records = try await fetch(names.sorted().compactMap(SyncRecordName.init(text:)), permit)
             try permit.checked { try vault.replaceSyncStage(damaged, with: Array(records.values), binding: bindingID) }
         } catch { return error }
         try follow(permit, admission: admission)
+        try dropOvertakenRotate(permit, answered: records)
         return nil
     }
 }

@@ -138,7 +138,9 @@ extension Vault {
     /// whose record was set aside is not.
     package func syncAwaitsVersions(namedBy head: SyncHead) throws -> Bool {
         try store.readSyncTables { tables in
+            // A marker stays while a later copy of its record fails, and says nothing about that one.
             let setAside = Set(try String.fetchAll(tables.db, sql: #"SELECT "record_name" FROM "sync_set_aside""#))
+                .subtracting(try tables.applyFailures().keys)
             let origins = head.origins
             var here = SyncItemsHere(tables)
             return try head.versions.contains { listed in

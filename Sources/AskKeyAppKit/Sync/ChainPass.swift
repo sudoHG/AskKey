@@ -42,7 +42,7 @@ struct SyncChainPass: Sendable {
     let damaged: [SyncStagedRow]
     /// The stored append while it is not on the chain and still may join it. The server may have it, since an answer can
     /// be lost, and need not say so in a fetch, which may leave out what this Mac saved itself.
-    let unsettledAppend: SyncRecordName?
+    let unsettledAppend: SyncStatement?
     /// What this Mac never follows, over all windows so far.
     let rejected: SyncRejectedStatements
     /// The members of whom nothing says what their last head was, because the stored row does not open.
@@ -130,13 +130,13 @@ struct SyncChainPass: Sendable {
             }
             if let sequence { processed.append(sequence) }
         }
-        var unsettled: SyncRecordName?
+        var unsettled: SyncStatement?
         if isLast, let append = rows.append {
             let own = try SyncStatement(bytes: append.statement)
             update.appended = chain.path.first { $0.digest == own.digest }
             // On the branch not chosen, or to be appended to it, it will never be on the chain.
             update.dropsAppend = update.appended == nil && [own.digest, own.predecessor].contains { chain.branch(of: $0) == .rejected }
-            if update.appended == nil, !update.dropsAppend { unsettled = own.recordName }
+            if update.appended == nil, !update.dropsAppend { unsettled = own }
             // The append goes with this update, and may hold the only envelopes left.
             if update.appended != nil, var record = kept[own.digest], !own.isWhole(record) {
                 record.envelopes = append.envelopes
