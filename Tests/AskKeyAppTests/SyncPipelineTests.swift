@@ -160,8 +160,8 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
             try stage([bad], on: b)
         }
         try await plant()
-        b.transport.failNext(.fetch, with: .networkUnavailable)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+        b.transport.failNext(.fetch, with: .other)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         try assertWaits(true, "an incomplete fetch")
         try await b.coordinator.refresh()
         try assertWaits(false, "a current chain")
@@ -311,8 +311,8 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
         (newer.name, newer.formatVersion) = (SyncRecordName.item(Mac.id("newer")).text, 2)
         (newerMisnamed.name, newerMisnamed.formatVersion) = ("zzz", 2)
         try stage([bare, misnamed, mistyped, newer, newerMisnamed], deletions: ["gone"], on: b)
-        b.transport.failNext(.fetch, with: .networkUnavailable)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+        b.transport.failNext(.fetch, with: .other)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         XCTAssertEqual(Set(try b.vault.syncSetAsideRecords().map(\.recordName)), [bare.name, misnamed.name, mistyped.name])
         try await b.coordinator.refresh()
         let binding = try XCTUnwrap(b.vault.syncBinding()?.id)

@@ -231,7 +231,7 @@ final class SyncResolutionTests: SyncConflictTestCase {
         let kept = try record(library, conflicts[0].other.version.itemID)
         XCTAssertEqual(kept?.payload.applied?.bytes, conflicts[0].other.version.bytes, "the other side's base")
         XCTAssertEqual(try intent(library, credential: conflicts[0].id).base?.digest, conflicts[0].other.version.digest.rawValue)
-        XCTAssertEqual(try library.vault.syncCredentialsNotSynced(writer: try here(macs)), [conflicts[0].id: .tooLarge])
+        XCTAssertEqual(try library.vault.syncOutboundStatus(writer: try here(macs)).notSynced, [conflicts[0].id: .tooLarge])
 
         XCTAssertEqual(try value(library, conflicts[1].id), "synthetic-b")
         XCTAssertEqual(try intents(library).filter { $0.credentialID == conflicts[1].id }, [])

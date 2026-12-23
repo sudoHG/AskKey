@@ -94,7 +94,9 @@ extension SyncTables {
     func record(_ outcome: SyncIntentReducer.Outcome, for record: SyncItemRecord) throws {
         switch outcome {
         case .unchanged: return
-        case .save(let intent): try saveIntent(intent)
+        case .save(let intent):
+            try saveIntent(intent)
+            noteChange()
         case .cancel:
             if let pending = try pendingIntent(record.itemID) { try deleteOutbound(sequence: pending.sequence) }
             if record.payload.applied == nil, try builtVersion(record.itemID) == nil {

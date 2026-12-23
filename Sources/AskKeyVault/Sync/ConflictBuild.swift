@@ -329,6 +329,8 @@ extension Vault {
         }
         let (value, ids) = try body(store)
         changed = ids
+        // A decision of the person's leaves a version to build, or lets one go that waited for it.
+        if gate == .management { deviceState.syncChanges.announce() }
         return value
     }
 }

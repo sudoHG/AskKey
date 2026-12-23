@@ -22,8 +22,8 @@ final class SyncCounterTests: SyncCoordinatorTestCase {
         try await b.relaunch()
         await assertThrows(SyncCounterError.noCompleteFetch) { try await next(b) }
         insert(try await a.item(Mac.id("item"), [(a, 1), (b, 5_000)], "SYNTHETIC-ONE"))
-        b.transport.failNext(.fetch, with: .networkUnavailable, after: 1)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+        b.transport.failNext(.fetch, with: .other, after: 1)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         await assertThrows(SyncCounterError.noCompleteFetch) { try await next(b) }
         // A storage that fails leaves entries unread, however complete the fetch was.
         insert(try await a.item(Mac.id("second"), [(a, 1), (b, 6_000)], "SYNTHETIC-TWO"))

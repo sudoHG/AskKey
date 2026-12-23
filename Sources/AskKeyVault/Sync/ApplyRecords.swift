@@ -118,6 +118,12 @@ extension SyncTables {
         return (readable, refused)
     }
 
+    /// The item of every record, for a pass that opens them one at a time: a row may hold a version of 32 MiB, and more of
+    /// them in its conflicts.
+    func recordedItems() throws -> [SyncID] {
+        try Data.fetchAll(db, sql: #"SELECT "item_id" FROM "sync_records""#).compactMap(SyncID.init(rawValue:))
+    }
+
     /// The branch rows whose applied version, or for a branch built here and not yet confirmed whose built
     /// version, names `origin`.
     func branchRecords(origin: SyncID) throws -> [SyncItemRecord] {

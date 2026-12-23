@@ -156,23 +156,33 @@ extension SyncFreezeTests {
         try await assertFreeze(nil, on: c)
     }
 
-    /// Without a network the choice stands and nothing goes out. The Rotate follows after the next complete fetch, also
-    /// when the App was started anew in between.
+    /// Without a network the choice stands and nothing goes out, nor before the wait has ended that a call asked for. The
+    /// Rotate follows after the next complete fetch, also when the App was started anew in between.
     func testTheRotateFollowsLater() async throws {
-        for relaunches in [false, true] {
+        for stop in ["lost", "relaunched", "waiting"] {
             try await startOver()
             let fork = try await forked(), c = fork.c
-            c.transport.failNext(.send, with: .networkUnavailable)
+            if stop == "waiting" {
+                await c.coordinator.wait.note(SyncTransportError.networkUnavailable, at: c.clock.now())
+            } else {
+                c.transport.failNext(.send, with: .networkUnavailable)
+            }
             try await choose(fork.ofB, on: c)
             try await assertFreeze(nil, on: c)
+            XCTAssertEqual(try c.stored == nil, stop == "waiting", "nothing is signed in the wait")
             var pass = try await c.pass
             XCTAssertTrue(pass.owesRotation)
             XCTAssertFalse(pass.allowsBuilding, "no content before it")
-            if relaunches { try await c.relaunch() }
-            c.transport.failNext(.fetch, with: .networkUnavailable)
-            await assertThrows(SyncTransportError.networkUnavailable) { try await c.coordinator.refresh() }
+            if stop == "relaunched" {
+                try await c.relaunch()
+                c.transport.failNext(.fetch, with: .networkUnavailable)
+                await assertThrows(SyncTransportError.networkUnavailable) { try await c.coordinator.refresh() }
+            }
+            await assertThrows(SyncHeldBack(reason: .networkUnavailable)) { try await c.coordinator.refresh() }
             pass = try await c.pass
             XCTAssertTrue(pass.owesRotation)
+            XCTAssertEqual(statementCount, 5, stop)
+            c.clock.advance(by: 30)
             try await c.coordinator.refresh()
             pass = try await c.pass
             XCTAssertEqual(pass.chain.tip.kind, .rotate)
@@ -187,7 +197,7 @@ extension SyncFreezeTests {
             try await startOver()
             let fork = try await forked(), c = fork.c
             try c.edit(Mac.id("item"), "SYNTHETIC-ONE", "synthetic-local")
-            if isDelayed { c.transport.failNext(.send, with: .networkUnavailable) }
+            if isDelayed { c.transport.failNext(.send, with: .other) }
             try await choose(fork.ofA, on: c)
             XCTAssertEqual(try c.vault.syncConflicts().map(\.itemID), [Mac.id("item")])
             XCTAssertEqual(try c.vault.syncBuiltVersions().map(\.epoch), isDelayed ? [] : [2])
@@ -201,7 +211,10 @@ extension SyncFreezeTests {
         let fork = try await forked(), c = fork.c
         try await fork.b.remove(fork.ofB.digest)
         try await c.coordinator.refresh()
+        let isTold = expectation(description: "what waited may go")
+        c.vault.onSyncChange { isTold.fulfill() }
         try await choose(fork.ofB, on: c)
+        await fulfillment(of: [isTold], timeout: 10)
         let tip = try await c.pass.chain.tip, owes = try await c.pass.owesRotation
         XCTAssertEqual(tip.kind, .remove)
         XCTAssertFalse(owes)
@@ -232,8 +245,8 @@ extension SyncFreezeTests {
             if isComplete {
                 insert(try await a.head(at: 9, digest: Mac.digest("other")))
             } else {
-                c.transport.failNext(.fetch, with: .networkUnavailable)
-                await assertThrows(SyncTransportError.networkUnavailable) { try await c.coordinator.refresh() }
+                c.transport.failNext(.fetch, with: .other)
+                await assertThrows(SyncTransportError.other) { try await c.coordinator.refresh() }
             }
             try await choose(fork.ofA, on: c)
             XCTAssertEqual(try c.vault.syncBinding()?.chosen, [fork.ofA.digest.rawValue])
@@ -263,8 +276,8 @@ extension SyncFreezeTests {
             let reads = Reasons()
             try await c.relaunch { SyncObservedReads(base: $0, starting: { _ in _ = reads.append("read") }) }
             try await c.coordinator.refresh()
-            c.transport.failNext(.fetch, with: .networkUnavailable)
-            await assertThrows(SyncTransportError.networkUnavailable) { try await c.coordinator.refresh() }
+            c.transport.failNext(.fetch, with: .other)
+            await assertThrows(SyncTransportError.other) { try await c.coordinator.refresh() }
             try await choose(ofA, on: c)
             var newer = try record(ofA.recordName)
             (newer.name, newer.formatVersion) = (SyncRecordName.statement(Mac.digest("newer")).text, 2)
@@ -351,13 +364,13 @@ extension SyncFreezeTests {
     func testAnAppendOfTheOtherSideIsDropped() async throws {
         let fork = try await forked(), b = fork.b, f = try mac("F")
         let consent = try await b.consent(toAdd: f)
-        b.transport.failNext(.send, with: .networkUnavailable)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.add(f, approvedBy: consent) }
+        b.transport.failNext(.send, with: .other)
+        await assertThrows(SyncTransportError.other) { try await b.add(f, approvedBy: consent) }
         let stored = try SyncStatement(bytes: XCTUnwrap(b.stored))
         XCTAssertEqual(stored.predecessor, fork.ofB.digest)
         XCTAssertTrue(consent.covers(stored))
-        b.transport.failNext(.fetch, with: .networkUnavailable)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+        b.transport.failNext(.fetch, with: .other)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         try await choose(fork.ofA, on: b)
         XCTAssertFalse(consent.covers(stored))
         XCTAssertNil(try b.stored, "with the choice, before anything else is sent")
@@ -384,7 +397,7 @@ extension SyncFreezeTests {
             await assertThrows(SyncCoordinatorError.forkOpen) { try await b.coordinator.finishAppend(approvedBy: consent) }
             await assertThrows(SyncCoordinatorError.forkOpen) { try await b.rotate() }
             XCTAssertEqual(try b.stored, own.bytes)
-            b.transport.failNext(.send, with: .networkUnavailable)
+            b.transport.failNext(.send, with: .other)
             try await choose(takesOwn ? own : ofA, on: b)
             XCTAssertFalse(consent.covers(own))
             let told = try await b.coordinator.finishAppend(), tip = try await b.pass.chain.tip
@@ -413,7 +426,7 @@ extension SyncFreezeTests {
             try await b.coordinator.refresh()
             let before = await b.coordinator.settled
             XCTAssertEqual(before, own)
-            b.transport.failNext(.send, with: .networkUnavailable)
+            b.transport.failNext(.send, with: .other)
             try await choose(takesOwn ? own : ofA, on: b)
             let settled = await b.coordinator.settled
             XCTAssertEqual(settled, takesOwn ? own : nil)

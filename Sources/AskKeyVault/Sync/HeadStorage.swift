@@ -31,6 +31,16 @@ package struct SyncHeadSettlement: Sendable {
     package init() {}
 }
 
+/// This Mac's own head, for the next one.
+package struct SyncOwnHead: Sendable {
+    /// The last one that CloudKit saved, as sent or as fetched.
+    package var head: SyncHead?
+    /// Those of the record that the next one replaces; nil creates it.
+    package var systemFields: Data?
+    /// The record under its name is set aside and not ignored, or stays staged, so nothing is saved over it.
+    package var isHeldBack = false
+}
+
 /// The receiver's storage for heads. As in `InboundStorage.swift`, each write is one short transaction that first
 /// checks its binding. A `sync_heads` row that does not open concerns its member alone: it counts as missing, its
 /// member is named (`SyncStoredStatus`), and the next head read replaces it. Without a final head, the leaver's
@@ -58,6 +68,21 @@ extension Vault {
     package func syncHeads(of admissions: [SyncDigest]) throws -> [SyncHead] {
         try store.readSyncTables { tables in
             try admissions.compactMap { member in try tables.ifReadable { try tables.headPayload(member)?.stored() } ?? nil }
+        }
+    }
+
+    /// This Mac's own head: `member` is its admission, and `name` that of its head's record.
+    package func syncOwnHead(of member: SyncDigest, named name: SyncRecordName) throws -> SyncOwnHead {
+        try store.readSyncTables { tables in
+            let stored = try tables.ifReadable { try tables.headPayload(member) } ?? nil
+            var own = SyncOwnHead()
+            (own.head, own.systemFields) = (try tables.ifReadable { try stored?.stored() } ?? nil, stored?.systemFields)
+            // A marker that does not open is one that nobody ignored.
+            if let marker = try tables.ifReadable({ try tables.setAsideRecord(name.text) }) {
+                if let marker { (own.systemFields, own.isHeldBack) = (marker.systemFields, !marker.ignored) }
+            } else { own.isHeldBack = true }
+            if try tables.hasStaged(name.text) { own.isHeldBack = true }
+            return own
         }
     }
 
@@ -116,7 +141,7 @@ extension Vault {
         try store.readSyncTables { tables in
             var versions: [SyncHead.Version] = []
             var branches: [SyncHead.Branch] = []
-            for id in try Data.fetchAll(tables.db, sql: #"SELECT "item_id" FROM "sync_records""#).compactMap(SyncID.init(rawValue:)) {
+            for id in try tables.recordedItems() {
                 try autoreleasepool {
                     guard let record = try tables.ifReadable({ try tables.itemRecord(id) }) ?? nil,
                           let version = try tables.savedVersion(of: record, in: libraryID) else { return }

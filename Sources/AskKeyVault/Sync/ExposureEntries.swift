@@ -241,7 +241,8 @@ extension SyncTables {
     private func readableName(_ record: SyncItemRecord?) throws -> String? { try ifReadable { try currentName(record) } ?? nil }
 
     /// Every version this Mac holds of each credential item, by item: the applied version, the fallback, open
-    /// conflict sides, open branches under their original, and held versions other than a newer format's.
+    /// conflict sides, open branches under their original, held versions other than a newer format's, and the versions
+    /// built here that a send has carried.
     private func heldVersionsByCredential() throws -> [(SyncID, [SyncItemVersion])] {
         var versions: [SyncID: [SyncItemVersion]] = [:]
         func add(_ version: SyncItemVersion) {
@@ -257,6 +258,8 @@ extension SyncTables {
             if let applied = try branch.payload.applied?.version() { add(applied) }
         }
         for row in try heldRows() where row.reason != .newerFormat { add(try row.version) }
+        // CloudKit may have every version that was handed to the transport, whatever became of the send.
+        for built in try builtVersions() where built.value.handedOver == true { add(try built.value.version()) }
         return versions.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
     }
 

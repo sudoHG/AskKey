@@ -20,27 +20,17 @@ extension Vault {
                   try tables.holdsBack(wait, itemID: itemID) else { return false }
             var built = queued.value
             built.waiting = wait
-            try tables.save(.outbound, [queued.sequence, SyncRecordName.item(itemID).text],
-                            payload: try SyncOutboundPayload(built: built).encoded())
+            try tables.saveOutbound(SyncOutboundPayload(built: built), itemID, at: queued.sequence)
             return true
         }
     }
 
-    /// The versions built here that a send may carry now, in queue order: awaiting confirmation, and not waiting
-    /// on an undecided held version, on a set-aside record the person has not ignored, or on a fetched one whose
-    /// apply keeps failing.
+    /// The versions built here that a send may carry now, in queue order: awaiting confirmation, not refused by CloudKit
+    /// alone, and not held back by what the server has under their name (`SyncTables.mayBeSent`).
     package func syncSendsDue() throws -> [SyncBuiltVersion] {
         try store.readSyncTables { tables in
             let failing = try tables.applyFailures()
-            return try tables.builtVersions().map(\.value).filter { built in
-                let itemID = try built.version().itemID
-                // A record set aside under the name holds back every send to it until Ignore, a replacement too.
-                let name = SyncRecordName.item(itemID).text
-                if failing[name] != nil { return false }
-                if try tables.holdsBack(.setAside(recordName: name), itemID: itemID) { return false }
-                guard let wait = built.waiting else { return true }
-                return try !tables.holdsBack(wait, itemID: itemID)
-            }
+            return try tables.builtVersions().map(\.value).filter { try tables.mayBeSent($0, try $0.version().itemID, failing: failing) }
         }
     }
 
@@ -80,6 +70,16 @@ extension Vault {
 }
 
 extension SyncTables {
+    /// Whether a send may carry this version of the item now. A save would replace the record under the item's name, so
+    /// it waits while this Mac has not taken that record in: one set aside that the person has not ignored, one held and
+    /// not decided, one whose apply keeps failing, and one that stays staged by rule, such as a newer format's.
+    func mayBeSent(_ built: SyncBuiltVersion, _ itemID: SyncID, failing: [String: Int]) throws -> Bool {
+        let name = SyncRecordName.item(itemID).text
+        if try built.refused == true || failing[name] != nil || hasStaged(name) { return false }
+        if try holdsBack(.setAside(recordName: name), itemID: itemID) { return false }
+        return try built.waiting.map { try !holdsBack($0, itemID: itemID) } ?? true
+    }
+
     /// Whether what a send met still holds it back: an undecided held version of the item, or a set-aside record
     /// the person has not ignored. A held version whose row does not open is not decided.
     func holdsBack(_ wait: SyncSendWait, itemID: SyncID) throws -> Bool {

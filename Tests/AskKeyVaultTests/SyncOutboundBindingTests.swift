@@ -101,7 +101,7 @@ final class SyncOutboundBindingTests: SyncOutboundTestCase {
         let current = try library.create("SYNTHETIC-CURRENT", .ask)
         try library.bind([historical, current])
         XCTAssertEqual(try library.boundRecords().count, 2)
-        XCTAssertEqual(try library.vault.syncCredentialsNotSynced(writer: here(macs)), [historical: .invalid])
+        XCTAssertEqual(try library.vault.syncOutboundStatus(writer: here(macs)).notSynced, [historical: .invalid])
         let built = try build(library, macs)
         XCTAssertEqual(try built.map { try object($0.content).name }, ["SYNTHETIC-CURRENT"])
         XCTAssertEqual(try intents(library).map(\.credentialID), [historical], "its content stays queued, local")

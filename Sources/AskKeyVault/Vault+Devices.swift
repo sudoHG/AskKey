@@ -71,6 +71,7 @@ final class VaultDeviceState: @unchecked Sendable {
     private var authorizedPeer: DeviceID?
     private var stopHandler: (@Sendable () -> Void)?
     private var purgeHandler: (@Sendable () -> Void)?
+    let syncChanges = SyncChangeNotice()
 
     func withLock<T>(_ body: () throws -> T) rethrows -> T {
         try access.serialized(body)

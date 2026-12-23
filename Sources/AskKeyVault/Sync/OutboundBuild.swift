@@ -71,14 +71,6 @@ package enum SyncWriterCap {
     }
 }
 
-/// Why a credential's pending content stays local.
-package enum SyncNotSyncedReason: Equatable, Sendable {
-    /// Over the writer's cap.
-    case tooLarge
-    /// Content a reader would refuse, such as supported historical material over today's limits.
-    case invalid
-}
-
 /// One version to build for an item, decided from stored state alone.
 struct SyncBuildPlan {
     let itemID: SyncID
@@ -190,34 +182,13 @@ extension Vault {
         if let failure { throw failure }
         return built
     }
-
-    /// The credentials whose pending content stays local, and why: over the writer's cap for a
-    /// version `writer` builds, or refused by a reader. Each publishes only its restrictions.
-    package func syncCredentialsNotSynced(writer: DeviceID) throws -> [String: SyncNotSyncedReason] {
-        try store.readSyncTables { tables in
-            var notSynced: [String: SyncNotSyncedReason] = [:]
-            for queued in try tables.pendingIntents() {
-                let intent = queued.value
-                guard intent.kind == SyncItemKind.credential.rawValue, intent.action != .delete,
-                      let id = intent.credentialID, let record = try tables.itemRecord(try intent.item),
-                      let content = try tables.encodedContent(intent, record: record) else { continue }
-                if !SyncTables.isValidContent(content) {
-                    notSynced[id] = .invalid
-                } else if !SyncWriterCap.fits(vectorCount: SyncWriterCap.vectorCount(base: try intent.base?.vector(),
-                                                                                       writer: writer),
-                                              contentCount: content.count) {
-                    notSynced[id] = .tooLarge
-                }
-            }
-            return notSynced
-        }
-    }
 }
 
 extension SyncTables {
     /// What to build for the item now, or nil.
     func buildPlan(_ itemID: SyncID, writer: DeviceID, frozen: Bool, now: Date) throws -> SyncBuildPlan? {
-        guard let record = try itemRecord(itemID) ?? heldGroupRecord(itemID), try !holdStopsBuilds(record) else { return nil }
+        guard let record = try itemRecord(itemID) ?? heldGroupRecord(itemID), try !holdStopsBuilds(record), try !isLeftOver(record)
+        else { return nil }
         if let plan = try heldBuildPlan(record, writer: writer, frozen: frozen) { return plan }
         // A version awaiting confirmation that a conflict on the original meets is never confirmed: CloudKit
         // holds the other side, so it becomes this Mac's branch first (`ConflictBuild.swift`).

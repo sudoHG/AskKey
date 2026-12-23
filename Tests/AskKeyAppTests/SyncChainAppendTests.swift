@@ -282,6 +282,7 @@ final class SyncChainAppendTests: SyncCoordinatorTestCase {
         await assertThrows(SyncTransportError.networkUnavailable) { try await a.rotate() }
         var isComplete = await a.coordinator.isComplete
         XCTAssertFalse(isComplete)
+        a.clock.advance(by: SyncTransportWait.standard)
         a.transport.failNext(.send, with: .tooLarge)
         await assertThrows(SyncTransportError.tooLarge) { try await a.coordinator.finishAppend() }
         XCTAssertNil(try a.stored)

@@ -60,10 +60,12 @@ actor SyncCoordinator {
     private(set) var isFetchingSlowly = false
     /// A read of this coordinator has reached the server's current state.
     private(set) var hasFetched = false
-    /// Why the last fetch failed; nil once one succeeded.
+    /// Why the last fetch failed, or what else a call found that ends sync until a fetch succeeds; nil once one has.
     private var fetchFailure: SyncTransportError?
-    /// CloudKit refused the last save for its quota.
-    private var isOverQuota = false
+    /// What CloudKit or the network asked every call to wait for.
+    let wait = SyncTransportWait()
+    /// What the send cycle keeps between two batches (`SendState.swift`).
+    var sending = SyncSendState()
     /// By member, the items its last head lists in a version that is not here, each since the applied fetch that first
     /// missed it. Empty until a fetch of this run is applied.
     private var missing: [SyncDigest: [SyncID: Date]] = [:]
@@ -107,13 +109,13 @@ actor SyncCoordinator {
     /// after a fetch and not all the time.
     var status: SyncStatus {
         get throws {
-            let stored = try vault.syncStoredStatus(), now = clock.now()
+            let stored = try vault.syncStoredStatus(), sends = try vault.syncOutboundStatus(writer: counters.device), now = clock.now()
             let report = try? reported.get()
             let isStorageFailing = if case .failure(let error) = reported { !(error is SyncTransportError) } else { false }
             let isBound = vault.deviceAccess.isVerified(account: userRecordName)
             let isWaiting = processedPages != vault.deviceAccess.serialized { sink.pages }
             return SyncStatus(
-                account: isBound.map { $0 ? .bound : .other } ?? .unverified, fetchFailure: fetchFailure, isOverQuota: isOverQuota,
+                account: isBound.map { $0 ? .bound : .other } ?? .unverified, fetchFailure: fetchFailure, isOverQuota: sending.isOverQuota,
                 isSlow: fetchLimit > SyncTransportDeadline.standard, lastSync: stored.lastSync,
                 freeze: stored.freeze, needsNewerVersion: pass?.needsNewerVersion ?? false,
                 newerFormatCount: (report?.newerFormats ?? 0) + stored.newerContentCount, setAsideCount: stored.setAsideCount,
@@ -122,6 +124,9 @@ actor SyncCoordinator {
                 failedOfferCount: report?.failedOffers ?? 0, unreadableItems: stored.unreadableItems,
                 unreadableHeads: stored.unreadableHeads, unreadableHolds: stored.unreadableHolds,
                 isCounterMarkRefused: report?.isCounterMarkRefused ?? false, isStorageFailing: isStorageFailing,
+                waitingCount: sends.waiting.count, confirmedCount: sends.confirmedCount, itemCount: sends.itemCount,
+                notSynced: try notSynced(sends), unreadableSendCount: sends.unreadableCount,
+                isBuildFailing: sending.buildFailure != nil || report?.buildFailure != nil,
                 missingChanges: isWaiting ? [] : Set(missing.filter { _, items in
                     items.values.contains { now.timeIntervalSince($0) >= SyncStatus.missingWait }
                 }.keys))
@@ -153,8 +158,11 @@ actor SyncCoordinator {
     /// departure ends the binding, which `pass` then shows. It may take as long as the connection needs, unless a send
     /// waits for it.
     func refresh(beforeSend: Bool = false) async throws {
+        let number = sending.ask()
         try await serialized {
+            if let reason = self.wait.reason(at: self.clock.now()) { throw SyncHeldBack(reason: reason) }
             try await self.read($0, within: beforeSend ? SyncTransportDeadline.standard : self.fetchLimit)
+            self.sending.offerAgain(after: number, at: self.clock.now(), isScheduled: !beforeSend)
             try await self.rotateIfDue($0)
             _ = try self.items.get()
         }
@@ -209,8 +217,9 @@ actor SyncCoordinator {
 
     /// Throws for an incomplete read, and when the chain cannot be followed. What the items meet is in `items` alone, so
     /// that it never stops an append, which may be the Remove of a lost Mac. `limit` is the fetch's deadline; what comes
-    /// before a send never has a longer one than the standard.
+    /// before a send never has a longer one than the standard. While a wait is on it reads nothing and ends nothing.
     func read(_ permit: SyncPermit, within limit: Duration = SyncTransportDeadline.standard) async throws {
+        try wait.check(at: clock.now())
         (completed, items) = (nil, .success(.init()))
         var failure: (any Error)?
         do {
@@ -248,6 +257,7 @@ actor SyncCoordinator {
             try await body()
             (fetchFailure, hasFetched) = (nil, true)
         } catch {
+            note(error)
             fetchFailure = error as? SyncTransportError ?? .other
         }
         isFetchingSlowly = false
@@ -336,22 +346,26 @@ actor SyncCoordinator {
 
     /// Reads by name. Any read that fails ends completeness.
     func fetch(_ names: [SyncRecordName], _ permit: SyncPermit) async throws -> [SyncRecordName: SyncFetchedRecord] {
+        try wait.check(at: clock.now())
         do {
-            return try await transport.fetchRecords(named: names, zone: libraryID, permit: permit)
+            return try await call { try await transport.fetchRecords(named: names, zone: libraryID, permit: permit) }
         } catch {
             completed = nil
             throw error
         }
     }
 
-    // MARK: Sending
+    /// Stages records that a call other than a fetch returned, for the next pass.
+    func stage(_ records: [SyncFetchedRecord], _ permit: SyncPermit) throws {
+        try permit.checked { try sink.stage(SyncInboundPage(records: records)) }
+    }
 
-    func noteSend(_ outcomes: [SyncRecordName: SyncSendOutcome]) {
-        if outcomes.values.contains(.failed(.quotaExceeded)) {
-            isOverQuota = true
-        } else if outcomes.values.contains(where: { if case .saved = $0 { true } else { false } }) {
-            isOverQuota = false
-        }
+    /// What the error of any call says for the others: how long nothing may start, and what ends completeness until a
+    /// fetch succeeds again, because no later one can be better informed.
+    func note(_ error: any Error) {
+        wait.note(error, at: clock.now())
+        guard let error = error as? SyncTransportError, [.zoneMissing, .notResponding, .accountUnavailable].contains(error) else { return }
+        (fetchFailure, completed) = (error, nil)
     }
 
     // MARK: One at a time

@@ -185,7 +185,7 @@ extension SyncFreezeTests {
             try await b.coordinator.refresh()
             insert(try await a.head())
             for isComplete in [false, true] {
-                if !isComplete { b.transport.failNext(.fetch, with: .networkUnavailable, after: 1) }
+                if !isComplete { b.transport.failNext(.fetch, with: .other, after: 1) }
                 do { try await b.coordinator.refresh() } catch { XCTAssertFalse(isComplete) }
                 let evidence = try await b.pass.evidence
                 XCTAssertEqual(evidence, [:])

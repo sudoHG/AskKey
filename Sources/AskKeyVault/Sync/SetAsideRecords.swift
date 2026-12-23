@@ -63,6 +63,7 @@ extension Vault {
                 try tables.saveSetAside(record)
                 names.append(record.recordName)
             }
+            if !names.isEmpty { tables.noteChange() }
             return names
         }
     }

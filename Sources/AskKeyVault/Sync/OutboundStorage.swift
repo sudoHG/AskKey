@@ -15,6 +15,9 @@ package struct SyncOutboundPayload: Codable, Equatable, Sendable {
     package var held: SyncHeldPlan?
     /// A statement on its way to the server, under its own record name (`ChainStorage.swift`).
     package var append: SyncPendingAppend?
+    /// The library that an item's row is for. What an earlier one left stays in the table, and nothing reads it while this
+    /// Mac is a member of the next: it is neither built nor sent there.
+    package var library: Data?
 
     init(intent: SyncIntent? = nil, built: SyncBuiltVersion? = nil, plan: SyncResolutionPlan? = nil,
          held: SyncHeldPlan? = nil, append: SyncPendingAppend? = nil) {
@@ -70,18 +73,26 @@ extension SyncTables {
 
     /// Replaces the item's intent in its queue position, or queues it.
     func saveIntent(_ intent: SyncIntent) throws {
-        let name = SyncRecordName.item(try intent.item).text
-        if let existing = try pendingIntent(try intent.item) {
-            try save(.outbound, [existing.sequence, name], payload: SyncOutboundPayload(intent: intent).encoded())
-        } else {
-            try append(.outbound, [name], payload: SyncOutboundPayload(intent: intent).encoded())
-        }
+        let itemID = try intent.item
+        try saveOutbound(SyncOutboundPayload(intent: intent), itemID, at: try pendingIntent(itemID)?.sequence)
     }
 
     /// Queues a built version; the item must have none awaiting confirmation.
     func saveBuilt(_ built: SyncBuiltVersion, itemID: SyncID) throws {
         guard try builtVersion(itemID) == nil else { throw SyncStorageError.rowRefused(table: SyncTable.outbound.rawValue) }
-        try append(.outbound, [SyncRecordName.item(itemID).text], payload: SyncOutboundPayload(built: built).encoded())
+        try saveOutbound(SyncOutboundPayload(built: built), itemID)
+    }
+
+    /// Stores a row of the item's for the library of the binding, in the queue position `sequence`, or as the last one.
+    func saveOutbound(_ payload: SyncOutboundPayload, _ itemID: SyncID, at sequence: Int64? = nil) throws {
+        var payload = payload
+        payload.library = try binding()?.libraryID
+        let name = SyncRecordName.item(itemID).text
+        if let sequence {
+            try save(.outbound, [sequence, name], payload: payload.encoded())
+        } else {
+            try append(.outbound, [name], payload: payload.encoded())
+        }
     }
 
     func deleteOutbound(sequence: Int64) throws {
@@ -89,7 +100,14 @@ extension SyncTables {
     }
 
     func outbound(_ itemID: SyncID) throws -> [SyncQueued<SyncOutboundPayload>] {
-        try rows(.outbound, where: ["record_name": SyncRecordName.item(itemID).text]).map(Self.queued)
+        try ofThisLibrary(rows(.outbound, where: ["record_name": SyncRecordName.item(itemID).text]).map(Self.queued))
+    }
+
+    /// Leaves out what an earlier library left, while this Mac is a member of another one. A row stored without its library
+    /// counts as this one's.
+    func ofThisLibrary(_ rows: [SyncQueued<SyncOutboundPayload>]) throws -> [SyncQueued<SyncOutboundPayload>] {
+        guard rows.contains(where: { $0.value.library != nil }), let library = try boundLibraryID()?.rawValue else { return rows }
+        return rows.filter { $0.value.library ?? library == library }
     }
 
     /// Every item's rows, in queue order. One that does not open stops only its own item, whose own reads refuse it
@@ -111,10 +129,10 @@ extension SyncTables {
                 refused.append(itemID)
             }
         }
-        return (rows, refused)
+        return (try ofThisLibrary(rows), refused)
     }
 
-    private static func queued(_ row: SyncStoredRow) throws -> SyncQueued<SyncOutboundPayload> {
+    static func queued(_ row: SyncStoredRow) throws -> SyncQueued<SyncOutboundPayload> {
         guard case .int64(let sequence) = row.columns[0].storage else {
             throw SyncStorageError.rowRefused(table: SyncTable.outbound.rawValue)
         }

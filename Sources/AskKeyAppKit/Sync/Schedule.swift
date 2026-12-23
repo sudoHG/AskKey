@@ -6,32 +6,37 @@ import Foundation
 /// and a fetch five minutes after the last one ended. One fetch runs at a time. A trigger that meets one is answered by
 /// it, except for a hint, which may be about a change that it did not see. Every wait is on the coordinator's clock.
 ///
-/// CloudKit's retry-after holds every fetch back, and so does a short wait after the network was not there. A trigger
-/// in between is answered at its end.
+/// CloudKit's retry-after holds every fetch back, and so does a short wait after the network was not there, whichever
+/// call met it (`SyncTransportWait`). A trigger in between is answered at its end. What a fetch leaves to send goes in the
+/// cycle after it (`SendCycle.swift`).
 actor SyncSchedule {
     static let interval: TimeInterval = 5 * 60
     static let hintInterval: TimeInterval = 10
-    /// After `networkUnavailable`, and where CloudKit asks for a wait without saying how long.
-    static let networkWait: TimeInterval = 30
 
-    private let coordinator: SyncCoordinator
+    let coordinator: SyncCoordinator
     private let vault: Vault
-    private let clock: any DeviceClock
+    let clock: any DeviceClock
 
     private typealias Fetch = (fetch: Task<Void, any Error>, isBeforeSend: Bool)
     private var running: Fetch?
+    var isFetching: Bool { running != nil }
     private var timer: Task<Void, Never>?
     /// When the next fetch starts, unless a trigger comes first.
     private(set) var next: Date?
     /// The earliest time that a trigger asks for.
     private var wanted: Date?
+    /// The earliest time that something to send asks for. A fetch for that alone is one before a send.
+    private var wantedToSend: Date?
     private var hasHint = false
     /// When the last fetch that answered a hint started.
     private var lastHinted: Date?
     private var lastEnded: Date?
-    /// The last wait that CloudKit or the network asked for. No fetch starts before it ends, so nothing clears it.
-    private var hold: (end: Date, reason: SyncTransportError)?
-    private var isStopped = false
+    private(set) var isStopped = false
+    /// The send cycle that runs, whether it is to go round once more, and whether a change of this Mac's waits for one
+    /// (`SendCycle.swift`).
+    var cycle: Task<Void, Never>?
+    var sendsAgain = false
+    var hasChange = false
 
     init(_ coordinator: SyncCoordinator, vault: Vault, clock: any DeviceClock) {
         (self.coordinator, self.vault, self.clock) = (coordinator, vault, clock)
@@ -39,8 +44,10 @@ actor SyncSchedule {
 
     // MARK: Triggers
 
-    /// The App has started, and the coordinator runs. From here on the automatic purges of a member come here too.
+    /// The App has started, and the coordinator runs. From here on the automatic purges of a member come here too, and so
+    /// does every change to send.
     func appLaunched() {
+        vault.onSyncChange { [weak self] in Task { await self?.localChange() } }
         vault.onSyncPurge { [weak self] in Task { await self?.purgeDue() } }
         fetchNow()
     }
@@ -66,7 +73,7 @@ actor SyncSchedule {
             guard await !isSlow(running) else { throw SyncTransportError.timedOut }
             return try await running.fetch.value
         }
-        if let hold, hold.end > clock.now() { throw hold.reason }
+        try coordinator.wait.check(at: clock.now())
         try await start(beforeSend: true).value
     }
 
@@ -86,7 +93,7 @@ actor SyncSchedule {
         } catch {}
     }
 
-    /// Ends every wait. A fetch that runs is the coordinator's to stop, afterwards.
+    /// Ends every wait. A fetch or a send that runs is the coordinator's to stop, afterwards.
     func stop() {
         isStopped = true
         timer?.cancel()
@@ -105,17 +112,20 @@ actor SyncSchedule {
         if running == nil { want(at: clock.now()) }
     }
 
-    private func want(at time: Date) {
-        wanted = min(wanted ?? time, time)
+    func want(at time: Date, beforeSend: Bool = false) {
+        if beforeSend { wantedToSend = min(wantedToSend ?? time, time) } else { wanted = min(wanted ?? time, time) }
         plan()
     }
+
+    /// When the next scheduled fetch is due.
+    private var scheduled: Date? { [wanted, lastEnded.map { $0 + Self.interval }].compactMap { $0 }.min() }
 
     /// Sets the timer for the next fetch; while one runs, that one's end does it.
     private func plan() {
         timer?.cancel()
         (timer, next) = (nil, nil)
-        guard !isStopped, running == nil, var due = [wanted, lastEnded.map({ $0 + Self.interval })].compactMap({ $0 }).min() else { return }
-        due = max(due, hold?.end ?? due)
+        guard !isStopped, running == nil, var due = [scheduled, wantedToSend].compactMap({ $0 }).min() else { return }
+        due = max(due, coordinator.wait.end ?? due)
         next = due
         timer = Task { [clock, weak self] in
             do { try await clock.sleep(until: due) } catch { return }
@@ -126,12 +136,12 @@ actor SyncSchedule {
     private func fire() {
         // A cancel after the sleep has returned does not show as its error.
         guard !Task.isCancelled, !isStopped, running == nil else { return }
-        _ = start(beforeSend: false)
+        _ = start(beforeSend: scheduled.map { clock.now() < $0 } ?? true)
     }
 
-    private func start(beforeSend: Bool) -> Task<Void, any Error> {
+    func start(beforeSend: Bool) -> Task<Void, any Error> {
         timer?.cancel()
-        (timer, next, wanted) = (nil, nil, nil)
+        (timer, next, wanted, wantedToSend) = (nil, nil, nil, nil)
         if hasHint { (lastHinted, hasHint) = (clock.now(), false) }
         let fetch = Task { try await self.fetch(beforeSend: beforeSend) }
         running = (fetch, beforeSend)
@@ -145,13 +155,13 @@ actor SyncSchedule {
         }
         do {
             try await coordinator.refresh(beforeSend: beforeSend)
+            startSending()
+        } catch let held as SyncHeldBack {
+            // It never started, so what asked for it is still to be answered.
+            if beforeSend { wantedToSend = clock.now() } else { wanted = clock.now() }
+            throw held.reason
         } catch {
-            let reason = error as? SyncTransportError ?? .other
-            hold = switch reason {
-            case .rateLimited(let wait): (clock.now() + (wait ?? Self.networkWait), reason)
-            case .networkUnavailable: (clock.now() + Self.networkWait, reason)
-            default: nil
-            }
+            retryChange()
             throw error
         }
     }

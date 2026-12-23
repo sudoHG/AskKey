@@ -126,17 +126,22 @@ extension SyncApplyTransaction {
 }
 
 extension Vault {
-    /// The send confirmed that CloudKit saved this Mac's version of the item, under `wrapEpoch` with
-    /// these system fields. Returns false when no version with that digest awaits confirmation.
+    /// CloudKit saved this Mac's version of the item, under `wrapEpoch` with these system fields. Returns false when no
+    /// version with that digest awaits confirmation. Whatever was set aside under the record's name has been replaced.
     @discardableResult
-    package func confirmSyncVersion(itemID: SyncID, digest: SyncDigest, wrapEpoch: UInt32,
-                                    systemFields: Data?) throws -> Bool {
-        // A covered hold it closes lifts `withdrawn`, a change of reasons, so it runs under the background change.
+    package func confirmSyncVersion(itemID: SyncID, digest: SyncDigest, wrapEpoch: UInt32, systemFields: Data?,
+                                    permit: SyncPermit) throws -> Bool {
+        // A covered hold it closes lifts `withdrawn`, a change of reasons, so it runs under the background change. The
+        // permit is checked inside that one: the check holds the gate's lock, which a local change that waits for the
+        // exclusive change may hold already.
         try withSyncBackgroundChange { store in
-            try store.writeSyncTables { tables in
-                let result = try store.confirmSyncBuiltClosingHolds(tables.db, tables, itemID: itemID, digest: digest,
-                                                                    wrapEpoch: wrapEpoch, systemFields: systemFields)
-                return (result.confirmed, result.changed)
+            try permit.checked {
+                try store.writeSyncTables { tables in
+                    let result = try store.confirmSyncBuiltClosingHolds(tables.db, tables, itemID: itemID, digest: digest,
+                                                                        wrapEpoch: wrapEpoch, systemFields: systemFields)
+                    if result.confirmed { try tables.deleteSetAside(SyncRecordName.item(itemID).text) }
+                    return (result.confirmed, result.changed)
+                }
             }
         }
     }

@@ -64,8 +64,8 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
         let rotation = try await a.rotate()
         try await a.rotate()
         b.transport.pageSize = 1
-        b.transport.failNext(.fetch, with: .networkUnavailable, after: 2)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+        b.transport.failNext(.fetch, with: .other, after: 2)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         let isComplete = await b.coordinator.isComplete
         XCTAssertFalse(isComplete)
         let reached = try await b.pass.chain.tip

@@ -116,6 +116,23 @@ final class SyncHeldEncodingTests: XCTestCase {
         XCTAssertNil(try decode(SyncRecordPayload.self, [:]).restrictedBy)
     }
 
+    /// What T10b adds to a row of the send queue. A row stored before it counts as this library's, as one that no send has
+    /// carried, and as one that CloudKit has not refused.
+    func testTheQueueFieldsT10bAddsArePinned() throws {
+        let plain: [String: Any] = ["bytes": Data([4]), "epoch": 2, "restrictionOnly": false]
+        var built = try decode(SyncBuiltVersion.self, plain)
+        XCTAssertNil(built.handedOver)
+        XCTAssertNil(built.refused)
+        built.handedOver = true
+        try assertPinned(built, plain.merging(["handedOver": true]) { $1 })
+        (built.handedOver, built.refused) = (nil, true)
+        try assertPinned(built, plain.merging(["refused": true]) { $1 })
+        var payload = SyncOutboundPayload(built: try decode(SyncBuiltVersion.self, plain))
+        payload.library = item
+        try assertPinned(payload, ["built": plain, "library": item])
+        XCTAssertNil(try SyncOutboundPayload(encoded: try plist(["built": plain])).library)
+    }
+
     // MARK: Helpers
 
     private func plist(_ object: [String: Any]) throws -> Data {

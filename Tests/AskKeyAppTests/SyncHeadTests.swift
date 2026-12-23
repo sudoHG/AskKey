@@ -449,8 +449,9 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
         }
         let saved: [SyncItemVersion] = [gone, origin, branch, deletion, settled, resolved, cleanup]
         let one = try await assertLists(saved + [edited, covering, only], "before the send")
+        let permit = try await b.buildContext.permit
         for version in built {
-            try b.vault.confirmSyncVersion(itemID: version.itemID, digest: version.digest, wrapEpoch: 1, systemFields: Data())
+            try b.vault.confirmSyncVersion(itemID: version.itemID, digest: version.digest, wrapEpoch: 1, systemFields: Data(), permit: permit)
         }
         let two = try await assertLists(saved + built + [covering, only], "confirmed")
         XCTAssertGreaterThan(two.counter, one.counter)
@@ -497,8 +498,8 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
     func testNoHeadIsBuiltBeforeAnAppliedFetch() async throws {
         let macs = try await library("A", "B"), a = macs[0], b = macs[1]
         _ = try await b.coordinator.makeHead()
-        b.transport.failNext(.fetch, with: .networkUnavailable)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+        b.transport.failNext(.fetch, with: .other)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         await assertThrows(SyncCoordinatorError.notApplied) { try await b.coordinator.makeHead() }
         try await b.coordinator.refresh()
         _ = try await b.coordinator.makeHead()
