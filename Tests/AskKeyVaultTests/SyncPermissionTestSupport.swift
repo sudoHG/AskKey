@@ -136,3 +136,12 @@ class SyncPermissionTestCase: XCTestCase {
         }
     }
 }
+
+extension Vault {
+    /// Freezes or thaws as the coordinator does, for the tests that need a frozen Mac and not why it is.
+    @discardableResult
+    func setSyncFreeze(_ frozen: Bool, libraryID: SyncID) throws -> [SyncPermissionChange] {
+        let permit = SyncPermit(try DeviceUpgradeAccess(enabled: true).permit(), libraryID: libraryID, userRecordName: "synthetic-account")
+        return try setSyncFreeze(frozen ? .differs : nil, under: permit)
+    }
+}

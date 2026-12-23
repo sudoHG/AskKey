@@ -2,6 +2,20 @@ import AskKeyDevices
 import Foundation
 import GRDB
 
+/// Why this Mac holds content back in both directions (credential-sync spec → Freeze and branch choice). When several
+/// stand, the first in this order is kept.
+package enum SyncFreezeReason: String, Codable, Sendable {
+    /// The chain has a fork that nobody has decided on this Mac. Only a choice ends it.
+    case fork
+    /// The last head of a member has another statement at a position this Mac has.
+    case differs
+    /// The last head of a member is at a position that a complete fetch did not reach: this Mac may have been removed,
+    /// or changes are being held back.
+    case ahead
+    /// The same, for a head that this Mac cannot open because its record names an epoch beyond this Mac's.
+    case unopened
+}
+
 /// The `binding` row of `sync_state` (credential-sync spec → Local storage): the library this Mac
 /// syncs with, or synced with last. Every field after `libraryID` is optional, so a payload that an
 /// earlier task stored still reads.
@@ -28,6 +42,13 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
     /// The chain's tip when the departures on it were last applied to what this Mac holds. While it is another
     /// statement than `following`, a departure may still have to be, also after a crash between the two commits.
     package internal(set) var departuresSettled: Data?
+    /// Nil while content flows. `Vault.setSyncFreeze` alone changes it, together with the bound rows.
+    package internal(set) var freeze: SyncFreezeReason?
+    /// The bound rows carry the `freeze` reason, so a row bound from now on takes it too. False while Use Allow from
+    /// other Macs reads off.
+    package internal(set) var freezeCapsRows: Bool?
+    /// The statements the person chose at forks, each the child that this Mac's path continues on.
+    package internal(set) var chosen: [Data]?
 
     package init(libraryID: SyncID) {
         self.libraryID = libraryID.rawValue
@@ -45,6 +66,29 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
 
     package var isMember: Bool { state == nil || state == .member }
     package var hasEnded: Bool { !isMember && state != .joining }
+
+    /// No pass judges the freeze of a binding that has ended, so nothing may act on it any more, as a change of Use Allow
+    /// from other Macs would. The bound rows keep their `freeze` reason until the person chooses a permission.
+    mutating func end(as state: State) {
+        (self.state, freeze, freezeCapsRows) = (state, nil, nil)
+    }
+}
+
+package enum SyncChoiceCopy {
+    /// Canonical (English) reason for the system authentication behind a choice at a fork.
+    package static let reason = "choose the Mac list"
+}
+
+extension Vault {
+    /// The consent behind a choice at a fork (credential-sync spec → Freeze and branch choice): the management session
+    /// and fresh system authentication. Returns the session, which must still be open when the choice is stored.
+    package func authorizeSyncChoice(using authenticator: ManagementAuthenticator) throws -> UInt64 {
+        try requireManagementSession()
+        try authorizeManagement(authenticator, reason: SyncChoiceCopy.reason)
+        _ = try requireKey()
+        guard let session = managementSessionID else { throw VaultError.managementAuthenticationRequired }
+        return session
+    }
 }
 
 extension VaultStore {
@@ -85,6 +129,20 @@ extension SyncTables {
         try state(.binding).flatMap { try? SyncBindingPayload(encoded: $0) }
     }
 
+    /// Whether a credential bound to an item now takes the `freeze` reason. The stored state says so, because there may be
+    /// no other bound row to ask.
+    func freezesNewRows() throws -> Bool {
+        guard let binding = try binding(), binding.isMember else { return false }
+        return binding.freeze != nil && binding.freezeCapsRows == true
+    }
+
+    /// The freeze as the bound rows have it from this transaction on. Without a binding there is nothing to keep it in.
+    func saveFreeze(_ reason: SyncFreezeReason?, capsRows: Bool) throws {
+        guard var binding = try binding() else { return }
+        (binding.freeze, binding.freezeCapsRows) = (reason, reason == nil ? nil : capsRows)
+        try setState(.binding, binding.encoded())
+    }
+
     /// The binding `id` names, or `bindingEnded` once it has ended or another one replaced it.
     func liveBinding(_ id: Data) throws -> SyncBindingPayload {
         guard let binding = try binding(), binding.id == id, !binding.hasEnded else { throw SyncStorageError.bindingEnded }
@@ -95,7 +153,7 @@ extension SyncTables {
     func endBinding(_ state: SyncBindingPayload.State) throws {
         guard var binding = try binding() else { return try deleteState(.binding) }
         guard !binding.hasEnded else { return }
-        binding.state = state
+        binding.end(as: state)
         try setState(.binding, binding.encoded())
     }
 }

@@ -47,8 +47,8 @@ extension SyncCoordinator {
             let rows = try self.vault.syncChainRows(binding: self.bindingID)
             let tag = SyncEnrollmentDerivation.enrollmentTag(transcript: transcript)
             for row in rows.staged where row.name.hasPrefix("s_") {
-                // `u8(count) ‖ var(envelope) * count`, and an Add issues exactly one.
-                guard let record = try self.load(row).record, record.enrollmentTag == tag.rawValue,
+                // `u8(count) ‖ var(envelope) * count`, and an Add issues exactly one. The next scan stages a damaged row anew.
+                guard let record = try SyncChainPass.readable(row, self.load)?.record, record.enrollmentTag == tag.rawValue,
                       let field = record.envelopes, field.first == 1, let envelope = try? SyncEnvelope(bytes: field.dropFirst(5)),
                       let opened = try? envelope.open(identity: self.identity, purpose: .member, transcript: transcript,
                                                       libraryID: self.libraryID),
@@ -84,25 +84,30 @@ extension SyncCoordinator {
     func append(approvedBy grant: SyncSignatureGrant? = nil,
                 _ draft: @escaping @Sendable (SyncChainPass) throws -> SyncChainDraft?) async throws -> SyncStatement {
         if isFetchingSlowly, hasFetched { transport.cancelAll() }
-        return try await serialized { permit in
-            _ = try await self.send(permit, grant)
-            try await self.read(permit)
-            let untold = self.settled
-            for _ in 0..<Self.sendAttempts {
-                if self.pass?.needsNewerVersion == true { throw SyncCoordinatorError.needsNewerVersion }
-                guard let pass = self.pass, pass.update.ended == nil, let derived = try draft(pass) else {
-                    throw SyncCoordinatorError.changeNoLongerApplies
-                }
-                if pass.chain.stopsAtFork { throw SyncCoordinatorError.forkOpen }
-                try await self.store(derived, after: pass.chain.state, as: pass.update.admission,
-                                     membershipKey: pass.keyring.membershipKey, grant, permit)
-                if let statement = try await self.send(permit, grant) {
-                    self.settled = untold
-                    return statement
-                }
+        return try await serialized { try await self.append($0, approvedBy: grant, draft) }
+    }
+
+    /// The same as a step of an operation that runs under `permit`.
+    @discardableResult
+    func append(_ permit: SyncPermit, approvedBy grant: SyncSignatureGrant? = nil,
+                _ draft: (SyncChainPass) throws -> SyncChainDraft?) async throws -> SyncStatement {
+        _ = try await send(permit, grant)
+        try await read(permit)
+        let untold = settled
+        for _ in 0..<Self.sendAttempts {
+            if pass?.needsNewerVersion == true { throw SyncCoordinatorError.needsNewerVersion }
+            guard let pass, pass.update.ended == nil, let derived = try draft(pass) else {
+                throw SyncCoordinatorError.changeNoLongerApplies
             }
-            throw SyncCoordinatorError.tipKeepsMoving
+            if pass.chain.stopsAtFork { throw SyncCoordinatorError.forkOpen }
+            try await store(derived, after: pass.chain.state, as: pass.update.admission,
+                            membershipKey: pass.keyring.membershipKey, grant, permit)
+            if let statement = try await send(permit, grant) {
+                settled = untold
+                return statement
+            }
         }
+        throw SyncCoordinatorError.tipKeepsMoving
     }
 
     /// Finishes the append that an earlier call, or an earlier run of the App, stored, and signs nothing.

@@ -173,8 +173,8 @@ extension VaultStore {
         var state = SyncPermissionState(base: SyncPermissionTable.appliedBase(theirs.permission, allowRemote: rows.allowRemote),
                                         synced: theirs.permission)
         if hidden { state.choose(.hidden) }
-        // A row a choice creates while frozen takes the freeze, read before it is bound (Fable R1-8).
-        if try tables.boundRowsAreFrozen() { state.add(.freeze) }
+        // A row a choice creates while frozen takes the freeze (Fable R1-8).
+        if try tables.freezesNewRows() { state.add(.freeze) }
         row.permission = state.effective.rawValue
         try recycleClock(tables, &row, previous: nil, now: rows.now)
         try credentialForPersistence(row).insert(tables.db)

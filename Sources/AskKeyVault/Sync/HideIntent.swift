@@ -52,7 +52,7 @@ extension SyncTables {
               state.hasHideIntent, state.restricted == nil,
               try builtVersion(itemID) == nil, try pendingIntent(itemID) == nil,
               // A row that does not read counts as an open decision, so it never aborts a person's Hide (#467 Fable R2-1).
-              (try? hasOpenDecision(record)) == false,
+              (try? hasOpenDecision(record)) == false, try scannedRows(.held).allSatisfy({ $0.opened != nil }),
               let applied = try? record.payload.applied?.version(),
               let current = try? Self.credential(of: applied),
               state.fulfillHideIntent(confirmedCurrent: current.permission) else { return }

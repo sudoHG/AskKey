@@ -136,8 +136,8 @@ extension VaultStore {
             state.applyVersion(permission: arriving.permission, allowRemote: rows.allowRemote)
             // The item's undecided holds and other open collisions, as a binding an apply creates takes them.
             try tables.attachOpenDecisions(of: itemID, to: &state)
-            // A row created while frozen takes the freeze, read before it is bound (Fable R1-8).
-            if try tables.boundRowsAreFrozen() { state.add(.freeze) }
+            // A row created while frozen takes the freeze (Fable R1-8).
+            if try tables.freezesNewRows() { state.add(.freeze) }
         }
         let previous = try id.flatMap { try CredentialRecord.fetchOne(tables.db, key: $0).map(authenticatedCredential) }
         row.id = id ?? UUID().uuidString

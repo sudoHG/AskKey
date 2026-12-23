@@ -171,18 +171,24 @@ final class SyncRestrictionReasonTests: SyncPermissionTestCase {
         XCTAssertEqual(try library.row(id), .hidden)
     }
 
+    /// It stops neither a freeze nor a thaw for the others (#479).
     func testASyncRowThatDoesNotOpenRefusesChangesAndKeepsTheRow() throws {
         let library = try makeLibrary()
-        let id = try allowed(library)
+        let id = try allowed(library), other = try library.create("SYNTHETIC-READABLE", .allowed)
         try library.vault.setSyncFreeze(true, libraryID: library.libraryID)
-        try library.store.db.write { try $0.execute(sql: #"UPDATE "sync_records" SET "sealed" = x'00'"#) }
+        try library.store.db.write {
+            try $0.execute(sql: #"UPDATE "sync_records" SET "sealed" = x'00' WHERE "credential_id" = ?"#, arguments: [id])
+        }
         let refused = SyncStorageError.rowRefused(table: SyncTable.records.rawValue)
         XCTAssertThrowsError(try library.vault.updateCredentialPermission(id: id, permission: .allowed, using: .allow)) {
             XCTAssertEqual($0 as? SyncStorageError, refused)
         }
-        XCTAssertThrowsError(try library.vault.setSyncFreeze(false, libraryID: library.libraryID))
-        XCTAssertEqual(try library.row(id), .ask)
-        XCTAssertEqual(try library.agent(id), .approval, "readers keep the stored row")
+        for (frozen, view) in [(false, AgentView.allowed), (true, .approval), (false, .allowed)] {
+            try library.vault.setSyncFreeze(frozen, libraryID: library.libraryID)
+            XCTAssertEqual(try library.agent(other), view, "frozen: \(frozen)")
+            XCTAssertEqual(try library.row(id), .ask)
+            XCTAssertEqual(try library.agent(id), .approval, "readers keep the stored row")
+        }
     }
 
     /// For the freeze cap alone, only a value that reads explicitly off keeps Allow; a

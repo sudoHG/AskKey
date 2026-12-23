@@ -194,21 +194,21 @@ final class SyncPermissionTests: SyncPermissionTestCase {
 
         let reasons = AuthenticationReasons()
         let denying = ManagementAuthenticator { reasons.append($0); return false }
-        XCTAssertThrowsError(try library.vault.turnOnSyncAllowRemote(libraryID: library.libraryID, frozen: false,
-                                                                    using: denying))
+        XCTAssertThrowsError(try library.vault.turnOnSyncAllowRemote(libraryID: library.libraryID, using: denying))
         XCTAssertEqual(reasons.values, [SyncPermissionCopy.turnOnReason])
         XCTAssertEqual(try library.vault.syncAllowRemote(libraryID: library.libraryID), .off)
         library.vault.endManagementSession()
-        XCTAssertThrowsError(try library.vault.turnOnSyncAllowRemote(libraryID: library.libraryID, frozen: false,
-                                                                    using: .allow))
+        XCTAssertThrowsError(try library.vault.turnOnSyncAllowRemote(libraryID: library.libraryID, using: .allow))
         XCTAssertEqual(try [own, remote].map(library.agent), [.allowed, .approval], "nothing changed")
 
         try library.vault.beginManagementSession(using: .allow)
+        try library.vault.setSyncFreeze(true, libraryID: library.libraryID)
+        XCTAssertEqual(try [own, remote].map(library.agent), [.allowed, .approval], "the setting reads off, so nothing is capped")
         var basesWhenWritten: [CredentialPermission] = []
         library.library.keys.afterDeviceMutation = { account in
             if account == .syncAllowRemote { basesWhenWritten = try [own, remote].map { try library.state($0).base } }
         }
-        try library.vault.turnOnSyncAllowRemote(libraryID: library.libraryID, frozen: true, using: .allow)
+        try library.vault.turnOnSyncAllowRemote(libraryID: library.libraryID, using: .allow)
         library.library.keys.afterDeviceMutation = nil
         XCTAssertEqual(basesWhenWritten, [.allowed, .ask], "the Keychain value comes first")
         XCTAssertEqual(try [own, remote].map { try library.state($0).base }, [.ask, .allowed],
@@ -224,14 +224,14 @@ final class SyncPermissionTests: SyncPermissionTestCase {
         try library.bind([id])
         try library.applyRemote(id, .allowed)
         XCTAssertEqual(try library.agent(id), .allowed)
-        try library.vault.turnOffSyncAllowRemote(libraryID: library.libraryID, frozen: false)
+        try library.vault.turnOffSyncAllowRemote(libraryID: library.libraryID)
         XCTAssertEqual(try library.vault.syncAllowRemote(libraryID: library.libraryID), .off)
         XCTAssertEqual(try library.agent(id), .allowed, "the current permission becomes this Mac's own")
         try library.applyRemote(id, .allowed, allowRemote: false)
         XCTAssertEqual(try library.agent(id), .approval, "any later remote version resets that Allow")
 
         library.vault.endManagementSession()
-        XCTAssertThrowsError(try library.vault.turnOffSyncAllowRemote(libraryID: library.libraryID, frozen: false))
+        XCTAssertThrowsError(try library.vault.turnOffSyncAllowRemote(libraryID: library.libraryID))
     }
 
     func testTurningTheSettingOffWhileFrozenLowersAllowBasesBeforeTheFreezeLifts() throws {
@@ -246,7 +246,7 @@ final class SyncPermissionTests: SyncPermissionTestCase {
         library.library.keys.afterDeviceMutation = { account in
             if account == .syncAllowRemote { whenWritten = try library.state(allow) }
         }
-        try library.vault.turnOffSyncAllowRemote(libraryID: library.libraryID, frozen: true)
+        try library.vault.turnOffSyncAllowRemote(libraryID: library.libraryID)
         library.library.keys.afterDeviceMutation = nil
         XCTAssertEqual(whenWritten?.base, .ask, "the Allow base is lowered first")
         XCTAssertEqual(whenWritten?.contains(.freeze), true, "and the freeze lifts only after the setting reads off")
@@ -264,7 +264,7 @@ final class SyncPermissionTests: SyncPermissionTestCase {
         try library.bind([id])
         try library.vault.setSyncFreeze(true, libraryID: library.libraryID)
         library.library.keys.deviceItemFailure = CancellationError()
-        XCTAssertThrowsError(try library.vault.turnOffSyncAllowRemote(libraryID: library.libraryID, frozen: true))
+        XCTAssertThrowsError(try library.vault.turnOffSyncAllowRemote(libraryID: library.libraryID))
         library.library.keys.deviceItemFailure = nil
         XCTAssertTrue(try library.vault.syncAllowRemote(libraryID: library.libraryID).isOn)
         XCTAssertEqual(try library.state(id).reasons, [.freeze], "still frozen with the setting on")

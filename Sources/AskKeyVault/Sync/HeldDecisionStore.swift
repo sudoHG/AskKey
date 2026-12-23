@@ -64,7 +64,7 @@ extension VaultStore {
             updated.remove(.withdrawn, source: source)
             if previous == nil {
                 for other in try tables.undecidedHolds(on: version.itemID) { updated.openHold(source: other) }
-                if try tables.boundRowsAreFrozen() { updated.add(.freeze) }
+                if try tables.freezesNewRows() { updated.add(.freeze) }
             }
             row.id = record.credentialID ?? UUID().uuidString
             row.permission = updated.effective.rawValue

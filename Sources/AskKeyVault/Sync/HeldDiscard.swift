@@ -110,7 +110,7 @@ extension SyncTables {
     /// covering move did not reach (a T9c follow-up).
     func isBasedOnHeld(_ intent: SyncIntent) throws -> Bool {
         guard let raw = intent.base?.digest, let digest = SyncDigest(rawValue: raw) else { return false }
-        return try heldRow(itemID: try intent.item, digest: digest)?.reason == .endedAdmission
+        return try heldReason(itemID: try intent.item, digest: digest) == .endedAdmission
     }
 
     /// This Mac's unsent change of a credential item as one intent, taken out of the queue (`waitingSend`).

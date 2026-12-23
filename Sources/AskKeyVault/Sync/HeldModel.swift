@@ -54,10 +54,30 @@ struct SyncHeldRow {
 }
 
 extension SyncTables {
-    /// Every held row, or those held for `reason`, in key order.
-    func heldRows(reason: SyncHeldReason? = nil) throws -> [SyncHeldRow] {
-        let filter: [String: DatabaseValueConvertible?] = reason.map { ["reason": $0.rawValue] } ?? [:]
-        return try rows(.held, where: filter).map(Self.heldRow)
+    /// The held rows that open, or those of `reason` or of `itemID` among them, in key order. One that does not open is
+    /// passed over, so that it never stops a pass: its digest stays excluded (`heldDigests`), and the version is held
+    /// anew when it arrives again.
+    func heldRows(reason: SyncHeldReason? = nil, on itemID: SyncID? = nil) throws -> [SyncHeldRow] {
+        var filter: [String: DatabaseValueConvertible?] = [:]
+        if let reason { filter["reason"] = reason.rawValue }
+        if let itemID { filter["item_id"] = itemID.rawValue }
+        return try scannedRows(.held, where: filter).compactMap { scanned in
+            try scanned.opened.flatMap { row in try ifReadable { try Self.heldRow(row) } }
+        }
+    }
+
+    /// The items of the held rows that `heldRows` passes over, in key order.
+    func unreadableHolds() throws -> [SyncID] {
+        let items = try scannedRows(.held).filter { scanned in
+            try scanned.opened.flatMap { row in try ifReadable { try Self.heldRow(row) } } == nil
+        }
+        return Set(items.compactMap { Data.fromDatabaseValue($0.columns[0]).flatMap(SyncID.init(rawValue:)) }).sorted()
+    }
+
+    /// Why this version is held, by the plaintext columns, so also when its row does not open.
+    func heldReason(itemID: SyncID, digest: SyncDigest) throws -> SyncHeldReason? {
+        try scannedRows(.held, where: ["item_id": itemID.rawValue, "digest": digest.rawValue]).first
+            .flatMap { Int64.fromDatabaseValue($0.columns[2]) }.flatMap(SyncHeldReason.init(rawValue:))
     }
 
     func heldRow(itemID: SyncID, digest: SyncDigest) throws -> SyncHeldRow? {
@@ -87,7 +107,8 @@ extension SyncTables {
     /// the same one any system fields it carries, as the wrapping rule refreshes an applied version (#457 Fable
     /// R1-6); under an older one nothing changes. Its decision stays.
     func refreshHeldWrapping(_ item: SyncInboundItem) throws {
-        guard var row = try heldRow(itemID: item.version.itemID, digest: item.version.digest) else { return }
+        guard var row = try ifReadable({ try heldRow(itemID: item.version.itemID, digest: item.version.digest) }) ?? nil
+        else { return }
         let stored = row.arrival.version
         let newer = item.wrapEpoch > stored.wrapEpoch
         let fields = item.wrapEpoch == stored.wrapEpoch && item.systemFields != nil && item.systemFields != stored.systemFields
@@ -99,13 +120,13 @@ extension SyncTables {
     /// Whether this version is held from an ended admission, decided or not: it is not eligible here, and only
     /// Keep re-signs its content.
     func isHeldFromEndedAdmission(_ version: SyncItemVersion) throws -> Bool {
-        try heldRow(itemID: version.itemID, digest: version.digest)?.reason == .endedAdmission
+        try heldReason(itemID: version.itemID, digest: version.digest) == .endedAdmission
     }
 
-    /// Whether this version is held from an ended admission and not decided yet.
+    /// Whether this version is held from an ended admission and not decided yet, as one whose row does not open counts.
     func isUndecidedHeld(_ version: SyncItemVersion) throws -> Bool {
-        guard let row = try heldRow(itemID: version.itemID, digest: version.digest) else { return false }
-        return row.reason == .endedAdmission && !row.arrival.decided
+        guard try isHeldFromEndedAdmission(version) else { return false }
+        return try ifReadable { try heldRow(itemID: version.itemID, digest: version.digest)?.arrival.decided } != true
     }
 
     /// This Mac's newest eligible version of the record (credential-sync spec → Holds: "this Mac's newest
@@ -145,7 +166,8 @@ extension SyncTables {
     func isCoveringIntent(_ intent: SyncIntent) throws -> Bool {
         if intent.decision != nil { return true }
         guard let base = intent.base, let item = SyncID(rawValue: intent.itemID), let digest = SyncDigest(rawValue: base.digest),
-              let row = try heldRow(itemID: item, digest: digest), row.arrival.decided else { return false }
+              let row = try ifReadable({ try heldRow(itemID: item, digest: digest) }) ?? nil, row.arrival.decided
+        else { return false }
         return row.arrival.decision == .keep || row.arrival.decision == .discard
     }
 
@@ -184,8 +206,7 @@ extension SyncTables {
 
     /// The undecided holds from ended admissions on the item itself, not on its branches.
     func undecidedHeld(on itemID: SyncID) throws -> [SyncHeldRow] {
-        try rows(.held, where: ["item_id": itemID.rawValue, "reason": SyncHeldReason.endedAdmission.rawValue])
-            .map(Self.heldRow).filter { !$0.arrival.decided }
+        try heldRows(reason: .endedAdmission, on: itemID).filter { !$0.arrival.decided }
     }
 
     /// A covering vector's base (credential-sync spec → Holds): the pointwise maximum of the held versions and

@@ -103,10 +103,6 @@ actor SyncCoordinator {
     /// that is not a member yet, which applies nothing.
     var isApplied: Bool { isComplete && (try? items.get().isApplied) == true }
 
-    /// The one place that says whether content is frozen, until T9c keeps a freeze and its reason: while a fork is open,
-    /// or while a member's last head has another statement at a position this Mac knows.
-    var isFrozen: Bool { pass.map { $0.chain.hasOpenFork || $0.evidence.values.contains(.differs) } ?? false }
-
     /// What there is to say about sync now. It asks nobody and changes nothing, but it opens every stored row, so ask
     /// after a fetch and not all the time.
     var status: SyncStatus {
@@ -119,16 +115,25 @@ actor SyncCoordinator {
             return SyncStatus(
                 account: isBound.map { $0 ? .bound : .other } ?? .unverified, fetchFailure: fetchFailure, isOverQuota: isOverQuota,
                 isSlow: fetchLimit > SyncTransportDeadline.standard, lastSync: stored.lastSync,
-                needsNewerVersion: pass?.needsNewerVersion ?? false,
+                freeze: stored.freeze, needsNewerVersion: pass?.needsNewerVersion ?? false,
                 newerFormatCount: (report?.newerFormats ?? 0) + stored.newerContentCount, setAsideCount: stored.setAsideCount,
                 undecidedCount: report?.undecided ?? 0,
                 failing: stored.failures.filter { $0.value >= SyncItemPass.failureLimit }.keys.sorted(),
                 failedOfferCount: report?.failedOffers ?? 0, unreadableItems: stored.unreadableItems,
-                unreadableHeads: stored.unreadableHeads, isCounterMarkRefused: report?.isCounterMarkRefused ?? false,
-                isStorageFailing: isStorageFailing,
+                unreadableHeads: stored.unreadableHeads, unreadableHolds: stored.unreadableHolds,
+                isCounterMarkRefused: report?.isCounterMarkRefused ?? false, isStorageFailing: isStorageFailing,
                 missingChanges: isWaiting ? [] : Set(missing.filter { _, items in
                     items.values.contains { now.timeIntervalSince($0) >= SyncStatus.missingWait }
                 }.keys))
+        }
+    }
+
+    /// What the person has to choose between, the first fork first; empty without an open one. It asks nobody and changes
+    /// nothing.
+    var openForks: [SyncOpenFork] {
+        get throws {
+            guard let pass, pass.chain.hasOpenFork else { return [] }
+            return try pass.openForks(try vault.syncChainRows(binding: bindingID), limit: budget, load: load, identity: identity)
         }
     }
 
@@ -150,6 +155,7 @@ actor SyncCoordinator {
     func refresh(beforeSend: Bool = false) async throws {
         try await serialized {
             try await self.read($0, within: beforeSend ? SyncTransportDeadline.standard : self.fetchLimit)
+            try await self.rotateIfDue($0)
             _ = try self.items.get()
         }
     }
@@ -218,14 +224,17 @@ actor SyncCoordinator {
             }
         } catch { failure = error }
         if let own = try vault.syncBinding()?.admission.flatMap(SyncDigest.init(rawValue:)) {
-            do { try follow(permit, admission: own) } catch { throw failure ?? error }
+            do {
+                try follow(permit, admission: own)
+                if failure == nil { failure = try await readAgain(permit, admission: own) }
+            } catch { throw failure ?? error }
         }
         if failure == nil, pass?.update.ended == nil {
             // The binding may have ended after the last page was staged, which the transport does not notice.
             try permit.checked {}
             completed = permit
         }
-        applyItems(permit) { try $0.run() }
+        applyStaged(permit)
         if let failure { throw failure }
     }
 
@@ -258,18 +267,23 @@ actor SyncCoordinator {
         }
     }
 
+    /// After a choice at a fork, or the Rotate that it owed: what waited for either applies, and is built.
+    func applyStaged(_ permit: SyncPermit) { applyItems(permit) { try $0.run() } }
+
     /// Reads the staged heads and runs the item pass, or a step of it, after a commit of the chain, on a Mac that is a
     /// member and still is one.
     private func applyItems(_ permit: SyncPermit, _ step: (SyncItemPass) throws -> SyncItemPass.Report?) {
         do {
             guard let pass, try vault.syncBinding()?.isMember == true else { return }
+            let freeze = try SyncFreeze(vault: vault, permit: permit, chain: pass, isComplete: completed != nil)
+            try freeze.begin()
             let heads = SyncHeadPass(vault: vault, binding: bindingID, permit: permit, chain: pass, isComplete: completed != nil,
                                      budget: budget)
             let undecided = try heads.run()
             try heads.checkBranches()
             guard var report = try step(SyncItemPass(
                 vault: vault, binding: bindingID, permit: permit, identity: identity, counters: counters, chain: pass,
-                isFrozen: isFrozen, isComplete: completed != nil, budget: budget)) else { return }
+                freeze: freeze, isComplete: completed != nil, budget: budget)) else { return }
             try heads.checkBranches()
             report.undecided += undecided
             if report.isProcessed { processedPages = vault.deviceAccess.serialized { sink.pages } }
@@ -293,23 +307,29 @@ actor SyncCoordinator {
     func load(_ row: SyncStagedRow) throws -> SyncStagedRecord { try vault.syncStagedRecord(row, binding: bindingID) }
 
     /// Computes the next pass outside the gate lock, and commits it only if `isAcceptable`: one for each window of the
-    /// staged statements, which is one as a rule.
+    /// staged statements, which is one as a rule. Only the last counts (`SyncChainPass`). `child` is a branch the person
+    /// has chosen.
     func follow(_ permit: SyncPermit, admission: SyncDigest, arriving: SyncFetchedRecord? = nil, opening own: SyncOwnEnvelope? = nil,
-                if isAcceptable: (SyncChainPass) -> Bool = { _ in true }) throws {
-        var rows = try vault.syncChainRows(binding: bindingID), earlier: SyncChainPass?
-        for window in try SyncChainPass.windows(rows, limit: budget, load: load, admission: admission, opening: own, after: pass,
-                                                identity: identity) {
-            if earlier != nil { rows = try vault.syncChainRows(binding: bindingID) }
-            var next = try SyncChainPass(rows, window: window, load: load, admission: admission, arriving: arriving, opening: own,
-                                         after: pass, identity: identity)
+                choosing child: SyncDigest? = nil, if isAcceptable: (SyncChainPass) -> Bool = { _ in true }) throws {
+        var rows = try vault.syncChainRows(binding: bindingID), last: SyncChainPass?
+        let windows = try SyncChainPass.windows(rows, limit: budget, load: load, admission: admission, opening: own, after: pass,
+                                                identity: identity)
+        for (index, window) in windows.enumerated() {
+            if last != nil { rows = try vault.syncChainRows(binding: bindingID) }
+            var next = try SyncChainPass(rows, window: window, isLast: index == windows.count - 1, continuing: last, load: load,
+                                         admission: admission, arriving: arriving, opening: own, choosing: child, after: pass,
+                                         identity: identity)
             guard isAcceptable(next) else { return }
             try permit.checked { try vault.updateSyncChain(next.update, binding: bindingID) }
             next.update.statements = []
-            if let earlier { next.follow(earlier) }
-            (pass, earlier) = (next, next)
-            if next.update.ended != nil { break }
+            last = next
         }
-        guard let appended = earlier?.update.appended else { return }
+        pass = last
+        if last?.update.dropsAppend == true {
+            for grant in grants { grant.end() }
+            grants = []
+        }
+        guard let appended = last?.update.appended else { return }
         for grant in grants { grant.complete(appended.body) }
         (grants, settled) = ([], appended)
     }

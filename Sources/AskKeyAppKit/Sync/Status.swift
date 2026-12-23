@@ -26,6 +26,9 @@ struct SyncStatus: Equatable, Sendable {
     var isSlow: Bool
     /// When a complete fetch was last applied, also by an earlier run of the App.
     var lastSync: Date?
+    /// Why content is held back in both directions; nil while it flows. With a fork the person has to choose
+    /// (`SyncCoordinator.openForks`), and any other ends by itself.
+    var freeze: SyncFreezeReason?
     /// The chain goes on in a format that only an update reads, so this Mac sends nothing.
     var needsNewerVersion: Bool
     /// The item records and versions that only an update reads.
@@ -42,6 +45,8 @@ struct SyncStatus: Equatable, Sendable {
     var unreadableItems: [SyncUnreadableRecord]
     /// The members of which the last head does not open, by admission.
     var unreadableHeads: [SyncDigest]
+    /// The items with a version held here whose row does not open, which the person can decide only once it is held anew.
+    var unreadableHolds: [SyncID]
     /// The Keychain counter mark does not open, so this Mac sends nothing until its identity is reset.
     var isCounterMarkRefused: Bool
     /// The last items could not be applied, or not to their end: the storage failed.

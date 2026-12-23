@@ -77,7 +77,7 @@ extension SyncTables {
             guard intent.revision == nil, intent.action == .update, intent.resolves == nil, let base = intent.base,
                   let digest = SyncDigest(rawValue: base.digest) else { return nil }
             let onBuilt: Bool = built?.version.digest == digest
-            guard try onBuilt || heldRow(itemID: record.itemID, digest: digest)?.reason == .endedAdmission else { return nil }
+            guard try onBuilt || heldReason(itemID: record.itemID, digest: digest) == .endedAdmission else { return nil }
         }
         guard let built else {
             return pending.map { SyncWithdrawnChange(intent: $0.value, pending: $0.sequence, built: nil) }
@@ -261,8 +261,7 @@ extension SyncApplyTransaction {
             try tables.recordExposureValues(of: version, exposures: environment.eligibility.state.exposures)
         }
         let waits: [SyncApplyOutcome] = [.staged, .restricted, .awaitingOrigin, .newer, .setAside]
-        if !waits.contains(outcome), let held = try tables.heldRow(itemID: version.itemID, digest: version.digest),
-           held.reason == .newerFormat {
+        if !waits.contains(outcome), try tables.heldReason(itemID: version.itemID, digest: version.digest) == .newerFormat {
             try tables.deleteHeld(itemID: version.itemID, digest: version.digest)
         }
         // Only the record just fetched under the name replaces a set-aside one; a local re-offer never does (F R1-3).

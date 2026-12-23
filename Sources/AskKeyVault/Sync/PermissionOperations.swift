@@ -67,18 +67,27 @@ extension Vault {
         }
     }
 
-    /// Freezes or thaws every bound row. While frozen, each gets the `freeze` reason
-    /// unless Use Allow from other Macs reads exactly off: a value that cannot be read
-    /// keeps the stricter state here, as reading it as off does for applies. A thaw lifts
-    /// every `freeze` reason. Call it again after binding rows while frozen.
+    /// Freezes this Mac for `reason`, or thaws it: the binding keeps the reason, and every bound row takes or loses the
+    /// `freeze` reason, in one transaction. While frozen, each has it unless Use Allow from other Macs reads exactly off:
+    /// a value that cannot be read keeps the stricter state here, as reading it as off does for applies. A row bound
+    /// later asks the binding (`freezesNewRows`), so the same freeze again, which every pass of a frozen Mac asks for,
+    /// writes nothing.
     @discardableResult
-    package func setSyncFreeze(_ frozen: Bool, libraryID: SyncID) throws -> [SyncPermissionChange] {
-        // Read before the gate and the transaction: the read takes the device lock.
-        let readsOff = frozen && (try? syncAllowRemote(libraryID: libraryID)) == .off
-        return try changeSyncPermissions(gate: .background) { store, changes in
-            changes = try store.db.write { db in
-                try store.updateAllSyncPermissions(db) { state in
-                    if !frozen { state.removeAll(.freeze) } else if !readsOff { state.add(.freeze) }
+    package func setSyncFreeze(_ reason: SyncFreezeReason?, under permit: SyncPermit) throws -> [SyncPermissionChange] {
+        try changeSyncPermissions(gate: .background) { store, changes in
+            // Inside the exclusive change, which a change of the setting takes too, and before the transaction: the read
+            // takes the device lock. The permit is checked in here as well (`syncStepResult`).
+            let capsRows = reason != nil && (try? syncAllowRemote(libraryID: permit.libraryID)) != .off
+            changes = try permit.checked {
+                try store.db.write { db in
+                    let tables = try store.syncTables(in: db)
+                    if let binding = try tables?.binding(), binding.freeze == reason, binding.freezeCapsRows ?? false == capsRows {
+                        return []
+                    }
+                    try tables?.saveFreeze(reason, capsRows: capsRows)
+                    return try store.updateAllSyncPermissions(db) { state in
+                        if reason == nil { state.removeAll(.freeze) } else if capsRows { state.add(.freeze) }
+                    }
                 }
             }
         }
@@ -88,19 +97,21 @@ extension Vault {
     /// management session and fresh system authentication. The Keychain value is written
     /// before the commit that relies on it, so a failed commit leaves the old bases. Each
     /// base becomes its applied version's synced permission, and every bound row gets
-    /// the `freeze` reason while `frozen`.
+    /// the `freeze` reason while the binding says that this Mac is frozen. That is read in
+    /// the same transaction, since a freeze may begin or end while the person authenticates.
     @discardableResult
-    package func turnOnSyncAllowRemote(libraryID: SyncID, frozen: Bool,
-                                       using authenticator: ManagementAuthenticator) throws -> [SyncPermissionChange] {
+    package func turnOnSyncAllowRemote(libraryID: SyncID, using authenticator: ManagementAuthenticator) throws -> [SyncPermissionChange] {
         try requireManagementSession()
         try authorizeManagement(authenticator, reason: SyncPermissionCopy.turnOnReason)
         _ = try requireKey()
         try saveSyncAllowRemote(true, libraryID: libraryID)
         return try changeSyncPermissions(gate: .management) { store, changes in
             changes = try store.db.write { db in
-                try store.updateAllSyncPermissions(db) { state in
+                let tables = try store.syncTables(in: db), reason = try tables?.binding()?.freeze
+                if let reason { try tables?.saveFreeze(reason, capsRows: true) }
+                return try store.updateAllSyncPermissions(db) { state in
                     state.adoptSyncedPermission()
-                    if frozen { state.add(.freeze) }
+                    if reason != nil { state.add(.freeze) }
                 }
             }
         }
@@ -112,18 +123,21 @@ extension Vault {
     /// reasons are lifted only after the Keychain value reads off, so an interruption
     /// at any step leaves a state at least as strict.
     @discardableResult
-    package func turnOffSyncAllowRemote(libraryID: SyncID, frozen: Bool) throws -> [SyncPermissionChange] {
+    package func turnOffSyncAllowRemote(libraryID: SyncID) throws -> [SyncPermissionChange] {
         try requireManagementSession()
         _ = try requireKey()
         return try changeSyncPermissions(gate: .management) { store, changes in
             changes = try store.db.write { db in
-                try store.updateAllSyncPermissions(db) { state in
-                    if frozen || state.contains(.freeze) { state.keepFrozenPermission() }
+                let isFrozen = try store.syncTables(in: db)?.binding()?.freeze != nil
+                return try store.updateAllSyncPermissions(db) { state in
+                    if isFrozen || state.contains(.freeze) { state.keepFrozenPermission() }
                 }
             }
             try saveSyncAllowRemote(false, libraryID: libraryID)
             changes += try store.db.write { db in
-                try store.updateAllSyncPermissions(db) { $0.removeAll(.freeze) }
+                let tables = try store.syncTables(in: db)
+                if let reason = try tables?.binding()?.freeze { try tables?.saveFreeze(reason, capsRows: false) }
+                return try store.updateAllSyncPermissions(db) { $0.removeAll(.freeze) }
             }
         }
     }

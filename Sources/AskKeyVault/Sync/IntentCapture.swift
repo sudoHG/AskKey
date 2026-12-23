@@ -18,15 +18,15 @@ extension VaultStore {
     /// A credential created here (the App, an agent write, a backup import), in its insert's
     /// transaction and before the row is written: it is bound to a new item as a local create, with the
     /// permission table's state for its permission, and its create intent publishes its whole content
-    /// and recycle state. While the Mac is frozen, as the other bound rows' `freeze` reasons show, the
-    /// new binding takes the reason too, and `row` takes the effective permission.
+    /// and recycle state. While the Mac is frozen, as its binding says, the new row takes the `freeze`
+    /// reason too, and `row` takes the effective permission.
     func captureSyncCreation(_ db: Database, _ row: inout CredentialRecord, capture: SyncCapture) throws {
         guard let tables = try syncCaptureTables(db) else { return }
         guard let own = CredentialPermission(rawValue: row.permission) else {
             throw VaultError.databaseError("Credential has an unknown permission.")
         }
         var state = SyncPermissionTable.initial(.local, own: own, allowRemote: capture.allowRemote)
-        if try tables.boundRowsAreFrozen() { state.add(.freeze) }
+        if try tables.freezesNewRows() { state.add(.freeze) }
         let itemID = SyncID.random()
         try tables.save(SyncItemRecord(itemID: itemID, kind: .credential, credentialID: row.id,
                                        payload: SyncRecordPayload(permission: state)))
@@ -187,15 +187,6 @@ extension SyncTables {
               case .credential(let published)? = try? SyncItemContent(own),
               let encoded = try encodedContent(intent, record: record) else { return false }
         return try SyncObjectCoding.storedCredential(encoded).isIdentical(to: published)
-    }
-
-    /// Whether the bound rows carry the `freeze` reason. A freeze gives it to every bound row at once
-    /// (`Vault.setSyncFreeze`), so the first one, opened before it is read, tells.
-    func boundRowsAreFrozen() throws -> Bool {
-        guard let id = try String.fetchOne(db, sql: """
-            SELECT "credential_id" FROM "sync_records" WHERE "credential_id" IS NOT NULL ORDER BY "item_id" LIMIT 1
-            """) else { return false }
-        return try boundRecord(credentialID: id)?.permission().contains(.freeze) == true
     }
 }
 

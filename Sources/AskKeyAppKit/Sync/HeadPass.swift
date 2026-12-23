@@ -20,18 +20,14 @@ struct SyncHeadPass {
     func run() throws -> Int {
         let members = Dictionary(uniqueKeysWithValues: chain.chain.state.admissions.map { (SyncRecordName.head($0.member.headID).text, $0) })
         var counters = try vault.syncHeadCounters()
-        // By record name, the rows before the current one that stay, and the names whose last copy decides nothing yet.
-        var staying: [String: [Int64]] = [:], undecided = Set<String>()
+        // By record name, the rows that stay: those that the chain may still explain, and the last one that only an update
+        // reads. Only a newer head takes their place. An older copy, which the server can send again at any time, does not.
+        var undecided: [String: [Int64]] = [:], newer: [String: Int64] = [:]
         let rows = try vault.syncStagedRows(binding: binding).filter { row in
             if case .head? = SyncRecordName(text: row.name) { true } else { false }
         }
         for batch in SyncStagedRow.batches(rows, limit: budget) {
             var settlement = SyncHeadSettlement()
-            func decided(_ row: SyncStagedRow, stays: Bool = false) {
-                settlement.processed += (staying[row.name] ?? []) + (stays ? [] : [row.sequence])
-                staying[row.name] = stays ? [row.sequence] : nil
-                undecided.remove(row.name)
-            }
             func verified(_ row: SyncStagedRow) {
                 settlement.verified.insert(row.name)
                 settlement.setAside[row.name] = nil
@@ -41,21 +37,21 @@ struct SyncHeadPass {
                 case .newest(let head, let fields):
                     counters[head.memberAdmission] = head.counter
                     settlement.read[head.memberAdmission] = (head, fields)
-                    decided(row)
+                    settlement.processed += (undecided.removeValue(forKey: row.name) ?? []) + [row.sequence]
+                    settlement.processed += [newer.removeValue(forKey: row.name)].compactMap { $0 }
                     verified(row)
                 case .verified:
-                    decided(row)
+                    settlement.processed.append(row.sequence)
                     verified(row)
-                case .ignored: decided(row)
+                case .ignored, .deletion: settlement.processed.append(row.sequence)
                 case .setAside(let fields):
-                    decided(row)
+                    settlement.processed.append(row.sequence)
                     settlement.verified.remove(row.name)
                     settlement.setAside[row.name] = SyncSetAsideRecord(recordName: row.name, systemFields: fields)
-                case .newer: decided(row, stays: true)
-                case .undecided:
-                    staying[row.name, default: []].append(row.sequence)
-                    undecided.insert(row.name)
-                case .deletion: settlement.processed.append(row.sequence)
+                case .newer:
+                    // One of them is enough for the update, or a Mac that stays behind would keep every head from then on.
+                    if let earlier = newer.updateValue(row.sequence, forKey: row.name) { settlement.processed.append(earlier) }
+                case .undecided: undecided[row.name, default: []].append(row.sequence)
                 }
             }
             try permit.checked { try vault.settleSyncHeads(settlement, binding: binding) }
@@ -125,7 +121,7 @@ struct SyncHeadPass {
             return .setAside(systemFields: record.systemFields)
         }
         let counts: Bool = member.departure == nil
-            ? head.counter > counters[member.digest] ?? 0 && chain.chain.branch(of: head.chainDigest) != .rejected
+            ? head.counter > counters[member.digest] ?? 0 && !chain.rejected.contains(head.chainDigest, on: chain.chain)
             : SyncEligibility(state: state).isFinalHead(head)
         return counts ? .newest(head, systemFields: record.systemFields) : .verified
     }

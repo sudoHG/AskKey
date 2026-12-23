@@ -213,6 +213,20 @@ extension SyncResolutionTests {
         XCTAssertTrue(try library.state(copy.id).contains(.freeze))
     }
 
+    /// So does one whose name collided.
+    func testACollisionResolvedWhileFrozenTakesTheFreeze() async throws {
+        let (library, macs) = try await makeMember()
+        _ = try library.create("SYNTHETIC-TAKEN", .ask)
+        let loser = try macs.item("A", Macs.id("frozen loser"), ["A": 1], content: Macs.credential("SYNTHETIC-TAKEN", permission: .allowed))
+        XCTAssertEqual(try receive(library, macs, loser), [.collision])
+        try library.vault.setSyncFreeze(true, libraryID: library.libraryID)
+        try library.vault.resolveSyncCollision(itemID: loser.version.itemID, digest: loser.version.digest, choice: .rename("SYNTHETIC-RENAMED"),
+                                               renameSuffix: { "\($0)" }, using: .allow)
+        let id = try credentialID(library, loser.version.itemID)
+        XCTAssertTrue(try library.state(id).contains(.freeze))
+        XCTAssertEqual(try library.row(id), .ask)
+    }
+
     /// A choice made on what was shown is refused once a side or this Mac's unsent change has changed.
     func testAStaleChoiceIsRefused() async throws {
         let (library, macs) = try await makeMember()
