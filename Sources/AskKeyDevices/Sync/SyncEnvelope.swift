@@ -52,8 +52,8 @@ public struct SyncEnvelope: Hashable, Sendable {
     private static let epochEntryCount = 4 + 32
     /// One epoch: the header bytes, a 106-byte plaintext and the 16-byte tag.
     static let minimumByteCount = encapsulatedKeyRange.upperBound + 70 + epochEntryCount + 16
-    /// 255 epochs.
-    public static let maximumByteCount = minimumByteCount + 254 * epochEntryCount
+    public static let maximumEpochCount = 255
+    public static let maximumByteCount = minimumByteCount + (maximumEpochCount - 1) * epochEntryCount
 
     public let bytes: Data
     /// `H(S("envelope digest") ‖ envelope)`.
