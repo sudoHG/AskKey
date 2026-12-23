@@ -15,6 +15,8 @@ package final class VaultStore {
     var syncSchema = SyncSchemaState.unconfirmed
     /// 0004 is attempted at most once per opening; adoption keeps the outcome.
     var syncStoragePrepared = false
+    /// The Vault's own once it has adopted this store, so that a listener outlives the store.
+    var syncChanges = SyncChangeNotice()
 
     func bindCredentialAuthenticationKey(_ key: SymmetricKey?) {
         authenticationLock.lock()

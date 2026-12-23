@@ -18,7 +18,8 @@ struct SyncStatus: Equatable, Sendable {
 
     var account: Account
     /// Why the last fetch failed; nil once one succeeded. `zoneMissing` means that the library is gone from iCloud, and
-    /// `notResponding` that sync stopped until the App restarts, or until the call returns after all.
+    /// `notResponding` that sync stopped until the App restarts, or until the call returns after all. These two, and an
+    /// account that is missing, are said whichever call finds them, a send included.
     var fetchFailure: SyncTransportError?
     /// CloudKit refused the last save because the storage is full.
     var isOverQuota: Bool
@@ -51,6 +52,18 @@ struct SyncStatus: Equatable, Sendable {
     var isCounterMarkRefused: Bool
     /// The last items could not be applied, or not to their end: the storage failed.
     var isStorageFailing: Bool
+    /// The credentials, groups and branches with something that CloudKit has not confirmed yet.
+    var waitingCount: Int
+    /// How many of the library's credentials and groups CloudKit has, and how many there are: the progress of the upload
+    /// after founding.
+    var confirmedCount: Int
+    var itemCount: Int
+    /// The credentials whose newest change goes nowhere by itself, by credential ID, and why.
+    var notSynced: [String: SyncNotSyncedReason]
+    /// The rows of the send queue that do not open. What they held is not sent.
+    var unreadableSendCount: Int
+    /// A version could not be built, so a change stays here until the next try.
+    var isBuildFailing: Bool
     /// The members with changes that have not arrived, by admission: their last head lists a version that is still not
     /// here ten minutes after an applied fetch of this run. It says nothing while something that was fetched is not
     /// processed yet, and it never means that anything was deleted.

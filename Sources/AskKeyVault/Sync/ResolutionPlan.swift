@@ -76,7 +76,7 @@ extension SyncTables {
             || (plan.branchID != nil && existing.value.branchID == plan.branchID) {
             try deleteOutbound(sequence: existing.sequence)
         }
-        try append(.outbound, [SyncRecordName.item(origin).text], payload: SyncOutboundPayload(plan: plan).encoded())
+        try saveOutbound(SyncOutboundPayload(plan: plan), origin)
     }
 
     /// Whether the original's resolution waits for its plan's new item to be confirmed. A new item whose create a

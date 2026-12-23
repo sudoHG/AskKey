@@ -172,13 +172,13 @@ extension SyncTables {
         return try hasStaged(SyncRecordName.item(itemID).text)
     }
 
-    fileprivate func hasStaged(_ name: String, before sequence: Int64 = .max) throws -> Bool {
+    func hasStaged(_ name: String, before sequence: Int64 = .max) throws -> Bool {
         try Bool.fetchOne(db, sql: #"SELECT EXISTS (SELECT 1 FROM "sync_inbound" WHERE "record_name" = ? AND "sequence" < ?)"#,
                           arguments: [name, sequence]) == true
     }
 
     /// The server has no record of the item. An item row that does not open keeps no usable system fields either.
-    fileprivate func forgetServerRecord(_ itemID: SyncID) throws {
+    func forgetServerRecord(_ itemID: SyncID) throws {
         do {
             guard var record = try itemRecord(itemID), record.payload.server != nil else { return }
             record.payload.server = nil

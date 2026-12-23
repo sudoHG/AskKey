@@ -205,6 +205,7 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
             XCTAssertEqual(thrown as? SyncTransportError, error, line: line)
             expected.append(limit)
             XCTAssertEqual(reads.given, expected.map { Duration.seconds($0) }, line: line)
+            if error == .networkUnavailable { b.clock.advance(by: SyncTransportWait.standard) }
         }
         for limit in [600, 1_200, 2_400, 3_600] {
             try await fetch(.networkUnavailable, within: limit)

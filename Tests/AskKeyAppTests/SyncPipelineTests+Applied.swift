@@ -32,8 +32,8 @@ extension SyncPipelineTests {
         isApplied = await applied(b)
         XCTAssertTrue(isApplied)
 
-        b.transport.failNext(.fetch, with: .networkUnavailable)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+        b.transport.failNext(.fetch, with: .other)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         isApplied = await applied(b)
         XCTAssertFalse(isApplied, "a failed fetch")
         try await b.coordinator.refresh()
@@ -47,8 +47,8 @@ extension SyncPipelineTests {
         let macs = try await library("A", "B"), a = macs[0], b = macs[1]
         for name in ["first", "second"] { insert(try await a.item(Mac.id(name), [(a, 1)], "SYNTHETIC-\(name)")) }
         b.transport.pageSize = 1
-        b.transport.failNext(.fetch, with: .networkUnavailable, after: 1)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+        b.transport.failNext(.fetch, with: .other, after: 1)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         XCTAssertEqual(try b.credentials.count, 1)
         XCTAssertEqual(try b.stagedItems, [])
         try await b.coordinator.refresh()
@@ -141,8 +141,8 @@ extension SyncPipelineTests {
         let removal = try SyncStatement(bytes: try XCTUnwrap(a.stored))
         try stage([try record(removal.recordName)], on: a)
         try await a.relaunch()
-        a.transport.failNext(.fetch, with: .networkUnavailable)
-        a.transport.failNext(.fetchRecords, with: .networkUnavailable)
+        a.transport.failNext(.fetch, with: .other)
+        a.transport.failNext(.fetchRecords, with: .other)
         let finished = try await a.coordinator.finishAppend()
         XCTAssertEqual(finished, removal)
         XCTAssertEqual(try a.vault.syncHolds().map(\.itemID), [id])
@@ -249,8 +249,8 @@ extension SyncPipelineTests {
         await hold.reached()
         _ = try await b.rotate()
         insert(try await a.item(id, [(a, 2)], "SYNTHETIC-ONE", "synthetic-remote"))
-        b.transport.failNext(.fetch, with: .networkUnavailable, after: 1)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+        b.transport.failNext(.fetch, with: .other, after: 1)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         XCTAssertEqual(try b.vault.syncConflicts().map(\.itemID), [id])
         await hold.release()
         _ = try await first
@@ -272,8 +272,8 @@ extension SyncPipelineTests {
         try b.vault.updateCredentialPermission(id: credential, expectedTag: tag, permission: .hidden, using: .allow)
         insert(try await a.item(id, [(a, 5), (c, 2)], "SYNTHETIC-ONE", "synthetic-covering"))
         // Incomplete, so that it builds no branch yet.
-        b.transport.failNext(.fetch, with: .networkUnavailable, after: 1)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+        b.transport.failNext(.fetch, with: .other, after: 1)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         XCTAssertEqual(try b.vault.syncConflicts().map(\.itemID), [id])
         insert(try await differing(a))
         try await a.remove(c.admission)
@@ -378,8 +378,8 @@ extension SyncPipelineTests {
             XCTAssertEqual(try b.vault.syncConflicts().map(\.itemID), [id], message, line: line)
             XCTAssertEqual(try b.vault.syncBuiltVersions(), [], message, line: line)
         }
-        b.transport.failNext(.fetch, with: .networkUnavailable, after: 1)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+        b.transport.failNext(.fetch, with: .other, after: 1)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         try assertNothingBuilt("an incomplete fetch")
 
         insert(try await differing(a))

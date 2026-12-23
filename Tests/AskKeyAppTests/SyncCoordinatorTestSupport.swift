@@ -13,12 +13,23 @@ final class SyncTestMac {
     nonisolated static let account = "synthetic-account"
     nonisolated static let libraryID = SyncID(rawValue: Data(repeating: 7, count: 16))!
 
-    /// Counts what the approval key signs.
+    /// Counts what the approval key signs. Its message key signs nothing while it is refused, as after an identity error.
     final class Identity: DeviceIdentity, @unchecked Sendable {
+        struct Refused: Error {}
+
         let base = SoftwareDeviceIdentity()
         private let lock = NSLock()
         private var signed = 0
+        private var refuses = false
+        private var beforeSigning: (@Sendable () -> Void)?
         var approvals: Int { lock.withLock { signed } }
+        var refusesMessageKey: Bool {
+            get { lock.withLock { refuses } }
+            set { lock.withLock { refuses = newValue } }
+        }
+
+        /// Runs before each signature of the message key.
+        func onMessageSignature(_ body: (@Sendable () -> Void)?) { lock.withLock { beforeSigning = body } }
 
         var messagePublicKey: P256.Signing.PublicKey { base.messagePublicKey }
         var agreementPublicKey: P256.KeyAgreement.PublicKey { base.agreementPublicKey }
@@ -26,7 +37,11 @@ final class SyncTestMac {
         var latticeKeys: DeviceLatticeKeys? { base.latticeKeys }
         var frozenCard: DeviceCard? { base.frozenCard }
         func decapsulate(_ encapsulation: Data) throws -> SymmetricKey { try base.decapsulate(encapsulation) }
-        func signWithMessageKey(_ data: Data) throws -> Data { try base.signWithMessageKey(data) }
+        func signWithMessageKey(_ data: Data) throws -> Data {
+            lock.withLock { beforeSigning }?()
+            if refusesMessageKey { throw Refused() }
+            return try base.signWithMessageKey(data)
+        }
         func openHPKE(_ ciphertext: Data, encapsulatedKey: Data, info: Data, preSharedKey: HPKEPreSharedKey?) throws -> Data {
             try base.openHPKE(ciphertext, encapsulatedKey: encapsulatedKey, info: info, preSharedKey: preSharedKey)
         }

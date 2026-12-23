@@ -237,7 +237,7 @@ extension SyncTables {
         guard let branch = SyncID(rawValue: plan.branchID) else {
             throw SyncStorageError.rowRefused(table: SyncTable.outbound.rawValue)
         }
-        try append(.outbound, [SyncRecordName.item(branch).text], payload: SyncOutboundPayload(held: plan).encoded())
+        try saveOutbound(SyncOutboundPayload(held: plan), branch)
     }
 
     private static func heldRow(_ row: SyncStoredRow) throws -> SyncHeldRow {

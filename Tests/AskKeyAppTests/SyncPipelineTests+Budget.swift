@@ -61,8 +61,8 @@ extension SyncPipelineTests {
         stranger.name = SyncRecordName.head(Mac.id("stranger")).text
         try stage([stranger], on: b)
         try b.write(#"UPDATE "sync_inbound" SET "sealed" = x'00' WHERE "record_name" = ?"#, [stranger.name])
-        b.transport.failNext(.fetch, with: .networkUnavailable)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+        b.transport.failNext(.fetch, with: .other)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         XCTAssertEqual(try b.vault.syncStagedRows(binding: binding).map(\.name), [stranger.name])
     }
 

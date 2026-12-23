@@ -1,0 +1,131 @@
+import AskKeyDevices
+import AskKeyVault
+import CryptoKit
+import Foundation
+
+/// One batch of the send cycle (credential-sync spec → Sending; Transport seam). A cycle (`SendCycle.swift`) is a fetch
+/// and then one turn after another, each in the coordinator's one-at-a-time order and under its own permit. A turn keeps
+/// nothing but `SyncSendState` for the next: it builds what is due and reads the queue again, so an append, a fetch or a
+/// change made meanwhile comes between two batches, and a turn that stops anywhere is made good by the next one, of this
+/// process or another. Its commits, in order, and what a stop after each leaves:
+///
+/// 1. One for each version built, which leaves it in the queue.
+/// 2. The handover: the versions of the batch are marked, and their values count as published. They stay in the queue.
+/// 3. One for each outcome. A version that CloudKit saved without this Mac's hearing of it stays in the queue too, and the
+///    fetched copy confirms it, or the one that the next send of it meets.
+///
+/// Every one of them runs under the turn's permit, and what it signs goes through `buildSyncVersions` and `makeHead`.
+extension SyncCoordinator {
+    /// Runs one turn. Returns whether another may follow at once. It throws when the permit ended, or the storage failed.
+    func sendBatch() async throws -> Bool {
+        try await serialized { permit in
+            self.sending.next = nil
+            guard let scope = self.sendScope, let pass = self.pass else { return false }
+            try self.build(pass, permit)
+            let queue = try self.vault.syncSendQueue(as: pass.update.admission, under: pass.chain.state.newestEpoch)
+                .filter { (scope == .everything || $0.restrictionOnly) && self.sending.mayOffer($0) }
+            let head = scope == .everything ? try self.headDue(pass) : nil
+            guard head != nil || !queue.isEmpty else { return false }
+            // Something is due. If a wait ends the cycle here or in this turn, the next one starts at the wait's end.
+            self.sending.next = self.clock.now()
+            if self.isWaiting { return false }
+            do {
+                let goesOn = try await self.turn(queue, head, pass, permit)
+                self.sending.next = nil
+                return goesOn
+            } catch {
+                if !self.isWaiting { self.sending.next = nil }
+                throw error
+            }
+        }
+    }
+
+    private func turn(_ queue: [SyncQueuedSend], _ head: SyncDueHead?, _ pass: SyncChainPass, _ permit: SyncPermit) async throws -> Bool {
+        // A head that a statement waits for is of the first class. Any other is of the last, before the bodies that take
+        // long: it is small, unless the library is very large.
+        if let head, head.isAwaited || (queue.first.map { !$0.restricts && $0.usesAsset } ?? true) {
+            return try await sendHead(over: head, pass, permit)
+        }
+        guard let first = queue.first else { return false }
+        if first.target == .unread { return try await readRecord(of: first, permit) }
+        return try await send(first.usesAsset ? [first] : queue.prefix { !$0.usesAsset }.filter { $0.target != .unread }, pass, permit)
+    }
+
+    /// Builds what is due. An item that fails stops only itself: the others are in the queue all the same, the next turn
+    /// tries it again, and the status says so.
+    private func build(_ pass: SyncChainPass, _ permit: SyncPermit) throws {
+        do {
+            try vault.buildSyncVersions(SyncBuildContext(
+                permit: permit, libraryID: libraryID, writerAdmission: pass.update.admission, epoch: pass.chain.state.newestEpoch,
+                identity: identity, frozen: isFrozen, nextCounter: counters.next))
+            sending.buildFailure = nil
+        } catch let ended as SyncTransportError {
+            throw ended
+        } catch {
+            sending.buildFailure = error
+        }
+    }
+
+    /// Sends as many of `sends` as one batch takes.
+    private func send(_ sends: [SyncQueuedSend], _ pass: SyncChainPass, _ permit: SyncPermit) async throws -> Bool {
+        // Sealed one at a time, because the batch says how many it takes, and all of them may be far more.
+        var rest = sends.prefix(sending.recordLimit)
+        let queue = AnyIterator<SyncOutboundRecord> {
+            while let send = rest.popFirst() {
+                do {
+                    if let record = try self.sealed(send, pass) { return record }
+                } catch { self.sending.leaveUnanswered(send, .other) }
+            }
+            return nil
+        }
+        let chosen = SyncOutboundBatch.records(from: queue)
+        let taken = sends.filter { send in chosen.saves.contains { $0.name == send.name } }
+        // The last word before the transport: a decision or a deletion may have taken a version back since it was chosen.
+        let wanted = try permit.checked { try vault.handOverSyncVersions(taken) }
+        let sent = taken.filter { wanted.contains($0.itemID) }
+        // Whatever took all of them back has announced itself, so the cycle goes round again for the rest.
+        guard !sent.isEmpty else { return false }
+        let batch = SyncOutboundBatch.records(from: chosen.saves.filter { record in sent.contains { $0.name == record.name } })
+        let outcomes = await transport.send(batch, permit: permit)
+        return try await settle(outcomes, of: sent.map(SyncSentRecord.version), permit)
+    }
+
+    /// Nil when the item no longer has that version.
+    private func sealed(_ send: SyncQueuedSend, _ pass: SyncChainPass) throws -> SyncOutboundRecord? {
+        try autoreleasepool {
+            guard let version = try vault.syncBuiltVersion(itemID: send.itemID, digest: send.digest) else { return nil }
+            let epoch = pass.chain.state.newestEpoch
+            let fields: Data? = if case .replacing(let fields) = send.target { fields } else { nil }
+            return SyncOutboundRecord(name: send.name, epoch: epoch,
+                                      body: try version.sealed(contentKey: newestContentKey(pass), wrapEpoch: epoch), systemFields: fields)
+        }
+    }
+
+    /// What every record that this Mac sends is sealed under.
+    func newestContentKey(_ pass: SyncChainPass) throws -> SymmetricKey {
+        let epoch = pass.chain.state.newestEpoch
+        guard let key = pass.keyring.epochKeys[epoch] else { throw SyncCoordinatorError.epochKeyMissing }
+        return SyncKeys.contentKey(epochKey: key, libraryID: libraryID, epoch: epoch)
+    }
+
+    /// The record that the version would replace may be one that it does not cover, so Receiving takes it in first.
+    private func readRecord(of send: SyncQueuedSend, _ permit: SyncPermit) async throws -> Bool {
+        let there: [SyncRecordName: SyncFetchedRecord]
+        do {
+            there = try await call { try await transport.fetchRecords(named: [send.name], zone: libraryID, permit: permit) }
+        } catch SyncTransportError.stalePermit {
+            throw SyncTransportError.stalePermit
+        } catch {
+            // It says nothing about the other records, unless `call` has found that nothing can be sent now.
+            if !isWaiting { sending.leaveUnanswered(send, error as? SyncTransportError ?? .other) }
+            return true
+        }
+        if let record = there[send.name] {
+            try await receive([(.version(send), record)], permit)
+        } else {
+            try permit.checked { try vault.forgetSyncServerRecord(itemID: send.itemID) }
+            sending.meet(send)
+        }
+        return true
+    }
+}

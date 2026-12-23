@@ -213,7 +213,7 @@ final class SyncApplyBatchTests: SyncConflictTestCase {
         _ = try library.vault.updateTextCredential(id: own.id, .init(name: "SYNTHETIC-SENT", value: "synthetic-sent"), using: .allow)
         let built = try XCTUnwrap(try build(library, macs).first { $0.itemID == own.item })
         XCTAssertTrue(try library.vault.confirmSyncVersion(itemID: own.item, digest: built.digest, wrapEpoch: 1,
-                                                           systemFields: Data([7])))
+                                                           systemFields: Data([7]), permit: try macs.permit))
         try assertServer(library, fetched(built, 7), "confirmed")
         XCTAssertNil(try library.vault.syncServerRecord(itemID: Macs.id("unknown")))
     }

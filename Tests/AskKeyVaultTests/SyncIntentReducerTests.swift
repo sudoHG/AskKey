@@ -132,7 +132,7 @@ final class SyncIntentReducerTests: SyncOutboundTestCase {
         _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-LARGE", value: "synthetic-value",
                                                                  privateNotes: notes), using: .allow)
         try library.vault.deleteTextCredential(id: id, using: .allow)
-        XCTAssertEqual(try library.vault.syncCredentialsNotSynced(writer: try macs.identity("Here").deviceID), [id: .tooLarge])
+        XCTAssertEqual(try library.vault.syncOutboundStatus(writer: try macs.identity("Here").deviceID).notSynced, [id: .tooLarge])
 
         let restriction = try XCTUnwrap(try build(library, macs).first)
         let content = try object(restriction.content)

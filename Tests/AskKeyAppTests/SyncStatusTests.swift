@@ -54,8 +54,8 @@ final class SyncStatusTests: SyncCoordinatorTestCase {
             XCTAssertEqual(reported, expected, message, line: line)
         }
         func failToFetch(after pages: Int) async throws {
-            b.transport.failNext(.fetch, with: .networkUnavailable, after: pages)
-            await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+            b.transport.failNext(.fetch, with: .other, after: pages)
+            await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         }
         try await failToFetch(after: 1)
         b.clock.advance(by: 600)
@@ -70,7 +70,7 @@ final class SyncStatusTests: SyncCoordinatorTestCase {
         try b.fail(Mac.id("bad"))
         insert(try await a.item(Mac.id("bad"), [(a, 2)], "SYNTHETIC-bad"))
         let coordinator = b.coordinator!, hold = b.transport.holdNext(.fetch)
-        b.transport.failNext(.fetch, with: .networkUnavailable, after: 1)
+        b.transport.failNext(.fetch, with: .other, after: 1)
         let fetch = Task { try await coordinator.refresh() }
         await hold.reached()
         try await assertReported([admission], "a fetch runs")
@@ -172,6 +172,7 @@ final class SyncStatusTests: SyncCoordinatorTestCase {
             await assertThrows(expected) { try await b.coordinator.refresh() }
             var failure = try await b.coordinator.status.fetchFailure
             XCTAssertEqual(failure, expected)
+            b.clock.advance(by: SyncTransportWait.standard)
             try await b.coordinator.refresh()
             failure = try await b.coordinator.status.fetchFailure
             XCTAssertNil(failure)
@@ -207,8 +208,8 @@ final class SyncStatusTests: SyncCoordinatorTestCase {
         }
         try await assertLastSync(start, "joined")
         b.clock.advance(by: 60)
-        b.transport.failNext(.fetch, with: .networkUnavailable)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await b.coordinator.refresh() }
+        b.transport.failNext(.fetch, with: .other)
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
         try await assertLastSync(start, "an incomplete fetch")
         try b.fail(bad)
         insert(try await a.item(bad, [(a, 1)], "SYNTHETIC-BAD"))

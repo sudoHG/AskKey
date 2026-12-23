@@ -100,7 +100,7 @@ package struct SyncChainUpdate: Sendable {
     package var statements: [(statement: SyncStatement, record: SyncFetchedRecord)] = []
     package var envelopes: [SyncOwnEnvelope] = []
     package var heads: [SyncDigest: SyncHeadRow] = [:]
-    /// The highest entry of this Mac in any head it opened.
+    /// The highest entry of this Mac in any head it opened, and the highest counter that an Add of its own names.
     package var ownCounter: UInt64 = 0
     /// The staged rows it is done with.
     package var processed: [Int64] = []
@@ -187,6 +187,8 @@ extension Vault {
             for sequence in update.processed { try tables.delete(.inbound, where: ["sequence": sequence]) }
             for record in update.setAside { try tables.mergeSetAside(record) }
             if update.appended != nil || update.dropsAppend { try tables.deleteAppend() }
+            // This Mac's head is due after an Add, and a Rotate or a choice may let the queue go on.
+            if update.appended != nil || update.chosen != nil { tables.noteChange() }
             var binding = binding
             (binding.admission, binding.following) = (update.admission.rawValue, update.following.rawValue)
             if let chosen = update.chosen { binding.chosen = (binding.chosen ?? []) + [chosen.rawValue] }

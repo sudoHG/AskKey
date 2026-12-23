@@ -141,6 +141,10 @@ package struct SyncBuiltVersion: Codable, Equatable, Sendable {
     package var withoutRevision: Bool? = nil
     /// Whether the intent it was built from chose its permission.
     package var choosesPermission: Bool? = nil
+    /// It has been handed to the transport, so CloudKit may have it, whatever the send said.
+    package var handedOver: Bool? = nil
+    /// CloudKit refused its record for its size, sent alone. The same bytes are never sent again.
+    package var refused: Bool? = nil
 
     package func version() throws -> SyncItemVersion {
         guard let version = try? SyncItemVersion(bytes: bytes) else {

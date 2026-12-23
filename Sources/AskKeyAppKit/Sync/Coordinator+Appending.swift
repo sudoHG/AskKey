@@ -27,7 +27,7 @@ extension SyncCoordinator {
                 if let chain = self.pass?.chain, chain.found.digest == own { return chain.found }
                 throw SyncCoordinatorError.changeNoLongerApplies
             }
-            try await self.transport.createZone(self.libraryID, permit: permit)
+            try await self.call { try await self.transport.createZone(self.libraryID, permit: permit) }
             if try self.vault.syncChainRows(binding: self.bindingID).append == nil {
                 let draft = SyncChainDraft(body: .found(member), epochKeys: [1: SymmetricKey(size: .bits256)])
                 try await self.store(draft, after: nil, as: .zero, membershipKey: SymmetricKey(size: .bits256), grant, permit)
@@ -79,7 +79,7 @@ extension SyncCoordinator {
     ///
     /// It does not wait for a fetch that was given longer than the standard deadline: that one is cancelled and keeps
     /// the pages it committed. Before the first complete fetch it waits, because only that longer one may ever bring the
-    /// chain that the append needs.
+    /// chain that the append needs. While CloudKit or the network asks for a wait, it says so at once and tries nothing.
     @discardableResult
     func append(approvedBy grant: SyncSignatureGrant? = nil,
                 _ draft: @escaping @Sendable (SyncChainPass) throws -> SyncChainDraft?) async throws -> SyncStatement {

@@ -6,12 +6,19 @@ public final class ManualDeviceClock: DeviceClock, @unchecked Sendable {
     private let lock = NSLock()
     private var current: Date
     private var sleepers: [UUID: (Date, AsyncStream<Void>.Continuation)] = [:]
+    private var beforeNow: (@Sendable () -> Void)?
 
     public init(_ start: Date = Date(timeIntervalSince1970: 1_800_000_000)) {
         current = start
     }
 
-    public func now() -> Date { lock.withLock { current } }
+    public func now() -> Date {
+        lock.withLock { beforeNow }?()
+        return lock.withLock { current }
+    }
+
+    /// Runs each time somebody asks for the time, on whatever asks.
+    public func onNow(_ body: (@Sendable () -> Void)?) { lock.withLock { beforeNow = body } }
 
     public func sleep(for interval: TimeInterval) async throws { advance(by: interval) }
 

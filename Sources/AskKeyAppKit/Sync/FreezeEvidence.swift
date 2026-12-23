@@ -115,6 +115,10 @@ extension SyncChainPass {
         }
         for (member, head) in heads where head.unopened.map({ rejected.gave($0, to: member) }) == true { heads[member]?.unopened = nil }
         update.heads = heads.filter { $0.value != rows.heads[$0.key] ?? .init() }
+        // This Mac's Add names a counter that its next head must reach.
+        for statement in chain.path where statement.signer == own {
+            if case .add(_, _, let counter) = statement.body { seen = max(seen, SyncCounterSource.floor(counter)) }
+        }
         update.ownCounter = seen
         return heads.reduce(into: [:]) { evidence, entry in
             let (member, head) = entry

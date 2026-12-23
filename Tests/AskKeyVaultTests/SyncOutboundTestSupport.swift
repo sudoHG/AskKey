@@ -67,9 +67,11 @@ class SyncOutboundTestCase: SyncApplyTestCase {
 
     /// Confirms each version as the send would once CloudKit saved it.
     func confirm(_ library: SyncPermissionLibrary, _ versions: [SyncItemVersion]) throws {
+        let permit = SyncPermit(try DeviceUpgradeAccess(enabled: true).permit(), libraryID: library.libraryID,
+                                userRecordName: "synthetic-account")
         for version in versions {
             XCTAssertTrue(try library.vault.confirmSyncVersion(itemID: version.itemID, digest: version.digest,
-                                                               wrapEpoch: 1, systemFields: nil))
+                                                               wrapEpoch: 1, systemFields: nil, permit: permit))
         }
     }
 

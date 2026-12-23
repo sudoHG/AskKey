@@ -501,7 +501,7 @@ public final class Vault {
             if let oldStore, oldStore !== opened.store { try oldStore.close() }
             stateLock.lock()
             _key = opened.key
-            _store = opened.store
+            (_store, opened.store.syncChanges) = (opened.store, deviceState.syncChanges)
             _policyKeyStore = keyStore
             stateLock.unlock()
             if !state.needsRecovery { removeLegacyAgentAccessRows(from: opened.store) }
