@@ -102,6 +102,27 @@ extension SyncUnconfirmedVersionTests {
         }
     }
 
+    /// What goes before new content says what the person wants now. CloudKit may have a recycling or a shorter expiry that was
+    /// taken back since, and it does not last until the content is uploaded.
+    func testWhatGoesBeforeContentTakesARestrictionBack() async throws {
+        let soon = Date(timeIntervalSince1970: 1_900_000_000), later = soon + 1_000
+        for expires in [false, true] {
+            let what = "expires: \(expires)"
+            let (library, macs) = try await makeMember(), (remote, id) = try remoteCredential(library, macs, Self.name, permission: .allowed)
+            if expires { try save(library, id, expiresAt: soon) } else { try library.vault.deleteTextCredential(id: id, using: .allow) }
+            let strict = try XCTUnwrap(sendWithoutAnswer(library, macs).first, what)
+            if !expires { try library.vault.restoreRecycledTextCredential(id: id, using: .allow) }
+            try save(library, id, value: large, .hidden, expiresAt: expires ? later : nil)
+
+            let restriction = try XCTUnwrap(build(library, macs).first, what), content = try object(restriction.content)
+            XCTAssertTrue(try waiting(library).restrictionOnly, what)
+            try assertFresh(restriction, over: [remote.version.vector, strict.vector], macs)
+            XCTAssertEqual(content.permission, .hidden, what)
+            XCTAssertNil(content.deletedAt, what)
+            XCTAssertEqual(content.expiresAt, expires ? later : nil, what)
+        }
+    }
+
     // MARK: What a cleanup waits for
 
     /// Keep the Other's, of A's branch whose content takes an asset, and a Hide. The restriction that goes first is confirmed,
@@ -158,6 +179,25 @@ extension SyncUnconfirmedVersionTests {
             try confirm(library, [mine])
             XCTAssertEqual(try build(library, macs).map(\.itemID), [branch.version.itemID], "same: \(isSame)")
         }
+    }
+
+    /// Another Mac's edit has replaced the resolution here, so the pair that the applied version names says nothing. A
+    /// restriction that goes alone from a frozen Mac carries no decision, so the cleanup does not wait for CloudKit to have it.
+    func testACleanupDoesNotWaitForARestriction() async throws {
+        let (library, macs) = try await makeMember(), (remote, id) = try remoteCredential(library, macs, Self.name, permission: .allowed)
+        let item = remote.version.itemID
+        let branch = try macs.item("A", Macs.id("branch"), ["A": 1, "B": 1], kind: .branch, origin: item,
+                                   content: Macs.credential(Self.name, value: "synthetic-a", permission: .allowed))
+        XCTAssertEqual(try receive(library, macs, branch), [.conflict])
+        try resolve(library, try conflict(library), .keepThisMacs)
+        let resolution = try XCTUnwrap(send(library, macs).first)
+        let edited = try macs.item("B", item, ["A": 1, "B": 2, "Here": resolution.vector.counter(for: here(macs))],
+                                   content: Macs.credential(Self.name, value: "synthetic-b", permission: .allowed))
+        XCTAssertEqual(try receive(library, macs, edited), [.applied])
+        try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+        XCTAssertEqual(try build(library, macs, frozen: true).map(\.itemID), [item])
+        XCTAssertTrue(try waiting(library).restrictionOnly)
+        XCTAssertEqual(try build(library, macs).map(\.itemID), [branch.version.itemID])
     }
 
     // MARK: What a Hide waits for
