@@ -61,6 +61,8 @@ actor SyncCoordinator {
     /// fetches). It is above the standard one while the connection is slow.
     private(set) var fetchLimit = SyncTransportDeadline.standard
     private var isFetchingSlowly = false
+    /// A read of this coordinator has reached the server's current state.
+    private var hasFetched = false
     /// Why the last fetch failed; nil once one succeeded.
     private var fetchFailure: SyncTransportError?
     /// CloudKit refused the last save for its quota.
@@ -235,11 +237,12 @@ actor SyncCoordinator {
     /// permit; `finishAppend` then tells whether the statement got through.
     ///
     /// It does not wait for a fetch that was given longer than the standard deadline: that one is cancelled and keeps
-    /// the pages it committed.
+    /// the pages it committed. Before the first complete fetch it waits, because only that longer one may ever bring the
+    /// chain that the append needs.
     @discardableResult
     func append(approvedBy grant: SyncSignatureGrant? = nil,
                 _ draft: @escaping @Sendable (SyncChainPass) throws -> SyncChainDraft?) async throws -> SyncStatement {
-        if isFetchingSlowly { transport.cancelAll() }
+        if isFetchingSlowly, hasFetched { transport.cancelAll() }
         return try await serialized { permit in
             _ = try await self.send(permit, grant)
             try await self.read(permit)
@@ -354,7 +357,7 @@ actor SyncCoordinator {
         isFetchingSlowly = limit > SyncTransportDeadline.standard
         do {
             try await body()
-            fetchFailure = nil
+            (fetchFailure, hasFetched) = (nil, true)
         } catch {
             fetchFailure = error as? SyncTransportError ?? .other
         }
@@ -383,6 +386,7 @@ actor SyncCoordinator {
             let heads = SyncHeadPass(vault: vault, binding: bindingID, permit: permit, chain: pass, isComplete: completed != nil,
                                      budget: budget)
             let undecided = try heads.run()
+            try heads.checkBranches()
             guard var report = try step(SyncItemPass(
                 vault: vault, binding: bindingID, permit: permit, identity: identity, counters: counters, chain: pass,
                 isFrozen: isFrozen, isComplete: completed != nil, budget: budget)) else { return }

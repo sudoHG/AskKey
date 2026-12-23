@@ -110,29 +110,19 @@ extension Vault {
     }
 
     /// What a head of this Mac's lists (credential-sync spec → Heads): for each item of `libraryID` its newest version
-    /// that CloudKit has saved, branches and tombstones included, and the branches of those that are still open. A
-    /// version built here is the applied one only once it is confirmed. One held from an ended admission is left out for
-    /// the eligible one it replaced, and an item whose row does not open is left out.
+    /// that CloudKit has saved, branches and tombstones included, and the branches of those that are still open. An item
+    /// whose row does not open is left out.
     package func syncHeadLists(libraryID: SyncID) throws -> (versions: [SyncHead.Version], branches: [SyncHead.Branch]) {
         try store.readSyncTables { tables in
             var versions: [SyncHead.Version] = []
             var branches: [SyncHead.Branch] = []
             for id in try Data.fetchAll(tables.db, sql: #"SELECT "item_id" FROM "sync_records""#).compactMap(SyncID.init(rawValue:)) {
                 try autoreleasepool {
-                    guard let record = try tables.ifReadable({ try tables.itemRecord(id) }) ?? nil else { return }
-                    for stored in [record.payload.applied, record.payload.fallback].compactMap({ $0 }) {
-                        // One that this Mac cannot tell to be free of a hold counts as held.
-                        guard let version = try tables.ifReadable({ () -> SyncItemVersion? in
-                            let version = try stored.version()
-                            return try tables.isHeldFromEndedAdmission(version) ? nil : version
-                        }) ?? nil, version.libraryID == libraryID else { continue }
-                        versions.append(.init(itemID: id, vector: version.vector, digest: version.digest))
-                        if record.payload.closed != true, let origin = version.originID,
-                           version.contentFormat != SyncItemVersion.tombstoneFormat {
-                            branches.append(.init(originID: origin, branchID: id))
-                        }
-                        return
-                    }
+                    guard let record = try tables.ifReadable({ try tables.itemRecord(id) }) ?? nil,
+                          let version = try tables.savedVersion(of: record, in: libraryID) else { return }
+                    versions.append(.init(itemID: id, vector: version.vector, digest: version.digest))
+                    // Whatever closes a branch says so, a cleanup too; a tombstone alone is an open branch of a deletion.
+                    if record.payload.closed != true, let origin = version.originID { branches.append(.init(originID: origin, branchID: id)) }
                 }
             }
             return (versions, branches)
@@ -217,6 +207,24 @@ extension SyncTables {
             }
             return origin.map { $0 != pair.originID } ?? false
         }
+    }
+
+    /// The newest version of the item that CloudKit has saved, as far as this Mac may list it. That is the applied one: a
+    /// version built here takes its place only once it is confirmed. One held from an ended admission gives way to the
+    /// eligible one it replaced. The other side of an open conflict was fetched, or is this Mac's confirmed Hide over it,
+    /// so it counts instead if it dominates that one.
+    fileprivate func savedVersion(of record: SyncItemRecord, in libraryID: SyncID) throws -> SyncItemVersion? {
+        // One that this Mac cannot tell to be free of a hold counts as held.
+        func eligible(_ stored: SyncStoredVersion) throws -> SyncItemVersion? {
+            try ifReadable { () -> SyncItemVersion? in
+                let version = try stored.version()
+                return try version.libraryID != libraryID || isHeldFromEndedAdmission(version) ? nil : version
+            } ?? nil
+        }
+        var newest = try record.payload.applied.flatMap(eligible) ?? record.payload.fallback.flatMap(eligible)
+        for side in try (record.payload.conflicts ?? []).compactMap(eligible)
+        where newest.map({ side.vector.compare($0.vector) == .dominates }) ?? true { newest = side }
+        return newest
     }
 
     /// Every version of the item that is here: applied, a conflict side or held. Nil when the item's own row does not open.

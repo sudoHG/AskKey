@@ -18,7 +18,8 @@ actor SyncSchedule {
     private let vault: Vault
     private let clock: any DeviceClock
 
-    private var running: (fetch: Task<Void, any Error>, isBeforeSend: Bool)?
+    private typealias Fetch = (fetch: Task<Void, any Error>, isBeforeSend: Bool)
+    private var running: Fetch?
     private var timer: Task<Void, Never>?
     /// When the next fetch starts, unless a trigger comes first.
     private(set) var next: Date?
@@ -55,24 +56,32 @@ actor SyncSchedule {
         want(at: max(now, lastHinted.map { $0 + Self.hintInterval } ?? now))
     }
 
-    /// Returns once a fetch that ran after this call has ended, applied or not (`SyncCoordinator.isApplied`), and throws
-    /// why it failed, or why none may start yet. It never waits longer than the standard deadline: while a fetch runs that
-    /// was given more, it throws `timedOut` at once.
+    /// Returns once a fetch has ended, applied or not (`SyncCoordinator.isApplied`), and throws why it failed, or why none
+    /// may start yet. That is the one that runs, or else a new one. A fetch that runs may have read past a change that is
+    /// in CloudKit by now, which harms no send: the server checks its change tag. It never waits longer than the standard
+    /// deadline: while a fetch runs that was given more, it throws `timedOut` at once.
     func fetchBeforeSend() async throws {
+        guard !isStopped else { throw SyncTransportError.cancelled }
         if let running {
-            let limit = await coordinator.fetchLimit
-            guard running.isBeforeSend || limit == SyncTransportDeadline.standard else { throw SyncTransportError.timedOut }
+            guard await !isSlow(running) else { throw SyncTransportError.timedOut }
             return try await running.fetch.value
         }
-        guard !isStopped else { throw SyncTransportError.cancelled }
         if let hold, hold.end > clock.now() { throw hold.reason }
         try await start(beforeSend: true).value
     }
 
-    /// An automatic purge is due on this member: it fetches first, as a send does, and purges only over an applied fetch.
+    /// An automatic purge is due on this member. It deletes for good, and no server checks it, so only a fetch that
+    /// starts after this call will do: one that runs already may have read past a restoration. Every purge that waits for
+    /// that one shares the next. None waits for a fetch that was given longer than the standard deadline; the purge is due
+    /// again in an hour.
     func purgeDue() async {
+        if let running {
+            guard await !isSlow(running) else { return }
+            _ = await running.fetch.result
+        }
         do {
             try await fetchBeforeSend()
+            guard !isStopped else { return }
             try await coordinator.purgeRecycled()
         } catch {}
     }
@@ -85,6 +94,12 @@ actor SyncSchedule {
     }
 
     // MARK: One fetch at a time
+
+    /// Whether the fetch that runs was given longer than the standard deadline.
+    private func isSlow(_ running: Fetch) async -> Bool {
+        let limit = await coordinator.fetchLimit
+        return !running.isBeforeSend && limit != SyncTransportDeadline.standard
+    }
 
     private func fetchNow() {
         if running == nil { want(at: clock.now()) }

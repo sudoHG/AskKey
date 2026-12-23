@@ -145,12 +145,17 @@ extension VaultStore {
     /// A credential with an open sync hold, conflict or collision, or whose bound
     /// row does not open, is skipped and keeps its recycle clock.
     /// On a member of a synced library nothing is purged before a fetch is applied
-    /// (`afterFetch`); this then returns nil if any credential is due.
+    /// (`afterFetch`); this then returns nil if any credential is due. After one, a
+    /// credential whose item still has a staged record is skipped too: the fetch may
+    /// have kept its restoration there by rule.
     func purgeRecycledCredentials(deletedOnOrBefore cutoff: String, afterFetch: Bool) throws -> [String]? {
         try db.write { db in
-            let records = try recycledCredentialsDue(db, cutoff: cutoff)
+            var records = try recycledCredentialsDue(db, cutoff: cutoff)
                 .filter { try allowsLocalSyncRemoval(db, credentialID: $0.id) }
-            if !afterFetch, !records.isEmpty, try isSyncMember(db) { return nil }
+            if afterFetch {
+                let tables = try syncTables(in: db)
+                records = try records.filter { try tables?.hasStagedRecord(credentialID: $0.id) != true }
+            } else if !records.isEmpty, try isSyncMember(db) { return nil }
             for record in records { _ = try authenticatedCredential(record) }
             let ids = records.map(\.id)
             try CredentialRecord.filter(ids.contains(Column("id"))).deleteAll(db)

@@ -32,16 +32,24 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
         return (macs[0], b, SyncSchedule(b.coordinator, vault: b.vault, clock: b.clock), reads)
     }
 
-    /// Waits until `count` fetches have started and the last one has ended, and says in how many seconds the next one starts.
-    private func wait(_ schedule: SyncSchedule, _ mac: Mac, for count: Int, _ reads: Reads) async -> TimeInterval? {
-        while reads.count < count { await Task.yield() }
-        var next = await schedule.next
-        while next == nil {
+    /// Lets the others run until `condition` holds, and ends the test when it still does not after twenty seconds.
+    private func until(_ what: String, line: UInt = #line, _ condition: () async throws -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(20)
+        while try await !condition() {
+            guard ContinuousClock.now < end else {
+                XCTFail("still waiting until \(what)", line: line)
+                throw CancellationError()
+            }
             await Task.yield()
-            next = await schedule.next
         }
-        XCTAssertEqual(reads.count, count)
-        return next.map { $0.timeIntervalSince(mac.clock.now()) }
+    }
+
+    /// Waits until `count` fetches have started and the last one has ended, and says in how many seconds the next one starts.
+    private func wait(_ schedule: SyncSchedule, _ mac: Mac, for count: Int, _ reads: Reads, line: UInt = #line) async throws -> TimeInterval? {
+        try await until("fetch \(count) has started", line: line) { reads.count >= count }
+        try await until("the next fetch is planned", line: line) { await schedule.next != nil }
+        XCTAssertEqual(reads.count, count, line: line)
+        return await next(schedule, mac)
     }
 
     /// The same for the wait alone, while no fetch runs.
@@ -70,7 +78,7 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
         XCTAssertNil(next)
         for (index, trigger) in triggers.enumerated() {
             await trigger.1()
-            next = await wait(schedule, b, for: index + 1, reads)
+            next = try await wait(schedule, b, for: index + 1, reads)
             XCTAssertEqual(next, 300, trigger.0)
             b.clock.advance(by: 100)
         }
@@ -79,7 +87,7 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
             next = await self.next(schedule, b)
             XCTAssertEqual(next, count == 6 ? 1 : 101)
             b.clock.advance(by: count == 6 ? 1 : 101)
-            next = await wait(schedule, b, for: count, reads)
+            next = try await wait(schedule, b, for: count, reads)
             XCTAssertEqual(next, 300)
         }
         XCTAssertEqual(reads.given, Array(repeating: standard, count: 7))
@@ -102,7 +110,7 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
             if hasHint { await schedule.syncHintReceived() }
             await hold.release()
             for send in sends { try await send.value }
-            let next = await wait(schedule, b, for: hasHint ? 2 : 1, reads)
+            let next = try await wait(schedule, b, for: hasHint ? 2 : 1, reads)
             XCTAssertEqual(next, 300)
         }
     }
@@ -111,7 +119,7 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
     func testHintsAreAnsweredAtMostEveryTenSeconds() async throws {
         let (_, b, schedule, reads) = try await scheduled()
         for _ in 0..<3 { await schedule.syncHintReceived() }
-        var next = await wait(schedule, b, for: 1, reads)
+        var next = try await wait(schedule, b, for: 1, reads)
         for _ in 0..<3 { await schedule.syncHintReceived() }
         next = await self.next(schedule, b)
         XCTAssertEqual(next, 10)
@@ -120,23 +128,23 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
         next = await self.next(schedule, b)
         XCTAssertEqual(next, 6)
         b.clock.advance(by: 6)
-        next = await wait(schedule, b, for: 2, reads)
+        next = try await wait(schedule, b, for: 2, reads)
         XCTAssertEqual(next, 300)
 
         b.clock.advance(by: 3)
         await schedule.syncHintReceived()
         await schedule.macWoke()
-        next = await wait(schedule, b, for: 3, reads)
+        next = try await wait(schedule, b, for: 3, reads)
         XCTAssertEqual(next, 300, "the wake answered the hint")
         b.clock.advance(by: 1)
         await schedule.syncHintReceived()
         next = await self.next(schedule, b)
         XCTAssertEqual(next, 9, "ten seconds after the fetch that answered the last one")
         b.clock.advance(by: 9)
-        next = await wait(schedule, b, for: 4, reads)
+        next = try await wait(schedule, b, for: 4, reads)
         b.clock.advance(by: 20)
         await schedule.syncHintReceived()
-        next = await wait(schedule, b, for: 5, reads)
+        next = try await wait(schedule, b, for: 5, reads)
         XCTAssertEqual(next, 300, "at once")
     }
 
@@ -155,7 +163,7 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
             b.transport.failNext(.fetch, with: error)
             await schedule.macWoke()
             count += 1
-            var next = await self.wait(schedule, b, for: count, reads)
+            var next = try await self.wait(schedule, b, for: count, reads)
             XCTAssertEqual(next, max(wait, 300), "\(error)")
             await schedule.macWoke()
             await schedule.syncHintReceived()
@@ -167,7 +175,7 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
             XCTAssertEqual(reads.count, count, "\(error)")
             b.clock.advance(by: 1)
             count += 1
-            next = await self.wait(schedule, b, for: count, reads)
+            next = try await self.wait(schedule, b, for: count, reads)
             XCTAssertEqual(next, 300, "\(error)")
             try await schedule.fetchBeforeSend()
             count += 1
@@ -176,9 +184,9 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
         // Another failure asks for no wait.
         b.transport.failNext(.fetch, with: .other)
         await schedule.macWoke()
-        _ = await wait(schedule, b, for: count + 1, reads)
+        _ = try await wait(schedule, b, for: count + 1, reads)
         await schedule.macWoke()
-        let next = await wait(schedule, b, for: count + 2, reads)
+        let next = try await wait(schedule, b, for: count + 2, reads)
         XCTAssertEqual(next, 300)
     }
 
@@ -239,17 +247,17 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
         let (_, b, schedule, reads) = try await scheduled()
         b.transport.failNext(.fetch, with: .timedOut)
         await schedule.macWoke()
-        _ = await wait(schedule, b, for: 1, reads)
+        _ = try await wait(schedule, b, for: 1, reads)
         let hold = b.transport.holdNext(.fetch)
         await schedule.macWoke()
         await hold.reached()
         await assertThrows(SyncTransportError.timedOut) { try await schedule.fetchBeforeSend() }
         await hold.release()
-        _ = await wait(schedule, b, for: 2, reads)
+        _ = try await wait(schedule, b, for: 2, reads)
 
         b.transport.failNext(.fetch, with: .timedOut)
         await schedule.macWoke()
-        _ = await wait(schedule, b, for: 3, reads)
+        _ = try await wait(schedule, b, for: 3, reads)
         let held = b.transport.holdNext(.fetch)
         let first = Task { try await schedule.fetchBeforeSend() }
         await held.reached()
@@ -275,7 +283,7 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
             await hold.reached()
             let append = Task { try await b.rotate() }
             if !isSlow {
-                while await coordinator.waiting.isEmpty { await Task.yield() }
+                try await until("the append waits") { await !coordinator.waiting.isEmpty }
                 await hold.release()
             }
             let statement = try await append.value, result = await fetch.result
@@ -288,6 +296,25 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
                 XCTAssertEqual(error as? SyncTransportError, .cancelled)
             }
         }
+    }
+
+    /// Before the first complete fetch it waits for that one: its own read has only the standard deadline, which was too
+    /// short.
+    func testAnAppendWaitsForASlowFirstFetch() async throws {
+        let b = try await library("A", "B")[1]
+        try await b.relaunch()
+        let coordinator = b.coordinator!
+        b.transport.failNext(.fetch, with: .timedOut)
+        await assertThrows(SyncTransportError.timedOut) { try await coordinator.refresh() }
+        let hold = b.transport.holdNext(.fetch)
+        let fetch = Task { try await coordinator.refresh() }
+        await hold.reached()
+        let append = Task { try await b.rotate() }
+        try await until("the append waits") { await !coordinator.waiting.isEmpty }
+        await hold.release()
+        try await fetch.value
+        let statement = try await append.value, tip = try await b.pass.chain.tip
+        XCTAssertEqual(tip, statement)
     }
 
     // MARK: The automatic purge
@@ -315,21 +342,71 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
         XCTAssertEqual(try b.vault.purgeExpiredRecycledCredentials(), [])
         XCTAssertEqual(try b.credentials, recycled, "nothing runs yet")
         await schedule.appLaunched()
-        _ = await wait(schedule, b, for: 2, reads)
+        _ = try await wait(schedule, b, for: 2, reads)
         XCTAssertEqual(try b.credentials, recycled, "a fetch alone purges nothing")
 
         insert(try await a.item(Mac.id("first"), [(a, 2)], "SYNTHETIC-first", "synthetic-restored"))
         XCTAssertEqual(try b.vault.purgeRecycledTextCredentials(olderThan: b.clock.now(), using: .allow), [])
-        while try b.credentials.count == 2 { await Task.yield() }
+        try await until("one is purged") { try b.credentials.count == 1 }
         XCTAssertEqual(reads.count, 3)
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-first = synthetic-restored, ask"])
+    }
+
+    /// A fetch that runs already may have read past a restoration. The purges wait for it and share the next one; while it
+    /// may take an hour, they purge nothing.
+    func testAPurgeUsesOnlyAFetchThatStartsAfterIt() async throws {
+        let (a, b, schedule, reads) = try await withExpired()
+        b.transport.failNext(.fetch, with: .timedOut)
+        await schedule.appLaunched()
+        _ = try await wait(schedule, b, for: 2, reads)
+        let slow = b.transport.holdNext(.fetch)
+        await schedule.macWoke()
+        await slow.reached()
+        await schedule.purgeDue()
+        await slow.release()
+        _ = try await wait(schedule, b, for: 3, reads)
+        XCTAssertEqual(try b.credentials, recycled)
+
+        let hold = b.transport.holdNext(.fetch)
+        await schedule.macWoke()
+        await hold.reached()
+        insert(try await a.item(Mac.id("first"), [(a, 2)], "SYNTHETIC-first", "synthetic-restored"))
+        let purges = [Task { await schedule.purgeDue() }, Task { await schedule.purgeDue() }]
+        await arrive(schedule)
+        await hold.release()
+        for purge in purges { await purge.value }
+        XCTAssertEqual(try b.credentials, ["SYNTHETIC-first = synthetic-restored, ask"])
+        XCTAssertEqual(reads.given, [600, 600, 1_200, 600, 600].map { Duration.seconds($0) })
+    }
+
+    /// An applied fetch keeps some records staged by rule, and any of them may be a restoration: its credential stays, and
+    /// the others are purged.
+    func testACredentialWithAStagedRecordIsNotPurged() async throws {
+        for isFrozen in [true, false] {
+            try await startOver()
+            let (a, b, schedule, _) = try await withExpired(), first = Mac.id("first")
+            if isFrozen { insert(try await a.head(at: 1, digest: Mac.digest("other"))) } else { try b.fail(first) }
+            insert(try await a.item(first, [(a, 2)], "SYNTHETIC-first", "synthetic-restored"))
+            if !isFrozen { for _ in 0..<3 { try await b.coordinator.refresh() } }
+            for _ in 0..<2 {
+                await schedule.purgeDue()
+                let isApplied = await b.coordinator.isApplied
+                XCTAssertTrue(isApplied, "frozen: \(isFrozen)")
+                XCTAssertEqual(try b.stagedItems, [SyncRecordName.item(first).text], "frozen: \(isFrozen)")
+                XCTAssertEqual(try b.credentials, ["SYNTHETIC-first = synthetic-value, ask (deleted)"], "frozen: \(isFrozen)")
+            }
+            if isFrozen { insert(try await a.head()) } else { try b.repair(first) }
+            await schedule.purgeDue()
+            XCTAssertEqual(try b.stagedItems, [], "frozen: \(isFrozen)")
+            XCTAssertEqual(try b.credentials, ["SYNTHETIC-first = synthetic-restored, ask"], "frozen: \(isFrozen)")
+        }
     }
 
     /// Without an applied fetch, nothing is purged: it failed, or a record of it did, or the schedule has stopped.
     func testNothingIsPurgedWithoutAnAppliedFetch() async throws {
         let (a, b, schedule, reads) = try await withExpired(), bad = Mac.id("bad")
         await schedule.appLaunched()
-        _ = await wait(schedule, b, for: 2, reads)
+        _ = try await wait(schedule, b, for: 2, reads)
         b.transport.failNext(.fetch, with: .other)
         await schedule.purgeDue()
         XCTAssertEqual(try b.credentials, recycled, "the fetch failed")
@@ -351,19 +428,31 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-bad = synthetic-value, ask"])
     }
 
+    func testAStopDuringThePurgesFetchPurgesNothing() async throws {
+        let (_, b, schedule, _) = try await withExpired(), hold = b.transport.holdNext(.fetch)
+        let purge = Task { await schedule.purgeDue() }
+        await hold.reached()
+        await schedule.stop()
+        await hold.release()
+        await purge.value
+        let isApplied = await b.coordinator.isApplied
+        XCTAssertTrue(isApplied)
+        XCTAssertEqual(try b.credentials, recycled)
+    }
+
     // MARK: Stop
 
-    /// Nothing is planned any more, neither by a trigger nor by the end of the fetch that ran.
+    /// Nothing is planned any more, neither by a trigger nor by the end of the fetch that ran, which no send joins either.
     func testAStoppedScheduleFetchesNothing() async throws {
         let (_, b, schedule, reads) = try await scheduled()
         let hold = b.transport.holdNext(.fetch)
         await schedule.appLaunched()
         await hold.reached()
-        let send = Task { try await schedule.fetchBeforeSend() }
         await schedule.stop()
+        let send = Task { try await schedule.fetchBeforeSend() }
+        await arrive(schedule)
         await hold.release()
-        // It either joined the fetch or came after the stop.
-        _ = await send.result
+        await assertThrows(SyncTransportError.cancelled) { try await send.value }
         await assertThrows(SyncTransportError.cancelled) { try await schedule.fetchBeforeSend() }
         await schedule.macWoke()
         await schedule.syncHintReceived()

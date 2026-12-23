@@ -272,6 +272,33 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
         XCTAssertEqual(try d.setAside, [SyncRecordName.head(a.member.headID).text])
     }
 
+    /// While this Mac's envelope for the epoch is missing, its key may still come, for a head of a member that left too.
+    func testAFinalHeadWaitsForAMissingEnvelope() async throws {
+        let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2]
+        var bare = try record(try await a.rotate().recordName)
+        let whole = bare
+        try await c.coordinator.refresh()
+        bare.envelopes = nil
+        insert(bare)
+        let version = try c.version(Mac.id("item"), [(c, 1)], content: Mac.content("SYNTHETIC-ONE"), epoch: 2)
+        let final = try await c.signedHead(3, listing: [version.listing]), sealed = try await c.sealed(final)
+        XCTAssertEqual(final.epoch, 2)
+        insert(sealed)
+        insert(try await c.sealed(version, epoch: 2))
+        try await c.leave(naming: final)
+        for _ in 0..<2 {
+            try await b.coordinator.refresh()
+            XCTAssertEqual(try b.stagedHeads, [sealed.name])
+            XCTAssertEqual(try b.setAside, [])
+            XCTAssertEqual(try b.credentials, [])
+        }
+        insert(whole)
+        try await b.coordinator.refresh()
+        XCTAssertEqual(try b.keptHead(final.memberAdmission), final)
+        XCTAssertEqual(try b.stagedHeads, [])
+        XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, ask"])
+    }
+
     // MARK: Branches
 
     /// A head that names another original for a branch than the branch has breaks a rule, whichever of the two came first.
@@ -304,6 +331,29 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
         insert(try await a.head(5, listing: [origins[1].listing], branches: [.init(originID: origin, branchID: other)]))
         try await b.coordinator.refresh()
         XCTAssertEqual(try b.setAside, [bad.name])
+    }
+
+    /// A final head that contradicts a branch which is here already grants nothing, not even in the pass that reads it.
+    func testAFinalHeadOverAWrongBranchPairGrantsNothing() async throws {
+        let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2], origin = Mac.id("a origin")
+        let side = try a.version(Mac.id("c branch"), [(a, 2)], kind: .branch, origin: origin, content: Mac.content("SYNTHETIC-BRANCH"))
+        insert(try await a.item(origin, [(a, 1)], "SYNTHETIC-ORIGIN"))
+        insert(try await a.sealed(side))
+        try await b.coordinator.refresh()
+        let version = try c.version(Mac.id("item"), [(c, 1)], content: Mac.content("SYNTHETIC-ONE")), before = try b.credentials
+        let final = try await c.signedHead(3, listing: [side.listing, version.listing],
+                                           branches: [.init(originID: Mac.id("b other"), branchID: side.itemID)])
+        let sealed = try await c.sealed(final)
+        insert(sealed)
+        insert(try await c.sealed(version))
+        try await c.leave(naming: final)
+        for _ in 0..<2 {
+            try await b.coordinator.refresh()
+            XCTAssertEqual(try b.setAside, [sealed.name])
+            XCTAssertNil(try b.keptHead(final.memberAdmission))
+            XCTAssertEqual(try b.stagedItems, [SyncRecordName.item(version.itemID).text])
+            XCTAssertEqual(try b.credentials, before)
+        }
     }
 
     // MARK: A damaged row
@@ -366,15 +416,19 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
         }
         let edited = try version(a, "edited", [(a, 1)]), damaged = try version(a, "damaged", [(a, 1)])
         let origin = try version(a, "origin", [(a, 1)]), branch = try version(a, "branch", [(a, 2)], kind: .branch, origin: "origin")
-        let closed = try version(a, "closed", [(a, 3)], kind: .branch, origin: "origin", isGone: true)
+        // A deletion that lost to an edit is an open branch; only a cleanup closes one.
+        let deletion = try version(a, "deletion", [(a, 3)], kind: .branch, origin: "origin", isGone: true)
         let before = try version(a, "covered", [(a, 1)]), gone = try version(a, "gone", [(a, 2)], isGone: true)
         let covering = try version(c, "covered", [(a, 1), (c, 1)]), only = try version(c, "only", [(c, 2)])
         let side = try version(c, "settled", [(a, 1), (c, 3)]), resolved = try version(a, "side", [(a, 4)], kind: .branch, origin: "settled")
         let settled = try version(a, "settled", [(a, 5), (c, 3)], resolves: [side.digest, resolved.digest])
-        let first: [SyncItemVersion] = [try version(a, "gone", [(a, 1)]), edited, damaged, origin, branch, closed, before, only, side, resolved]
+        let cut = try version(a, "tidied", [(a, 6)], kind: .branch, origin: "settled")
+        let cleanup = try version(a, "tidied", [(a, 7), (c, 3)], kind: .branch, origin: "settled", resolves: [side.digest, cut.digest], isGone: true)
+        let first: [SyncItemVersion] = [try version(a, "gone", [(a, 1)]), edited, damaged, origin, branch, deletion, before, only, side,
+                                        resolved, cut]
         for version in first { insert(try await a.sealed(version)) }
         try await b.coordinator.refresh()
-        for version in [gone, covering, settled] { insert(try await a.sealed(version)) }
+        for version in [gone, covering, settled, cleanup] { insert(try await a.sealed(version)) }
         try await b.coordinator.refresh()
         try b.edit(edited.itemID, "SYNTHETIC-edited", "synthetic-local")
         _ = try b.vault.createTextCredential(.init(name: "SYNTHETIC-LOCAL", value: "synthetic"), using: .allow)
@@ -386,13 +440,14 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
             let head = try await b.coordinator.makeHead(), chain = try await b.pass.chain
             let expected: [SyncHead.Version] = versions.map(\.listing).sorted { $0.itemID < $1.itemID }
             XCTAssertEqual(head.versions, expected, message, line: line)
-            XCTAssertEqual(head.branches, [.init(originID: origin.itemID, branchID: branch.itemID)], message, line: line)
+            let open: [SyncHead.Branch] = [branch, deletion].map { .init(originID: origin.itemID, branchID: $0.itemID) }
+            XCTAssertEqual(head.branches, open, message, line: line)
             XCTAssertEqual(head.chainDigest, chain.tip.digest, message, line: line)
             XCTAssertEqual(head.chainPosition, chain.state.position, message, line: line)
             XCTAssertEqual(head.epoch, chain.state.newestEpoch, message, line: line)
             return head
         }
-        let saved: [SyncItemVersion] = [gone, origin, branch, closed, settled, resolved]
+        let saved: [SyncItemVersion] = [gone, origin, branch, deletion, settled, resolved, cleanup]
         let one = try await assertLists(saved + [edited, covering, only], "before the send")
         for version in built {
             try b.vault.confirmSyncVersion(itemID: version.itemID, digest: version.digest, wrapEpoch: 1, systemFields: Data())
@@ -411,6 +466,30 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
         for mac in [a, b] {
             try await mac.coordinator.refresh()
             XCTAssertEqual(try mac.keptHead(b.admission), last)
+        }
+    }
+
+    /// While an edit conflict is open, CloudKit has its other side and not the version that is applied here. Of the two,
+    /// one that is withdrawn at a departure is not listed.
+    func testThisMacsHeadListsTheOtherSideOfAConflict() async throws {
+        for isByTheLeaver in [false, true] {
+            try await startOver()
+            let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2], id = Mac.id("item")
+            let (one, other) = isByTheLeaver ? (a, c) : (c, a)
+            let applied = try one.version(id, [(one, 1)], content: Mac.content("SYNTHETIC-ONE"))
+            let side = try other.version(id, [(one, 1), (other, 1)], content: Mac.content("SYNTHETIC-ONE", "synthetic-side"))
+            insert(try await one.sealed(applied))
+            try await b.coordinator.refresh()
+            try b.edit(id, "SYNTHETIC-ONE", "synthetic-local")
+            insert(try await other.sealed(side))
+            try await b.coordinator.refresh()
+            XCTAssertEqual(try b.vault.syncConflicts().map(\.itemID), [id])
+            var listed = try await b.coordinator.makeHead().versions
+            XCTAssertEqual(listed, [side.listing], "by the leaver: \(isByTheLeaver)")
+            try await a.remove(c.admission)
+            try await b.coordinator.refresh()
+            listed = try await b.coordinator.makeHead().versions
+            XCTAssertEqual(listed, [(isByTheLeaver ? applied : side).listing], "by the leaver: \(isByTheLeaver)")
         }
     }
 

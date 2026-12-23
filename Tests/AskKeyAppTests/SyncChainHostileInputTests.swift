@@ -310,6 +310,21 @@ final class SyncChainHostileInputTests: SyncCoordinatorTestCase {
         try await c.coordinator.refresh()
         XCTAssertEqual(try c.stagedHeads, [])
         XCTAssertEqual(try c.setAside, [])
+
+        // The final head that a Leave on this chain names counts, whatever the head itself says about the chain.
+        let e = try mac("E"), version = try c.version(SyncTestMac.id("item"), [(c, 1)], content: SyncTestMac.content("SYNTHETIC-ONE"))
+        try await c.add(e)
+        try await e.join(addedBy: c)
+        let final = try await c.signedHead(3, listing: [version.listing], at: theirs.position, digest: theirs.digest)
+        insert(try await c.sealed(final))
+        insert(try await c.sealed(version))
+        try await c.leave(naming: final)
+        try await e.coordinator.refresh()
+        let branch = try await e.pass.chain.branch(of: theirs.digest)
+        XCTAssertEqual(branch, .rejected)
+        XCTAssertEqual(try e.keptHead(final.memberAdmission), final)
+        XCTAssertEqual(try e.setAside, [])
+        XCTAssertEqual(try e.credentials, ["SYNTHETIC-ONE = synthetic-value, ask"])
     }
 
     /// Heads as evidence of the chain, the last of each member only, and none of a Mac that left.

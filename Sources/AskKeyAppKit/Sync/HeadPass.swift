@@ -63,7 +63,8 @@ struct SyncHeadPass {
         return undecided.count
     }
 
-    /// Once the items of a pass have applied: a head that names a wrong original for a branch that is here breaks a rule.
+    /// Before and after the items of a pass: a head that names a wrong original for a branch that is here breaks a rule. A
+    /// final head that does grants nothing in this pass, and an item of this pass may be the branch.
     func checkBranches() throws {
         try permit.checked { _ = try vault.setAsideSyncHeadsOverBranches(binding: binding) }
     }
@@ -111,14 +112,13 @@ struct SyncHeadPass {
         guard let name = record.recordName, let body = record.body else { return .setAside(systemFields: record.systemFields) }
         let state = chain.chain.state, libraryID = chain.chain.libraryID
         let key = UInt32(exactly: record.epoch).flatMap { epoch in chain.keyring.epochKeys[epoch].map { (epoch, $0) } }
-        // Nobody wraps a departed member's head again, so its epoch may have ended before this Mac joined.
-        if key == nil, member.departure != nil, record.epoch <= Int64(state.newestEpoch) { return .ignored }
         guard let (epoch, epochKey) = key,
               let opened = try? SyncHead.open(
                   record: body, name: name, libraryID: libraryID, formatVersion: record.formatVersion, epoch: record.epoch,
                   contentKey: SyncKeys.contentKey(epochKey: epochKey, libraryID: libraryID, epoch: epoch)) else {
-            return chain.isCurrent(afterCompleteFetch: isComplete, for: record.epoch)
-                ? .setAside(systemFields: record.systemFields) : .undecided
+            guard chain.isCurrent(afterCompleteFetch: isComplete, for: record.epoch) else { return .undecided }
+            // Nobody wraps a departed member's head again, so its epoch may have ended before this Mac joined.
+            return key == nil && member.departure != nil ? .ignored : .setAside(systemFields: record.systemFields)
         }
         guard case .current(let head) = opened else { return .newer }
         guard head.memberAdmission == member.digest, head.hasValidSignature(from: member.card) else {

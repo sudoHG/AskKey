@@ -40,6 +40,11 @@ class SyncConflictTestCase: SyncOutboundTestCase {
         return try XCTUnwrap(conflicts.first, file: file, line: line)
     }
 
+    /// The version of the item that this Mac's head lists.
+    func listed(_ library: SyncPermissionLibrary, _ item: SyncID) throws -> SyncDigest? {
+        try library.vault.syncHeadLists(libraryID: library.libraryID).versions.first { $0.itemID == item }?.digest
+    }
+
     func resolve(_ library: SyncPermissionLibrary, _ conflict: SyncConflict, _ choice: SyncResolutionChoice,
                  using authenticator: ManagementAuthenticator = .allow) throws {
         try library.vault.resolveSyncConflict(conflict, choice: choice,

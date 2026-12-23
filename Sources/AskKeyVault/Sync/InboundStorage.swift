@@ -154,7 +154,13 @@ extension SyncTables {
         try db.execute(sql: #"DELETE FROM "sync_inbound" WHERE "record_name" = ? AND "sequence" <= ?"#, arguments: [name, sequence])
     }
 
-    fileprivate func hasStaged(_ name: String, before sequence: Int64) throws -> Bool {
+    /// Whether a record of the credential's item has arrived and is not processed, or is kept staged by rule.
+    func hasStagedRecord(credentialID: String) throws -> Bool {
+        guard let itemID = try boundRecord(credentialID: credentialID)?.itemID else { return false }
+        return try hasStaged(SyncRecordName.item(itemID).text)
+    }
+
+    fileprivate func hasStaged(_ name: String, before sequence: Int64 = .max) throws -> Bool {
         try Bool.fetchOne(db, sql: #"SELECT EXISTS (SELECT 1 FROM "sync_inbound" WHERE "record_name" = ? AND "sequence" < ?)"#,
                           arguments: [name, sequence]) == true
     }
