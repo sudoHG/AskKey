@@ -389,12 +389,12 @@ extension SyncPipelineTests {
         try await b.coordinator.refresh()
         try assertNothingBuilt("the chain goes on beyond what this Mac has")
         insert(try await a.head())
-        try await c.leave()
+        // Its final head never arrives, so the Leave stays pending.
+        try await c.leave(naming: c.signedHead())
         try await b.coordinator.refresh()
         try assertNothingBuilt("a pending Leave")
 
         // A record that fails keeps the fetch from being applied.
-        try await a.coordinator.refresh()
         try await a.rotate()
         let bad = Mac.id("bad")
         try b.fail(bad)

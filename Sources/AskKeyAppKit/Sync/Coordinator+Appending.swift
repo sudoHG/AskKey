@@ -184,11 +184,6 @@ extension SyncCoordinator {
             if !isFound, !isAllowed || !isComplete || existing != nil || named != .current(statement.predecessor)
                 || pass?.chain.tip.digest != statement.predecessor {
                 try await read(permit)
-                // The read may leave out what this Mac saved itself.
-                if let existing, pass?.update.appended == nil, pass?.update.ended == nil {
-                    try follow(permit, admission: admission, arriving: existing)
-                    applyDepartures(permit)
-                }
                 if pass?.update.appended != nil { return statement }
                 if pass?.update.ended != nil { return nil }
                 guard maySend(), pass?.chain.tip.digest == statement.predecessor else {

@@ -55,6 +55,8 @@ actor SyncSchedule {
     func macWoke() { fetchNow() }
     func screenUnlocked() { fetchNow() }
     func managementWindowOpened() { fetchNow() }
+    /// The person chose at a fork (`SyncCoordinator.choose`). The Rotate that it owes comes after a fetch.
+    func branchChosen() { want(at: clock.now()) }
 
     /// Another device says that something changed. At most one fetch every ten seconds answers hints.
     func syncHintReceived() {

@@ -123,6 +123,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     private var lastEngine: Engine?
     private var hasFetched = false
     private var limit: Int?
+    private var omitsOwn = false
     private var unreadable: [String: SyncTransportError] = [:]
     private var failures: [Call: [Failure]] = [:]
     private var holds: [Call: Hold] = [:]
@@ -140,6 +141,12 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     public var pageSize: Int? {
         get { lock.withLock { limit } }
         set { lock.withLock { limit = newValue } }
+    }
+
+    /// Leaves out of a fetch what this device saved itself since the change token, as CKSyncEngine does.
+    public var leavesOutOwnSaves: Bool {
+        get { lock.withLock { omitsOwn } }
+        set { lock.withLock { omitsOwn = newValue } }
     }
 
     /// Records that this device's plain operations fail to read, by name. A scan leaves them out of
@@ -184,7 +191,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
                 self.lastEngine = engine
                 return engine.state
             }
-            try await self.read(run, zone: zone, from: state, restarts: true) { page, state in
+            try await self.read(run, zone: zone, from: state, restarts: true, leavingOutOwn: self.leavesOutOwnSaves) { page, state in
                 let staged = Result { try run.stage(page, in: sink) }
                 // It moves past a page that was dropped as well, and is then refused itself.
                 self.lock.withLock { engine.state = state }
@@ -214,7 +221,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         let work: @Sendable (Run) async throws -> Void = { run in
             try run.failIfAsked(after: 0)
             let count = run.failure?.progress ?? .max
-            let done = try await run.roundTrip { try self.server.apply(batch, first: count, in: permit.libraryID) }
+            let done = try await run.roundTrip { try self.server.apply(batch, first: count, in: permit.libraryID, by: self.device) }
             try run.authority.checked {
                 for (name, outcome) in done.prefix(run.failure?.reported ?? .max) {
                     reported.outcomes[name] = self.withAsset(outcome, of: name, in: permit.libraryID)
@@ -329,7 +336,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
 
     /// Reads the zone's changes since `from`, page by page. When a token expires it starts over, once
     /// and only if `restarts`: what a scan has staged may be gone from the server.
-    private func read(_ run: Run, zone: SyncID, from: Data?, restarts: Bool = false,
+    private func read(_ run: Run, zone: SyncID, from: Data?, restarts: Bool = false, leavingOutOwn: Bool = false,
                       commit: (SyncInboundPage, Data) throws -> Void) async throws {
         var token = from
         var mayRestart = restarts
@@ -338,7 +345,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         while moreComing {
             try run.failIfAsked(after: pages)
             guard let changes = try await run.roundTrip({
-                try server.changes(in: zone, for: device, since: token, limit: pageSize)
+                try server.changes(in: zone, for: device, since: token, limit: pageSize, leavingOutOwn: leavingOutOwn)
             }) else {
                 guard mayRestart else { throw SyncTransportError.other }
                 (token, mayRestart) = (nil, false)

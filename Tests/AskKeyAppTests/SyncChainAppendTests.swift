@@ -113,11 +113,11 @@ final class SyncChainAppendTests: SyncCoordinatorTestCase {
         try await c.join(addedBy: a)
     }
 
-    /// The fetch may leave out what this Mac saved itself. Its statement counts if it is there by name and
-    /// opens.
+    /// The fetch leaves out what this Mac saved itself. Its statement counts if it is there by name and opens.
     func testAnOwnStatementTheFetchLeavesOutIsSettled() async throws {
         let macs = try await library("A", "B")
         let (a, b) = (macs[0], macs[1])
+        a.leavesOutOwnSaves = true
         for opens in [true, false] {
             let c = try mac("C \(opens)"), grant = try await a.consent(toAdd: c), tip = try record(.tip)
             let stored = try await loseTheAdd(of: c, by: a, grant, reached: true), name = try SyncStatement(bytes: stored).recordName
@@ -129,15 +129,9 @@ final class SyncChainAppendTests: SyncCoordinatorTestCase {
                 unreadable.body = Data("synthetic".utf8)
                 for record in [unreadable, tip] { insert(record) }
             }
-            let hold = a.transport.holdNext(.fetchRecords)
-            let finishing = Task { try await a.coordinator.finishAppend() }
-            await hold.reached()
-            server.withhold(from: "A") { $0 == name.text }
-            await hold.release()
-            let settled = try await finishing.value
+            let settled = try await a.coordinator.finishAppend()
             XCTAssertEqual(settled?.bytes, opens ? stored : nil)
             XCTAssertNil(try a.stored)
-            server.release(to: "A")
         }
     }
 

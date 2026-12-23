@@ -182,8 +182,9 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
         XCTAssertEqual(try b.vault.syncBinding()?.state, .left)
         XCTAssertNil(try b.vault.syncTransportState())
         try await a.coordinator.refresh()
-        let pending = try await a.pass.chain.state.pendingLeaves
-        XCTAssertEqual(pending, [leave.digest])
+        let path = try await a.pass.chain.path.suffix(2)
+        XCTAssertEqual(path.first?.digest, leave.digest)
+        XCTAssertEqual(path.last?.body, .rotate(leaves: [leave.digest], newEpoch: 2, departed: [], recoveryKey: .keep))
     }
 
     /// Whatever ends a call's authority, what it reads afterwards changes nothing, although the server

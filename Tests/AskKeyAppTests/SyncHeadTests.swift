@@ -200,7 +200,9 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
             let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2], admission = try c.admission
             let listed = try c.version(Mac.id("listed"), [(c, 1)], content: Mac.content("SYNTHETIC-LISTED"))
             let unlisted = try c.version(Mac.id("unlisted"), [(c, 2)], content: Mac.content("SYNTHETIC-UNLISTED"))
-            let final = try await c.signedHead(3, listing: [listed.listing])
+            // One that never arrives keeps the Leave pending.
+            let absent = try c.version(Mac.id("z absent"), [(c, 9)], content: Mac.content("SYNTHETIC-ABSENT"))
+            let final = try await c.signedHead(3, listing: [listed.listing, absent.listing])
             let later = try await c.head(4, listing: [listed.listing, unlisted.listing])
             // The same counter, and not what the Leave names.
             let twin = try await c.head(3, listing: [listed.listing, unlisted.listing])
@@ -220,7 +222,6 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
                 XCTAssertEqual(try b.setAside, [])
                 try await b.relaunch()
             }
-            try await a.coordinator.refresh()
             try await a.rotate()
             try await b.coordinator.refresh()
             XCTAssertEqual(try b.credentials, ["SYNTHETIC-LISTED = synthetic-value, ask"])
@@ -255,11 +256,7 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
         try await b.leave(naming: final)
         try await a.coordinator.refresh()
         try await a.rotate()
-        let (member, transcript) = (d.member, Mac.transcript(d.name)), tag = SyncEnrollmentDerivation.enrollmentTag(transcript: transcript)
-        try await a.coordinator.append(approvedBy: try await a.consent(toAdd: d)) { pass in
-            SyncChainDraft(body: .add(member, enrollmentTag: tag, enrollerHeadCounter: 1), epochKeys: pass.keyring.epochKeys.filter { $0.key == 2 },
-                           transcript: transcript)
-        }
+        try await a.add(d, holding: [2])
         try await d.join(addedBy: a)
         insert(sealed)
         try await d.coordinator.refresh()
@@ -397,7 +394,6 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
         try await b.coordinator.refresh()
         XCTAssertEqual(try b.credentials, [])
         XCTAssertEqual(try b.stagedItems, [item.name])
-        try await a.coordinator.refresh()
         try await a.rotate()
         try await b.coordinator.refresh()
         XCTAssertEqual(try b.vault.syncHolds().map(\.itemID), [version.itemID])

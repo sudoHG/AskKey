@@ -172,7 +172,7 @@ extension SyncPipelineTests {
         // C left, so its version waits for the Rotate, and the copy after it is damaged.
         try stage([try await c.item(id, [(a, 5), (c, 1)], "SYNTHETIC-ONE", "synthetic-c"), copies[2]], on: b)
         try damageStaged(1)
-        try await c.leave()
+        try await c.leave(naming: c.signedHead())
         for count in 1...3 {
             try await b.coordinator.refresh()
             XCTAssertEqual(try b.vault.syncApplyFailures(), [name: count])

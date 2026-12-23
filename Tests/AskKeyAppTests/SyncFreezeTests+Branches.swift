@@ -150,7 +150,7 @@ extension SyncFreezeTests {
         await assertThrows(SyncTransportError.other) { try await c.coordinator.refresh() }
         let evidence = try await c.pass.evidence
         XCTAssertEqual(evidence, [try a.admission: .ahead])
-        try await choose(fork.ofA, on: c)
+        try await choose(fork.ofA, on: c, fetches: false)
         try await assertFreeze(nil, on: c)
         try await c.coordinator.refresh()
         try await assertFreeze(.ahead, on: c)

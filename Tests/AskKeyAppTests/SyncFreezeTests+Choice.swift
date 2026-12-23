@@ -51,8 +51,11 @@ extension SyncFreezeTests {
         return try XCTUnwrap(forks.flatMap(\.branches).first { $0.child == statement.digest })
     }
 
-    func choose(_ statement: SyncStatement, on mac: Mac) async throws {
+    /// The person chooses this branch, and then the schedule fetches (`SyncSchedule.branchChosen`), which brings the Rotate.
+    /// Its failure is none of the choice.
+    func choose(_ statement: SyncStatement, on mac: Mac, fetches: Bool = true) async throws {
         try await mac.coordinator.choose(try await branch(statement, on: mac), using: .allow)
+        if fetches { try? await mac.coordinator.refresh() }
     }
 
     private func rotations(on mac: Mac) async throws -> Int { try await mac.pass.chain.path.count { $0.kind == .rotate } }
@@ -141,9 +144,8 @@ extension SyncFreezeTests {
     /// Two Macs choose the same side at once: the server takes one Rotate, and the other Mac finds that it needs none.
     func testTwoMacsThatChooseAtOnceRotateOnce() async throws {
         let fork = try await forked(), (a, c) = (fork.a, fork.c)
-        let shown = try await branch(fork.ofA, on: c)
         let hold = c.transport.holdNext(.send, at: .request)
-        let slower = Task { try await c.coordinator.choose(shown, using: .allow) }
+        let slower = Task { try await self.choose(fork.ofA, on: c) }
         await hold.reached()
         try await choose(fork.ofA, on: a)
         await hold.release()
@@ -236,26 +238,52 @@ extension SyncFreezeTests {
         XCTAssertEqual(statementCount, 6)
     }
 
-    /// Nor does a choice wait for a connection: after an incomplete fetch the Rotate is left to the next complete one. What
-    /// the append itself reads first counts too, when it brings a head that shows more.
+    /// The choice asks nobody and is done once it has applied. The Rotate comes with the next fetch. What the append itself
+    /// reads first counts too, when it brings a head that shows more.
     func testTheRotateIsNoPartOfTheChoice() async throws {
-        for isComplete in [false, true] {
+        let fork = try await forked(), (a, c) = (fork.a, fork.c), reads = Reasons(), server = server
+        let head = try await a.head(at: 9, digest: Mac.digest("other"))
+        try await c.relaunch { SyncObservedReads(base: $0, starting: { _ in
+            _ = reads.append("read")
+            if reads.values.count == 3 { server.insert(head, in: Mac.libraryID) }
+        }) }
+        try await c.coordinator.refresh()
+        try await choose(fork.ofA, on: c, fetches: false)
+        try await assertFreeze(nil, on: c)
+        XCTAssertEqual(try c.credentials, ["SYNTHETIC-ONE = synthetic-edit, allowed"])
+        XCTAssertEqual(reads.values.count, 1)
+        XCTAssertEqual(statementCount, 5)
+        try await c.coordinator.refresh()
+        XCTAssertEqual(reads.values.count, 3)
+        try await assertFreeze(.ahead, on: c)
+        XCTAssertEqual(statementCount, 5)
+        insert(try await a.head())
+        try await c.coordinator.refresh()
+        try await assertFreeze(nil, on: c)
+        XCTAssertEqual(statementCount, 6)
+    }
+
+    /// A Rotate that fails does not hide that the items of the same refresh did. It is told when nothing else went wrong.
+    func testAFailedRotateDoesNotHideTheItems() async throws {
+        for failsItems in [true, false] {
             try await startOver()
-            let fork = try await forked(), (a, c) = (fork.a, fork.c)
-            if isComplete {
-                insert(try await a.head(at: 9, digest: Mac.digest("other")))
-            } else {
-                c.transport.failNext(.fetch, with: .other)
-                await assertThrows(SyncTransportError.other) { try await c.coordinator.refresh() }
+            let fork = try await forked(), c = fork.c, reads = Reasons()
+            try await choose(fork.ofA, on: c, fetches: false)
+            try await c.relaunch { base in
+                SyncObservedReads(base: base, starting: { _ in _ = reads.append("read") }, then: { _ = reads.append("then") })
             }
-            try await choose(fork.ofA, on: c)
-            XCTAssertEqual(try c.vault.syncBinding()?.chosen, [fork.ofA.digest.rawValue])
+            // After the first read, the chain is the last thing that is stored.
+            let stop = SyncCommitObserver()
+            let ending = SyncCommitObserver { _ in if failsItems, reads.values == ["read", "then"] { stop.refuseAll() } }
+            for observer in [stop, ending] { try c.observe(observer) }
+            c.transport.failNext(.fetchRecords, with: .networkUnavailable)
+            if failsItems {
+                await assertThrows(SyncCommitObserver.Refused()) { try await c.coordinator.refresh() }
+            } else {
+                await assertThrows(SyncTransportError.networkUnavailable) { try await c.coordinator.refresh() }
+            }
+            for observer in [stop, ending] { try c.stopObserving(observer) }
             XCTAssertEqual(statementCount, 5)
-            try await assertFreeze(isComplete ? .ahead : nil, on: c)
-            insert(try await a.head())
-            try await c.coordinator.refresh()
-            try await assertFreeze(nil, on: c)
-            XCTAssertEqual(statementCount, 6)
         }
     }
 
@@ -278,11 +306,12 @@ extension SyncFreezeTests {
             try await c.coordinator.refresh()
             c.transport.failNext(.fetch, with: .other)
             await assertThrows(SyncTransportError.other) { try await c.coordinator.refresh() }
-            try await choose(ofA, on: c)
+            try await choose(ofA, on: c, fetches: false)
             var newer = try record(ofA.recordName)
             (newer.name, newer.formatVersion) = (SyncRecordName.statement(Mac.digest("newer")).text, 2)
             if index == 0 { insert(newer) }
-            if index == 2 { try await a.leave() }
+            // Its final head never arrives.
+            let leave = index == 2 ? try await a.leave(naming: a.signedHead()) : nil
             let count = statementCount
             for _ in 0..<2 {
                 let before = reads.values.count
@@ -293,12 +322,17 @@ extension SyncFreezeTests {
                 XCTAssertFalse(pass.allowsBuilding, name)
                 XCTAssertEqual(statementCount, count, name)
             }
-            guard let whole else { continue }
-            insert(whole)
+            guard whole != nil || leave != nil else { continue }
+            if let whole { insert(whole) }
+            c.clock.advance(by: 10 * 60)
             try await c.coordinator.refresh()
             let allows = try await c.pass.allowsBuilding
             XCTAssertTrue(allows)
             XCTAssertEqual(statementCount, count + 1)
+            if let leave {
+                let tip = try await c.pass.chain.tip
+                XCTAssertEqual(tip.body, .rotate(leaves: [leave.digest], newEpoch: 2, departed: [], recoveryKey: .keep))
+            }
         }
     }
 
