@@ -127,20 +127,25 @@ extension SyncApplyTransaction {
     /// successor of it, has not applied here and the applied version is not current. The original then keeps the
     /// branch's vector (`SyncRecordPayload.awaitedResolution`), and no conflicting side offered again, local change or
     /// confirmation fulfils the Hide intent before that version decides at its apply (#467 Fable R1-1, R1-2). Once the
-    /// applied version dominates it, the intent is fulfilled if its Hidden version is current.
+    /// applied version dominates it, the intent is fulfilled if its Hidden version is current. A resolution that did not
+    /// take in the branch's last version ends the wait and leaves the intent to a Hidden version published over it.
     func awaitResolution(of origin: SyncItemRecord, branchVersion: SyncItemVersion?) throws {
         guard let branchVersion, var record = try tables.itemRecord(origin.itemID) else { return }
-        if let applied = try? record.payload.applied?.version(), applied.vector.compare(branchVersion.vector) == .dominates {
-            return try tables.fulfillHideIntentIfCurrent(origin.itemID)
+        let cleanup = SyncAwaitedCleanup(version)
+        if let applied = try? record.payload.applied?.version() {
+            if applied.vector.compare(branchVersion.vector) == .dominates { return try tables.fulfillHideIntentIfCurrent(origin.itemID) }
+            if cleanup.follows(applied, seen: applied.vector) { return }
         }
-        var awaited = branchVersion.vector
+        var marker = SyncVersionReference(branchVersion)
         if let earlier = record.payload.awaitedResolution {
-            // An earlier marker that does not read, which nothing clears, stays as it is. So does one whose vector and
-            // this one's hold more than 1,024 entries together: no version could dominate both.
-            guard let merged = try? awaited.merged(with: earlier.vector()) else { return }
-            awaited = merged
+            // An earlier marker that does not read stays as it is. So does one whose vector and this one's hold more than
+            // 1,024 entries together: no version could dominate both. Only their resolutions clear it then.
+            marker = (try? branchVersion.vector.merged(with: earlier.vector())).map {
+                SyncVersionReference(digest: branchVersion.digest, vector: $0)
+            } ?? earlier
         }
-        record.payload.awaitedResolution = SyncVersionReference(digest: branchVersion.digest, vector: awaited)
+        record.payload.awaitedResolution = marker
+        record.payload.awaitedCleanups = (record.payload.awaitedCleanups ?? []) + [cleanup]
         try tables.save(record)
     }
 }

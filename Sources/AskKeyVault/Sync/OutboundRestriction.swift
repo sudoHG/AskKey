@@ -55,56 +55,109 @@ extension SyncTables {
         return false
     }
 
+    /// Which restriction `buildPlan` asks for.
+    enum RestrictionRule {
+        /// Content goes nowhere from a frozen Mac, so only a confirmed version is restricted, and nothing is loosened.
+        case frozen
+        /// The content waits for a decision, or does not fit. Nothing is loosened.
+        case undecided
+        /// The content is in an asset, which may take long to upload, so what restricts goes before it.
+        case beforeContent
+    }
+
+    enum Restriction {
+        /// Nothing to restrict, or nothing to restrict it with.
+        case none
+        /// A version that says just that awaits confirmation already.
+        case awaitsConfirmation
+        case build(SyncBuildPlan)
+    }
+
     /// A restriction-only version: this Mac's side with only its permission made stricter, a recycle added
-    /// or its expiry shortened, to what the intent (or an outstanding Hide) asks for. This Mac's side is its
+    /// or its expiry shortened, to what the change (or an outstanding Hide) asks for. This Mac's side is its
     /// applied credential version, or, while a conflict on the original is open, the branch it built for its
     /// side (credential-sync spec → Explicit Hide: "a restriction-only version of this Mac's side, its branch
-    /// or the original"). Nil when the item was never published, nothing tightens, or a conflict is open on
-    /// the original with no branch of this Mac's: CloudKit holds the other side there, which a version built
-    /// on the applied one could never replace. A version that carries all a restriction-only intent asks
-    /// clears it, so nothing stays queued over a decision. A pending resolution is never restricted: its
-    /// original's applied version is no longer this Mac's side (Fable R1-3).
+    /// or the original"). None when nothing tightens, or a conflict is open on the original with no branch of
+    /// this Mac's: CloudKit holds the other side there, which a version built on the applied one could never
+    /// replace. A version that carries all a restriction-only intent asks clears it, so nothing stays queued
+    /// over a decision. A resolution that was never built is not restricted by a frozen Mac: its original's
+    /// applied version is no longer this Mac's side (Fable R1-3).
+    ///
+    /// A version awaiting confirmation counts as what the other Macs may have (credential-sync spec → Sending →
+    /// Unconfirmed versions): a restriction is due over it too, even one that says what the applied version says,
+    /// and what that version carries goes back into the intent. Where this Mac's side has no confirmed version,
+    /// its content is the unconfirmed one's, which a frozen Mac never sends.
     ///
     /// While only local-only conflicts are open, a Hide is published at once over the other side (the planner's
     /// decision on #462): a restriction-only version of the conflicting version, its content unchanged but
     /// Hidden, on its vector plus a fresh entry. Its confirmation stands in for that conflicting version
     /// (`OutboundConfirm.swift`), and the intent keeps its base, so both choices still work.
-    func restriction(_ record: SyncItemRecord, intent: SyncIntent?, hidden: Bool = false,
-                     now: Date) throws -> SyncBuildPlan? {
-        guard intent?.resolves == nil else { return nil }
-        if let other = try localOnlySide(record) {
-            guard hidden || record.payload.permission?.hasHideIntent == true,
-                  case .credential(var object)? = try? SyncItemContent(other), object.permission != .hidden else {
-                return nil
-            }
-            object.permission = .hidden
-            return SyncBuildPlan(itemID: record.itemID, kind: .credential, base: other.vector,
-                                 contentFormat: SyncItemVersion.contentFormat, content: try SyncObjectCoding.encode(object),
-                                 restrictionOnly: true, clears: nil)
+    func restriction(_ record: SyncItemRecord, change: SyncIntent?, hidden: Bool = false, rule: RestrictionRule,
+                     now: Date) throws -> Restriction {
+        if let other = try localOnlySide(record) { return try localOnlyHide(record, over: other, change: change, hidden: hidden) }
+        guard let side = try restrictionSide(record), side.isConfirmed || rule == .undecided,
+              case .credential(var object)? = try? SyncItemContent(side.source) else { return .none }
+        let source = SyncVersionLimits(object)
+        if rule == .beforeContent {
+            // One in an asset itself would take as long.
+            guard !SyncWriterCap.usesAsset(innerCount: side.source.bytes.count) else { return .none }
+        } else if change?.resolves != nil, side.awaited == nil {
+            return .none
         }
-        guard let side = try restrictionSide(record), case .credential(var object)? = try? SyncItemContent(side) else {
-            return nil
-        }
-        let applied = side
-        let original = object
-        let permission = hidden ? CredentialPermission.hidden : intent?.permission
+        let permission = hidden ? CredentialPermission.hidden : change?.permission
         if let permission, permission.strictness > object.permission.strictness { object.permission = permission }
-        if object.deletedAt == nil, let intent {
-            if intent.action == .delete {
+        if object.deletedAt == nil, let change {
+            if change.action == .delete {
                 object.deletedAt = now
-            } else if let recycled = try Self.recycleTime(intent.recycledAt) {
+            } else if let recycled = try Self.recycleTime(change.recycledAt) {
                 object.deletedAt = recycled
             }
         }
-        if let intent, intent.action != .delete, let expiry = try ownCredentialObject(record)?.expiresAt,
+        if let change, change.action != .delete, let expiry = try ownCredentialObject(record)?.expiresAt,
            object.expiresAt.map({ expiry < $0 }) ?? true {
             object.expiresAt = expiry
         }
-        guard object != original else { return nil }
-        let queued = try Self.carriesAll(of: intent, object) ? pendingIntent(record.itemID)?.sequence : nil
-        return SyncBuildPlan(itemID: applied.itemID, kind: applied.kind, base: applied.vector,
-                             contentFormat: SyncItemVersion.contentFormat, content: try SyncObjectCoding.encode(object),
-                             restrictionOnly: true, clears: queued, originID: applied.originID)
+        let limits = SyncVersionLimits(object)
+        var vector = side.source.vector, others = [source]
+        if let awaited = side.awaited {
+            let version = try awaited.version()
+            if awaited.restrictionOnly || !side.isConfirmed, let said = try SyncVersionLimits(version) {
+                if limits == said { return .awaitsConfirmation }
+                // Only what goes before new content may take back what an earlier restriction said.
+                if rule != .beforeContent, !limits.isStricter(than: said) { return .none }
+            }
+            others += try awaited.unconfirmed().compactMap(\.limits)
+            vector = try vector.merged(with: version.vector)
+        }
+        guard others.contains(where: limits.isStricter) else { return .none }
+        // What follows it is built on this vector or above it, a decision's base included.
+        if rule == .beforeContent, let base = try change?.base?.vector() { vector = try vector.merged(with: base) }
+        let carriesAll = Self.carriesAll(of: change, object)
+        return .build(SyncBuildPlan(
+            itemID: side.source.itemID, kind: side.source.kind, base: vector, contentFormat: SyncItemVersion.contentFormat,
+            content: try SyncObjectCoding.encode(object), restrictionOnly: side.isConfirmed,
+            clears: carriesAll ? try pendingIntent(record.itemID)?.sequence : nil, originID: side.source.originID,
+            decision: side.isConfirmed ? nil : side.awaited?.decision, choosesPermission: hidden || change?.choosesPermission == true,
+            keeps: side.isConfirmed && side.source.itemID == record.itemID && side.awaited != nil && !carriesAll ? change : nil))
+    }
+
+    /// The Hide of a local-only conflict's other side, unless one that covers it awaits confirmation already.
+    private func localOnlyHide(_ record: SyncItemRecord, over other: SyncItemVersion, change: SyncIntent?, hidden: Bool) throws -> Restriction {
+        guard hidden || record.payload.permission?.hasHideIntent == true, case .credential(var object)? = try? SyncItemContent(other),
+              object.permission != .hidden else { return .none }
+        object.permission = .hidden
+        var vector = other.vector
+        let awaited = try awaitedVersion(record)
+        if let awaited, case let version = try awaited.version() {
+            if awaited.restrictionOnly, version.vector.compare(other.vector) == .dominates { return .awaitsConfirmation }
+            vector = try vector.merged(with: version.vector)
+        }
+        return .build(SyncBuildPlan(
+            itemID: record.itemID, kind: .credential, base: vector, contentFormat: SyncItemVersion.contentFormat,
+            content: try SyncObjectCoding.encode(object), restrictionOnly: true, clears: nil,
+            choosesPermission: hidden || change?.choosesPermission == true,
+            // The intent keeps its base over an earlier Hide, which is of the other side.
+            keeps: awaited?.restrictionOnly == false ? change : nil))
     }
 
     /// Whether a restriction-only version carrying `object` carries all the intent asks: it has no content,
@@ -117,20 +170,34 @@ extension SyncTables {
         return recycled == published
     }
 
-    /// The version a restriction of this Mac's side builds on: the branch it built for its side of a conflict
-    /// on the original, unless that branch awaits confirmation; else the applied credential version while no
-    /// conflict is open on the original.
-    private func restrictionSide(_ record: SyncItemRecord) throws -> SyncItemVersion? {
-        if let raw = record.payload.ownBranch, let branch = SyncID(rawValue: raw),
-           try itemRecord(branch)?.payload.closed != true {
-            guard try builtVersion(branch) == nil else { return nil }
-            return try itemRecord(branch)?.payload.applied?.version()
+    /// What a restriction of this Mac's side builds on.
+    private struct RestrictionSide {
+        /// The version whose content it carries.
+        let source: SyncItemVersion
+        /// The version of the same record that awaits confirmation, which it replaces.
+        let awaited: SyncBuiltVersion?
+        /// `source` is the applied version, which CloudKit has confirmed.
+        let isConfirmed: Bool
+    }
+
+    /// The branch this Mac built for its side of a conflict on the original; else the original itself while no conflict is
+    /// open on it. Either by its applied version, or by the one awaiting confirmation if it has no other.
+    private func restrictionSide(_ record: SyncItemRecord) throws -> RestrictionSide? {
+        func side(_ record: SyncItemRecord) throws -> RestrictionSide? {
+            let awaited = try awaitedVersion(record)
+            if let applied = try record.payload.applied?.version() {
+                return RestrictionSide(source: applied, awaited: awaited, isConfirmed: true)
+            }
+            return try awaited.map { RestrictionSide(source: try $0.version(), awaited: $0, isConfirmed: false) }
         }
-        guard (record.payload.conflicts ?? []).isEmpty, let applied = try record.payload.applied?.version(),
-              applied.kind == .credential else { return nil }
-        // Only Keep re-signs withdrawn content (credential-sync spec → Holds).
-        guard try !isHeldFromEndedAdmission(applied) else { return nil }
-        return applied
+        if let raw = record.payload.ownBranch, let id = SyncID(rawValue: raw), case let branch = try itemRecord(id),
+           branch?.payload.closed != true {
+            return try branch.flatMap(side)
+        }
+        guard (record.payload.conflicts ?? []).isEmpty, record.kind == .credential, let original = try side(record),
+              // Only Keep re-signs withdrawn content (credential-sync spec → Holds).
+              try !isHeldFromEndedAdmission(original.source) else { return nil }
+        return original
     }
 
     /// The other side of the conflicts open on the original when each is local-only: the newest conflicting
@@ -148,11 +215,8 @@ extension SyncTables {
     /// An outstanding Hide intent over an applied version that is not Hidden, with no intent of its own.
     func hiddenRepublish(_ record: SyncItemRecord, now: Date) throws -> SyncBuildPlan? {
         guard record.kind == .credential, let state = record.payload.permission, state.hasHideIntent else { return nil }
-        if try localOnlySide(record) != nil { return try restriction(record, intent: nil, hidden: true, now: now) }
-        guard let side = try restrictionSide(record),
-              case .credential(let object)? = try? SyncItemContent(side),
-              state.needsHiddenPublished(over: object.permission) else { return nil }
-        return try restriction(record, intent: nil, hidden: true, now: now)
+        guard case .build(let plan) = try restriction(record, change: nil, hidden: true, rule: .frozen, now: now) else { return nil }
+        return plan
     }
 
     /// The items whose outstanding Hide intent needs Hidden published over their applied version. One that cannot

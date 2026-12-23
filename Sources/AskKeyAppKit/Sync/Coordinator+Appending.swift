@@ -77,13 +77,12 @@ extension SyncCoordinator {
     /// that ends before the handoff, or before the answer, shows as `stalePermit`, like any other end of the
     /// permit; `finishAppend` then tells whether the statement got through.
     ///
-    /// It does not wait for a fetch that was given longer than the standard deadline: that one is cancelled and keeps
-    /// the pages it committed. Before the first complete fetch it waits, because only that longer one may ever bring the
-    /// chain that the append needs. While CloudKit or the network asks for a wait, it says so at once and tries nothing.
+    /// It does not wait for the upload of an item, nor for a fetch that was given longer than the standard deadline
+    /// (`makeRoom`). While CloudKit or the network asks for a wait, it says so at once and tries nothing.
     @discardableResult
     func append(approvedBy grant: SyncSignatureGrant? = nil,
                 _ draft: @escaping @Sendable (SyncChainPass) throws -> SyncChainDraft?) async throws -> SyncStatement {
-        if isFetchingSlowly, hasFetched { transport.cancelAll() }
+        makeRoom(for: .statement, readsItself: true)
         return try await serialized { try await self.append($0, approvedBy: grant, draft) }
     }
 

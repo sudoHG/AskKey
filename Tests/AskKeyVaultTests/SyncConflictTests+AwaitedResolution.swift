@@ -35,7 +35,8 @@ extension SyncConflictTests {
                     XCTAssertEqual(try receive(library, macs, resolution), [.conflict], label)
                     XCTAssertEqual(try receive(library, macs, cleanup), [.closedBranch], label)
                 }
-                XCTAssertNotNil(try record(library, item)?.payload.awaitedResolution, label)
+                XCTAssertEqual(try record(library, item)?.payload.awaitedResolution != nil, cleanupFirst,
+                               "\(label): it waits only until the resolution applies")
                 for permission in change {
                     try library.vault.updateCredentialPermission(id: id, permission: permission, using: .allow)
                 }
@@ -55,8 +56,9 @@ extension SyncConflictTests {
 
     /// The same sequence with B's Ask side: offered again after the cleanup, it applies, and Hidden is built over it.
     /// CloudKit holds B's resolution by then, so that version is normally not saved; whether it is or not, the
-    /// resolution meets it as a conflict and the row stays Hidden until the person decides. Under the intent, Keep the
-    /// Other's publishes Hidden; with the intent fulfilled by a saved version, the choice of B's Ask is the person's.
+    /// resolution meets it as a conflict and the row stays Hidden until the person decides. Keep the Other's publishes
+    /// Hidden under the intent, which a saved version does not fulfil: it was built without the resolution, although its
+    /// new entry dominates the branch (#467 Fable R1-1).
     func testACleanupBeforeItsResolutionKeepsTheRowHiddenOverAnAskSide() async throws {
         for isSaved in [false, true] {
             let label = "saved: \(isSaved)", name = "SYNTHETIC-AWAITED-ASK"
@@ -74,6 +76,8 @@ extension SyncConflictTests {
             XCTAssertEqual(try object(hidden.content).permission, .hidden, label)
             XCTAssertTrue(try library.state(id).hasHideIntent, label)
             if isSaved { try confirm(library, [hidden]) }
+            XCTAssertNotNil(try record(library, item)?.payload.awaitedResolution, label)
+            XCTAssertTrue(try library.state(id).hasHideIntent, label)
             XCTAssertEqual(try library.row(id), .hidden, label)
 
             XCTAssertEqual(try receive(library, macs, resolution), [.conflict], label)
@@ -82,9 +86,11 @@ extension SyncConflictTests {
             try send(library, macs)
             try resolve(library, try conflict(library), .keepTheOthers)
             XCTAssertEqual(try value(library, id), "synthetic-resolved", label)
-            XCTAssertEqual(try library.row(id), isSaved ? .ask : .hidden, label)
-            let published = try XCTUnwrap(try build(library, macs).first { $0.itemID == item }, label)
-            XCTAssertEqual(try object(published.content).permission, isSaved ? .ask : .hidden, label)
+            XCTAssertEqual(try library.row(id), .hidden, label)
+            let published = try XCTUnwrap(try send(library, macs).first { $0.itemID == item }, label)
+            XCTAssertEqual(try object(published.content).permission, .hidden, label)
+            XCTAssertNil(try record(library, item)?.payload.awaitedResolution, label)
+            XCTAssertFalse(try library.state(id).hasHideIntent, label)
         }
     }
 

@@ -40,7 +40,8 @@ extension VaultStore {
         if let applied = try record.payload.applied?.version(), version.vector.compare(applied.vector) != .dominates {
             return (true, changed)
         }
-        try record.apply(item)
+        // A branch that a cleanup closed is taken in by what a version was built on, not by the new entry it names.
+        try record.apply(item, seen: try built.value.baseVector())
         // A released branch's republished version, once its plan is built, is the one confirmed here.
         if record.payload.republishing == true, try tables.heldPlan(branchID: itemID) == nil {
             record.payload.republishing = nil

@@ -50,6 +50,12 @@ struct SyncExposurePayload: Codable, Equatable {
     var entries: [Entry]
 }
 
+/// What a version says of one component's value.
+struct SyncComponentFingerprint: Codable, Equatable, Sendable {
+    let component: String
+    let value: Data
+}
+
 /// Credentials to Change (credential-sync spec → Removal; Exposure, Correction C2). For each departed admission
 /// whose range ended at `L`: every component of each credential whose current or held version has `firstEpoch`
 /// ≤ `L`, plus the departed Mac's own versions. This Mac counts every version it holds of the credential, its
@@ -141,6 +147,14 @@ extension SyncTables {
                 Self.add(version, item: itemID, credentialID: record?.credentialID, name: current, to: &payload)
             }
         }
+        // CloudKit may still have a version that a later one, unconfirmed as well, has replaced here.
+        for built in try builtVersions() {
+            let version = try built.value.version(), itemID = version.originID ?? version.itemID
+            for replaced in built.value.replaced ?? [] where replaced.firstEpoch <= exposure.lastEpoch {
+                let credential = try ifReadable { try itemRecord(itemID)?.credentialID } ?? nil
+                Self.add(replaced.values, item: itemID, credentialID: credential, name: replaced.name, to: &payload)
+            }
+        }
         try saveExposure(payload, admission: exposure.admission)
     }
 
@@ -176,22 +190,26 @@ extension SyncTables {
         }
     }
 
-    /// Adds every component value of `version` to the item's entries. A value newly found readable reopens a revoked
-    /// entry (Astra R1-10, Fable R1-9); a new entry takes the credential's current name when there is one.
+    /// Adds every component value of `version` to the item's entries; a new entry takes the credential's current name when
+    /// there is one.
     private static func add(_ version: SyncItemVersion, item itemID: SyncID, credentialID: String?, name: String?,
                             to payload: inout SyncExposurePayload) {
         guard let credential = try? credential(of: version) else { return }
-        for component in credential.components {
-            let value = fingerprint(component.value)
-            if let index = payload.entries.firstIndex(where: { $0.itemID == itemID.rawValue && $0.component == component.name }) {
+        add(fingerprints(credential.components), item: itemID, credentialID: credentialID, name: name ?? credential.name, to: &payload)
+    }
+
+    /// A value newly found readable reopens a revoked entry (Astra R1-10, Fable R1-9).
+    private static func add(_ values: [SyncComponentFingerprint], item itemID: SyncID, credentialID: String?, name: String?,
+                            to payload: inout SyncExposurePayload) {
+        for (component, value) in values.map({ ($0.component, $0.value) }) {
+            if let index = payload.entries.firstIndex(where: { $0.itemID == itemID.rawValue && $0.component == component }) {
                 if !payload.entries[index].values.contains(value) {
                     payload.entries[index].values.append(value)
                     payload.entries[index].revoked = false
                 }
             } else {
-                payload.entries.append(.init(itemID: itemID.rawValue, credentialID: credentialID,
-                                             name: name ?? credential.name, component: component.name, values: [value],
-                                             revoked: false))
+                payload.entries.append(.init(itemID: itemID.rawValue, credentialID: credentialID, name: name ?? "",
+                                             component: component, values: [value], revoked: false))
             }
         }
     }
@@ -261,6 +279,10 @@ extension SyncTables {
         // CloudKit may have every version that was handed to the transport, whatever became of the send.
         for built in try builtVersions() where built.value.handedOver == true { add(try built.value.version()) }
         return versions.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+    }
+
+    static func fingerprints(_ components: [CredentialComponentInput]) -> [SyncComponentFingerprint] {
+        components.map { SyncComponentFingerprint(component: $0.name, value: fingerprint($0.value)) }
     }
 
     /// A component value's fingerprint, kept only inside the sealed row.

@@ -55,23 +55,35 @@ struct SyncItemRecord {
 
     /// Makes `item` the applied version, keeping the one it replaces as the fallback when
     /// another admission wrote it; otherwise the earlier fallback stays.
-    mutating func apply(_ item: SyncInboundItem) throws {
+    mutating func apply(_ item: SyncInboundItem) throws { try apply(item, seen: item.version.vector) }
+
+    /// `seen` is what its writer took in: for a version of this Mac's own, less than its vector says, which names a new
+    /// entry whatever it was built on; nil for nothing.
+    mutating func apply(_ item: SyncInboundItem, seen: SyncVersionVector?) throws {
         if let replaced = payload.applied, try replaced.version().writerAdmission != item.version.writerAdmission {
             payload.fallback = replaced
         }
         payload.applied = SyncStoredVersion(item)
         if payload.server == nil { payload.server = SyncServerRecord(item) }
-        _ = awaitsResolution(after: item.version.vector)
+        _ = awaitsResolution(after: item.version, seen: seen)
     }
 
-    /// Whether a cleanup here closed a branch that a version with `vector` does not dominate
-    /// (`SyncRecordPayload.awaitedResolution`). One that dominates it clears it; one that does not read stays, so the
-    /// Hide intent waits.
-    mutating func awaitsResolution(after vector: SyncVersionVector) -> Bool {
+    /// Whether a cleanup here closed a branch that a version which took in `seen` did not decide
+    /// (`SyncRecordPayload.awaitedResolution`). The marker clears once such a version dominates the branch, and once the
+    /// resolution that closed it, or a successor of that, is here: from then on, what this Mac publishes over it says
+    /// more than the branch did. A marker that does not read stays, so the Hide intent waits.
+    mutating func awaitsResolution(after version: SyncItemVersion, seen: SyncVersionVector?) -> Bool {
         guard let awaited = payload.awaitedResolution else { return false }
-        guard let branch = try? awaited.vector(), vector.compare(branch) == .dominates else { return true }
-        payload.awaitedResolution = nil
-        return false
+        if let seen, let branch = try? awaited.vector(), seen.covers(branch) {
+            (payload.awaitedResolution, payload.awaitedCleanups) = (nil, nil)
+            return false
+        }
+        if var cleanups = payload.awaitedCleanups {
+            cleanups.removeAll { $0.follows(version, seen: seen) }
+            payload.awaitedCleanups = cleanups
+            if cleanups.isEmpty { (payload.awaitedResolution, payload.awaitedCleanups) = (nil, nil) }
+        }
+        return true
     }
 }
 

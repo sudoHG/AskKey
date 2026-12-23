@@ -18,7 +18,8 @@ package enum SyncNotSyncedReason: Equatable, Sendable {
 
 /// What waits to be sent, from the stored rows alone. No damaged row hides the rest.
 package struct SyncOutboundStatus: Equatable, Sendable {
-    /// The items with a change or a version of this Mac's that CloudKit has not confirmed.
+    /// The items with a change or a version of this Mac's that CloudKit has not confirmed, or with a decision whose cleanup
+    /// is still to be built.
     package var waiting: Set<SyncID> = []
     /// How many of this library's credentials and groups CloudKit has in some version of this Mac's or another's, and how
     /// many there are, without the deleted ones: the progress of a founder's upload.
@@ -35,13 +36,14 @@ extension Vault {
     package func syncOutboundStatus(writer: DeviceID) throws -> SyncOutboundStatus {
         try store.readSyncTables { tables in
             var status = SyncOutboundStatus()
-            for sequence in try Int64.fetchAll(tables.db, sql: #"SELECT "sequence" FROM "sync_outbound" ORDER BY "sequence""#) {
+            for sequence in try tables.outboundSequences() {
                 try autoreleasepool {
                     guard let payload = try tables.ifReadable({ try tables.outboundRow(sequence) }) else {
                         status.unreadableCount += 1
                         return
                     }
-                    guard let (itemID, payload) = payload, payload.intent != nil || payload.built != nil else { return }
+                    guard let (itemID, payload) = payload, try payload.intent != nil || payload.built != nil
+                        || tables.ifReadable({ try payload.plan.map(tables.owesCleanup) }) == true else { return }
                     status.waiting.insert(itemID)
                     guard let record = try tables.ifReadable({ try tables.itemRecord(itemID) }) ?? nil,
                           let reason = try tables.ifReadable({ try tables.notSynced(payload, record, writer: writer) }) ?? nil,

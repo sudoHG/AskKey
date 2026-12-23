@@ -60,7 +60,7 @@ extension SyncApplyTransaction {
         }
         // A branch a cleanup closed before what decides it applied here leaves the intent to that version (#467 Fable
         // R1-1): a conflicting side offered again after the cleanup never fulfils it.
-        if !record.awaitsResolution(after: version.vector) {
+        if !record.awaitsResolution(after: version, seen: version.vector) {
             state.fulfillHideIntent(confirmedCurrent: content.permission)
         }
         row.id = id
@@ -120,10 +120,16 @@ extension SyncApplyTransaction {
 
     /// A dominating version of a credential this Mac deleted for good. Its content is dropped, and the applied version
     /// and the deletion marker stay, but what it decides closes as when it applies: a choice here for a conflict it
-    /// settled would reopen it (#477 Neon R1-4). A freeze keeps it staged and closes nothing (#477 Fable R1-1).
+    /// settled would reopen it (#477 Neon R1-4). A freeze keeps it staged and closes nothing (#477 Fable R1-1). Its
+    /// writer built on this Mac's deletion if that is still unconfirmed, so CloudKit has had it: it is confirmed first,
+    /// and neither sent again nor owed any more.
     mutating func dropDeletedHere(_ record: SyncItemRecord) throws -> SyncApplyOutcome {
         if environment.frozen { return .restricted }
-        var record = record
+        if let mine = try tables.builtVersion(version.itemID)?.value {
+            _ = try store.confirmSyncBuilt(db, tables, itemID: version.itemID, digest: try mine.version().digest, wrapEpoch: mine.epoch,
+                                           systemFields: nil)
+        }
+        var record = try tables.itemRecord(version.itemID) ?? record
         let lifted = try tables.closeDecided(&record, by: version)
         try tables.save(record)
         if let id = record.credentialID, !lifted.isEmpty {
@@ -166,4 +172,9 @@ extension SyncItemVersion {
     func supersedes(_ held: SyncItemVersion) -> Bool {
         held.digest == digest || vector.compare(held.vector) == .dominates
     }
+}
+
+extension SyncVersionVector {
+    /// Whether what has this vector took in everything that `other` names.
+    func covers(_ other: SyncVersionVector) -> Bool { [.dominates, .equal].contains(compare(other)) }
 }

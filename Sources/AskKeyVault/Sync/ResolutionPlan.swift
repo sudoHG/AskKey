@@ -107,6 +107,14 @@ extension SyncTables {
         return nil
     }
 
+    /// Whether the plan has a cleanup to build, now or once CloudKit has confirmed what goes before it. One whose branch
+    /// was never confirmed, or that another Mac has closed, owes none.
+    func owesCleanup(_ plan: SyncResolutionPlan) throws -> Bool {
+        guard plan.base != nil, let branchID = try plan.id(plan.branchID), try itemRecord(plan.origin) != nil,
+              let current = try itemRecord(branchID)?.payload.applied?.version() else { return false }
+        return current.meaning != .cleanup
+    }
+
     /// Whether CloudKit holds a version of the original that covers both sides the plan decided: its applied
     /// version equals or dominates the plan's base, and no resolution of the plan is still unsent.
     private func isConfirmed(_ plan: SyncResolutionPlan, on record: SyncItemRecord) throws -> Bool {

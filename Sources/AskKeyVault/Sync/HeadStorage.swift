@@ -14,6 +14,14 @@ private struct SyncHeadPayload: Codable {
     var head: Data?
     /// The system fields of the record it came in.
     var systemFields: Data?
+    /// This Mac's own heads that were handed over since the last one that CloudKit is known to have.
+    var sent: SyncSentHeads?
+}
+
+/// Heads that CloudKit may have or not: the counter of the last one, and the epochs that any of them was sealed under.
+private struct SyncSentHeads: Codable {
+    var counter: UInt64
+    var epochs: [UInt32]
 }
 
 /// What the receiver is done with after one batch of staged heads, committed in one transaction. The same settlement
@@ -39,6 +47,8 @@ package struct SyncOwnHead: Sendable {
     package var systemFields: Data?
     /// The record under its name is set aside and not ignored, or stays staged, so nothing is saved over it.
     package var isHeldBack = false
+    /// The epochs of those sent since `head`. The record may be under any of them.
+    package var sentEpochs: [UInt32] = []
 }
 
 /// The receiver's storage for heads. As in `InboundStorage.swift`, each write is one short transaction that first
@@ -51,11 +61,23 @@ extension Vault {
             for (member, read) in settlement.read {
                 try tables.updateHead(member) {
                     ($0.counter, $0.head, $0.systemFields) = (read.head.counter, read.head.bytes, read.systemFields)
+                    if let sent = $0.sent, sent.counter <= read.head.counter { $0.sent = nil }
                 }
             }
             for sequence in settlement.processed { try tables.delete(.inbound, where: ["sequence": sequence]) }
             for name in settlement.verified { try tables.deleteSetAside(name) }
             for record in settlement.setAside.values { try tables.mergeSetAside(record) }
+        }
+    }
+
+    /// The last step before the transport takes this Mac's `head`. Until CloudKit is known to have this one or a later one,
+    /// its record may be under this head's epoch, which nothing else here would say if the answer is lost.
+    package func handOverSyncHead(_ head: SyncHead, binding: Data) throws {
+        try writeSync(binding) { tables, _ in
+            try tables.updateHead(head.memberAdmission) {
+                let epochs = $0.sent?.epochs ?? []
+                $0.sent = SyncSentHeads(counter: head.counter, epochs: epochs.contains(head.epoch) ? epochs : epochs + [head.epoch])
+            }
         }
     }
 
@@ -77,6 +99,7 @@ extension Vault {
             let stored = try tables.ifReadable { try tables.headPayload(member) } ?? nil
             var own = SyncOwnHead()
             (own.head, own.systemFields) = (try tables.ifReadable { try stored?.stored() } ?? nil, stored?.systemFields)
+            own.sentEpochs = stored?.sent?.epochs ?? []
             // A marker that does not open is one that nobody ignored.
             if let marker = try tables.ifReadable({ try tables.setAsideRecord(name.text) }) {
                 if let marker { (own.systemFields, own.isHeldBack) = (marker.systemFields, !marker.ignored) }

@@ -17,6 +17,9 @@ enum SyncCoordinatorError: Error, Equatable {
     case invalidDraft
     /// The last complete fetch is not applied, so this Mac does not rely on what its library holds.
     case notApplied
+    /// CloudKit does not have the head that a statement was to name: this Mac may send none now, or the server kept showing
+    /// it another one.
+    case headNotSaved
 }
 
 /// Credential sync with one library (credential-sync spec → Transport seam, Membership statements, Receiving): it
@@ -163,7 +166,13 @@ actor SyncCoordinator {
         let number = sending.ask()
         try await serialized {
             if let reason = self.wait.reason(at: self.clock.now()) { throw SyncHeldBack(reason: reason) }
-            try await self.read($0, within: beforeSend ? SyncTransportDeadline.standard : self.fetchLimit)
+            self.sending.hasCutFetch = false
+            do {
+                try await self.read($0, within: beforeSend ? SyncTransportDeadline.standard : self.fetchLimit)
+            } catch SyncTransportError.cancelled where self.sending.hasCutFetch {
+                // Something of this Mac's that goes before it ended it, and is sent after this one (`makeRoom`).
+                try await self.read($0)
+            }
             self.sending.offerAgain(after: number, at: self.clock.now(), isScheduled: !beforeSend)
             // The Rotate reads once more, which forgets them.
             let items = self.items
