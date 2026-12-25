@@ -339,6 +339,10 @@ struct SyncObservedReads: SyncTransport {
                       permit: SyncPermit) async throws(SyncTransportError) -> [SyncRecordName: SyncFetchedRecord] {
         try await base.fetchRecords(named: names, zone: zone, permit: permit)
     }
+    func missingRecords(named names: [SyncRecordName], zone: SyncID,
+                        permit: SyncPermit) async throws(SyncTransportError) -> Set<SyncRecordName> {
+        try await base.missingRecords(named: names, zone: zone, permit: permit)
+    }
     func createZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) { try await base.createZone(zone, permit: permit) }
     func deleteZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) { try await base.deleteZone(zone, permit: permit) }
     func libraryZones(permit: SyncAccountPermit) async throws(SyncTransportError) -> [SyncID] { try await base.libraryZones(permit: permit) }

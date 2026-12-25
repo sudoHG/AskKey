@@ -592,6 +592,7 @@ final class SyncTransportContractTests: XCTestCase {
         await assertThrows(.zoneMissing) { try await b.fetch() }
         await assertThrows(.zoneMissing) { try await b.transport.scanZone(zone: Self.library, permit: account, sink: b) }
         await assertThrows(.zoneMissing) { try await b.transport.fetchRecords(named: items, zone: Self.library, permit: b.permit()) }
+        await assertThrows(.zoneMissing) { try await b.transport.missingRecords(named: items, zone: Self.library, permit: b.permit()) }
         let outcomes = try await b.send(append(over: nil))
         XCTAssertEqual(outcomes, [.tip: .failed(.zoneMissing), statement: .failed(.zoneMissing)])
     }

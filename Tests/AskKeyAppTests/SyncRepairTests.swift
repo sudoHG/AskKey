@@ -271,6 +271,7 @@ final class SyncRepairTests: SyncCoordinatorTestCase {
             try a.change(Self.one, to: "synthetic-third")
             try await a.send()
             XCTAssertEqual(subject.sends, [1, 0], "\(how)")
+            XCTAssertEqual(subject.logs[0].headCount, 1, "the repair that is no longer due ends no cycle")
             status = try await a.status
             XCTAssertEqual([status.repairCount, status.waitingCount], [0, 0], "\(how)")
             a.clock.advance(by: 3_600)

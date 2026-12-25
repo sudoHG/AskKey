@@ -93,17 +93,13 @@ extension Vault {
         }
     }
 
-    /// The records of this library's items that this Mac has seen in CloudKit, each with about its size.
-    package func syncSeenItems() throws -> [(SyncRecordName, Int)] {
+    /// The records of this library's items that this Mac has seen in CloudKit.
+    package func syncSeenItems() throws -> [SyncRecordName] {
         try store.readSyncTables { tables in
-            let library = try tables.boundLibraryID()?.rawValue
-            return try tables.recordedItems().compactMap { id in
-                try autoreleasepool { () -> (SyncRecordName, Int)? in
-                    guard let payload = try tables.ifReadable({ try tables.itemRecord(id)?.payload }) ?? nil,
-                          let server = payload.server, server.library == library else { return nil }
-                    return (.item(id), SyncWriterCap.sealedCount(innerCount: payload.applied?.bytes.count ?? 0))
-                }
-            }
+            guard let library = try tables.boundLibraryID()?.rawValue else { return [] }
+            return try tables.recordedItems().filter { id in
+                try autoreleasepool { try tables.ifReadable { try tables.itemRecord(id)?.payload.server?.library == library } ?? false }
+            }.map(SyncRecordName.item)
         }
     }
 

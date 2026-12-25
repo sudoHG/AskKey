@@ -326,4 +326,36 @@ extension SyncRepairTests {
         XCTAssertEqual(log.items, [[.item(ids[1])], [.item(ids[0])]])
         try await assertSame(macs)
     }
+
+    /// B's credential is held because of its name, and CloudKit loses its record meanwhile. However it is saved here later,
+    /// this Mac knows that the record is gone and creates it, once.
+    func testTheRecordOfAHeldVersionThatIsGoneIsCreated() async throws {
+        for (what, choice) in [("released", nil), ("both", .keepBoth), ("renamed", .rename("SYNTHETIC-RENAMED"))] as [(String, SyncCollisionChoice?)] {
+            try await startOver()
+            let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2]
+            try a.create(Self.one, "synthetic-a")
+            let id = try b.create(Self.one, "synthetic-b"), name = SyncRecordName.item(id)
+            try await b.sync()
+            try await a.sync()
+            XCTAssertEqual(try a.vault.syncCollisions().map(\.itemID), [id], what)
+            let log = try await a.logged()
+            server.deleteRecord(named: name.text, in: Mac.libraryID)
+            try await a.coordinator.refresh()
+            if let choice {
+                let collision = try XCTUnwrap(a.vault.syncCollisions().first)
+                try a.vault.resolveSyncCollision(itemID: id, digest: collision.digest, choice: choice, renameSuffix: { "(\($0))" }, using: .allow)
+            } else {
+                let credential = try XCTUnwrap(a.vault.listTextCredentials().first)
+                _ = try a.vault.updateTextCredential(id: credential.id, expectedTag: credential.rowTag,
+                                                     .init(name: "SYNTHETIC-OTHER", value: "synthetic-a"), using: .allow)
+            }
+            for _ in 0..<2 { try await a.sync() }
+            XCTAssertEqual(try a.vault.syncCollisions().count, 0, what)
+            XCTAssertEqual(log.items.flatMap { $0 }.count { $0 == name }, 1, what)
+            XCTAssertEqual(try record(name).epoch, 1, what)
+            // C has never seen it, and gets it from A.
+            try await c.sync()
+            XCTAssertTrue(try c.credentials.contains { $0.contains("synthetic-b") }, what)
+        }
+    }
 }

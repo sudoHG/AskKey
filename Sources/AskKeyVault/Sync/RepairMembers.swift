@@ -21,39 +21,37 @@ private struct SyncMemberRepair: Codable, Equatable {
     var time: SyncRepairTime?
 }
 
-package struct SyncMemberRepairs: Equatable, Sendable {
-    /// Those that may go now, in the order asked for, each with the system fields of the record to replace.
-    package var due: [(name: SyncRecordName, systemFields: Data?)] = []
-    /// As in `SyncRepairs`.
-    package var waitingCount = 0
-    package var repeatedCount = 0
-
-    package static func == (one: Self, other: Self) -> Bool {
-        one.due.elementsEqual(other.due) { $0 == $1 } && one.waitingCount == other.waitingCount && one.repeatedCount == other.repeatedCount
-    }
+/// A record that needs repair, or that was damaged again after one.
+package struct SyncMemberRecordRepair: Equatable, Sendable {
+    package let name: SyncRecordName
+    /// Of the record to replace; nil creates it.
+    package let systemFields: Data?
+    package let isNeeded: Bool
+    /// It is needed, and may go now.
+    package let isDue: Bool
+    /// As `SyncRepairs.repeatedCount`.
+    package let isRepeated: Bool
 }
 
 /// Repair of statement records and of the current recovery envelope (credential-sync spec → Sending → Repair). Both are saved
 /// again as `sync_chain` and `sync_state` have them. The chain pass says what it found of each record that it knows, in the
 /// commit that lets the staged rows go, so nothing is lost between the two.
 extension Vault {
-    /// Of the records `names`, those that need repair. One that a stored append still sends is not among them, nor one that
-    /// was set aside and not ignored.
-    package func syncMemberRepairs(of names: [SyncRecordName], at now: Date) throws -> SyncMemberRepairs {
+    /// Of the records `names`, in this order, those that need repair, or did so again after one. One that a stored append still
+    /// sends is not among them, nor one that was set aside and not ignored, nor one of which a staged copy waits.
+    package func syncMemberRepairs(of names: [SyncRecordName], at now: Date) throws -> [SyncMemberRecordRepair] {
         try store.readSyncTables { tables in
             let stored = try tables.memberRepairs(), appending = try tables.pendingAppend().map { try SyncStatement(bytes: $0.statement).recordName }
-            var repairs = SyncMemberRepairs()
-            for name in names where name != appending {
+            return try names.compactMap { name in
                 // A marker that does not open is one that nobody ignored.
-                guard let marker = try tables.ifReadable({ try tables.setAsideRecord(name.text) }), marker?.ignored != false else { continue }
-                let repair = stored[name.text], needsRepair = marker != nil || repair?.isDue == true
-                if needsRepair {
-                    repairs.waitingCount += 1
-                    if repair?.time?.isOver(at: now) ?? true { repairs.due.append((name, marker.map(\.systemFields) ?? repair?.systemFields)) }
-                }
-                if repair?.time?.hasFailed(at: now, needsRepair: needsRepair) == true { repairs.repeatedCount += 1 }
+                guard name != appending, let marker = try tables.ifReadable({ try tables.setAsideRecord(name.text) }),
+                      marker?.ignored != false, try !tables.hasStaged(name.text) else { return nil }
+                let repair = stored[name.text], isNeeded = marker != nil || repair?.isDue == true
+                let isRepeated = repair?.time?.hasFailed(at: now, needsRepair: isNeeded) == true
+                guard isNeeded || isRepeated else { return nil }
+                return SyncMemberRecordRepair(name: name, systemFields: marker.map(\.systemFields) ?? repair?.systemFields, isNeeded: isNeeded,
+                                              isDue: isNeeded && repair?.time?.isOver(at: now) ?? true, isRepeated: isRepeated)
             }
-            return repairs
         }
     }
 

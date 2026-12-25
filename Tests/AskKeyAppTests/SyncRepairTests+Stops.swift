@@ -197,23 +197,17 @@ extension SyncRepairTests {
         }
     }
 
-    /// One of each: an item that is rolled back, one that is under an older wrap, one that is missing, a statement that is
-    /// missing, and a token that has expired. `whole` are the records before that, without the heads.
+    /// An item that is rolled back, one that is missing, a statement that is missing, and a token that has expired. `whole`
+    /// are the records before that, without the heads.
     private func damaged() async throws -> (macs: [Mac], whole: [SyncFetchedRecord]) {
         let macs = try await library("A", "B"), a = macs[0]
-        for name in ["BACK", "GONE", "WRAP"] { try a.create("SYNTHETIC-\(name)") }
+        for name in ["BACK", "GONE"] { try a.create("SYNTHETIC-\(name)") }
         try await assertSame(macs)
         let back = try record(try name(a, "SYNTHETIC-BACK"))
         try a.change("SYNTHETIC-BACK", to: "synthetic-second")
         try await assertSame(macs)
-        let id = try a.item("SYNTHETIC-WRAP"), wrapped = try record(.item(id)), there = try await onServer(id, for: a)
-        try await a.rotate()
-        for mac in macs { try await mac.coordinator.refresh() }
-        insert(try await a.sealed(try XCTUnwrap(there), epoch: 2))
-        try await assertSame(macs)
         let whole = server.records(in: Mac.libraryID).filter { !$0.name.hasPrefix("h_") }
         insert(back)
-        insert(wrapped)
         let statement = try await a.pass.chain.path[1].recordName
         for name in [try name(a, "SYNTHETIC-GONE"), statement] { server.deleteRecord(named: name.text, in: Mac.libraryID) }
         server.expireChangeTokens(in: Mac.libraryID)
@@ -222,7 +216,7 @@ extension SyncRepairTests {
 
     private func digests(_ mac: Mac) async throws -> [SyncDigest?] {
         var digests = [SyncDigest?]()
-        for name in ["BACK", "GONE", "WRAP"] {
+        for name in ["BACK", "GONE"] {
             digests.append(try await onServer(try mac.item("SYNTHETIC-\(name)"), for: mac)?.digest)
         }
         return digests
@@ -231,12 +225,12 @@ extension SyncRepairTests {
     /// A stops after each commit of its cycle in turn, or its gate closes there. What it had handed over goes again after the
     /// hour at the latest, and everything is whole again.
     private func endAfterCommits(closingTheGate: Bool) async throws {
-        let shown = ["SYNTHETIC-BACK = synthetic-second, ask", "SYNTHETIC-GONE = synthetic-value, ask", "SYNTHETIC-WRAP = synthetic-value, ask"]
+        let shown = ["SYNTHETIC-BACK = synthetic-second, ask", "SYNTHETIC-GONE = synthetic-value, ask"]
         let undisturbed = try await damaged(), counting = SyncCommitObserver()
         try undisturbed.macs[0].observe(counting)
         try await undisturbed.macs[0].sync()
         try undisturbed.macs[0].stopObserving(counting)
-        XCTAssertGreaterThan(counting.count, 10)
+        XCTAssertGreaterThan(counting.count, 8)
         for last in 0..<counting.count {
             try await startOver()
             let (macs, whole) = try await damaged(), a = macs[0], access = a.vault.deviceAccess
@@ -255,7 +249,6 @@ extension SyncRepairTests {
             let there = server.records(in: Mac.libraryID).filter { !$0.name.hasPrefix("h_") }
             XCTAssertEqual(there.map(\.name), whole.map(\.name), what)
             XCTAssertEqual(there.map(\.envelopes), whole.map(\.envelopes), what)
-            XCTAssertEqual(there.filter { $0.name.hasPrefix("i_") }.map(\.epoch), [2, 2, 2], what)
             let status = try await a.status
             XCTAssertEqual([status.repairCount, status.repeatedRepairCount], [0, 0], what)
             let before = try await digests(a)

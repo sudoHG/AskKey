@@ -195,6 +195,11 @@ extension SyncTables {
     /// no usable system fields either.
     func forgetServerRecord(_ itemID: SyncID) throws {
         try deleteSetAside(SyncRecordName.item(itemID).text)
+        // A held version that applies later would bring back the record that it came in.
+        for var row in try heldRows(on: itemID) where row.arrival.version.systemFields != nil {
+            row.arrival.version.systemFields = nil
+            try saveHeld(row)
+        }
         do {
             guard var record = try itemRecord(itemID), record.payload.server != nil else { return }
             record.payload.server = nil

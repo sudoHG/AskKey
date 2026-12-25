@@ -7,7 +7,7 @@ import Foundation
 /// same device name and the state its sink committed.
 public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     public enum Call: Hashable, Sendable {
-        case fetch, send, fetchRecords, scanZone, createZone, deleteZone, libraryZones
+        case fetch, send, fetchRecords, missingRecords, scanZone, createZone, deleteZone, libraryZones
     }
 
     /// A call that waits until it is released or, unless it ignores that, cancelled.
@@ -151,7 +151,8 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
 
     /// Records that this device's plain operations fail to read, by name. A scan leaves them out of
     /// their page and goes on. Fetching one by name fails, as does the look at the server's record
-    /// that a refused save needs when its body is in an asset.
+    /// that a refused save needs when its body is in an asset. Asking whether one is missing has no
+    /// answer for it.
     public var unreadableRecords: [String: SyncTransportError] {
         get { lock.withLock { unreadable } }
         set { lock.withLock { unreadable = newValue } }
@@ -256,6 +257,15 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         return try await request(.fetchRecords, permit.accountPermit(for: zone)) {
             if let error = names.lazy.compactMap({ unreadable[$0.text] }).first { throw error }
             return try self.server.records(named: names, in: zone, for: self.device)
+        }
+    }
+
+    public func missingRecords(named names: [SyncRecordName], zone: SyncID,
+                               permit: SyncPermit) async throws(SyncTransportError) -> Set<SyncRecordName> {
+        let unreadable = unreadableRecords
+        return try await request(.missingRecords, permit.accountPermit(for: zone)) {
+            let there = try self.server.records(named: names, in: zone, for: self.device)
+            return Set(names.filter { unreadable[$0.text] == nil && there[$0] == nil })
         }
     }
 

@@ -7,7 +7,7 @@ import XCTest
 final class SyncSendLog: @unchecked Sendable {
     private let lock = NSLock()
     private var sent: [SyncOutboundBatch] = []
-    private var read: [SyncRecordName] = []
+    private var read: [SyncRecordName] = [], looked: [SyncRecordName] = []
     private var fetched = 0
     private var before: (@Sendable (SyncOutboundBatch) -> Void)?
 
@@ -15,6 +15,8 @@ final class SyncSendLog: @unchecked Sendable {
     var batches: [SyncOutboundBatch] { lock.withLock { sent } }
     /// Every record read by name.
     var reads: [SyncRecordName] { lock.withLock { read } }
+    /// Every name asked for that may be missing.
+    var looks: [SyncRecordName] { lock.withLock { looked } }
     /// How many fetches have started.
     var fetchCount: Int { lock.withLock { fetched } }
     /// The names of the saves that are no head, by batch, without the batches of heads and statements alone.
@@ -25,7 +27,7 @@ final class SyncSendLog: @unchecked Sendable {
 
     /// Runs before the transport takes a batch.
     func onSend(_ body: (@Sendable (SyncOutboundBatch) -> Void)?) { lock.withLock { before = body } }
-    func clear() { lock.withLock { (sent, read, fetched) = ([], [], 0) } }
+    func clear() { lock.withLock { (sent, read, looked, fetched) = ([], [], [], 0) } }
 
     fileprivate func note(_ batch: SyncOutboundBatch) {
         lock.withLock {
@@ -34,6 +36,7 @@ final class SyncSendLog: @unchecked Sendable {
         }?(batch)
     }
     fileprivate func note(_ names: [SyncRecordName]) { lock.withLock { read += names } }
+    fileprivate func look(_ names: [SyncRecordName]) { lock.withLock { looked += names } }
     fileprivate func noteFetch() { lock.withLock { fetched += 1 } }
 }
 
@@ -56,6 +59,11 @@ private struct SyncLoggedTransport: SyncTransport {
                       permit: SyncPermit) async throws(SyncTransportError) -> [SyncRecordName: SyncFetchedRecord] {
         log.note(names)
         return try await base.fetchRecords(named: names, zone: zone, permit: permit)
+    }
+    func missingRecords(named names: [SyncRecordName], zone: SyncID,
+                        permit: SyncPermit) async throws(SyncTransportError) -> Set<SyncRecordName> {
+        log.look(names)
+        return try await base.missingRecords(named: names, zone: zone, permit: permit)
     }
     func createZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) { try await base.createZone(zone, permit: permit) }
     func deleteZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) { try await base.deleteZone(zone, permit: permit) }

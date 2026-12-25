@@ -33,6 +33,12 @@ public protocol SyncTransport: Sendable {
     func fetchRecords(named names: [SyncRecordName], zone: SyncID,
                       permit: SyncPermit) async throws(SyncTransportError) -> [SyncRecordName: SyncFetchedRecord]
 
+    /// Those of these names of which the server says that it has no record. The names are distinct, and no more than a batch
+    /// takes. It asks for no field, so it costs little whatever the records hold. A name without an answer of its own is
+    /// not among them.
+    func missingRecords(named names: [SyncRecordName], zone: SyncID,
+                        permit: SyncPermit) async throws(SyncTransportError) -> Set<SyncRecordName>
+
     /// Stages the whole zone page by page, without a transport state. Returns only once all of it
     /// was read; a record that could not be read is left out of its page, and the scan throws. It
     /// also throws when its change token expires. A new scan needs a cleared stage: what this one

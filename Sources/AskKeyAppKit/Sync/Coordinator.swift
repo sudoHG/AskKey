@@ -456,6 +456,10 @@ actor SyncCoordinator {
         try await call { try await transport.fetchRecords(named: names, zone: libraryID, permit: turn.permit) }
     }
 
+    func missingRecords(named names: [SyncRecordName], _ turn: borrowing Turn) async throws -> Set<SyncRecordName> {
+        try await call { try await transport.missingRecords(named: names, zone: libraryID, permit: turn.permit) }
+    }
+
     /// Hands `batch` over, which is made once the permit for it stands. The transport asks `isCovered` as well, up to the
     /// handoff.
     func deliver(_ batch: @autoclosure () throws -> SyncOutboundBatch, _ turn: borrowing Turn,

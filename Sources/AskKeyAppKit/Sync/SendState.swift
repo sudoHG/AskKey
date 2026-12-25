@@ -61,8 +61,10 @@ struct SyncSendState {
     /// The item records to repair that were not handed over yet, as found after the last pass over the items; nil after a new
     /// one (`Repair.swift`).
     var repairs: [SyncQueuedSend]?
-    /// What the last read of the whole zone did not name, and about how much of it there may be.
-    var unnamed: [(name: SyncRecordName, byteCount: Int)] = []
+    /// What the last read of the whole zone did not name.
+    var unnamed: [SyncRecordName] = []
+    /// As many of them as one call takes.
+    var nextUnnamed: [SyncRecordName] { Array(unnamed.prefix(SyncOutboundBatch.maximumRecordCount)) }
     var looksForUnnamed: Bool { !unnamed.isEmpty && resting[.unnamed] == nil }
 
     /// When this Mac last tried to send a head, whatever became of it, and the statement that waited for that one. Nil lets

@@ -75,9 +75,10 @@ struct SyncChainPass: Sendable {
         var setAside = [SyncSetAsideRecord](), newer = earlier?.needsNewerVersion ?? false, damaged = earlier?.damaged ?? []
         // What the last row of each record says of it. The windows are not in fetch order.
         var lastRows = earlier?.lastRows ?? [:], records = [String: SyncMemberRecordState]()
-        func note(_ name: String, _ state: SyncMemberRecordState, _ sequence: Int64?) {
-            guard sequence ?? .max >= lastRows[name] ?? .min else { return }
+        @discardableResult func note(_ name: String, _ state: SyncMemberRecordState, _ sequence: Int64?) -> Bool {
+            guard sequence ?? .max >= lastRows[name] ?? .min else { return false }
             (lastRows[name], records[name]) = (sequence ?? .max, state)
+            return true
         }
         for row in window {
             guard let staged = try Self.readable(row, load) else {
@@ -98,8 +99,7 @@ struct SyncChainPass: Sendable {
                 }
             } catch {
                 processed.append(row.sequence)
-                setAside.append(.init(recordName: row.name, systemFields: record.systemFields))
-                note(row.name, .setAside, row.sequence)
+                if note(row.name, .setAside, row.sequence) { setAside.append(.init(recordName: row.name, systemFields: record.systemFields)) }
             }
         }
         if let arriving, case .current(let statement)? = try? open(arriving) { copies.append((statement, arriving, nil)) }
@@ -164,9 +164,10 @@ struct SyncChainPass: Sendable {
         // This Mac needs no copy of the recovery envelope that it keeps. Any other stays staged (T14a).
         if isLast, let own = rows.recoveryEnvelope.flatMap({ try? SyncEnvelope(bytes: $0) }) {
             for row in rows.staged where row.name == own.recoveryRecordName.text {
-                let record = try Self.readable(row, load)?.record
+                let staged = try Self.readable(row, load), record = staged?.record
                 if let record, record.formatVersion > Int64(SyncLabel.formatVersion) { continue }
                 processed.append(row.sequence)
+                guard staged != nil else { continue }
                 let isOwn = record?.body == own.bytes
                 if let record, !isOwn { setAside.append(.init(recordName: row.name, systemFields: record.systemFields)) }
                 note(row.name, record == nil ? .missing : isOwn ? .whole : .setAside, row.sequence)

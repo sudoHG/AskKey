@@ -19,7 +19,7 @@ final class SyncTransportExtentTests: SyncTransportCloudKitTestCase {
         func stage(_ page: SyncInboundPage) throws { onStage() }
         func saveTransportState(_ state: Data) throws { self.state = state }
 
-        private func permit() throws -> SyncPermit {
+        func permit() throws -> SyncPermit {
             SyncPermit(try access.permit(), libraryID: SyncSample.library, userRecordName: "synthetic-account")
         }
 
@@ -35,6 +35,23 @@ final class SyncTransportExtentTests: SyncTransportCloudKitTestCase {
     }
 
     private func named(_ names: SyncRecordName...) -> SyncFetchExtent { .wholeZone(named: Set(names.map(\.text))) }
+
+    /// The names of which the server has no record. Of one whose own answer failed it says nothing.
+    func testWhatIsMissingIsAskedForByName() async throws {
+        let server = InMemorySyncServer(), items = items
+        server.createZone(SyncSample.library)
+        try await Reader(server, "A").save(items[0], items[1])
+        let reader = Reader(server, "B")
+        func missing() async throws -> Set<SyncRecordName> {
+            try await reader.transport.missingRecords(named: items, zone: SyncSample.library, permit: reader.permit())
+        }
+        var names = try await missing()
+        XCTAssertEqual(names, Set(items.dropFirst(2)))
+        for name in items.prefix(2) { server.deleteRecord(named: name.text, in: SyncSample.library) }
+        reader.transport.unreadableRecords = [items[0].text: .networkUnavailable]
+        names = try await missing()
+        XCTAssertEqual(names, Set(items.dropFirst()))
+    }
 
     func testOnlyAReadFromNoStateToTheEndIsOneOfTheWholeZone() async throws {
         let server = InMemorySyncServer(), items = items

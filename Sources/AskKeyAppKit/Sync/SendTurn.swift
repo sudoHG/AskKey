@@ -24,7 +24,7 @@ extension SyncCoordinator {
             try self.build(pass, turn)
             let now = self.clock.now(), sendsAll = scope == .everything
             let own = try self.vault.syncSendQueue(as: pass.update.admission, under: pass.chain.state.newestEpoch)
-            let queue = try self.sending.ordered((own + (sendsAll ? self.itemRepairs(pass, besides: own) : []))
+            let queue = try self.sending.ordered((own + self.itemRepairs(pass, besides: own))
                 .filter { (sendsAll || $0.restrictionOnly) && self.sending.mayOffer($0, at: now) })
             let head = sendsAll ? try self.headDue(pass) : nil, member = sendsAll ? try self.memberRepairDue(pass) : nil
             guard head != nil || member != nil || !queue.isEmpty || sendsAll && self.sending.looksForUnnamed else { return false }
@@ -75,15 +75,18 @@ extension SyncCoordinator {
     /// Sends as many of `sends` as one batch takes.
     private func send(_ sends: [SyncQueuedSend], _ pass: SyncChainPass, _ turn: borrowing Turn) async throws -> Bool {
         // Sealed one at a time, because the batch says how many it takes, and all of them may be far more.
-        var rest = sends.prefix(sending.recordLimit), hasFailed = false
+        var rest = sends.prefix(sending.recordLimit), hasDropped = false
         let queue = AnyIterator<SyncOutboundRecord> {
             while let send = rest.popFirst() {
                 do {
                     if let record = try self.sealed(send, pass) { return record }
+                    guard send.isRepair else { continue }
+                    // The item has another version since the pass that found the repair.
+                    self.sending.repairs?.removeAll { $0.itemID == send.itemID }
                 } catch {
-                    hasFailed = true
                     self.sending.rest(send)
                 }
+                hasDropped = true
             }
             return nil
         }
@@ -96,7 +99,7 @@ extension SyncCoordinator {
         let sent = taken.filter { wanted.contains($0.itemID) }
         // Whatever took all of them back has announced itself, so the cycle goes round again for the rest. What cannot be
         // sealed rests, and the others are next.
-        guard !sent.isEmpty else { return hasFailed }
+        guard !sent.isEmpty else { return hasDropped }
         let batch = SyncOutboundBatch.records(from: chosen.saves.filter { record in sent.contains { $0.name == record.name } })
         let isRestriction = sent[0].restricts && !sent[0].isRepair
         let (outcomes, hasYielded) = await carry(batch, sent.filter { !$0.isRepair }, as: isRestriction ? .restriction : .other, turn)

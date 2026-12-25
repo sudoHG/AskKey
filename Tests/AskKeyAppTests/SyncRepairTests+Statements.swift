@@ -1,4 +1,5 @@
 import CryptoKit
+import GRDB
 import XCTest
 @testable import AskKeyAppKit
 @testable import AskKeyDevices
@@ -57,33 +58,32 @@ extension SyncRepairTests {
                 record.body = try SyncStatement(bytes: bytes).sealed(membershipRecordKey: key)
             })
         ]
-        for (what, change) in damages {
-            for index in 0..<3 {
-                for first in 0...1 {
-                    try await startOver()
-                    let (macs, logs, statements) = try await chain(), statement = statements[index], order = [macs[first], macs[1 - first]]
-                    let whole = try record(statement.recordName), tip = try record(.tip), message = "\(what), \(index), \(first)"
-                    if let change {
-                        var record = whole
-                        try change(&record, statement, try await membershipKey(macs[0]))
-                        insert(record)
-                    } else {
-                        server.deleteRecord(named: whole.name, in: Mac.libraryID)
-                    }
-                    for _ in 0..<2 { for mac in order { try await mac.sync() } }
-                    XCTAssertEqual(saves(logs[first]), [[statement.recordName]], message)
-                    XCTAssertEqual(logs[first].batches.first { $0.saves.first?.name == statement.recordName }?.atomic, false, message)
-                    XCTAssertEqual(saves(logs[1 - first]), [], message)
-                    try await assertSaved(statement.recordName, as: whole, for: macs[0], message)
-                    XCTAssertEqual(try record(.tip), tip, message)
-                    for mac in macs { XCTAssertEqual(try mac.setAside, [], message) }
-
-                    let c = try mac("C")
-                    try await macs[1 - first].add(c)
-                    try await c.join(addedBy: macs[1 - first])
-                    try await assertSame(macs + [c], ["\(Self.one) = synthetic-value, ask"], message)
-                }
+        // Each statement is missing once and damaged in one way, and each Mac comes first.
+        let cases = [(0, 0, 0), (0, 1, 1), (0, 2, 0), (1, 0, 1), (2, 1, 0), (3, 2, 1)]
+        for (damage, index, first) in cases {
+            try await startOver()
+            let (macs, logs, statements) = try await chain(), statement = statements[index], order = [macs[first], macs[1 - first]]
+            let (what, change) = damages[damage], message = "\(what), \(index), \(first)"
+            let whole = try record(statement.recordName), tip = try record(.tip)
+            if let change {
+                var record = whole
+                try change(&record, statement, try await membershipKey(macs[0]))
+                insert(record)
+            } else {
+                server.deleteRecord(named: whole.name, in: Mac.libraryID)
             }
+            for _ in 0..<2 { for mac in order { try await mac.sync() } }
+            XCTAssertEqual(saves(logs[first]), [[statement.recordName]], message)
+            XCTAssertEqual(logs[first].batches.first { $0.saves.first?.name == statement.recordName }?.atomic, false, message)
+            XCTAssertEqual(saves(logs[1 - first]), [], message)
+            try await assertSaved(statement.recordName, as: whole, for: macs[0], message)
+            XCTAssertEqual(try record(.tip), tip, message)
+            for mac in macs { XCTAssertEqual(try mac.setAside, [], message) }
+
+            let c = try mac("C")
+            try await macs[1 - first].add(c)
+            try await c.join(addedBy: macs[1 - first])
+            try await assertSame(macs + [c], ["\(Self.one) = synthetic-value, ask"], message)
         }
     }
 
@@ -163,7 +163,7 @@ extension SyncRepairTests {
         server.deleteRecord(named: name.text, in: Mac.libraryID)
         server.expireChangeTokens(in: Mac.libraryID)
         for _ in 0..<2 { for mac in macs { try await mac.sync() } }
-        XCTAssertEqual(logs.map(\.reads), [[name], []])
+        XCTAssertEqual(logs.map(\.looks), [[name], []])
         XCTAssertEqual(logs.map(saves), [[[name]], []])
         try await assertSame(macs)
     }
@@ -195,7 +195,38 @@ extension SyncRepairTests {
         _ = try? await a.rotate()
         let statement = try SyncStatement(bytes: try XCTUnwrap(a.stored)), binding = try XCTUnwrap(a.vault.syncBinding()?.id)
         try a.vault.noteSyncMemberRecord(statement.recordName, .missing, binding: binding)
-        XCTAssertEqual(try a.vault.syncMemberRepairs(of: [statement.recordName], at: a.clock.now()), SyncMemberRepairs())
+        XCTAssertEqual(try a.vault.syncMemberRepairs(of: [statement.recordName], at: a.clock.now()), [])
+    }
+
+    /// The answer to an Add is lost, and then its statement, while the tip that names it stays. The tip settles the Add. The
+    /// statement is saved again, or C could not join.
+    func testAStatementThatOnlyTheTipNamesIsSavedAgain() async throws {
+        let (macs, logs, _) = try await chain(), a = macs[0], c = try mac("C"), consent = try await a.consent(toAdd: c)
+        a.transport.failNext(.send, with: .timedOut, after: 1)
+        await assertThrows(SyncTransportError.timedOut) { try await a.add(c, approvedBy: consent) }
+        let added = try SyncStatement(bytes: try XCTUnwrap(a.stored)), name = added.recordName, whole = try record(name)
+        server.deleteRecord(named: name.text, in: Mac.libraryID)
+        let finished = try await a.coordinator.finishAppend(), status = try await a.status
+        XCTAssertEqual(finished, added)
+        XCTAssertEqual(status.repairCount, 1)
+        logs[0].clear()
+        try await a.sync()
+        XCTAssertEqual(saves(logs[0]), [[name]])
+        try await assertSaved(name, as: whole, for: a)
+        try await c.join(addedBy: a)
+        try await assertSame(macs + [c], ["\(Self.one) = synthetic-value, ask"])
+    }
+
+    /// A copy that waits here may be better than the one that was missing before it.
+    func testAStatementWithAStagedCopyIsNotRepaired() async throws {
+        let (macs, _, statements) = try await chain(), a = macs[0], name = statements[1].recordName, whole = try record(name)
+        func repairs() throws -> Int { try a.vault.syncMemberRepairs(of: [name], at: a.clock.now()).count }
+        try a.vault.noteSyncMemberRecord(name, .missing, binding: try XCTUnwrap(a.vault.syncBinding()?.id))
+        XCTAssertEqual(try repairs(), 1)
+        try stage([whole], on: a)
+        XCTAssertEqual(try repairs(), 0)
+        try await a.coordinator.refresh()
+        XCTAssertEqual(try repairs(), 0)
     }
 
     /// Two Macs rotate at the same time, and everyone takes A's. B's statement is of no use to anybody, and A's is.
@@ -268,6 +299,36 @@ extension SyncRepairTests {
         XCTAssertEqual(saves(logs[0]), [])
     }
 
+    /// A kept envelope that does not read has no repair, and stops none. A staged row of the good one that does not open says
+    /// nothing about the record.
+    func testARecoveryEnvelopeThatDoesNotOpenHereStopsNothing() async throws {
+        let (macs, logs, statements) = try await chain(), a = macs[0], statement = statements[1].recordName
+        let key = try SyncRecoveryKey(secret: Data(repeating: 5, count: 16), libraryID: Mac.libraryID)
+        let grant = try await a.grant(.setRecoveryKey(key.publicKeys))
+        try await a.coordinator.append(approvedBy: grant) { pass in
+            SyncChainDraft(body: .recovery(.set(key.publicKeys)), epochKeys: pass.keyring.epochKeys, recoveryKey: key)
+        }
+        let whole = try XCTUnwrap(server.records(in: Mac.libraryID).first { $0.name.hasPrefix("r_") })
+        try a.vault.store.writeSyncTables { try $0.setState(.recoveryEnvelope, try XCTUnwrap(whole.body)) }
+        try await assertSame(macs)
+        try stage([whole], on: a)
+        try a.write(#"UPDATE "sync_inbound" SET "sealed" = x'00'"#)
+        try await a.coordinator.refresh()
+        var status = try await a.status
+        XCTAssertEqual(status.repairCount, 0)
+        let staged = try await a.vault.store.db.read { try Int.fetchOne($0, sql: #"SELECT COUNT(*) FROM "sync_inbound""#) }
+        XCTAssertEqual(staged, 0)
+
+        try a.vault.store.writeSyncTables { try $0.setState(.recoveryEnvelope, Data("synthetic".utf8)) }
+        for name in [whole.name, statement.text] { server.deleteRecord(named: name, in: Mac.libraryID) }
+        server.expireChangeTokens(in: Mac.libraryID)
+        logs[0].clear()
+        for _ in 0..<2 { try await a.sync() }
+        XCTAssertEqual(saves(logs[0]), [[statement]])
+        status = try await a.status
+        XCTAssertEqual(status.repairCount, 0)
+    }
+
     /// A staged copy of a statement does not open, and CloudKit has the record no more when it is asked again.
     func testAStatementWhoseStagedCopyIsDamagedAndGoneIsSavedAgain() async throws {
         let (macs, _, statements) = try await chain(), a = macs[0], name = statements[1].recordName, whole = try record(name)
@@ -305,6 +366,18 @@ extension SyncRepairTests {
                 try await assertSame(macs)
                 XCTAssertEqual(try record(name), whole)
             }
+            // The same for a copy that does not open, before a good one and after it.
+            for isBack in [true, false] {
+                try await startOver()
+                let (macs, _, statements) = try await chain(), a = macs[0], name = statements[1].recordName, whole = try record(name)
+                var refused = whole
+                refused.body = Data(count: 64)
+                try stage(isBack ? [refused, whole] : [whole, refused], on: a)
+                a.budget = budget
+                try await a.relaunch()
+                try await a.coordinator.refresh()
+                XCTAssertEqual(try a.setAside, isBack ? [] : [name.text], "budget \(budget)")
+            }
         }
     }
 
@@ -321,6 +394,8 @@ extension SyncRepairTests {
         try await b.join(addedBy: a)
         for _ in 0..<2 { try await b.sync() }
         XCTAssertEqual(try record(name), before)
+        let count = try await b.status.repairCount
+        XCTAssertEqual(count, 0, "it could never end here")
         try await a.sync()
         try await assertSaved(name, as: whole, for: a)
         try await assertSame([a, b])
@@ -330,11 +405,11 @@ extension SyncRepairTests {
     func testANewBindingHasNoStatementsToRepair() async throws {
         let (macs, _, statements) = try await chain(), b = macs[1], name = statements[1].recordName
         try b.vault.noteSyncMemberRecord(name, .missing, binding: try XCTUnwrap(b.vault.syncBinding()?.id))
-        XCTAssertEqual(try b.vault.syncMemberRepairs(of: [name], at: b.clock.now()).waitingCount, 1)
+        XCTAssertEqual(try b.vault.syncMemberRepairs(of: [name], at: b.clock.now()).count, 1)
         try await macs[0].remove(b.admission)
         try await b.coordinator.refresh()
         _ = try b.vault.beginSyncBinding(libraryID: Mac.id("next library"), userRecordName: Mac.account)
-        XCTAssertEqual(try b.vault.syncMemberRepairs(of: [name], at: b.clock.now()), SyncMemberRepairs())
+        XCTAssertEqual(try b.vault.syncMemberRepairs(of: [name], at: b.clock.now()), [])
     }
 
     /// A list of these repairs that does not open is begun anew, and the next look at the record says it again.

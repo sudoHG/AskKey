@@ -163,7 +163,12 @@ extension SyncCoordinator {
             let recovery = try append.recoveryEnvelope.map(SyncEnvelope.init(bytes:))
             let there = try await fetch([.tip, statement.recordName] + [recovery?.recoveryRecordName].compactMap { $0 }, turn)
             let tip = there[.tip], existing = there[statement.recordName], named = tip.flatMap { Self.named(by: $0, key, libraryID) }
-            if named == .current(statement.digest) { return try settle(existing?.systemFields ?? Data()) }
+            if named == .current(statement.digest) {
+                let settled = try settle(existing?.systemFields ?? Data())
+                // The tip outlived it. Whether or not that can be noted, the statement is on the chain.
+                if existing == nil { try? turn.checked { try vault.noteSyncMemberRecord(statement.recordName, .missing, binding: bindingID) } }
+                return settled
+            }
             let isAllowed = maySend()
             if !isFound, !isAllowed || !isComplete || existing != nil || named != .current(statement.predecessor)
                 || pass?.chain.tip.digest != statement.predecessor {
