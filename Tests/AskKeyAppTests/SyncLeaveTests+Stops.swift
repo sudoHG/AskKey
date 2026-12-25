@@ -159,6 +159,7 @@ extension SyncLeaveTests {
             c.devices.screenDidUnlockOrWake()
             try await until("the flow has ended: \(name)") { leaving.state == (isRemoved ? .idle : .left) }
             XCTAssertEqual(c.state, .ended(isRemoved ? .removed : .left), name)
+            XCTAssertFalse(SessionPolicy.isIdleExpiryHeld, name)
             assertOnePrompt(c, name)
         }
     }

@@ -92,8 +92,10 @@ final class SyncServices {
     /// `withCoordinator`: the enrollment answers it with such steps, and would go round in a circle.
     @ObservationIgnored var onStatusChange: (() -> Void)?
     /// For the flows that remove a Mac or leave: after each comparison, so also when a fetch, a send or the account may have
-    /// changed what is known.
+    /// changed what is known. Nothing waits for them (`tellNews`).
     @ObservationIgnored var onNews: [() async -> Void] = []
+    @ObservationIgnored private var telling: Task<Void, Never>?
+    @ObservationIgnored private var hasNews = false
     /// What was stopped last, until it has ended.
     @ObservationIgnored private var ending: Task<Void, Never>?
     /// Compares what runs with what may run, one time after another while `isAsked`.
@@ -143,8 +145,8 @@ final class SyncServices {
 
     /// Hands the coordinator to a step of a flow that founds or joins a library, or that appends to it. There is one for
     /// all of them and for the schedule. Before this Mac is a member only such a step makes it. It then stays, because a wait
-    /// that CloudKit asks for holds for the next step too, and gets its schedule once this Mac is one. A step whose
-    /// coordinator ends meanwhile throws, as its calls do.
+    /// that CloudKit asks for holds for the next step too, and gets its schedule once this Mac is one and no step runs. A step
+    /// whose coordinator ends meanwhile throws, as its calls do.
     func withCoordinator<T>(_ step: @MainActor (SyncCoordinator) async throws -> T) async throws -> T {
         steps += 1
         defer {
@@ -169,9 +171,22 @@ final class SyncServices {
                 isAsked = false
                 await compareOnce()
                 await onCompare?()
-                for tell in onNews { await tell() }
+                tellNews()
             }
             comparison = nil
+        }
+    }
+
+    /// Apart from the comparison, because every step of `withCoordinator` waits for that.
+    private func tellNews() {
+        hasNews = true
+        guard telling == nil else { return }
+        telling = Task {
+            while hasNews {
+                hasNews = false
+                for tell in onNews { await tell() }
+            }
+            telling = nil
         }
     }
 
@@ -182,7 +197,12 @@ final class SyncServices {
         if let running {
             if case .binding(running.binding, let isMember) = answer {
                 guard isMember else { return }
-                if running.schedule == nil { schedule(running) }
+                if running.schedule == nil {
+                    // Not between the steps of the flow that made this Mac a member: the Add for which a library is founded
+                    // goes at once, and not after the first uploads.
+                    guard steps == 0 else { return }
+                    schedule(running)
+                }
                 return await readStatus(of: running)
             }
             stop()

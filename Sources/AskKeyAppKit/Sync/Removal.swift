@@ -155,10 +155,16 @@ final class SyncRemoval {
             }
             return
         }
-        let stored = try? await coordinator.interruptedRemoval()?.target
-        if let stored, states[stored] == nil { states[stored] = .running }
-        if let failed = await coordinator.takeFailedRemoval() { states[failed.target] = .failed(SyncRemovalObstacle(failed.error)) }
-        if let pass = await coordinator.pass {
+        let stored = try? await coordinator.interruptedRemoval()?.target, pass = await coordinator.pass
+        let failed = await coordinator.takeFailedRemoval(), isCurrent = sync.running?.coordinator === coordinator
+        if isCurrent, let stored, states[stored] == nil { states[stored] = .running }
+        // Nobody says it again, so it counts for what is listed even if another coordinator runs by now.
+        if let failed, isCurrent || states[failed.target] == .running {
+            states[failed.target] = .failed(SyncRemovalObstacle(failed.error))
+        }
+        // The one that runs has news of its own.
+        guard isCurrent else { return }
+        if let pass {
             for (target, state) in states where !pass.chain.state.isMember(target) {
                 if case .removedWithoutNewKey = state { continue }
                 // It ends by itself, and may have something to say.

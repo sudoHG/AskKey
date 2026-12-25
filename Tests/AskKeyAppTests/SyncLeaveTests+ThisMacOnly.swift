@@ -119,23 +119,24 @@ extension SyncLeaveTests {
 
     /// The library is gone, and then there is no connection either. It stays gone until a fetch succeeds.
     func testALibraryThatIsGoneWithoutAConnection() async throws {
-        let (c, _) = try await launched(), leaving = try leaving(c)
-        for error in [SyncTransportError.zoneMissing, .networkUnavailable, .timedOut] {
+        let (c, _) = try await launched(), leaving = try leaving(c), schedule = try XCTUnwrap(c.sync.running?.schedule)
+        /// One that still runs would answer the trigger, and its error may be the one before.
+        func fetch(_ error: SyncTransportError?) async throws {
+            try await until("nothing runs") { await !schedule.isFetching }
+            let count = c.log.count(.returned)
             c.log.fetchError = error
             c.mac.clock.advance(by: 3_600)
-            let count = c.log.count(.fetch)
             c.devices.screenDidUnlockOrWake()
-            try await until("it has asked: \(error)") { c.log.count(.fetch) > count }
+            try await until("it has asked: \(String(describing: error))") { c.log.count(.returned) > count }
+            try await until("nothing runs") { await !schedule.isFetching }
             await settle(c)
-            XCTAssertEqual(leaving.way, .onThisMacOnly(.libraryGone), "\(error)")
         }
-        c.log.fetchError = nil
-        c.mac.clock.advance(by: 3_600)
-        let count = c.log.count(.returned)
-        c.devices.screenDidUnlockOrWake()
-        try await until("it has asked") { c.log.count(.returned) > count }
-        await settle(c)
-        XCTAssertEqual(leaving.way, .leave, "\(c.state)")
+        for error in [SyncTransportError.zoneMissing, .networkUnavailable, .timedOut] {
+            try await fetch(error)
+            try await until("the library is gone: \(error)") { leaving.way == .onThisMacOnly(.libraryGone) }
+        }
+        try await fetch(nil)
+        try await until("it is there again") { leaving.way == .leave }
     }
 
     /// The account is back while the system asks, so a Leave could go now. The person has confirmed an end on this Mac only, and
