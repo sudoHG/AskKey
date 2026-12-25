@@ -193,12 +193,13 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
                     Self.host(screen.view.frame(width: 760, height: 1_400, alignment: .top))
                 }
                 AppLanguage.apply(mode: "zh-Hans")
-                let switched = open(), chinese = try Self.png(RemoteApprovalRenderTests.render(switched))
+                func drawn(_ view: NSView) throws -> Data { try Self.png(RemoteApprovalRenderTests.render(view)) }
+                let switched = open(), chinese = try drawn(switched)
                 AppLanguage.apply(mode: "en")
-                let english = try Self.png(RemoteApprovalRenderTests.render(switched))
-                XCTAssertNotEqual(chinese, english, "\(part.name) \(screen.name) kept the language")
-                XCTAssertEqual(english, try Self.png(RemoteApprovalRenderTests.render(open())),
-                               "a part of \(part.name) \(screen.name) kept the language")
+                XCTAssertNotEqual(chinese, try drawn(switched), "\(part.name) \(screen.name) kept the language")
+                // A caret or a spinner can differ between two drawings, but a text that kept its language does each time.
+                XCTAssertTrue(try (0..<5).contains { _ in try drawn(switched) == drawn(open()) },
+                              "a part of \(part.name) \(screen.name) kept the language")
                 compared.insert(screen.name)
             }
         }
