@@ -128,9 +128,10 @@ extension Vault {
         try store.readSyncTables { try $0.counters() }
     }
 
-    /// Reserved counters outlive the binding, as the Keychain mark does, so this checks none.
+    /// Reserved counters outlive the binding, as the Keychain mark does, so this checks none. It holds the gate's lock, as
+    /// every write of a pass does, so that the library is not reopened over it.
     package func saveSyncCounterMark(_ mark: UInt64) throws {
-        try store.writeSyncTables { try $0.raiseCounters(mark: mark) }
+        try deviceState.withLock { try store.writeSyncTables { try $0.raiseCounters(mark: mark) } }
     }
 
     func writeSync(_ binding: Data, _ body: (SyncTables, SyncBindingPayload) throws -> Void) throws {

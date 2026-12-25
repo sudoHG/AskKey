@@ -163,6 +163,18 @@ extension Vault {
         try store.readSyncTables { try $0.binding() }
     }
 
+    /// The same for whoever decides whether sync may run: nil means that no row says anything about a library. A payload
+    /// that this reader does not know is refused, as a row that does not open is.
+    package func requireReadableSyncBinding() throws -> SyncBindingPayload? {
+        try store.readSyncTables { tables in
+            guard let stored = try tables.state(.binding) else { return nil }
+            guard let binding = try? SyncBindingPayload(encoded: stored) else {
+                throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
+            }
+            return binding
+        }
+    }
+
     /// Whether the binding `id` names still stands: a permit's `verifyStorage`.
     package func isSyncBindingLive(_ id: Data) throws -> Bool {
         try store.readSyncTables { (try? $0.liveBinding(id)) != nil }

@@ -117,6 +117,7 @@ extension DeviceCoordinator {
             if pairing?.isActive == true { failPairing(.accountUnavailable(account)) }
         }
         publishRows()
+        updateSync()
         accountCheckApplied()
     }
 

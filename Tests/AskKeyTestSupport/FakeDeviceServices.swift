@@ -184,6 +184,11 @@ package final class FakeDeviceServicesBackend: DeviceServicesBackend, @unchecked
         userInfo["askkey-synthetic-inbox"] as? String == device.text
     }
 
+    /// The push a test sends for the sync library.
+    package static let syncPushHint: [AnyHashable: Any] = ["askkey-synthetic-sync": true]
+
+    package func isSyncPushHint(_ userInfo: [AnyHashable: Any]) -> Bool { userInfo["askkey-synthetic-sync"] != nil }
+
     fileprivate func recordPreparation(_ device: DeviceID) throws {
         try lock.withLock {
             if let preparationError { throw preparationError }

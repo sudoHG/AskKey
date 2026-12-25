@@ -49,8 +49,8 @@ final class DeviceCoordinatorHarness {
         await coordinator.launch()
     }
 
-    private static func makeCoordinator(vault: Vault, backend: FakeDeviceServicesBackend,
-                                        script: DeviceTestScript, automaticPolling: Bool) -> DeviceCoordinator {
+    static func makeCoordinator(vault: Vault, backend: FakeDeviceServicesBackend,
+                                script: DeviceTestScript, automaticPolling: Bool) -> DeviceCoordinator {
         DeviceCoordinator(environment: DeviceCoordinatorEnvironment(
             vault: vault,
             backend: backend,
@@ -197,6 +197,16 @@ final class DeviceCoordinatorHarness {
         let routing = try MessageCodec.routing(of: envelope, ownID: ownID, now: now)
         return try MessageCodec.open(envelope, routing: routing, ownID: ownID, identity: identity, scope: qr.sessionID.rawValue,
                                      preSharedKey: qr.preSharedKey, now: now)
+    }
+}
+
+extension XCTestCase {
+    /// Makes `coordinator` the App's own until the test ends. Then the one before it is back, or none.
+    @MainActor
+    func installHost(_ coordinator: DeviceCoordinator) {
+        let previous = DeviceServicesHost.coordinator
+        DeviceServicesHost.install(coordinator)
+        addTeardownBlock { @MainActor in DeviceServicesHost.install(previous) }
     }
 }
 

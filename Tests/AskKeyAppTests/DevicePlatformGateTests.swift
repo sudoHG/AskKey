@@ -40,6 +40,7 @@ final class DevicePlatformGateTests: XCTestCase {
             DeviceServicesHost.receive(.push(["ck": ["qry": [:]]]))
             DeviceServicesHost.receive(.screenLock)
             DeviceServicesHost.receive(.unlockOrWake)
+            DeviceServicesHost.receive(.managementWindowOpened)
             DeviceServicesHost.receive(.pendingRequestsChanged)
             XCTAssertNil(VaultViewModel.devicesSettingsModel)
         }

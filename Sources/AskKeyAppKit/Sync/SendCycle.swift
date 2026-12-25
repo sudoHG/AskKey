@@ -17,6 +17,7 @@ extension SyncSchedule {
             _ = start(beforeSend: true)
         }
         await coordinator.noteChange()
+        onStatusChange()
     }
 
     /// A fetch has succeeded, so what it leaves to send may go. Whether that is anything, the coordinator knows.
@@ -40,6 +41,7 @@ extension SyncSchedule {
             while !isStopped, (try? await coordinator.sendBatch()) == true {}
         } while sendsAgain && !isStopped
         cycle = nil
+        onStatusChange()
         // What is due and has to wait, for CloudKit or as a head does, goes after another fetch at that time.
         if !isStopped, let time = await coordinator.nextSend { want(at: time, beforeSend: true) }
     }
