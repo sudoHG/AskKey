@@ -133,7 +133,8 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
             let result = try await confirm(pairing, page)
             await a.enrollment.pairing?.tick()
             if founds {
-                try await until("the upload waits") { page.add?.stage == .adding(mac: "B", upload: SyncUpload(confirmed: 0, total: 1)) }
+                // A send that is still on its way would fail after the fetch below, and be tried again only with the next one.
+                try await quiet(a, "the upload waits") { page.add?.stage == .adding(mac: "B", upload: SyncUpload(confirmed: 0, total: 1)) }
                 a.log.onSend(nil)
                 a.devices.screenDidUnlockOrWake()
             }
