@@ -59,6 +59,15 @@ final class SyncHeldEncodingTests: XCTestCase {
                                                  "component": "VALUE", "values": [digest], "revoked": false]]])
         let answered = SyncExposurePayload(statement: digest, lastEpoch: 4, answer: nil, localAnswer: 2, entries: [])
         try assertPinned(answered, ["statement": digest, "lastEpoch": 4, "localAnswer": 2, "entries": [] as [Any]])
+        // T12c: the departure's library, and what an entry showed when a later membership cleared its item's record.
+        var settled = SyncExposurePayload.Entry(itemID: item, credentialID: nil, name: "SYNTHETIC", component: "VALUE",
+                                                values: [], revoked: false)
+        settled.replaced = true
+        let stamped = SyncExposurePayload(statement: digest, lastEpoch: 4, library: item, answer: nil, localAnswer: nil,
+                                          entries: [settled])
+        try assertPinned(stamped, ["statement": digest, "lastEpoch": 4, "library": item,
+                                   "entries": [["itemID": item, "name": "SYNTHETIC", "component": "VALUE",
+                                                "values": [] as [Any], "revoked": false, "replaced": true]]])
     }
 
     func testEveryDecisionAndTheOuterPayloadsArePinned() throws {

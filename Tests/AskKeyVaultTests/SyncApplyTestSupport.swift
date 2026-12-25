@@ -3,6 +3,7 @@ import AskKeyDevices
 import AskKeyDevicesTestSupport
 import CryptoKit
 import Foundation
+import GRDB
 import XCTest
 @testable import AskKeyVault
 
@@ -49,10 +50,13 @@ final class SyncApplyMacs {
     /// Founds the library as `founder`, who then adds each of `others`.
     func found(_ founder: String, adding others: [String] = []) async throws {
         try await sign(.found(member(founder)), by: founder, envelopes: [.zero], admitting: founder)
-        for other in others {
-            try await sign(.add(member(other), enrollmentTag: Self.digest("tag \(other)"), enrollerHeadCounter: 1),
-                           by: founder, envelopes: [.zero], admitting: other)
-        }
+        for other in others { try await add(other, by: founder) }
+    }
+
+    /// `signer` adds `name`, which gets an admission of its own if it was a member before.
+    func add(_ name: String, by signer: String) async throws {
+        try await sign(.add(member(name), enrollmentTag: Self.digest("tag \(name) \(statements.count)"), enrollerHeadCounter: 1),
+                       by: signer, envelopes: [.zero], admitting: name)
     }
 
     /// `signer` removes `name`, listing `versions` as its departed entries.
@@ -108,7 +112,9 @@ final class SyncApplyMacs {
     static func id(_ text: String) -> SyncID { SyncID(rawValue: Data(SHA256.hash(data: Data(text.utf8)).prefix(16)))! }
 
     private func member(_ name: String) throws -> SyncStatement.Member {
-        .init(card: try XCTUnwrap(identity(name).frozenCard), headID: Self.id("head \(name)"), displayName: name)
+        // A Mac that is added again gets another head.
+        let head = admissions[name] == nil ? "head \(name)" : "head \(name) \(statements.count)"
+        return .init(card: try XCTUnwrap(identity(name).frozenCard), headID: Self.id(head), displayName: name)
     }
 
     private func sign(_ body: SyncStatement.Body, by name: String, envelopes: [SyncDigest],
@@ -187,6 +193,17 @@ class SyncApplyTestCase: SyncPermissionTestCase {
     func advance(_ clock: ManualDeviceClock, _ library: SyncPermissionLibrary, by interval: TimeInterval) throws {
         clock.advance(by: interval)
         try library.vault.beginManagementSession(using: .allow)
+    }
+
+    /// Flips a byte of the sealed payload, as damage on disk would, so the row no longer opens.
+    func breakRow(_ library: SyncPermissionLibrary, _ table: String, _ column: String, _ key: DatabaseValueConvertible) throws {
+        let store = try library.store
+        try store.db.write { db in
+            var sealed = try XCTUnwrap(try Data.fetchOne(db, sql: "SELECT sealed FROM \(table) WHERE \(column) = ?", arguments: [key]))
+            sealed[sealed.count - 1] ^= 1
+            try db.execute(sql: "UPDATE \(table) SET sealed = ? WHERE \(column) = ?", arguments: [sealed, key])
+            XCTAssertEqual(db.changesCount, 1)
+        }
     }
 
     /// The credential's local recycle clock.

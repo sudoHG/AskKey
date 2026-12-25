@@ -517,12 +517,12 @@ final class SyncFoundingTests: SyncServicesTestCase {
 
     // MARK: After an earlier library
 
-    /// A credential keeps the item that it had there. Uploading what that library had is the merge's.
+    /// Every credential gets a new item and is uploaded, as in a first founding. Nothing of the earlier library counts.
     func testAFoundingAfterAnEarlierLibrary() async throws {
         let b = try await founder()
         try await found(b)
         try await assertItIsFounded(b)
-        let item = try b.mac.item("SYNTHETIC-ASK")
+        let earlier = records("i_")
         try b.mac.vault.store.writeSyncTables { try $0.endBinding(.left) }
         b.devices.updateSync()
         try await until("it has left") { b.state == .ended(.left) }
@@ -531,7 +531,11 @@ final class SyncFoundingTests: SyncServicesTestCase {
         try await b.sync.found(founding, allowRemote: true, approvedBy: grant)
         XCTAssertEqual(try b.mac.vault.syncBinding()?.libraryID, founding.libraryID.rawValue)
         XCTAssertEqual(try b.mac.vault.syncBinding()?.isMember, true)
-        XCTAssertEqual(try b.mac.item("SYNTHETIC-ASK"), item)
         try await until("it runs") { b.isRunning }
+        try await rest(b, "everything is uploaded", made: b.log.count(.made))
+        let items = records("i_", in: founding.libraryID)
+        XCTAssertEqual(items.count, 4)
+        XCTAssertTrue(Set(items).isDisjoint(with: earlier))
+        XCTAssertTrue(items.contains(SyncRecordName.item(try b.mac.item("SYNTHETIC-ASK")).text))
     }
 }

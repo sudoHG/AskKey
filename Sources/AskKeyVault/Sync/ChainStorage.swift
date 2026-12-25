@@ -216,6 +216,11 @@ extension SyncTables {
     func deleteAppend() throws {
         for sequence in try appendRows() { try delete(.outbound, where: ["sequence": sequence]) }
     }
+
+    /// Every item's row of the send queue, unopened.
+    func deleteItemSends() throws {
+        try db.execute(sql: #"DELETE FROM "sync_outbound" WHERE substr("record_name", 1, 2) <> 's_'"#)
+    }
 }
 
 private func encoded(_ value: some Encodable) throws -> Data {
