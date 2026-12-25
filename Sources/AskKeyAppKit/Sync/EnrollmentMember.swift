@@ -420,6 +420,8 @@ final class SyncEnrollmentMember {
             if enrollment != stored { (stored, obstacle) = (enrollment, enrollment.isClosed || grant?.isLive == true ? nil : .needsConsent) }
             if step == .unreadable { step = .idle }
         case .failure(SyncStorageError.rowRefused): end(as: .unreadable)
+        // The library was opened again meanwhile, say. That says nothing about the enrollment, so it and its consent stay.
+        case .failure(let error) where !(error is SyncStorageError || error is VaultError): break
         case .success(nil), .failure: forget()
         }
     }

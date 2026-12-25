@@ -17,6 +17,7 @@ extension SyncEnrollmentJoinTests {
                 let (count, first) = (scans, enrolled.transcript), other = SyncID(rawValue: Data(repeating: 9, count: 16))!
                 try await pairAgain(libraryID: isOther ? other : Mac.libraryID)
                 XCTAssertEqual(scans, count + 1, "one that begins now: \(name)")
+                try await rest()
                 XCTAssertNil(join.state, name)
                 try await confirm()
                 try assertItWaits(nil, name)

@@ -135,6 +135,8 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
 
     /// A and C, another member, each append to the same tip.
     func fork(with c: SyncTestMac) async throws {
+        // So that what is held is A's statement, and not a head that it still sends.
+        try await until("A has sent everything") { await self.a.isIdle }
         try await c.coordinator.refresh()
         server.ignoresChangeTags = true
         let hold = a.hold(.send, at: .request), first = Task { try await self.rotate() }

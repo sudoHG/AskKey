@@ -10,18 +10,18 @@ import XCTest
 final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
     // MARK: On two Macs
 
-    /// From the link that A shows to the Add that B finds. Neither side's steps are the test's.
+    /// From the link that A shows to the Add that B finds. Neither side's steps are the test's. A's head goes after the Add,
+    /// and is not what B waits for.
     func testAMacIsAddedAndFindsIt() async throws {
         for isFounded in [true, false] {
             let name = "founded: \(isFounded)", gate = SyncGate()
             try await start(isFounded: isFounded)
             _ = try a.mac.vault.createTextCredential(.init(name: "SYNTHETIC-A", value: "synthetic-value"), using: .allow)
-            if !isFounded {
-                a.log.onSend { batch in
-                    if batch.saves.contains(where: { $0.name.recordType == .item }) { await gate.pass() }
-                    return nil
-                }
+            a.log.onSend { batch in
+                if batch.saves.contains(where: { $0.name.recordType == .head }), await self.hasAdd { await gate.pass() }
+                return nil
             }
+            defer { Task { await gate.open() } }
             await a.enrollment.start()
             try await pairWithAsFlow()
             try await confirm { try await self.a.enrollment.consent(allowRemote: true) }
@@ -31,26 +31,28 @@ final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
             await a.enrollment.pairing?.tick()
             try await until("A has added B: \(name)") { if case .added = self.a.enrollment.state { true } else { false } }
             guard case .added(let added) = a.enrollment.state else { return }
-            // What A uploads to the library that it founded, and the head after that, are not what B waits for.
-            if !isFounded { await gate.arrived() }
+            await gate.arrived()
             try await pass(5 * 60)
             try assertItIs(.found, nil, name)
             XCTAssertEqual(try b.mac.vault.syncBinding()?.admission, added.admission.rawValue, name)
             XCTAssertEqual(try b.mac.vault.syncBinding()?.libraryID, enrolled.libraryID.rawValue, name)
             XCTAssertEqual(a.script.authenticationReasons, ["add a Mac to sync"], name)
             XCTAssertEqual(b.script.authenticationReasons, ["join a synced library"], name)
-            guard !isFounded else { continue }
 
-            func hasHead() -> Bool { server.records(in: enrolled.libraryID).contains { $0.type == .head } }
-            XCTAssertFalse(hasHead())
             await gate.open()
-            try await until("A's head is there") { hasHead() }
+            try await until("A has sent everything: \(name)") { await self.a.isIdle }
             let item = try a.mac.item("SYNTHETIC-A"), saves = a.log.saves
             let first = try XCTUnwrap(saves.firstIndex { $0.recordType == .head })
-            XCTAssertTrue(saves[..<first].contains(.item(item)))
+            if !isFounded { XCTAssertTrue(saves[..<first].contains(.item(item)), "a new library's first head lists it") }
             try await pass(5 * 60)
-            try assertItIs(.found)
+            try assertItIs(.found, nil, name)
         }
+    }
+
+    /// Whether CloudKit has B's Add.
+    private var hasAdd: Bool {
+        guard let enrolled else { return false }
+        return server.records(in: enrolled.libraryID).contains { $0.enrollmentTag == enrolled.enrollmentTag.rawValue }
     }
 
     // MARK: Founding after a cancelled join

@@ -309,7 +309,7 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
         await b.devices.accountMayHaveChanged()
         try await rest()
         try assertItWaits()
-        XCTAssertEqual(requests, 1)
+        XCTAssertTrue((1...2).contains(requests), "once more if the services open while it asks: \(requests)")
         // The Add came although B thinks that nobody has its confirmation.
         try await add()
         try await pass(5 * 60)
