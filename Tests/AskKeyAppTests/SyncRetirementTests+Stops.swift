@@ -54,13 +54,21 @@ extension SyncRetirementTests {
         XCTAssertEqual(seen, [[1, 2], [2]], "a stop on each side of the re-seal")
     }
 
-    /// A re-seal that this Mac cannot open again is not stored, and one is made at the next fetch.
+    /// A re-seal that this Mac cannot open again is not stored: the envelopes stay as they were, and the next fetch makes
+    /// another one.
     func testAResealThatDoesNotOpenIsNotStored() async throws {
-        let macs = try await ready(), a = macs[0], b = macs[1], pass = try await a.pass
-        XCTAssertThrowsError(try pass.reseal(without: [1], identity: b.identity))
-        XCTAssertNoThrow(try pass.reseal(without: [1], identity: a.identity))
+        let macs = try await ready(), a = macs[0], binding = try XCTUnwrap(a.vault.syncBinding()?.id)
+        func envelopes() throws -> [SyncOwnEnvelope] { try a.vault.syncChainRows(binding: binding).envelopes }
+        let before = try envelopes()
+        a.identity.failsNextOpening = true
+        try await a.coordinator.refresh()
+        XCTAssertFalse(a.identity.failsNextOpening, "a re-seal was made")
+        XCTAssertEqual(try envelopes(), before)
         let held = try await held(by: a)
         XCTAssertEqual(held, [1, 2])
+        try await a.coordinator.refresh()
+        XCTAssertEqual(try envelopes().count, 1)
+        try await assertHolds([2], a)
     }
 
     /// A frozen Mac retires nothing, and nor does one whose last fetch was not complete.

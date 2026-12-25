@@ -105,13 +105,15 @@ extension Vault {
         }
     }
 
-    /// The records of this library's items that this Mac has seen in CloudKit.
+    /// The records of this library's items that this Mac has seen in CloudKit, those without an item row included.
     package func syncSeenItems() throws -> [SyncRecordName] {
         try store.readSyncTables { tables in
             guard let library = try tables.boundLibraryID()?.rawValue else { return [] }
-            return try tables.recordedItems().filter { id in
+            let recorded = try tables.recordedItems().filter { id in
                 try autoreleasepool { try tables.ifReadable { try tables.itemRecord(id)?.payload.server?.library == library } ?? false }
-            }.map(SyncRecordName.item)
+            }
+            let others = try Set((tables.ifReadable { try tables.unrecordedEpochs() } ?? [:]).keys).subtracting(recorded)
+            return (recorded + others).map(SyncRecordName.item)
         }
     }
 
@@ -175,7 +177,8 @@ extension SyncTables {
         }
         let fields = marker.map(\.systemFields) ?? server?.systemFields
         let send = SyncQueuedSend(itemID: itemID, digest: version.digest, byteCount: SyncWriterCap.sealedCount(innerCount: version.bytes.count),
-                                  restricts: version.contentFormat == SyncItemVersion.tombstoneFormat, restrictionOnly: false,
+                                  restricts: version.contentFormat == SyncItemVersion.tombstoneFormat && version.meaning != .cleanup,
+                                  restrictionOnly: false,
                                   target: fields.map { .replacing(systemFields: $0) } ?? .new, isRepair: true, isRewrap: isRewrap)
         return (send, version, server?.isOfLeftBranch == true)
     }

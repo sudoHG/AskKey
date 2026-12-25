@@ -216,6 +216,9 @@ final class SyncRewrapTests: SyncCoordinatorTestCase {
                 func inUse() throws -> Set<UInt32> { try a.vault.syncWrapEpochs(libraryID: Mac.libraryID).items }
                 try await a.rotate()
                 XCTAssertEqual(try inUse(), [1], what)
+                // The head of the new epoch goes before an upload.
+                if isUpload { _ = try await a.coordinator.sendBatch() }
+                XCTAssertEqual(log.items, [], what)
                 a.transport.failNext(.send, with: .timedOut, after: isSaved ? 1 : 0)
                 try await a.sync()
                 XCTAssertEqual(try inUse(), [1, 2], what)
@@ -348,6 +351,41 @@ final class SyncRewrapTests: SyncCoordinatorTestCase {
     }
 
     // MARK: After a choice at a fork
+
+    /// The last head of the rotator that C has read is about the branch that C then leaves, under an epoch with the number of
+    /// the newest one here. What that head lacks says nothing: C waits for one about this branch, and saves nothing then.
+    func testAHeadOfTheRotatorAboutTheBranchLeftSaysNothing() async throws {
+        let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2], server = server, id = try a.create(Self.one)
+        for _ in 0..<2 {
+            for mac in macs {
+                mac.clock.advance(by: 60)
+                try await mac.sync()
+            }
+        }
+        let known = Set(server.records(in: Mac.libraryID).map(\.name))
+        server.withhold(from: "B") { !known.contains($0) || $0 == SyncRecordName.tip.text }
+        let left = try await a.rotate(), stale = try await b.signedHead(100, at: left.position, digest: left.digest, epoch: 2)
+        insert(try await a.sealed(stale))
+        try await c.coordinator.refresh()
+        XCTAssertEqual(try c.keptHead(b.admission)?.digest, stale.digest)
+        server.ignoresChangeTags = true
+        let taken = try await b.rotate()
+        server.ignoresChangeTags = false
+        let log = try await c.logged(isFresh: true), forks = try await c.coordinator.openForks
+        try await c.coordinator.choose(try XCTUnwrap(forks.flatMap(\.branches).first { $0.child == taken.digest }), using: .allow)
+        try await c.sync()
+        XCTAssertEqual(try record(.item(id)).epoch, 1)
+        XCTAssertEqual(log.items, [])
+        let there = try await onServer(id, for: b)
+        insert(try await b.head(101, listing: [try XCTUnwrap(there).listing]))
+        try await c.sync()
+        XCTAssertEqual(try c.keptHead(b.admission)?.counter, 101)
+        XCTAssertEqual(log.items, [])
+        insert(try await b.head(102))
+        try await c.sync()
+        XCTAssertEqual(log.items, [[.item(id)]])
+        XCTAssertEqual(try record(.item(id)).epoch, 2)
+    }
 
     /// C has seen a record under the third epoch, on a branch that the person then leaves. The branch taken ends below that
     /// one. The record counts as one under an older epoch and is saved once under the newest. A version that was first

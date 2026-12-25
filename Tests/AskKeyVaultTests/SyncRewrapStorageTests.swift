@@ -28,6 +28,22 @@ final class SyncRewrapStorageTests: SyncApplyTestCase {
         XCTAssertTrue(listed(try version(["B": 1, "A": 1])).include(mine))
     }
 
+    /// The cleanup that closed a branch is saved again as no restriction, like the first time. A deletion is one.
+    func testACleanupIsNoRestriction() async throws {
+        let (library, macs) = try await makeSyncLibrary(), item = Macs.id("item"), id = Macs.id("branch"), gone = Macs.id("gone")
+        try library.store.writeSyncTables { try $0.setState(.binding, SyncBindingPayload(libraryID: library.libraryID).encoded()) }
+        let content = try Macs.credential("SYNTHETIC-ONE")
+        let original = try macs.item("B", item, ["B": 1], content: content)
+        let branch = try macs.item("C", id, ["C": 1], kind: .branch, origin: item, content: content)
+        let cleanup = try macs.item("B", id, ["B": 2, "C": 1], kind: .branch, origin: item,
+                                    resolves: [original.version.digest, branch.version.digest], content: nil)
+        try apply(library, macs, original, branch, cleanup, macs.item("B", gone, ["B": 1], content: Macs.credential("SYNTHETIC-TWO")),
+                  macs.item("B", gone, ["B": 2], content: nil))
+        let due = try library.vault.syncRepairs(under: 2, except: [], rewrapping: .all, at: Date()).due
+        XCTAssertEqual(Set(due.map(\.itemID)), [item, id, gone])
+        XCTAssertEqual(due.filter(\.restricts).map(\.itemID), [gone])
+    }
+
     /// The original covers a branch that comes after it, so the branch gets no row. Its record is there under the first
     /// epoch, until another one or none is.
     func testARecordWithoutAnItemRowKeepsItsEpoch() async throws {

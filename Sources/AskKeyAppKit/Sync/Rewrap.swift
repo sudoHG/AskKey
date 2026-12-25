@@ -10,12 +10,14 @@ import Foundation
 /// saved over exactly the record that it rewraps.
 extension SyncChainPass {
     /// Which records this Mac rewraps. The one whose statement brought the newest epoch does all that it has. The others do
-    /// what that one's head lacks, once they have read one of its heads under that epoch. If that Mac goes, the statement
-    /// that says so brings another epoch. What a choice at a fork has marked is not asked about here (`SyncTables.leaveEpochs`).
+    /// what that one's head lacks, once they have read one of its heads under that epoch; one about a branch that this Mac
+    /// does not follow is none. If that Mac goes, the statement that says so brings another epoch. What a choice at a fork
+    /// has marked is not asked about here (`SyncTables.leaveEpochs`).
     func rewraps(in vault: Vault) throws -> SyncRewraps {
         guard let rotator = chain.path.last(where: { $0.body.newEpoch != nil })?.signer else { return .none }
         guard rotator != update.admission else { return .all }
-        guard let head = try vault.syncHeads(of: [rotator]).first, head.epoch == chain.state.newestEpoch else { return .none }
+        guard try shownEpochs(in: vault)[rotator] == chain.state.newestEpoch,
+              let head = try vault.syncHeads(of: [rotator]).first else { return .none }
         return .besides(Dictionary(head.versions.map { ($0.itemID, $0) }, uniquingKeysWith: { first, _ in first }))
     }
 

@@ -148,6 +148,32 @@ final class SyncRetirementTests: SyncCoordinatorTestCase {
         try await settle(macs, Self.shown)
     }
 
+    /// The last head of A's that B has read is under the first epoch, so the envelopes of B's next new epoch hold that one too,
+    /// and bring it back to A, which had retired it. A keeps it while something of its own waits, and lets go of it again after
+    /// that. A relaunch changes nothing about either.
+    func testAnEpochThatALaterOneBringsBackGoesAgain() async throws {
+        let macs = try await library("A", "B"), a = macs[0], b = macs[1], head = SyncRecordName.head(a.member.headID).text
+        try a.create(Self.one)
+        try await settle(macs)
+        server.withhold(from: "B") { $0 == head }
+        try await rotate(by: a)
+        for _ in 0..<2 {
+            for mac in macs {
+                mac.clock.advance(by: 60)
+                try await mac.sync()
+            }
+        }
+        try await assertHolds([2], a)
+        try await assertHolds([1, 2], b)
+        try await rotate(by: b)
+        try a.create("SYNTHETIC-TWO")
+        try await a.coordinator.refresh()
+        try await assertHolds([1, 2, 3], a)
+        server.release(to: "B")
+        try await settle(macs, ["\(Self.one) = synthetic-value, ask", "SYNTHETIC-TWO = synthetic-value, ask"])
+        for mac in macs { try await assertHolds([3], mac) }
+    }
+
     // MARK: What keeps it
 
     /// C is away. It keeps the first epoch for all, writes under it, and comes back.
@@ -236,9 +262,8 @@ final class SyncRetirementTests: SyncCoordinatorTestCase {
         for mac in [a, b] { try await assertHolds([2], mac) }
     }
 
-    /// The person discards the version, and no Mac has an item row for the record, which stays under the first epoch. Its
-    /// marker says so until the record goes.
-    func testTheRecordOfADiscardedVersionKeepsItsEpoch() async throws {
+    /// The person discards the version. The deletion that says so goes under the newest epoch, and nothing keeps the older one.
+    func testAVersionThatIsDiscardedKeepsNothing() async throws {
         let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2]
         try await settle(macs)
         let late = Mac.id("late"), version = try await c.item(late, [(c, 100)], "SYNTHETIC-LATE"), vault = a.vault, target = try c.admission
@@ -249,11 +274,35 @@ final class SyncRetirementTests: SyncCoordinatorTestCase {
             try mac.vault.decideSyncHold(try XCTUnwrap(mac.vault.syncHolds().first), choice: .discard, renameSuffix: { "\($0)" }, using: .allow)
         }
         for _ in 0..<2 { for mac in [a, b] { try await mac.sync() } }
-        let there = server.records(in: Mac.libraryID).first { $0.name == SyncRecordName.item(late).text }?.epoch
-        for mac in [a, b] { try await assertHolds(there == 1 ? [1, 2] : [2], mac) }
-        server.deleteRecord(named: SyncRecordName.item(late).text, in: Mac.libraryID)
-        for _ in 0..<2 { for mac in [a, b] { try await mac.sync() } }
+        let there = try await onServer(late, for: a)
+        XCTAssertEqual(there?.contentFormat, SyncItemVersion.tombstoneFormat)
+        XCTAssertEqual(try record(.item(late)).epoch, 2)
         for mac in [a, b] { try await assertHolds([2], mac) }
+    }
+
+    /// The original covers a branch that comes after it, so no Mac has an item row for the branch, whose record nobody saves
+    /// again. Its epoch stays until the record goes, whether a fetch reports that or a read of the whole zone does not name it.
+    func testARecordWithoutAnItemRowKeepsItsEpoch() async throws {
+        for expires in [false, true] {
+            try await startOver()
+            let macs = try await library("A", "B"), a = macs[0], b = macs[1], id = try a.create(Self.one), branch = Mac.id("branch")
+            let shown = ["\(Self.one) = synthetic-second, ask"], what = "expires: \(expires)"
+            try await settle(macs)
+            try b.change(Self.one, to: "synthetic-second")
+            try await settle(macs, shown, what)
+            let original = try await onServer(id, for: b), counter = try XCTUnwrap(original).vector.counter(for: b.identity.deviceID)
+            insert(try await b.sealed(b.version(branch, [(b, counter)], kind: .branch, origin: id, content: Mac.content(Self.one, "synthetic-left"))))
+            try await settle(macs, shown, what)
+            try await rotate(by: a)
+            try await settle(macs, shown, what)
+            XCTAssertEqual(try record(.item(id)).epoch, 2, what)
+            XCTAssertEqual(try record(.item(branch)).epoch, 1, what)
+            for mac in macs { try await assertHolds([1, 2], mac, what) }
+            server.deleteRecord(named: SyncRecordName.item(branch).text, in: Mac.libraryID)
+            if expires { server.expireChangeTokens(in: Mac.libraryID) }
+            for _ in 0..<2 { for mac in macs { try await mac.sync() } }
+            for mac in macs { try await assertHolds([2], mac, what) }
+        }
     }
 
     /// The version of a Mac that leaves stays staged until the final head that names it is here, and its epoch stays with it.

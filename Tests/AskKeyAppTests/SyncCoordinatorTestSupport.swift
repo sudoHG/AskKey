@@ -15,7 +15,8 @@ final class SyncTestMac {
     nonisolated static let account = "synthetic-account"
     nonisolated static let libraryID = SyncID(rawValue: Data(repeating: 7, count: 16))!
 
-    /// Counts what the approval key signs. Its message key signs nothing while it is refused, as after an identity error.
+    /// Counts what the approval key signs. Its message key signs nothing while it is refused, as after an identity error, and
+    /// the next envelope does not open once that is asked for.
     final class Identity: DeviceIdentity, @unchecked Sendable {
         struct Refused: Error {}
 
@@ -23,11 +24,18 @@ final class SyncTestMac {
         private let lock = NSLock()
         private var signed = 0
         private var refuses = false
+        private var failsOpening = false
         private var beforeSigning: (@Sendable () -> Void)?
         var approvals: Int { lock.withLock { signed } }
         var refusesMessageKey: Bool {
             get { lock.withLock { refuses } }
             set { lock.withLock { refuses = newValue } }
+        }
+
+        /// False again once an envelope did not open for it.
+        var failsNextOpening: Bool {
+            get { lock.withLock { failsOpening } }
+            set { lock.withLock { failsOpening = newValue } }
         }
 
         /// Runs before each signature of the message key.
@@ -45,7 +53,11 @@ final class SyncTestMac {
             return try base.signWithMessageKey(data)
         }
         func openHPKE(_ ciphertext: Data, encapsulatedKey: Data, info: Data, preSharedKey: HPKEPreSharedKey?) throws -> Data {
-            try base.openHPKE(ciphertext, encapsulatedKey: encapsulatedKey, info: info, preSharedKey: preSharedKey)
+            if failsNextOpening {
+                failsNextOpening = false
+                throw Refused()
+            }
+            return try base.openHPKE(ciphertext, encapsulatedKey: encapsulatedKey, info: info, preSharedKey: preSharedKey)
         }
         func signWithApprovalKey(_ data: Data, reason: String) async throws -> Data {
             lock.withLock { signed += 1 }
