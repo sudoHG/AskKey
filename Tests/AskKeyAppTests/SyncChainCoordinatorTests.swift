@@ -193,28 +193,37 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
     /// Before it has found its Add, B judges only what leads there. Any other statement that it cannot read is none of its
     /// business, and one that is missing below the Add is no answer at all.
     func testWhatAJoiningMacMakesOfAChainThatItCannotRead() async throws {
-        let a = try mac("A"), b = try mac("B")
-        try await a.found()
-        let rotate = try await a.rotate(), good = try record(rotate.recordName)
-        var newer = good
-        newer.formatVersion += 1
-        insert(newer)
-        try b.beginJoin(with: a)
-        try await b.relaunch()
-        let join = { try await b.coordinator.join(transcript: SyncTestMac.transcript("B"), addedBy: a.card) }
-        var answer = try await join()
-        XCTAssertEqual(answer, .noAdd)
-        insert(good)
-        try await a.add(b)
-        insert(newer)
-        answer = try await join()
-        XCTAssertEqual(answer, .needsNewerVersion)
-        server.deleteRecord(named: good.name, in: SyncTestMac.libraryID)
-        await assertThrows(SyncChainViolation.unknownStatement, join)
-        XCTAssertNil(try b.vault.syncBinding()?.admission)
-        insert(good)
-        answer = try await join()
-        XCTAssertEqual(answer, .joined)
+        for budget in [SyncStagedRow.budget, 1] {
+            try await startOver()
+            let a = try mac("A"), b = try mac("B")
+            b.budget = budget
+            try await a.found()
+            let key = try await a.pass.keyring.membershipKey
+            let below = try await a.rotate().recordName, good = try record(below)
+            insert(try newer(good, sealed: false, membershipKey: key))
+            try b.beginJoin(with: a)
+            try await b.relaunch()
+            let join = { try await b.coordinator.join(transcript: SyncTestMac.transcript("B"), addedBy: a.card) }
+            var answer = try await join()
+            XCTAssertEqual(answer, .noAdd)
+            insert(good)
+            let add = try await a.add(b).recordName
+            for name in [below, add] {
+                let good = try record(name)
+                for sealed in [false, true] {
+                    insert(try newer(good, sealed: sealed, membershipKey: key))
+                    answer = try await join()
+                    XCTAssertEqual(answer, .needsNewerVersion, "budget \(budget), the Add: \(name == add), sealed: \(sealed)")
+                }
+                insert(good)
+            }
+            server.deleteRecord(named: good.name, in: SyncTestMac.libraryID)
+            await assertThrows(SyncChainViolation.unknownStatement, join)
+            XCTAssertNil(try b.vault.syncBinding()?.admission)
+            insert(good)
+            answer = try await join()
+            XCTAssertEqual(answer, .joined)
+        }
     }
 
     /// Whatever ends a call's authority, what it reads afterwards changes nothing, although the server

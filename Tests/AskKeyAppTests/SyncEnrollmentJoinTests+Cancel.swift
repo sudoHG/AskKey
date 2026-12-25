@@ -166,6 +166,19 @@ extension SyncEnrollmentJoinTests {
         try await assertItLeft(add)
     }
 
+    /// B has read a statement that does not open, and keeps not even its name.
+    func testWhatWasSetAsideGoesToo() async throws {
+        try await beginWaiting()
+        let add = try await add(), name = SyncRecordName.statement(try XCTUnwrap(SyncDigest(rawValue: Data(repeating: 9, count: 32))))
+        insert(SyncFetchedRecord(type: .member, name: name.text, formatVersion: 1, epoch: 0, body: Data("synthetic".utf8), systemFields: Data()))
+        try await pass(5 * 60)
+        try assertItIs(.found)
+        XCTAssertEqual(try b.mac.vault.syncSetAsideRecords().map(\.recordName), [name.text])
+        try await cancel()
+        try await rest()
+        try await assertItLeft(add)
+    }
+
     // MARK: A Leave that does not get through
 
     /// It is tried again after a minute, then after twice as long each time, up to an hour. A wake and another tip are

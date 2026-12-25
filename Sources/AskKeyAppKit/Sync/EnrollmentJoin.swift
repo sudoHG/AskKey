@@ -40,6 +40,7 @@ enum SyncJoinObstacle: Equatable, Sendable {
         case let error as SyncUnavailable: .unavailable(error.state)
         case SyncTransportError.zoneMissing: .libraryGone
         case DeviceTransportError.networkUnavailable, DeviceTransportError.connectionLost: .failed(.networkUnavailable)
+        case DeviceTransportError.rateLimited(let wait): .failed(.rateLimited(retryAfter: wait))
         case let error as SyncTransportError: .failed(error)
         case SyncCoordinatorError.needsNewerVersion: .needsUpdate
         case SyncCoordinatorError.forkOpen: .forkOpen
@@ -89,6 +90,8 @@ final class SyncEnrollmentJoin {
     @ObservationIgnored var reading = Reading()
     /// The permit of the confirmation on its way, and whether none may go now.
     @ObservationIgnored var submission: DeviceSendPermit?
+    /// How long CloudKit asked to wait with the next confirmation, whatever comes in between.
+    @ObservationIgnored let submissionWait = SyncTransportWait()
     @ObservationIgnored var isCancelling = false
 
     init(_ devices: DeviceCoordinator, sync: SyncServices, clock: any DeviceClock) {

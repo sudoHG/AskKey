@@ -300,6 +300,18 @@ class SyncCoordinatorTestCase: XCTestCase {
 
     func insert(_ record: SyncFetchedRecord) { server.insert(record, in: SyncTestMac.libraryID) }
 
+    /// A statement as only a newer version reads it: the record in a newer format, or, `sealed`, in this version's format with
+    /// a newer statement in it.
+    func newer(_ record: SyncFetchedRecord, sealed: Bool, membershipKey: SymmetricKey) throws -> SyncFetchedRecord {
+        var record = record
+        if sealed {
+            let key = SyncKeys.membershipRecordKey(membershipKey: membershipKey, libraryID: SyncTestMac.libraryID)
+            let name = try XCTUnwrap(SyncRecordName(text: record.name))
+            record.body = try SyncSealing.seal(Data([2]), key: key, libraryID: SyncTestMac.libraryID, name: name, epoch: 0)
+        } else { record.formatVersion += 1 }
+        return record
+    }
+
     /// Stages records as a fetch would, several copies of one included.
     func stage(_ records: [SyncFetchedRecord], deletions: [String] = [], on mac: SyncTestMac) throws {
         let binding = try XCTUnwrap(mac.vault.syncBinding()?.id)

@@ -111,6 +111,22 @@ extension SyncEnrollmentJoinTests {
         }
     }
 
+    /// Nor does anything begin over an Add that only a newer version reads. This Mac may be on that list.
+    func testNoNewJoinOverWhatNeedsAnUpdate() async throws {
+        for (below, sealed) in [(false, false), (false, true), (true, false), (true, true)] {
+            let name = "below: \(below), sealed: \(sealed)"
+            try await beginCancelled()
+            let good = try await addWhatNeedsAnUpdate(below: below, sealed: sealed)
+            await assertThrows(SyncCoordinatorError.needsNewerVersion) { try await self.join.settleCancelledJoin() }
+            try await rest()
+            try assertItIs(.cancelled, nil, name)
+            // As once the App has been updated.
+            insert(good)
+            try await join.settleCancelledJoin()
+            try await assertItEnded(.left, name)
+        }
+    }
+
     /// The consent is over and the Add is there: B is in that library's list, which the person has to decide on first.
     func testNoNewJoinWithoutAConsent() async throws {
         try await beginCancelled()

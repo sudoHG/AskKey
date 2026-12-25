@@ -36,7 +36,7 @@ extension SyncCoordinator {
                     continue
                 }
                 guard let record = staged.record, record.enrollmentTag == tag.rawValue else { continue }
-                guard !record.isNewer else {
+                guard record.formatVersion <= Int64(SyncLabel.formatVersion) else {
                     isNewer = true
                     continue
                 }
@@ -44,20 +44,21 @@ extension SyncCoordinator {
                 guard let field = record.envelopes, field.first == 1, let envelope = try? SyncEnvelope(bytes: field.dropFirst(5)),
                       let opened = try? envelope.open(identity: identity, purpose: .member, transcript: transcript, libraryID: self.libraryID),
                       let name = record.recordName, let body = record.body,
-                      case .current(let add)? = try? SyncStatement.open(
+                      let statement = try? SyncStatement.open(
                           record: body, name: name, libraryID: self.libraryID, formatVersion: record.formatVersion, epoch: record.epoch,
-                          enrollmentTag: record.enrollmentTag, membershipRecordKey: opened.membershipRecordKey),
-                      (try? add.envelopes(fromField: field)) != nil, add.body.admitted?.card == identity.frozenCard,
+                          enrollmentTag: record.enrollmentTag, membershipRecordKey: opened.membershipRecordKey) else { continue }
+                // The record may be in this version's format, and what it seals in a newer one.
+                guard case .current(let add) = statement else {
+                    isNewer = true
+                    continue
+                }
+                guard (try? add.envelopes(fromField: field)) != nil, add.body.admitted?.card == identity.frozenCard,
                       (try? opened.accept(add, signerCard: memberCard)) != nil else { continue }
                 do {
                     try self.follow(turn, admission: add.digest, opening: SyncOwnEnvelope(envelope, transcript: transcript)) {
                         $0.chain.state(after: add.digest)?.admission(add.signer)?.card == memberCard
                     }
-                } catch SyncChainViolation.unknownStatement {
-                    // One is missing below the Add. If any is newer, only an update can tell whether it is that one.
-                    guard try self.hasNewerStatement(rows) else { throw SyncChainViolation.unknownStatement }
-                    isNewer = true
-                }
+                } catch SyncCoordinatorError.needsNewerVersion { isNewer = true }
                 if self.pass != nil { return .joined }
             }
             if isNewer { return .needsNewerVersion }
@@ -66,12 +67,4 @@ extension SyncCoordinator {
             return .noAdd
         }
     }
-
-    private func hasNewerStatement(_ rows: SyncChainRows) throws -> Bool {
-        try rows.staged.contains { try $0.name.hasPrefix("s_") && SyncChainPass.readable($0, load)?.record?.isNewer == true }
-    }
-}
-
-private extension SyncFetchedRecord {
-    var isNewer: Bool { formatVersion > Int64(SyncLabel.formatVersion) }
 }

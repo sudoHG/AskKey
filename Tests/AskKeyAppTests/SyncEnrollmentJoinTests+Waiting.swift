@@ -115,24 +115,21 @@ extension SyncEnrollmentJoinTests {
 
     /// What only a newer version reads may be the Add, or what lies before it. So it is never "no Add", deadline or not.
     func testAnAddThatNeedsAnUpdate() async throws {
-        for isBelow in [false, true] {
+        for (below, sealed) in [(false, false), (false, true), (true, false), (true, true)] {
+            let name = "below: \(below), sealed: \(sealed)"
             try await beginWaiting()
-            let below = isBelow ? try await rotate() : nil
-            let add = try await add(), good = try record((below ?? add).recordName)
-            var newer = good
-            newer.formatVersion += 1
-            insert(newer)
+            let good = try await addWhatNeedsAnUpdate(below: below, sealed: sealed)
             try await pass(5 * 60)
-            try assertItWaits(.needsUpdate, "below: \(isBelow)")
+            try assertItWaits(.needsUpdate, name)
             let count = scans
             try await pass(Self.hour - 1)
-            XCTAssertEqual(scans, count, "it is as good as any other answer")
+            XCTAssertEqual(scans, count, "it is as good as any other answer: \(name)")
             try await passToDeadline(3 * Self.day)
-            try assertItWaits(.needsUpdate, "below: \(isBelow), after the deadline")
+            try assertItWaits(.needsUpdate, "\(name), after the deadline")
             // As once the App has been updated.
             insert(good)
             try await relaunch()
-            try assertItIs(.found, nil, "below: \(isBelow)")
+            try assertItIs(.found, nil, name)
         }
     }
 
@@ -164,6 +161,23 @@ extension SyncEnrollmentJoinTests {
     }
 
     // MARK: After the Add
+
+    /// The App stops after B has stored the chain with its Add, and before its state says so. That needs no network to go on.
+    func testAStopBeforeTheStateSaysThatBWasAdded() async throws {
+        try await beginWaiting()
+        try await add()
+        let enrolled = enrolled!
+        let answer = try await b.sync.withCoordinator {
+            try await $0.join(transcript: enrolled.transcript, addedBy: enrolled.memberCard)
+        }
+        XCTAssertEqual(answer, .joined)
+        XCTAssertEqual(try stored?.isWaiting, true)
+        await quit()
+        b.prepare { $0.failNext(.fetchRecords, with: .networkUnavailable) }
+        await b.launch()
+        try await rest()
+        try assertItIs(.found, .failed(.networkUnavailable))
+    }
 
     /// A Remove of B ends the join, before and after it was found, also one that comes with the Add.
     func testARemovalBeforeTheMerge() async throws {
@@ -219,6 +233,46 @@ extension SyncEnrollmentJoinTests {
         try await cancel()
         try await assertItEnded(nil)
         XCTAssertEqual(b.log.count(.send), 0)
+    }
+
+    /// The end may fail here too, and then it is tried again as rarely as anything else.
+    func testAnEndThatCannotBeStored() async throws {
+        for isLeaving in [false, true] {
+            let name = "leaving: \(isLeaving)"
+            try await beginWaiting(isFounded: isLeaving)
+            if isLeaving {
+                try await add()
+                try await pass(5 * 60)
+                b.mac.transport.failNext(.fetchRecords, with: .networkUnavailable)
+                try await cancel()
+                try await rest()
+                server.deleteZone(Mac.libraryID)
+            } else { try await passToDeadline(-1) }
+            try execute("CREATE TRIGGER synthetic BEFORE DELETE ON sync_state BEGIN SELECT RAISE(ABORT, 'synthetic'); END")
+            let count = requests
+            try await pass(20 * 60)
+            XCTAssertEqual(join.state?.obstacle, .failed(.other), name)
+            XCTAssertTrue((2...8).contains(requests - count), "\(name): \(requests - count)")
+            try execute("DROP TRIGGER synthetic")
+            try await pass(Self.hour)
+            try await assertItEnded(isLeaving ? nil : .notAdded, name)
+        }
+    }
+
+    /// Nothing can be stored where the library could not be prepared for sync, so nothing waits, however long the App runs.
+    func testALibraryWithoutSync() async throws {
+        try await beginWaiting()
+        await quit()
+        let store = try b.mac.vault.store, schema = store.syncSchema
+        store.syncSchema = .beforeSync
+        await b.launch()
+        try await until("the state says so") { self.b.state == .storageUnavailable }
+        try await rest()
+        XCTAssertNil(join.steps)
+        XCTAssertNil(join.state)
+        store.syncSchema = schema
+        try await relaunch()
+        try assertItWaits()
     }
 
     // MARK: What it costs

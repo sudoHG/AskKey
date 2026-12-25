@@ -101,6 +101,15 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
         }
     }
 
+    /// A appends B's Add, whose record, or that of the statement before it, only a newer version reads. Returns the good one.
+    func addWhatNeedsAnUpdate(below: Bool, sealed: Bool) async throws -> SyncFetchedRecord {
+        let before = below ? try await rotate() : nil, add = try await add()
+        let good = try record((before ?? add).recordName)
+        let key = try await a.sync.withCoordinator { await $0.pass?.keyring.membershipKey }
+        insert(try newer(good, sealed: sealed, membershipKey: XCTUnwrap(key)))
+        return good
+    }
+
     /// A rotates, which changes the tip and nothing for B.
     @discardableResult
     func rotate() async throws -> SyncStatement { try await a.sync.withCoordinator { try await $0.append { Self.rotation($0) } } }

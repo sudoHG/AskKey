@@ -123,19 +123,31 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
                 self.b.script.managementActive = false
                 await self.b.devices.managementSessionEnded()
             }),
-            ("another account", { self.b.mac.openGate(account: "synthetic-other") }),
-            ("the gate closes and opens", { self.b.mac.reopenGate() }),
+            ("another account", {
+                self.b.mac.backend.accountState = .available(userRecordName: "synthetic-other")
+                await self.b.devices.accountMayHaveChanged()
+            }),
+            ("the gate closes and opens, which the next poll finds", {
+                self.b.mac.reopenGate()
+                await self.enrollment.joinerSide.tick()
+            }),
             ("the device services close", { self.b.devices.stopServices() }),
         ]
         for (name, end) in ends {
             try await beginPairing()
             try await join.enterCode(try await enrollment.consent().formatted)
-            b.script.duringAuthentication = end
+            var isClosed = false
+            b.script.duringAuthentication = {
+                await end()
+                for _ in 0..<200 where !Task.isCancelled { await Task.yield() }
+                isClosed = Task.isCancelled
+            }
             do {
                 try await join.confirm()
                 XCTFail("it confirmed: \(name)")
             } catch {}
             b.script.duringAuthentication = nil
+            XCTAssertTrue(isClosed, name)
             try await rest()
             XCTAssertNil(try stored, name)
             XCTAssertEqual(submissions, [], name)
@@ -172,7 +184,7 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
         XCTAssertEqual(submissions, [])
     }
 
-    private func execute(_ sql: String) throws { try b.mac.vault.store.db.write { try $0.execute(sql: sql) } }
+    func execute(_ sql: String) throws { try b.mac.vault.store.db.write { try $0.execute(sql: sql) } }
 
     // MARK: Sending it
 
@@ -201,6 +213,30 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
         try await relaunch()
         try await pass(Self.hour)
         XCTAssertEqual(submissions.count, count + 1)
+    }
+
+    /// CloudKit may ask to wait. Neither the gate nor a wake shortens that, and it ends with the confirmation's own time.
+    func testItWaitsAsLongAsCloudKitAsks() async throws {
+        try await beginPairing()
+        try await confirm(failing: [.rateLimited(retryAfter: 60)])
+        try await pass(59)
+        await b.devices.accountMayHaveChanged()
+        b.devices.screenDidUnlockOrWake()
+        join.isWatched = true
+        try await rest()
+        XCTAssertEqual(submissions.count, 1)
+        try assertItWaits(.failed(.rateLimited(retryAfter: 60)))
+        try await pass(1)
+        XCTAssertEqual(submissions.count, 2)
+        XCTAssertEqual(try stored?.isUnsent, false)
+
+        try await beginPairing()
+        try await confirm(failing: [.rateLimited(retryAfter: Self.day)])
+        try await pass(try XCTUnwrap(submissions.first).expiresAt.timeIntervalSince(b.mac.clock.now()) - 1)
+        XCTAssertEqual(requests, 0)
+        try await pass(1)
+        XCTAssertEqual(requests, 1, "it may have got through all the same")
+        XCTAssertEqual(submissions.count, 1)
     }
 
     /// An answer that is lost says nothing, whether or not the record was saved, and the next try finds out.
@@ -296,6 +332,31 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
             try await assertItEnded(.notAdded, "unsent: \(isUnsent)")
             XCTAssertEqual(b.script.authenticationReasons.count, 1)
         }
+    }
+
+    /// So does one that comes after the person has cancelled here too, and then not even the binding is left.
+    func testBothCancel() async throws {
+        try await beginWaiting()
+        try await cancel()
+        try await rest()
+        try assertItIs(.cancelled)
+        await enrollment.memberSide.cancel()
+        try await pass(5 * 60)
+        try await assertItEnded(nil)
+    }
+
+    /// Once the Add is here, it ends nothing.
+    func testTheMemberCancelsAfterTheAdd() async throws {
+        try await beginWaiting()
+        join.isWatched = true
+        try await add()
+        try await pass(10)
+        try assertItIs(.found)
+        XCTAssertNotNil(join.session)
+        await enrollment.memberSide.cancel()
+        try await pass(10)
+        XCTAssertNil(join.session, "B has heard it")
+        try assertItIs(.found)
     }
 
     /// The inbox is fetched for it only as long as the session lasts.

@@ -15,7 +15,7 @@ extension SyncEnrollmentJoin {
 
     /// What this run of the App has seen of the library.
     struct Reading {
-        /// A scan or a Leave that did not get through, and is tried again after `delay` or once the tip is another one.
+        /// A scan, a Leave or an end that did not get through, and is tried again after `delay` or once the tip is another one.
         struct Failure {
             let tip: Data?
             let date: Date
@@ -111,18 +111,34 @@ extension SyncEnrollmentJoin {
                 return nil
             }
             join = stored
+            if join.isAdded, case .awaitingAdd = join.enrollment.state {
+                // The App stopped after the chain was stored, and before the state said so.
+                try await update(join, to: .pendingMerge)
+                return clock.now()
+            }
+        } catch SyncStorageError.unavailable {
+            // Nothing makes it available as long as the App runs.
+            state = nil
+            return nil
+        } catch is SyncEnrollmentChanged {
+            return clock.now()
         } catch { return clock.now().addingTimeInterval(interval) }
         // It may have been read before the person cancelled.
         if isAsked { return clock.now() }
         if reading.transcript != join.enrollment.transcript { reading = Reading(transcript: join.enrollment.transcript) }
         show(join)
 
-        let unsent = join.enrollment.unsentConfirmation(at: clock.now())
-        if let unsent, await submit(unsent, of: join, to: services.messenger) { return clock.now() }
-        // Until CloudKit has the confirmation, no Add can come of it.
-        if unsent != nil {
+        if let unsent = join.enrollment.unsentConfirmation(at: clock.now()) {
+            var next = clock.now()
+            if let reason = submissionWait.reason(at: next) {
+                reading.unanswered = .failed(reason)
+            } else {
+                if await submit(unsent, of: join, to: services.messenger) { return clock.now() }
+                next = clock.now().addingTimeInterval(Self.submissionInterval)
+            }
             show(join)
-            return clock.now().addingTimeInterval(Self.submissionInterval)
+            // Until CloudKit has the confirmation, no Add can come of it.
+            return min(max(next, submissionWait.end ?? next), unsent.expiresAt)
         }
         guard reading.asks(join, every: interval, at: clock.now()) else { return reading.nextRequest(every: interval, at: clock.now()) }
         if session != nil {
@@ -163,6 +179,9 @@ extension SyncEnrollmentJoin {
         } catch is SyncEnrollmentChanged {
             return true
         } catch {
+            if case DeviceTransportError.rateLimited(let wait) = error {
+                submissionWait.note(SyncTransportError.rateLimited(retryAfter: wait), at: clock.now())
+            }
             reading.unanswered = SyncJoinObstacle(error)
             // Under another account, say, nothing of sync runs, and that is why.
             do { try await sync.withCoordinator { _ in } } catch { reading.unanswered = SyncJoinObstacle(error) }
@@ -192,10 +211,14 @@ extension SyncEnrollmentJoin {
         do {
             tip = try await sync.withCoordinator { try await $0.tip() }
         } catch SyncTransportError.zoneMissing {
-            (reading.unanswered, reading.obstacle, reading.failure, reading.scan) = (nil, nil, nil, nil)
-            do { try await libraryIsMissing(join, endsWithoutAdd: endsWithoutAdd) } catch SyncTransportError.zoneMissing {
-                reading.obstacle = .libraryGone
-            } catch {}
+            (reading.unanswered, reading.scan) = (nil, nil)
+            do {
+                try await libraryIsMissing(join, endsWithoutAdd: endsWithoutAdd)
+                (reading.obstacle, reading.failure) = (nil, nil)
+            } catch SyncTransportError.zoneMissing {
+                (reading.obstacle, reading.failure) = (.libraryGone, nil)
+            } catch is SyncEnrollmentChanged {
+            } catch { note(error, tip: nil) }
             return
         } catch {
             reading.unanswered = SyncJoinObstacle(error)
@@ -216,11 +239,14 @@ extension SyncEnrollmentJoin {
         } catch is SyncEnrollmentChanged {
         } catch where error is SyncUnavailable || error as? SyncTransportError == .stalePermit {
             reading.unanswered = SyncJoinObstacle(error)
-        } catch {
-            reading.obstacle = SyncJoinObstacle(error)
-            let count = reading.failure.map { $0.tip == tip ? $0.count : 0 } ?? 0
-            reading.failure = .init(tip: tip, date: clock.now(), count: count + 1)
-        }
+        } catch { note(error, tip: tip) }
+    }
+
+    /// What does not get through is tried again later, and later each time.
+    private func note(_ error: any Error, tip: Data?) {
+        reading.obstacle = SyncJoinObstacle(error)
+        let count = reading.failure.map { $0.tip == tip ? $0.count : 0 } ?? 0
+        reading.failure = .init(tip: tip, date: clock.now(), count: count + 1)
     }
 
     /// Reads the zone once and does what follows from it: a cancelled join whose Add is on the chain leaves, and any other

@@ -233,10 +233,11 @@ extension SyncTables {
     }
 
     /// Ends a `binding` under which this Mac never was a member, with its enrollment and everything it read of the library,
-    /// the keys above all. What an earlier membership left stays. Without a `state` the binding goes too, and this Mac is in
-    /// no library.
+    /// the keys above all. What an earlier membership left stays, except the records set aside, which do not say whose they
+    /// are and count for nothing outside a library. Without a `state` the binding goes too, and this Mac is in no library.
     func endJoin(_ binding: SyncBindingPayload, as state: SyncBindingPayload.State?) throws {
         try deleteLibraryState()
+        try delete(.setAside)
         try deleteState(.enrollment)
         guard let state else { return try deleteState(.binding) }
         var binding = binding
