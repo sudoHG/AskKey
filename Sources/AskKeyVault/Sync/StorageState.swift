@@ -8,6 +8,8 @@ package enum SyncStateKey: String, CaseIterable, Sendable {
     case binding
     /// The Mac that this one is adding, or the one that adds it (`Enrollment.swift`).
     case enrollment
+    /// The Macs that the chains here admitted (`MemberList.swift`).
+    case members
     /// The transport's engine state.
     case transport
     /// The database copy of the writer counter, and the highest entry of this Mac seen in the library.

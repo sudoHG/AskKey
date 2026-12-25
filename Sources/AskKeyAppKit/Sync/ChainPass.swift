@@ -205,6 +205,7 @@ struct SyncChainPass: Sendable {
         // One that a staged head has just replaced is known again.
         unreadableHeads = Set(chain.state.members.map(\.digest)).intersection(rows.unreadableHeads).subtracting([admission])
             .subtracting(update.heads.keys)
+        update.members = SyncMemberList.entries(of: chain, stored: stored.map(\.statement))
         update.chosen = child
         switch chain.state.admission(admission)?.departure?.cause {
         case .left: update.ended = .left

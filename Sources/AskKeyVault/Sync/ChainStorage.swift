@@ -109,6 +109,8 @@ package struct SyncChainUpdate: Sendable {
     package var setAside: [SyncSetAsideRecord] = []
     /// By name, what the staged rows say of the records that this Mac could save again.
     package var records: [String: SyncMemberRecordState] = [:]
+    /// Every Mac that the chain admits, of a branch not followed too. Empty while there are statements it has not read.
+    package var members: [SyncMemberList.Entry] = []
     package var admission: SyncDigest
     package var following: SyncDigest
     /// The stored append, once it is on the chain.
@@ -196,6 +198,7 @@ extension Vault {
             // The recovery envelope that it issued is this Mac's to keep, and is stored nowhere else.
             if let appended = update.appended, let envelope = try tables.pendingAppend()?.recoveryEnvelope,
                try SyncEnvelope(bytes: envelope).digest == appended.recoveryEnvelope { try tables.setState(.recoveryEnvelope, envelope) }
+            if let library = SyncID(rawValue: binding.libraryID) { try tables.saveMembers(update.members, of: library) }
             if update.appended != nil || update.dropsAppend { try tables.deleteAppend() }
             // This Mac's head is due after an Add, and a Rotate or a choice may let the queue go on.
             if update.appended != nil || update.chosen != nil { tables.noteChange() }
