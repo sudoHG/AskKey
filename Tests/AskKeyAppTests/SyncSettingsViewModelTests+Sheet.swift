@@ -76,13 +76,16 @@ extension SyncSettingsViewModelTests {
 
     func testAnExpiredLinkOffersAnother() async throws {
         let (a, b) = try await pair(.member), page = try await open(a), link = try await showLink(page)
+        XCTAssertEqual(page.add?.hasCopied, false)
         page.model.copy(link)
+        XCTAssertEqual(page.add?.hasCopied, true)
         a.mac.clock.advance(by: link.qrExpiry.timeIntervalSince(a.mac.clock.now()) + DeviceCoordinator.sessionExtension + 1)
         await a.enrollment.pairing?.tick()
         XCTAssertEqual(page.add?.stage, .linkExpired)
         try await until("its copy is gone too") { page.clipboard == nil }
         page.model.addActions.renew()
         try await until("there is another link") { if case .showingLink(let other)? = page.phase { other != link } else { false } }
+        XCTAssertEqual(page.add?.hasCopied, false)
         await page.model.cancelAdd()
 
         // Once a Mac has answered, another link would be another pairing.

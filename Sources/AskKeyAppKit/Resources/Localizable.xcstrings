@@ -833,12 +833,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Add a Mac to Sync!!]" } }
       }
     },
-    "On the other Mac, choose Join a Synced Library…, then paste or scan this link.": {
+    "On the other Mac, choose Join a Synced Library…, then paste this link.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "On the other Mac, choose Join a Synced Library…, then paste or scan this link." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在另一台 Mac 上选择“加入同步凭证库…”，然后粘贴此链接或扫描二维码。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!On the other Mac, choose Join a Synced Library…, then paste or scan this link.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "On the other Mac, choose Join a Synced Library…, then paste this link." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在另一台 Mac 上选择“加入同步凭证库…”，然后粘贴此链接。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!On the other Mac, choose Join a Synced Library…, then paste this link.!!]" } }
       }
     },
     "Copy Link": {
@@ -929,20 +929,20 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Join a Synced Library!!]" } }
       }
     },
-    "Paste the link from the other Mac, or scan its QR code.": {
+    "Paste the link from the other Mac.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Paste the link from the other Mac, or scan its QR code." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "粘贴另一台 Mac 上的链接，或扫描它的二维码。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Paste the link from the other Mac, or scan its QR code.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Paste the link from the other Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "粘贴另一台 Mac 上的链接。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Paste the link from the other Mac.!!]" } }
       }
     },
-    "Scan QR Code…": {
+    "New Link": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Scan QR Code…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "扫描二维码…" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Scan QR Code…!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "New Link" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "生成新链接" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!New Link!!]" } }
       }
     },
     "This isn't a sync link.": {

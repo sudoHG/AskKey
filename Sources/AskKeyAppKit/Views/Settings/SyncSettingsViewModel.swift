@@ -59,7 +59,7 @@ final class SyncSettingsViewModel {
     var sheet: AddSheet?
     /// **Continue** has not returned, also after its sheet was closed.
     var isResuming = false
-    @ObservationIgnored var copied: CopiedLink?
+    var copied: CopiedLink?
     /// **Join a Synced Library**, while it is open (`SyncSettingsViewModel+Join.swift`). There is one sheet at a time.
     var joinSheet: JoinSheet?
     /// What the person chose for Use Allow from other Macs, until this Mac has joined.

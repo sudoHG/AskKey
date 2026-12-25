@@ -213,9 +213,12 @@ enum SyncScreenStates {
     /// The screens in the order in which a person sees them, then the ways they fail and end. `entry` is what is typed.
     static func addScreens(now: Date = Date()) -> [(name: String, values: SyncAddValues, entry: String)] {
         let link = link(expiresAt: now.addingTimeInterval(299))
+        var copied = add(.pairing(.showingLink(link)))
+        copied.hasCopied = true
         return [
             ("preparing", add(.preparing), ""),
             ("link", add(.pairing(.showingLink(link))), ""),
+            ("link, copied", copied, ""),
             ("waiting", add(.pairing(.waitingForJoiner(peer: peer(air)))), ""),
             ("code 1, empty", add(.pairing(.enteringJoinerCode(peer: peer(air), attemptsRemaining: 3))), ""),
             ("code 1, typed", add(.pairing(.enteringJoinerCode(peer: peer(air), attemptsRemaining: 3))), "383 668"),

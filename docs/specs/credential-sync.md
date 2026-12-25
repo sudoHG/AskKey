@@ -670,7 +670,7 @@ The Devices section gains a Sync group, and the first-run page gains **Join a Sy
 | Key | English | 简体中文 |
 |---|---|---|
 | add title | Add a Mac to Sync | 添加 Mac |
-| link | On the other Mac, choose Join a Synced Library…, then paste or scan this link. · Copy Link | 在另一台 Mac 上选择“加入同步凭证库…”，然后粘贴此链接或扫描二维码。· 复制链接 |
+| link | On the other Mac, choose Join a Synced Library…, then paste this link. · Copy Link · Copied · New Link | 在另一台 Mac 上选择“加入同步凭证库…”，然后粘贴此链接。· 复制链接 · 已复制 · 生成新链接 |
 | waiting | Waiting for the other Mac | 正在等待另一台 Mac |
 | code entry | Enter the code shown on “%@”. | 输入“%@”上显示的配对码。 |
 | code shown | Enter this code on “%@”. | 在“%@”上输入此配对码。 |
@@ -682,8 +682,7 @@ The Devices section gains a Sync group, and the first-run page gains **Join a Sy
 | limit | Sync already has 8 Macs. | 同步已有 8 台 Mac。 |
 | still listed | That Mac is still on the list. Remove its old entry first. | 那台 Mac 还在名单里，请先移除它的旧条目。 |
 | join title | Join a Synced Library | 加入同步凭证库 |
-| paste | Paste the link from the other Mac, or scan its QR code. · Scan QR Code… · This isn't a sync link. · This link has expired. | 粘贴另一台 Mac 上的链接，或扫描它的二维码。· 扫描二维码… · 这不是同步链接。· 此链接已过期。 |
-| camera use (Info.plist) | Ask Key uses the camera only to scan a sync QR code. | 请旨仅用相机扫描同步二维码。 |
+| paste | Paste the link from the other Mac. · This isn't a sync link. · This link has expired. | 粘贴另一台 Mac 上的链接。· 这不是同步链接。· 此链接已过期。 |
 | then | Then enter the code it shows. | 然后输入它显示的配对码。 |
 | auth: join | join a synced library | 加入同步凭证库 |
 | auth: cancel join | cancel joining a synced library | 取消加入同步凭证库 |
@@ -695,8 +694,6 @@ The Devices section gains a Sync group, and the first-run page gains **Join a Sy
 The sentence on undecided changes is only a founder's, and left out without any. **Add a Mac to Sync** stays on *uploading* until as many credentials are confirmed as this Mac has, without those that are too large, invalid or refused, or until sync stops for a reason that lasts. Once it says that the Mac is added, it does not go back. The sheet closes with the page and with the management session, which end the pairing.
 
 From the joining Mac's confirmation on, the Add goes on without a sheet. If it needs the person, Devices shows it under *begun*, with **Continue** and **Cancel**, and after a Cancel *Cancelling…* until it is known whether that came in time. It says what stops the Add: a sentence of *stopped*, that this Mac's device keys no longer work, or *limit*. A member asks again at every fetch, so **Continue** is off while something stops it, and *Cancelling…* has no button. Before this Mac is a member nothing asks CloudKit by itself: **Continue** stays on, *Cancelling…* keeps **Cancel**, which asks again, and so does opening the page. While one **Continue** goes on, another only shows it again. It needs the management session, and locks the page if the vault's has ended. If the Cancel came too late, Devices says that the Mac joined, until it is dismissed.
-
-**Scan QR Code…** is a step of the Join sheet: the camera's picture, mirrored as in a video call, takes the place of the field, and **Back** that of the button. A QR code counts as a sync link only if the link's own parser takes it. A sync link ends the scan and stands in the field as if it had been pasted, also one that has expired, and nothing is created or sent before **Continue**. Any other code is not taken: "This isn't a sync link." stands under the picture, and the camera goes on. No frame and no text of a code is stored or logged. The camera starts only after the click, and it stops at once when a sync link was read, on **Back**, when the sheet closes, when its window can't be seen any more, and when the camera fails; whatever arrives later counts for nothing. Without a camera, or where this Mac forbids it, the button is disabled. The first click asks for the camera, and the scanner opens once it is allowed. After a refusal, the click opens System Settings at Privacy & Security → Camera. A camera that does not open or ends by itself leaves the field, with "That didn't work. Try again." under it.
 
 **Merge plan**
 

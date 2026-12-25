@@ -49,6 +49,7 @@ extension SyncSettingsViewModel {
     var addValues: SyncAddValues? {
         guard let sheet, let stage = stage(of: sheet) else { return nil }
         var values = SyncAddValues(stage: stage, founds: sheet.founds, undecidedCount: sheet.undecidedCount, feedback: sheet.feedback)
+        values.hasCopied = copied != nil
         if case .adding(_, let obstacle?) = enrollment.state { values.stop = SyncStop(obstacle) }
         return values
     }
@@ -109,7 +110,7 @@ extension SyncSettingsViewModel {
         await start(sheet)
     }
 
-    /// **New QR Code**: another session, in the same sheet.
+    /// **New Link**: another session, in the same sheet.
     func renewLink() async {
         guard let sheet, !sheet.isStarting else { return }
         (sheet.isStarting, sheet.feedback) = (true, nil)

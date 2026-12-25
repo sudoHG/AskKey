@@ -276,3 +276,11 @@ struct DevicesConfirmationRow<Actions: View>: View {
         .background(Theme.warningSubtle)
     }
 }
+
+extension View {
+    /// The shared secondary button styles draw the same when disabled, so an
+    /// unavailable Devices action is also dimmed.
+    func dimmedAndDisabled(_ disabled: Bool) -> some View {
+        self.disabled(disabled).opacity(disabled ? 0.45 : 1)
+    }
+}

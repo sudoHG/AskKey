@@ -149,7 +149,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSCameraUsageDescription</key><string>Ask Key uses the camera only to scan a sync QR code.</string>
 </dict>
 </plist>
 PLIST

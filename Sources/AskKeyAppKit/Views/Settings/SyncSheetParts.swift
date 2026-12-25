@@ -41,8 +41,6 @@ struct SyncFeedbackLine: View {
 }
 
 enum SyncSheetMetrics {
-    /// The camera of the other Mac reads it, from farther away than an iPhone is held.
-    static let qrSize: CGFloat = 320
     /// What the tallest of the short steps takes, a founder's consent with the switch and the feedback.
     static let stepHeight: CGFloat = 60
     /// A spinner's, which leaves the feedback its line below it.
@@ -53,8 +51,8 @@ extension SyncSheetPresentation {
     /// The screens on which the person does something that can fail or takes a while.
     fileprivate var keepsFeedbackLine: Bool {
         switch content {
-        case .linkEntry, .codeEntry, .codeThenEntry, .consent, .confirmation, .plan: true
-        case .none, .link, .linkExpired, .waiting, .progress, .code: false
+        case .link, .linkEntry, .codeEntry, .codeThenEntry, .consent, .confirmation, .plan: true
+        case .none, .linkExpired, .waiting, .progress, .code: false
         }
     }
 }

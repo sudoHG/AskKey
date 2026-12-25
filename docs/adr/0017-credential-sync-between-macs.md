@@ -170,8 +170,8 @@ What the rule implies:
 
 The joining Mac must be in no library. Both Macs need macOS 26, a Secure Enclave and the same Apple Account, and the person needs both Macs at hand. No camera is needed (decision 5).
 
-1. **The member starts.** In the management session: Settings → Devices → **Add a Mac to Sync…**. The member starts ADR 0015's pairing as initiator, for its library ID, or for a new one if this founds the library. The sheet shows the QR code with **Copy Link**.
-2. **The joining Mac takes the link.** In Settings → Devices → **Join a Synced Library…**, the person pastes the link, or scans the QR code if this Mac has a camera.
+1. **The member starts.** In the management session: Settings → Devices → **Add a Mac to Sync…**. The member starts ADR 0015's pairing as initiator, for its library ID, or for a new one if this founds the library. The sheet has **Copy Link**.
+2. **The joining Mac takes the link.** In Settings → Devices → **Join a Synced Library…**, the person pastes the link.
 3. **Pairing.** The exchange is ADR 0015's, with a Mac as responder and a transcript label for sync enrollment. The library ID is bound into the transcript.
 4. **First code: the member checks the joining Mac.** The joining Mac shows a six-digit code, and the person types it on the member. The member then asks for system authentication. Its confirmation says that the named Mac will be able to read every credential in the library, and that removing it later cannot take this back.
 5. **Second code: the joining Mac checks the member.** The member shows a second code, derived from the same transcript with another label, and the person types it on the joining Mac. Until it matches, the joining Mac makes no approval-key signature and uploads no library material. Neither side can steer either code (ADR 0013), so a substituted link leads the joining Mac to a Mac whose code the person never sees. The joining Mac then confirms with system authentication.
@@ -444,7 +444,7 @@ The maintainer decided these on 2026-12-11. The numbers are those of revision 4,
 2. **Permissions.** Allow, Ask every time and Hidden sync with the credential; each Mac's Use Allow from other Macs is on by default, and with it off the Mac keeps its own Allow and Ask, still applies Hidden everywhere, and resets its Allow on any remote change. Rejected: Allow kept on each Mac, and a prompt per credential on each Mac (see Rejected alternatives).
 3. **Allow after remote content changes.** Folded into decision 2.
 4. **Concurrent edits.** Ask the person, unless the content is identical. Rejected: merging changes to different fields, because values, components and mappings depend on each other.
-5. **Pairing two Macs.** Two codes, one typed on each Mac, with the link pasted or scanned. Rejected: one code, which lets a substituted link enroll the joining Mac into an attacker's library.
+5. **Pairing two Macs.** Two codes, one typed on each Mac, with the link pasted. Rejected: a QR code for the other Mac's camera, which is not how one uses a Mac; one code, which lets a substituted link enroll the joining Mac into an attacker's library.
 6. **Enrollment.** Any member can enroll, and Macs it enrolled stay after it departs, listed "added by" on the removal screen. Rejected: enrollees leaving with their enroller, which can remove the person's own Macs, and one designated enroller, which stalls when that Mac is away.
 7. **What removal promises.** Protection per member, helped by fetching before each send and stopping on evidence of a newer epoch. Rejected: holding every member's sends until all confirm, which delays honest members and still cannot reach a member that CloudKit keeps in the dark.
 8. **Remote permanent deletion.** Each Mac keeps the credential in its Recycle Bin for 30 days from when it applied the recycle, which guards against a mistaken or clock-driven purge but not a compromised member. Rejected: deleting at once on every Mac.

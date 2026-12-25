@@ -92,7 +92,7 @@ private struct SyncJoinSheetContent: View {
 
     var body: some View {
         if let values = model.joinValues ?? shown {
-            SyncJoinSheet(values: values, actions: model.joinActions, camera: QRScanMacCamera())
+            SyncJoinSheet(values: values, actions: model.joinActions)
                 .onChange(of: values, initial: true) { shown = values }
         }
     }

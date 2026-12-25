@@ -20,7 +20,7 @@ extension SyncPresentationTests {
     func testEveryPhaseHasAScreenOnItsOwnMac() {
         let peer = States.peer(States.air), later = States.link(expiresAt: States.synced.addingTimeInterval(1))
         let member: [(SyncEnrollmentPhase, String, SyncSheetPresentation.Content, [SyncSheetPresentation.Button])] = [
-            (.showingLink(later), "On the other Mac, choose Join a Synced Library…, then paste or scan this link.", .link(later),
+            (.showingLink(later), "On the other Mac, choose Join a Synced Library…, then paste this link.", .link(later),
              [.cancel, .copyLink(later)]),
             (.waitingForJoiner(peer: peer), "Waiting for the other Mac", .waiting(mac: States.air), [.cancel]),
             (.enteringJoinerCode(peer: peer, attemptsRemaining: 3), "Enter the code shown on “MacBook Air”.",
@@ -107,7 +107,7 @@ extension SyncPresentationTests {
 
     /// **Cancel** ends a pairing, so it goes with the confirmation (kind 3), from which on the work continues.
     func testClosingIsNotCancelling() {
-        let before: Set<String> = ["preparing", "link", "waiting", "code 1, empty", "code 1, typed", "code 1, wrong", "consent",
+        let before: Set<String> = ["preparing", "link", "link, copied", "waiting", "code 1, empty", "code 1, typed", "code 1, wrong", "consent",
                                    "consent, founder", "consent, undecided changes", "consent, authenticating", "consent, cancelled",
                                    "consent, failed", "code 2", "link expired", "name of 64 characters", "consent, 64 characters", "link, empty", "link, pasted",
                                    "link, not a sync link", "link, expired", "waiting for code 1", "both codes", "code 2, typed",
@@ -135,8 +135,20 @@ extension SyncPresentationTests {
     func testAnExpiredLinkIsNeitherShownNorCopied() {
         let link = States.link(expiresAt: States.synced)
         XCTAssertEqual(adding(.pairing(.showingLink(link))).content, .linkExpired)
-        XCTAssertEqual(adding(.pairing(.showingLink(link))).buttons, [.cancel])
+        XCTAssertEqual(adding(.pairing(.showingLink(link))).message, "This link has expired.")
+        XCTAssertEqual(adding(.pairing(.showingLink(link))).buttons, [.cancel, .renewLink])
         XCTAssertEqual(adding(.pairing(.showingLink(link))), adding(.linkExpired))
+    }
+
+    func testACopiedLinkSaysSoWhileItIsShown() {
+        func copied(_ stage: SyncAddValues.Stage) -> String? {
+            var values = States.add(stage)
+            values.hasCopied = true
+            return SyncSheetPresentation(values, now: States.synced).feedback?.text
+        }
+        XCTAssertEqual(copied(.pairing(.showingLink(States.link(expiresAt: States.synced.addingTimeInterval(1))))), "Copied")
+        XCTAssertNil(copied(.pairing(.showingLink(States.link(expiresAt: States.synced)))))
+        XCTAssertNil(copied(.pairing(.waitingForJoiner(peer: States.peer(States.air)))))
     }
 
     func testFeedbackSaysWhatTheLastActionCameTo() {

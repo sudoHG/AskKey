@@ -22,6 +22,8 @@ struct SyncAddValues: Equatable {
     var founds = false
     /// How many undecided changes the founding ends.
     var undecidedCount = 0
+    /// **Copy Link** has copied the link that is shown.
+    var hasCopied = false
     var feedback: SyncSheetFeedback?
     var stop: SyncStop?
 }
@@ -87,7 +89,7 @@ enum SyncSheetFeedback: Equatable {
 /// `DevicesSettingsModel` does for an iPhone.
 struct SyncAddActions {
     let copy: (SyncEnrollmentLink) -> Void
-    /// **New QR Code**: another link, in the same sheet.
+    /// **New Link**: another link, in the same sheet.
     let renew: () -> Void
     let enter: (String) -> Void
     /// **Add**, with what the person chose for Use Allow from other Macs; nil for a member.

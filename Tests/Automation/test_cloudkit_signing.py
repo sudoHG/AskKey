@@ -34,7 +34,6 @@ ENTITLEMENTS = {
     "com.apple.developer.icloud-container-identifiers": [CONTAINER],
     "com.apple.developer.icloud-container-environment": "Production",
     "com.apple.developer.aps-environment": "production",
-    "com.apple.security.device.camera": True,
 }
 STUB_TOOLS = ("swift", "xcodebuild", "codesign", "security", "otool", "install_name_tool", "df", "git")
 
@@ -224,15 +223,8 @@ class ProfileCheckTests(unittest.TestCase):
         self.assertRefused(synthetic_profile(), "does not list the signing certificate", None)
         self.assertRefused(synthetic_profile(DeveloperCertificates=None), "does not list the signing certificate")
 
-    def test_signing_entitlements_are_exactly_the_listed_seven(self):
+    def test_signing_entitlements_are_exactly_the_listed_six(self):
         self.assertEqual(signing.expected_entitlements(TEAM), ENTITLEMENTS)
-        self.assertEqual(len(ENTITLEMENTS), 7)
-
-    def test_the_profile_need_not_name_the_camera(self):
-        # The hardened runtime asks for it, and a provisioning profile does not grant it (#512).
-        profile = synthetic_profile()
-        self.assertNotIn("com.apple.security.device.camera", profile["Entitlements"])
-        self.assertEqual(self.problems(profile), [])
 
     def test_identity_resolution_follows_codesign(self):
         other = "0" * 40
@@ -384,8 +376,6 @@ class PackageReleaseProfileTests(unittest.TestCase):
             (synthetic_profile(), dict(ENTITLEMENTS, **{"com.apple.developer.aps-environment": "development"})),
             (synthetic_profile(), {key: value for key, value in ENTITLEMENTS.items()
                                    if key != "com.apple.developer.aps-environment"}),
-            (synthetic_profile(), {key: value for key, value in ENTITLEMENTS.items()
-                                   if key != "com.apple.security.device.camera"}),
         )
         for index, (profile, entitlements) in enumerate(cases):
             with self.subTest(case=index):

@@ -8,8 +8,8 @@ struct SyncSheetPresentation: Equatable {
     enum Content: Equatable {
         /// The sentence says it all.
         case none
-        /// Nil while the link is being prepared.
-        case link(SyncEnrollmentLink?)
+        /// To copy, for as long as it is valid.
+        case link(SyncEnrollmentLink)
         case linkExpired
         case linkEntry
         /// With the other Mac's name once it is known.
@@ -28,8 +28,9 @@ struct SyncSheetPresentation: Equatable {
     }
 
     enum Button: Equatable {
-        case scan, cancel, close, done
+        case cancel, close, done
         case copyLink(SyncEnrollmentLink)
+        case renewLink
         case open, enter, confirm, add
         /// Off while something stops the join.
         case merge(isEnabled: Bool)
@@ -59,13 +60,14 @@ struct SyncSheetPresentation: Equatable {
         func screen(_ message: String, _ content: Content, _ buttons: [Button]) -> Self {
             Self(title: appLocalized("Add a Mac to Sync"), message, content, buttons, feedback: values.feedback, stop: values.stop)
         }
-        let paste = appLocalized("On the other Mac, choose Join a Synced Library…, then paste or scan this link.")
+        let expired = screen(Self.expiredLink, .linkExpired, [.cancel, .renewLink])
         self = switch values.stage {
-        case .preparing: screen(appLocalized("Preparing…"), .link(nil), [.cancel])
+        case .preparing: screen(appLocalized("Preparing…"), .waiting(mac: nil), [.cancel])
         case .refused(let refusal): screen(Self.text(refusal), .none, [.close])
-        case .linkExpired: screen(paste, .linkExpired, [.cancel])
+        case .linkExpired: expired
         case .pairing(.showingLink(let link)):
-            link.qrExpiry > now ? screen(paste, .link(link), [.cancel, .copyLink(link)]) : screen(paste, .linkExpired, [.cancel])
+            link.qrExpiry > now ? screen(appLocalized("On the other Mac, choose Join a Synced Library…, then paste this link."),
+                                         .link(link), [.cancel, .copyLink(link)]) : expired
         case .pairing(.waitingForJoiner(let peer)):
             screen(SyncSettingsPresentation.text(of: .add), .waiting(mac: peer.displayName), [.cancel])
         case .pairing(.enteringJoinerCode(let peer, _)):
@@ -84,6 +86,7 @@ struct SyncSheetPresentation: Equatable {
         case .pairing(.waitingForChallenge), .pairing(.showingJoinerCode), .pairing(.memberCodeAccepted):
             screen(Self.failure, .none, [.close])
         }
+        if values.hasCopied, case .link = content { feedback = .init(text: appLocalized("Copied"), isWarning: false) }
     }
 
     private static func undecided(_ count: Int) -> [String] {
@@ -111,7 +114,7 @@ struct SyncSheetPresentation: Equatable {
         self = switch values.stage {
         case .link(let problem):
             Self(title: appLocalized("Join a Synced Library"),
-                 appLocalized("Paste the link from the other Mac, or scan its QR code."), .linkEntry, [.scan, .cancel, .open],
+                 appLocalized("Paste the link from the other Mac."), .linkEntry, [.cancel, .open],
                  problem: problem)
         case .refused(let refusal): screen(Self.text(refusal), .none, [.close])
         case .connecting, .pairing(.waitingForChallenge): wait(.add, .cancel)
@@ -139,7 +142,7 @@ struct SyncSheetPresentation: Equatable {
         feedback = problem.map { problem in
             let text = switch problem {
             case .notALink: appLocalized("This isn't a sync link.")
-            case .expired: appLocalized("This link has expired.")
+            case .expired: Self.expiredLink
             }
             return .init(text: text, isWarning: true)
         }
@@ -166,6 +169,7 @@ struct SyncSheetPresentation: Equatable {
     // MARK: Sentences
 
     private static var failure: String { appLocalized("That didn't work. Try again.") }
+    private static var expiredLink: String { appLocalized("This link has expired.") }
 
     private static func notice(_ feedback: SyncSheetFeedback) -> DevicesPresentation.Notice {
         switch feedback {

@@ -18,35 +18,25 @@ struct SyncAddSheet: View {
     var body: some View {
         let _ = AppLanguage.store.resolved
         Group {
-            if case .pairing(.showingLink(let link)) = values.stage {
-                let image = DevicesSettingsModel.makeQRImage(link.text)
+            if case .pairing(.showingLink) = values.stage {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    screen(SyncSheetPresentation(values, now: context.date), image: image, now: context.date)
+                    screen(SyncSheetPresentation(values, now: context.date), now: context.date)
                 }
             } else {
-                screen(SyncSheetPresentation(values, now: .now), image: nil, now: .now)
+                screen(SyncSheetPresentation(values, now: .now), now: .now)
             }
         }
         // A code never waits in the field for another screen.
         .onChange(of: values.stage) { entry = "" }
     }
 
-    private func screen(_ sheet: SyncSheetPresentation, image: NSImage?, now: Date) -> some View {
+    private func screen(_ sheet: SyncSheetPresentation, now: Date) -> some View {
         SyncSheetFrame(sheet: sheet) {
             switch sheet.content {
-            case .link(let link?):
-                PairingQRFrame(image: image, countdown: FrozenCountdown.format(deadline: link.qrExpiry, now: now),
-                               identifier: "sync-link", size: SyncSheetMetrics.qrSize, renew: actions.renew)
-            case .link(nil):
-                VStack(spacing: Theme.Spacing.sm) {
-                    // The square is white in both appearances.
-                    ProgressView().controlSize(.small).environment(\.colorScheme, .light)
-                        .modifier(PairingQRSurface(size: SyncSheetMetrics.qrSize))
-                    Text(verbatim: " ").font(Theme.Fonts.secondary)
-                }
-                .frame(maxWidth: .infinity)
-            case .linkExpired:
-                PairingQRFrame(image: nil, countdown: nil, identifier: "sync-link", size: SyncSheetMetrics.qrSize, renew: actions.renew)
+            case .link(let link):
+                Text(appLocalizedFormat("Expires in %@", FrozenCountdown.format(deadline: link.qrExpiry, now: now)))
+                    .font(Theme.Fonts.secondary.monospacedDigit())
+                    .foregroundStyle(Theme.textSecondary)
             case .waiting(let mac):
                 SyncWait(mac: mac)
             case .progress(let upload):
@@ -60,7 +50,7 @@ struct SyncAddSheet: View {
             case .consent(asksAllowRemote: true):
                 SyncAllowRemoteControl(note: SyncAllowRemotePresentation(.on).note, isOn: $usesAllowRemote)
                     .disabled(sheet.isBusy)
-            case .none, .consent, .linkEntry, .codeThenEntry, .confirmation, .plan:
+            case .none, .linkExpired, .consent, .linkEntry, .codeThenEntry, .confirmation, .plan:
                 EmptyView()
             }
         } actions: {
@@ -79,6 +69,7 @@ struct SyncAddSheet: View {
         case .done: SyncSheetButton(title: "Done", identifier: "done", role: .primary, action: actions.close)
         case .copyLink(let link):
             SyncSheetButton(title: "Copy Link", identifier: "copy-link", role: .primary) { actions.copy(link) }
+        case .renewLink: SyncSheetButton(title: "New Link", identifier: "new-link", role: .primary, action: actions.renew)
         case .enter:
             SyncSheetButton(title: "Confirm", identifier: "confirm", role: .primary, action: enter)
                 .disabled(isBusy || !SyncSheetPresentation.isCode(entry))
@@ -87,7 +78,7 @@ struct SyncAddSheet: View {
                 actions.add(values.founds ? usesAllowRemote : nil)
             }
             .disabled(isBusy)
-        case .scan, .open, .confirm, .merge: EmptyView()
+        case .open, .confirm, .merge: EmptyView()
         }
     }
 
