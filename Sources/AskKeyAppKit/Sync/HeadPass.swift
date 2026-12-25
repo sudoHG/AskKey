@@ -100,29 +100,25 @@ struct SyncHeadPass {
             return .setAside(systemFields: nil)
         }
         guard let record = staged else { return .deletion }
-        guard record.formatVersion <= Int64(SyncLabel.formatVersion) else { return .newer }
         guard let member else {
+            guard record.formatVersion <= Int64(SyncLabel.formatVersion) else { return .newer }
             // Below a statement this Mac does not follow, another Mac may have been assigned the ID.
             return chain.chain.admitted.count > chain.chain.path.count ? .ignored : .setAside(systemFields: record.systemFields)
         }
-        guard let name = record.recordName, let body = record.body else { return .setAside(systemFields: record.systemFields) }
-        let state = chain.chain.state, libraryID = chain.chain.libraryID
-        let key = UInt32(exactly: record.epoch).flatMap { epoch in chain.keyring.epochKeys[epoch].map { (epoch, $0) } }
-        guard let (epoch, epochKey) = key,
-              let opened = try? SyncHead.open(
-                  record: body, name: name, libraryID: libraryID, formatVersion: record.formatVersion, epoch: record.epoch,
-                  contentKey: SyncKeys.contentKey(epochKey: epochKey, libraryID: libraryID, epoch: epoch)) else {
+        let head: SyncHead, reading = record.head(of: member, on: chain.chain, epochKeys: chain.keyring.epochKeys)
+        switch reading {
+        case .head(let opened): head = opened
+        case .newer: return .newer
+        case .malformed, .foreign: return .setAside(systemFields: record.systemFields)
+        case .keyMissing, .unopened:
             guard chain.isCurrent(afterCompleteFetch: isComplete, for: record.epoch) else { return .undecided }
             // Nobody wraps a departed member's head again, so its epoch may have ended before this Mac joined.
-            return key == nil && member.departure != nil ? .ignored : .setAside(systemFields: record.systemFields)
-        }
-        guard case .current(let head) = opened else { return .newer }
-        guard head.memberAdmission == member.digest, head.hasValidSignature(from: member.card) else {
+            if case .keyMissing = reading, member.departure != nil { return .ignored }
             return .setAside(systemFields: record.systemFields)
         }
         let counts: Bool = member.departure == nil
             ? head.counter > counters[member.digest] ?? 0 && !chain.rejected.contains(head.chainDigest, on: chain.chain)
-            : SyncEligibility(state: state).isFinalHead(head)
+            : SyncEligibility(state: chain.chain.state).isFinalHead(head)
         return counts ? .newest(head, systemFields: record.systemFields) : .verified
     }
 }

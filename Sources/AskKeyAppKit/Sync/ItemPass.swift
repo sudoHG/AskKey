@@ -232,19 +232,13 @@ struct SyncItemPass {
             return .fate(.failed(mayClaimName: true))
         }
         guard let record = staged else { return .fate(.deletion) }
-        guard record.formatVersion <= Int64(SyncLabel.formatVersion) else { return .fate(.newer) }
-        guard let name = record.recordName, let body = record.body else {
-            return .fate(.setAside(systemFields: record.systemFields))
+        let isCurrent = chain.isCurrent(afterCompleteFetch: isComplete, for: record.epoch), version: SyncItemVersion, epoch: UInt32
+        switch record.item(on: chain.chain, epochKeys: chain.keyring.epochKeys) {
+        case .version(let opened, let wrapEpoch): (version, epoch) = (opened, wrapEpoch)
+        case .newer: return .fate(.newer)
+        case .malformed: return .fate(.setAside(systemFields: record.systemFields))
+        case .unopened: return .fate(isCurrent ? .setAside(systemFields: record.systemFields) : .undecided)
         }
-        let isCurrent = chain.isCurrent(afterCompleteFetch: isComplete, for: record.epoch)
-        let libraryID = chain.chain.libraryID
-        guard let epoch = UInt32(exactly: record.epoch), let key = chain.keyring.epochKeys[epoch],
-              let opened = try? SyncItemVersion.open(
-                  record: body, name: name, libraryID: libraryID, formatVersion: record.formatVersion, epoch: record.epoch,
-                  contentKey: SyncKeys.contentKey(epochKey: key, libraryID: libraryID, epoch: epoch)) else {
-            return .fate(isCurrent ? .setAside(systemFields: record.systemFields) : .undecided)
-        }
-        guard case .current(let version) = opened else { return .fate(.newer) }
         seen = max(seen, SyncCounterSource.floor(version.vector.counter(for: counters.device)))
         guard isCurrent || chain.chain.state.admission(version.writerAdmission) != nil else { return .fate(.undecided) }
         return .item(SyncInboundItem(version: version, wrapEpoch: epoch, systemFields: record.systemFields))

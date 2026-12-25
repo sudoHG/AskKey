@@ -63,7 +63,7 @@ struct SyncItemsHere {
     }
 }
 
-private extension SyncHead.Version {
+package extension SyncHead.Version {
     /// The one listed under the same item is this version or older than it.
     func covers(_ listed: SyncHead.Version) -> Bool {
         switch vector.compare(listed.vector) {
