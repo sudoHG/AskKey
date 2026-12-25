@@ -161,7 +161,7 @@ Ask Key for iPhone lets you decide an agent's read request while you are away fr
 
 Once the iPhone is paired, a read request that waits for you also goes to it: at once while the Mac is locked or Ask Key can't tell whether it is, otherwise once it has waited 20 seconds on the unlocked Mac or the Mac locks. The first decision, on the Mac or the iPhone, counts. Allowing on the iPhone needs Face ID or Touch ID; denying does not. With **End Timed Allow on Lock** on, the iPhone never offers a timed allowance; with it off, the iPhone can grant one even while the Mac is locked. Writes, group changes and group allowances stay on the Mac.
 
-**What leaves the Mac.** Ask Key's first CloudKit request checks your iCloud account. You trigger it when you choose **Pair a Device…** or **Add a Mac to Sync…**, click **Continue** with a valid sync link or look up a library with its recovery key. Once the check succeeds, Ask Key saves this Mac's device identity and registers for Apple push notifications. It keeps checking its inbox in your private iCloud database even if you cancel or remove every device. **Erase Local Data** in Settings removes the identity and push registration. Paired iPhones then need to pair again.
+**What leaves the Mac.** Ask Key's first iCloud request checks your iCloud account. You trigger it when you choose **Pair a Device…** or **Add a Mac to Sync…**, click **Continue** with a valid sync link or look up a library with its recovery key. Once the check succeeds, Ask Key saves this Mac's device identity and registers for Apple push notifications. It keeps checking its inbox in your private iCloud database even if you cancel or remove every device. **Erase Local Data** in Settings removes the identity and push registration. Paired iPhones then need to pair again.
 
 The Mac and iPhone exchange end-to-end encrypted messages through iCloud. Apple, which runs iCloud, can see which devices exchange messages, when, and each message's type and size, not what they say or the devices' names. In reply to a request, the iPhone sends back only its signed decision and a delivery receipt.
 
@@ -171,7 +171,7 @@ The iPhone's notification shows the request as one sentence, for example “Code
 
 ## Sync between Macs
 
-Sync between Macs is coming in the next release. Up to 8 Macs can share one encrypted credential library in your private iCloud database. Each needs macOS 26 or later, a Secure Enclave and the same Apple Account. Sync uses your iCloud storage. Your iPhone never stores credentials.
+Sync between Macs is coming in the next release. Up to 8 Macs can share one encrypted credential library in your private iCloud database. Each needs macOS 26 or later and the same Apple Account. Sync uses your iCloud storage. Your iPhone never stores credentials.
 
 Have both Macs at hand. On each, open Settings and find **Sync** below **Devices**.
 
@@ -188,9 +188,9 @@ A synced **Allow** applies on every Mac with [Use Allow from other Macs](#permis
 
 If your connection is too slow to upload a large credential, even a change to **Hidden** won't reach your other Macs.
 
-**Removing a Mac** changes the library key. The removed Mac keeps everything it received. It can still read changes from each remaining Mac until that Mac switches keys. Check **Credentials to Change**, then replace exposed credentials and revoke the old ones at their services.
+**Removing a Mac** changes the library key. The removed Mac keeps everything it received. It can still read what was in iCloud by then, even if it never fetched it, and changes from each remaining Mac until that Mac switches keys. Every synced Mac can change any credential and add other Macs. Removing it doesn't undo its changes or remove the Macs it added, so remove those too if you don't know them. Check **Credentials to Change**, then replace exposed credentials and revoke the old ones at their services.
 
-**Recovery.** The synced library has its own optional recovery key. Ask Key shows it once. Keep it outside your Apple Account. Anyone with it and your iCloud data can read the whole library without any of your Macs. If you lose all your Macs, choose **Restore from iCloud…** on a new Mac. This replaces its credentials and starts a new synced library.
+**Recovery.** The synced library has its own optional recovery key. Without it, nobody can open the library in iCloud once all your Macs are lost, and only a [backup](#backup) file brings your credentials back. Ask Key shows it once. Keep it outside your Apple Account. Anyone with it and your iCloud data can read the whole library without any of your Macs. If you lose all your Macs, choose **Restore from iCloud…** on a new Mac and enter the key. This replaces its credentials and starts a new synced library.
 
 Sync is no substitute for a [backup](#backup). A bad edit syncs too.
 
