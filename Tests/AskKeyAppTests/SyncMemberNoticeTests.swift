@@ -121,7 +121,7 @@ final class SyncMemberNoticeTests: SyncCoordinatorTestCase {
 
     /// What a Mac has read while it joins goes when the join ends without a membership.
     func testAJoiningMacWritesNoList() async throws {
-        let a = try mac("A"), b = try mac("B"), c = try mac("C"), transcript = Mac.transcript("B")
+        let a = try mac("A"), b = try mac("B"), c = try mac("C")
         try await a.found()
         try await a.add(b)
         let earlier = SyncMemberList([.init(library: Mac.libraryID, admission: Mac.digest("earlier"), device: b.card.deviceID, name: "Synthetic Mac",
@@ -129,14 +129,15 @@ final class SyncMemberNoticeTests: SyncCoordinatorTestCase {
                                             departure: .left, isOnPath: true)],
                                      chains: [Mac.libraryID: .init(tip: 4, recoveryKeyChange: nil, astray: [])])
         try b.vault.store.writeSyncTables { try $0.saveMembers(earlier.entries, chain: earlier.chains[Mac.libraryID], of: Mac.libraryID) }
-        try b.begin()
-        let joined = try await b.coordinator.join(transcript: transcript, addedBy: a.card)
-        XCTAssertTrue(joined)
+        try b.beginJoin(with: a)
+        try await b.relaunch()
+        let joined = try await b.coordinator.join(transcript: Mac.transcript("B"), addedBy: a.card)
+        XCTAssertEqual(joined, .joined)
         try await b.coordinator.refresh()
         XCTAssertNotNil(try b.vault.syncBinding()?.admission)
         XCTAssertEqual(try b.vault.syncMemberList(), earlier)
-        let grant = try await b.authorization.cancellationGrant(in: Mac.libraryID, until: b.clock.now().addingTimeInterval(60),
-                                                                clock: b.clock, reason: "synthetic")
+        try b.cancelJoin(for: 60)
+        let grant = try b.cancellationGrant()
         _ = try await b.coordinator.append(approvedBy: grant) { _ in SyncChainDraft(body: .leave(.joinCancelled, finalHead: nil)) }
         XCTAssertEqual(try b.vault.syncBinding()?.state, .left)
         XCTAssertEqual(try b.vault.syncMemberList(), earlier, "from when it was a member")
@@ -145,7 +146,7 @@ final class SyncMemberNoticeTests: SyncCoordinatorTestCase {
         try await a.add(c)
         try c.begin()
         let isAdded = try await c.coordinator.join(transcript: Mac.transcript("C"), addedBy: a.card)
-        XCTAssertTrue(isAdded)
+        XCTAssertEqual(isAdded, .joined)
         XCTAssertEqual(try c.vault.syncMemberList(), SyncMemberList())
         try c.becomeMember()
         try await c.coordinator.refresh()
