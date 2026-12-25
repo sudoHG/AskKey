@@ -14,9 +14,11 @@ public protocol SyncTransport: Sendable {
     /// complete fetch: every page up to the server's current state staged, and the last transport
     /// state committed. Any error means an incomplete fetch, which keeps the pages it committed.
     /// An expired change token restarts inside the call and reads the whole zone, which reports no
-    /// deletions from before the restart. `limit` is the deadline, longer than the standard one
-    /// after a fetch that timed out without committing a page.
-    func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError)
+    /// deletions from before the restart: `SyncFetchExtent` says so. `limit` is the deadline, longer
+    /// than the standard one after a fetch that timed out without committing a page.
+    @discardableResult
+    func fetch(zone: SyncID, permit: SyncPermit, limit: Duration,
+               sink: any SyncInboundSink) async throws(SyncTransportError) -> SyncFetchExtent
 
     /// Sends one batch, in one call with one deadline. Returns one outcome for every record the
     /// batch names, and they are final. A call that failed as a whole is reported in each of them.
@@ -55,8 +57,20 @@ public protocol SyncTransport: Sendable {
     func cancelAll()
 }
 
+/// What a complete fetch has read.
+public enum SyncFetchExtent: Equatable, Sendable {
+    /// What changed since the last committed transport state. So does a fetch that goes on where an
+    /// earlier one ended before it had read the whole zone.
+    case changes
+    /// The whole zone, from no transport state to the server's current state, in this call alone.
+    /// `named` has every name that a page of that read had. A record that is not among them may be
+    /// gone, or may have come since. The read may also have left out one that this Mac saved itself.
+    case wholeZone(named: Set<String>)
+}
+
 public extension SyncTransport {
-    func fetch(zone: SyncID, permit: SyncPermit, sink: any SyncInboundSink) async throws(SyncTransportError) {
+    @discardableResult
+    func fetch(zone: SyncID, permit: SyncPermit, sink: any SyncInboundSink) async throws(SyncTransportError) -> SyncFetchExtent {
         try await fetch(zone: zone, permit: permit, limit: SyncTransportDeadline.standard, sink: sink)
     }
 
@@ -91,6 +105,11 @@ public struct SyncInboundPage: Equatable, Sendable {
         self.records = records
         self.deletions = deletions
     }
+}
+
+extension SyncInboundPage {
+    /// The names of its records, the deleted ones included.
+    package var names: [String] { records.map(\.name) + deletions }
 }
 
 /// A record as the server returned it, not yet opened. Every field is the server's claim.

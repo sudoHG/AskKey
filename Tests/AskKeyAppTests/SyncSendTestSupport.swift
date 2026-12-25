@@ -44,9 +44,9 @@ private struct SyncLoggedTransport: SyncTransport {
     func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
         try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
     }
-    func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
+    func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) -> SyncFetchExtent {
         log.noteFetch()
-        try await base.fetch(zone: zone, permit: permit, limit: limit, sink: sink)
+        return try await base.fetch(zone: zone, permit: permit, limit: limit, sink: sink)
     }
     func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome] {
         log.note(batch)

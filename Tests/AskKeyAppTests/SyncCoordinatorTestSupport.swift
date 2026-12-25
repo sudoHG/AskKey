@@ -325,11 +325,12 @@ struct SyncObservedReads: SyncTransport {
         try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
         then()
     }
-    func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
+    func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) -> SyncFetchExtent {
         starting(limit)
         handing(sink)
-        try await base.fetch(zone: zone, permit: permit, limit: limit, sink: sink)
+        let extent = try await base.fetch(zone: zone, permit: permit, limit: limit, sink: sink)
         then()
+        return extent
     }
     func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome] {
         await base.send(batch, permit: permit)

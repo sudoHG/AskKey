@@ -78,24 +78,26 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     // MARK: Engine calls
 
     public func fetch(zone: SyncID, permit: SyncPermit, limit: Duration,
-                      sink: any SyncInboundSink) async throws(SyncTransportError) {
+                      sink: any SyncInboundSink) async throws(SyncTransportError) -> SyncFetchExtent {
         let account = try permit.accountPermit(for: zone)
         lock.withLock { _ = fetchedLibraries.insert(zone) }
-        try await call {
-            let (end, engine) = try await self.onEngine(permit, limit: limit) { handle in
+        return try await call {
+            let (end, engine) = try await self.onEngine(permit, limit: limit) { handle -> SyncEngineFetchEnd? in
                 let report = SyncFetchReport(sink: sink)
                 try handle.delegate.begin(report)
                 let options = CKSyncEngine.FetchChangesOptions(scope: .zoneIDs([CKRecordZone.ID(library: zone)]),
                                                                operationGroup: .sync(limit: limit))
                 let end = try handle.delegate.end(report, await handle.call { try await $0.fetchChanges(options) })
-                return end == .tokenExpired ? nil : end
+                if case .tokenExpired = end { return nil }
+                return end
             }
-            guard end == .complete else {
+            guard case .complete(let extent) = end else {
                 // To the engine a zone it has never seen is one without changes.
                 engine.retire()
                 throw try await self.zones(account).contains(zone) ? SyncTransportError.other : .zoneMissing
             }
             self.checkSubscription(of: engine, account)
+            return extent
         }
     }
 
