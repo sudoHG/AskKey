@@ -70,10 +70,15 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
         enrollment = try await SyncTestEnrollment(a, b, libraryID: libraryID, isJoin: true) { self.verified = $0 }
     }
 
+    /// The same with the link that A's own flow shows.
+    func pairWithAsFlow() async throws {
+        enrollment = try await SyncTestEnrollment(a, b, memberSide: XCTUnwrap(a.enrollment.pairing), isJoin: true)
+    }
+
     /// Both codes are typed and B confirms, so its confirmation is stored. Returns once B waits. The first submissions fail
-    /// with `errors`.
-    func confirm(failing errors: [DeviceTransportError] = [], rests: Bool = true) async throws {
-        try await join.enterCode(try await enrollment.consent().formatted)
+    /// with `errors`, and `consenting` is A's own flow, if it has begun the session.
+    func confirm(failing errors: [DeviceTransportError] = [], rests: Bool = true, consenting: (() async throws -> Void)? = nil) async throws {
+        try await join.enterCode(try await enrollment.consent(consenting).formatted)
         inbox.failNextSends(with: errors)
         try await join.confirm()
         enrolled = try XCTUnwrap(b.mac.vault.syncEnrollment())
@@ -85,6 +90,14 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
         try await beginPairing(isFounded: isFounded)
         try await confirm()
         XCTAssertEqual(try stored?.isWaiting, true)
+    }
+
+    /// B has cancelled, and no Add came.
+    func beginCancelled(isFounded: Bool = true) async throws {
+        try await beginWaiting(isFounded: isFounded)
+        try await cancel()
+        try await rest()
+        try assertItIs(.cancelled)
     }
 
     /// A appends B's Add. `change` is for the draft of an Add that B may not take.
@@ -118,6 +131,18 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
         let epoch = pass.chain.state.newestEpoch + 1
         return SyncChainDraft(body: .rotate(leaves: [], newEpoch: epoch, departed: [], recoveryKey: .keep),
                               epochKeys: pass.keyring.epochKeys.merging([epoch: .init(size: .bits256)]) { $1 })
+    }
+
+    /// A and C, another member, each append to the same tip.
+    func fork(with c: SyncTestMac) async throws {
+        try await c.coordinator.refresh()
+        server.ignoresChangeTags = true
+        let hold = a.hold(.send, at: .request), first = Task { try await self.rotate() }
+        await hold.reached()
+        _ = try await c.rotate()
+        await hold.release()
+        _ = try await first.value
+        server.ignoresChangeTags = false
     }
 
     /// Another member, which A has added before.
@@ -218,8 +243,8 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
 
     /// B still waits, for `step`.
     func assertItIs(_ step: SyncJoinState.Step, _ obstacle: SyncJoinObstacle? = nil, _ message: String = "", line: UInt = #line) throws {
-        XCTAssertEqual(join.state, SyncJoinState(memberName: "A", step: step, obstacle: obstacle), message, line: line)
-        XCTAssertNotNil(try stored, message, line: line)
+        let memberName = try XCTUnwrap(stored, message, line: line).enrollment.memberName
+        XCTAssertEqual(join.state, SyncJoinState(memberName: memberName, step: step, obstacle: obstacle), message, line: line)
         XCTAssertEqual(try ownRows(), library, message, line: line)
         let found = try b.mac.vault.syncBinding()?.isMember
         XCTAssertEqual(found, false, message, line: line)

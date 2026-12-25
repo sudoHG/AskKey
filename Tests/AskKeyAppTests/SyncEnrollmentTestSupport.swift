@@ -25,23 +25,25 @@ final class SyncTestEnrollment {
         memberSide = try member.devices.beginSyncPairing()
         try await memberSide.prepare()
         link = try await Self.show(memberSide, member, libraryID: libraryID, onConfirmation: onConfirmation)
-        if isJoin {
-            try await joiner.join.join(linkText: link.text)
-            joinerSide = try XCTUnwrap(joiner.devices.syncPairing)
-            return
-        }
-        joinerSide = try joiner.devices.beginSyncPairing()
-        try await joinerSide.prepare()
-        try await Self.follow(link, joinerSide, joiner)
+        joinerSide = try await Self.begin(link, joiner, isJoin: isJoin)
     }
 
     /// The same for a session that the member's own flow has begun.
-    init(_ member: SyncServicesMac, _ joiner: SyncServicesMac, memberSide: SyncEnrollmentPairing) async throws {
+    init(_ member: SyncServicesMac, _ joiner: SyncServicesMac, memberSide: SyncEnrollmentPairing, isJoin: Bool = false) async throws {
         guard case .showingLink(let link) = memberSide.phase else { throw DeviceMessengerError.notAwaitingConfirmation }
         (self.member, self.joiner, self.memberSide, self.link) = (member, joiner, memberSide, link)
-        joinerSide = try joiner.devices.beginSyncPairing()
-        try await joinerSide.prepare()
-        try await Self.follow(link, joinerSide, joiner)
+        joinerSide = try await Self.begin(link, joiner, isJoin: isJoin)
+    }
+
+    private static func begin(_ link: SyncEnrollmentLink, _ joiner: SyncServicesMac, isJoin: Bool) async throws -> SyncEnrollmentPairing {
+        if isJoin {
+            try await joiner.join.join(linkText: link.text)
+            return try XCTUnwrap(joiner.devices.syncPairing)
+        }
+        let side = try joiner.devices.beginSyncPairing()
+        try await side.prepare()
+        try await follow(link, side, joiner)
+        return side
     }
 
     static func show(_ pairing: SyncEnrollmentPairing, _ member: SyncServicesMac, libraryID: SyncID = SyncTestMac.libraryID,

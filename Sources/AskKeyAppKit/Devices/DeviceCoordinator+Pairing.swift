@@ -195,6 +195,7 @@ extension DeviceCoordinator {
     /// The management session ended (locked, expired or its window closed).
     package func managementSessionEnded() async {
         syncPairing?.managementSessionEnded()
+        enrollment?.managementSessionEnded()
         guard pairingIsLive else {
             finishPairingSession()
             return

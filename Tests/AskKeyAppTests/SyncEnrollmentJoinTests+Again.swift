@@ -8,14 +8,6 @@ import XCTest
 /// After a cancel, a Mac that has not found an Add is in no library for the person: it can join or found one at once. And
 /// what else ends a join from outside.
 extension SyncEnrollmentJoinTests {
-    /// B has cancelled, and no Add came.
-    private func beginCancelled(isFounded: Bool = true) async throws {
-        try await beginWaiting(isFounded: isFounded)
-        try await cancel()
-        try await rest()
-        try assertItIs(.cancelled)
-    }
-
     /// CloudKit says that there is no Add, or no library, and the new join goes on.
     func testJoiningAgain() async throws {
         for isFounded in [true, false] {

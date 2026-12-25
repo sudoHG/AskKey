@@ -15,6 +15,7 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
         XCTAssertNil(join.state, "the pairing's phase says it")
         XCTAssertEqual(join.pairing?.phase, .waitingForChallenge)
         try await confirm()
+        XCTAssertEqual(join.state?.memberName, "A")
         XCTAssertEqual(b.script.authenticationReasons, ["join a synced library"])
         XCTAssertEqual(submissions.count, 1)
         XCTAssertNil(b.devices.syncPairing, "the sheet can close")

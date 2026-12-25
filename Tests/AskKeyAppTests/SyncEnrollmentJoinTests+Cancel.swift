@@ -323,14 +323,7 @@ extension SyncEnrollmentJoinTests {
         try await confirm()
         try await add()
         try await pass(5 * 60)
-        try await c.coordinator.refresh()
-        server.ignoresChangeTags = true
-        let hold = a.hold(.send, at: .request), first = Task { try await self.rotate() }
-        await hold.reached()
-        _ = try await c.rotate()
-        await hold.release()
-        _ = try await first.value
-        server.ignoresChangeTags = false
+        try await fork(with: c)
         try await pass(5 * 60)
         try assertItIs(.found)
         try await cancel()
