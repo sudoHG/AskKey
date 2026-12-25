@@ -96,20 +96,6 @@ class SyncRestoreTestCase: SyncCoordinatorTestCase {
         pass.keyring.epochKeys.merging([epoch: SymmetricKey(size: .bits256)]) { $1 }
     }
 
-    /// Both statements reach the server though each names the same predecessor.
-    @discardableResult
-    func fork(_ mac: Mac, _ first: @escaping @MainActor () async throws -> SyncStatement,
-              _ second: () async throws -> SyncStatement) async throws -> (SyncStatement, SyncStatement) {
-        server.ignoresChangeTags = true
-        defer { server.ignoresChangeTags = false }
-        let hold = mac.transport.holdNext(.send, at: .request)
-        let task = Task { try await first() }
-        await hold.reached()
-        let other = try await second()
-        await hold.release()
-        return (try await task.value, other)
-    }
-
     /// A statement that no coordinator made, as whoever has the membership key of `mac` can save it.
     func record(_ statement: SyncStatement, of mac: Mac) async throws -> SyncFetchedRecord {
         let key = SyncKeys.membershipRecordKey(membershipKey: try await mac.pass.keyring.membershipKey, libraryID: Mac.libraryID)
