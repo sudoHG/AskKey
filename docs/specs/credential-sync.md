@@ -424,6 +424,8 @@ The person can give a founding up. Before a Found was stored, the binding goes w
 | plan ready | the plan below, persisted as digests across launches | committing; cancel |
 | committing | **Merge** → fresh system authentication → another complete scan, after which everything that *planning* asks for holds again; recheck the remote inventory digest against the plan that was on screen when the person confirmed; write `sync-allow-remote`. Then one SQLite transaction under the exclusive change recomputes the local inventory digest (both as below), writes the library's credentials, the mapping, base permissions and this Mac's queued versions, and deletes the enrollment state. The engine starts | member; plan ready, if a digest has changed or nothing was written |
 
+**From the first-run page.** It offers **Join a Synced Library…** where Settings has the Devices section, as long as this Mac is in no library, a founding or a join is unfinished, or nothing is known yet. An unfinished one counts because a Mac without credentials is back on that page when its management session ends, and has no other way to its join. A click asks for system authentication, and Settings opens at the sync group. If onboarding was not completed, it is now, with the page's choice for Launch at Login. The Join sheet then opens by itself, once, as soon as its button is on, but not over something that has begun, and not after the page or the management session has ended. A cancelled authentication changes nothing.
+
 **When the library can be planned.** After a complete scan by which this Mac follows the chain to its end and is still a member: no statement is in a newer format, every envelope for this Mac and every staged statement opens, no fork after its Add is open, and no head speaks against the chain ([Freeze](#7-freeze-and-branch-choice)). A staged statement whose predecessor is missing does not count, because a Mac that was removed can save one, and it would keep every other Mac out for good. Besides, a head has to say what the library holds, and every version that it lists has to be present ([Heads](#heads-synchead)): a record whose writer may write it covers it, whether it is eligible, held or waits, or the record is in a newer format. One whose content is not valid counts too, and the plan leaves it out.
 
 - That head is the one of the Mac that signed the Add, about a statement on this chain, with a counter of at least `enrollerHeadCounter`. That Mac sends it once CloudKit has everything that it can still upload.
@@ -692,13 +694,15 @@ From the joining Mac's confirmation on, the Add goes on without a sheet. If it n
 | Key | English | 简体中文 |
 |---|---|---|
 | title | Review the Merge | 确认合并 |
-| counts | %lld credentials will be added to this Mac. · %lld from this Mac will join the library. · %lld are already the same. | 本机将新增 %lld 份凭证。· 本机的 %lld 份凭证将加入凭证库。· %lld 份内容相同。 |
+| counts | %lld credentials will be added to this Mac. · %lld from this Mac will join the library. · %lld are already the same. · %lld undecided changes will be lost. | 本机将新增 %lld 份凭证。· 本机的 %lld 份凭证将加入凭证库。· %lld 份内容相同。· %lld 项未决定的更改将丢失。 |
 | lists | Renamed · Different settings; after the merge: · the sentences of *not synced* | 改名 · 设置不同，合并后： · 同“未同步”各句 |
 | toggle | Use Allow from other Macs, with the note from Devices → Sync. On at first; the choice outlives the sheet and a changed plan, and the permissions listed are those it brings | 采用其他 Mac 上的“允许”，附“设备 → 同步”中的说明 |
 | buttons | Merge · Close | 合并 · 关闭 |
 | auth: merge | merge this Mac's credentials | 合并本机凭证 |
 | settings | the permission, the expiry and the group in the App's words · Recycle Bin · Out of the Recycle Bin | 权限、到期时间和分组用应用已有的说法 · 回收站 · 移出回收站 |
 | changed | Something changed. Review the merge again. | 内容有变化，请重新确认合并。 |
+
+The sentence on undecided changes is left out without any. An open Join sheet goes on to the plan by itself, and **Review the Merge…** in Devices opens it there. Whoever closes it ends nothing: a merge goes on, and Devices shows it with **Cancel**. *Changed* stands only above a plan that another one took the place of while the sheet was open, or that the Merge found.
 
 **Conflicts, held versions, Credentials to Change**
 

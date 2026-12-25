@@ -7,15 +7,15 @@ import XCTest
 
 /// How long the sheet and the management session stay open, and what a cancel is for after the join.
 extension SyncSettingsJoinTests {
-    /// The person keeps the sheet open until the other Mac has added this one.
-    func testAnOpenSheetClosesAtThePlan() async throws {
+    /// The person keeps the sheet open until the other Mac has added this one. It goes on to the plan by itself.
+    func testAnOpenSheetGoesOnToThePlan() async throws {
         try await start()
         let page = try await open()
         try await confirm(page)
         try await add()
-        XCTAssertNotNil(page.model.joinSheet)
         try await pass(10)
-        try await until("the group shows the plan") { page.join(.planReady(addedBy: "A")) && page.model.joinSheet == nil }
+        try await until("the group shows the plan") { page.join(.planReady(addedBy: "A")) }
+        XCTAssertEqual(page.join, SyncJoinValues(stage: .plan(SyncMergePlanValues(added: 0, joining: 2), isChanged: false)))
         XCTAssertEqual(page.rows.last, row("“A” added this Mac.", .reviewMerge))
         XCTAssertNil(page.window.errorMessage)
     }

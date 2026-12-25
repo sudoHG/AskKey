@@ -10,6 +10,7 @@ struct FrozenSettingsPage: View {
     @State private var confirmingReadAuthenticationDisable = false
     @State private var settingsScrollTarget: String?
     @State private var confirmingAccessRecordClear = false
+    @State private var opensAtSync = false
 
     init(
         initialReadAuthenticationConfirmation: Bool = false,
@@ -38,6 +39,9 @@ struct FrozenSettingsPage: View {
                 if #available(macOS 26, *) {
                     DevicesSettingsSection()
                     SyncSettingsGroup()
+                        .id("settings-sync")
+                        // Not before it has rows.
+                        .onAppear { if opensAtSync { (opensAtSync, settingsScrollTarget) = (false, "settings-sync") } }
                 }
                 dataSection
             }
@@ -48,6 +52,7 @@ struct FrozenSettingsPage: View {
         .background(Theme.windowBackground)
         .onAppear {
             vault.reloadCredentialAccessRecords()
+            opensAtSync = VaultViewModel.syncSettingsModel?.wantsToJoin == true
         }
         .modifier(SyncSettingsVisit())
     }

@@ -7,7 +7,7 @@ import XCTest
 
 /// The joining Mac, B, with the page that its person sees. A's part is the test's. Synthetic values only.
 @MainActor
-class SyncSettingsJoinTestCase: SyncJoinTestCase {
+class SyncSettingsJoinTestCase: SyncMergeFlowTestCase {
     private let previousLanguage = AppLanguage.current
     var pages: [SyncTestPage] = []
 
@@ -30,10 +30,10 @@ class SyncSettingsJoinTestCase: SyncJoinTestCase {
     /// B's sheet has the link that A shows, or `member`, and B has sent its request.
     func paste(_ page: SyncTestPage, after problem: SyncLinkProblem? = nil, from member: SyncServicesMac? = nil, line: UInt = #line) async throws {
         page.model.actions.joinLibrary?()
-        XCTAssertEqual(page.join, SyncJoinValues(stage: .link(problem)), line: line)
+        XCTAssertEqual(page.join?.stage, .link(problem), line: line)
         try await pair(with: member) { link in
             page.model.joinActions.open(link)
-            XCTAssertEqual(page.join, SyncJoinValues(stage: .connecting), line: line)
+            XCTAssertEqual(page.join?.stage, .connecting, line: line)
             try await self.until("B has sent its request", line: line) { page.join?.stage == .pairing(.waitingForChallenge) }
         }
     }
@@ -78,6 +78,7 @@ class SyncSettingsJoinTestCase: SyncJoinTestCase {
 
 extension SyncTestPage {
     var join: SyncJoinValues? { model.joinValues }
+    var plan: SyncMergePlanValues? { if case .plan(let plan, _)? = join?.stage { plan } else { nil } }
     /// The group says that this Mac's join is there, and nothing else has begun.
     func join(_ step: SyncJoinStep, stop: SyncStop? = nil) -> Bool { values.begun == SyncBegun(step: .joining(step), stop: stop) }
 }

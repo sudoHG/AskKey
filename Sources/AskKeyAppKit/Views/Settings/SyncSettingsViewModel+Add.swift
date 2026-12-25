@@ -135,8 +135,7 @@ extension SyncSettingsViewModel {
     /// **Continue**, with a consent that has ended or an Add that waits. While an earlier one goes on, it shows that.
     func continueAdd() async {
         guard sheet == nil, joinSheet == nil else { return }
-        // A long run keeps the window open past the end of the vault's session. Unlocking opens both.
-        guard devices.coordinator.managementSessionIsOpen() else { window?.endManagementSession(); return }
+        guard hasSession() else { return }
         sheet = AddSheet(founds: false)
         guard !isResuming else { return }
         isResuming = true

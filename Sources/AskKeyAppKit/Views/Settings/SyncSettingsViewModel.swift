@@ -25,6 +25,7 @@ final class SyncSettingsViewModel {
         /// What the Join sheet shows, which may also hold a code.
         let joinStage: SyncJoinValues.Stage?
         let isManaging: Bool
+        let canJoin: Bool?
     }
 
     /// What one read of the vault brings.
@@ -49,6 +50,10 @@ final class SyncSettingsViewModel {
     @ObservationIgnored var copied: CopiedLink?
     /// **Join a Synced Library**, while it is open (`SyncSettingsViewModel+Join.swift`). There is one sheet at a time.
     var joinSheet: JoinSheet?
+    /// What the person chose for Use Allow from other Macs, until this Mac has joined.
+    var usesAllowRemote = true
+    /// The person comes from the first-run page to join. The sheet opens by itself, once (`SyncSettingsViewModel+FirstRun.swift`).
+    var wantsToJoin = false
 
     /// As last read. What was read before stays until the next read has returned.
     private var reading: Reading?
@@ -112,14 +117,13 @@ final class SyncSettingsViewModel {
         }
     }
 
-    /// Closures without a flow yet are nil, and their buttons are not drawn: the merge comes with the next part of T15,
-    /// and **Ignore…** with T16a.
+    /// A closure without a flow yet is nil, and its button is not drawn: **Ignore…** comes with T16a.
     var actions: SyncSettingsActions {
         SyncSettingsActions(
             addMac: { Task { await self.addMac() } },
             joinLibrary: { self.joinLibrary() },
             continueAdd: { Task { await self.continueAdd() } },
-            reviewMerge: nil,
+            reviewMerge: { self.reviewMerge() },
             cancelBegun: { Task { await self.cancelBegun() } },
             dismiss: { dismissal in Task { await self.dismiss(dismissal) } },
             ignoreSetAside: nil,
@@ -138,7 +142,7 @@ final class SyncSettingsViewModel {
     /// does a join that this one has.
     func pageClosed() {
         // The last phase may hold a code.
-        (isOpen, followed) = (false, nil)
+        (isOpen, followed, wantsToJoin) = (false, nil, false)
         if sheet != nil { leaveSheet() }
         leaveJoinSheet()
         join.isWatched = false
@@ -149,7 +153,7 @@ final class SyncSettingsViewModel {
         guard isOpen, visit == visits else { return }
         let now = withObservationTracking {
             Sources(state: state, enrollment: enrollment.state, phase: enrollment.pairing?.phase, join: join.state,
-                    joinStage: joinValues?.stage, isManaging: window?.hasManagementSession == true)
+                    joinStage: joinValues?.stage, isManaging: window?.hasManagementSession == true, canJoin: canJoinNow)
         } onChange: { [weak self] in
             Task { @MainActor in self?.follow(visit) }
         }
@@ -158,8 +162,13 @@ final class SyncSettingsViewModel {
         sheet?.follow(now.phase)
         if now.isManaging { settleSheet() } else if sheet != nil { leaveSheet() }
         if now.isManaging { settleJoinSheet(at: now.joinStage, now.join) } else { leaveJoinSheet() }
-        // It asks more often while the person sees it wait.
-        let isWatched = if case .waiting? = joining { true } else { false }
+        settleWish(now.canJoin, isManaging: now.isManaging)
+        // It asks more often while the person sees it wait, and reads an old plan anew when they open it.
+        let isWatched = switch joining {
+        case .waiting?: true
+        case .planReady?: joinSheet != nil
+        case .cancelled?, .leaving?, nil: false
+        }
         if join.isWatched != isWatched { join.isWatched = isWatched }
         // A join may begin and end between two looks of the services at what is stored.
         if now.state != before?.state || now.enrollment != before?.enrollment || (now.join == nil) != (before?.join == nil) { readAgain() }
@@ -196,11 +205,17 @@ final class SyncSettingsViewModel {
 
     // MARK: Actions of the group
 
+    /// The vault's session can end before the window's, as after a long run. Then the page locks, because unlocking opens both.
+    func hasSession() -> Bool {
+        if devices.coordinator.managementSessionIsOpen() { return true }
+        window?.endManagementSession()
+        return false
+    }
+
     func cancelBegun() async {
         await act(.cancelBegun) {
             guard joining != nil else { return await enrollment.cancel() }
-            // As for **Continue**.
-            guard devices.coordinator.managementSessionIsOpen() else { window?.endManagementSession(); return }
+            guard hasSession() else { return }
             // Without the consent nothing changes, and there is nothing to say.
             do { try await join.cancel() } catch DeviceIdentityError.authenticationCancelled {}
         }

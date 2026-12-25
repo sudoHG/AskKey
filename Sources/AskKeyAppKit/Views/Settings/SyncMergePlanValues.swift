@@ -33,10 +33,44 @@ struct SyncMergePlanValues: Equatable {
     var renamed: [Renamed] = []
     var changed: [Changed] = []
     var notSynced: [SyncNotSyncedCredential] = []
+    /// The changes of an earlier library that nobody has decided and that end here.
+    var undecidedCount = 0
 }
 
 extension SyncMergePlanValues {
-    /// One sentence for each kind of credential there is, and at least the first.
+    init(_ plan: SyncMergePlan) {
+        (added, joining, same, undecidedCount) = (plan.addedHere, plan.joining, plan.same, plan.decisionsEnding)
+        renamed = plan.renamed.map { Renamed(old: $0.from, new: $0.to) }
+        notSynced = plan.notSynced.map { SyncNotSyncedCredential(name: $0.name, reason: $0.reason, deniedMapping: $0.deniedMapping) }
+        // One entry for each credential, also for one that differs and moves to the Recycle Bin.
+        let entries = plan.differing.map { Changed(name: $0.name, settings: $0.settings.map(Setting.init)) }
+            + plan.recycledHere.map { Changed(name: $0, settings: [.recycled]) }
+            + plan.restoredHere.map { Changed(name: $0, settings: [.restored]) }
+        var positions: [String: Int] = [:]
+        for entry in entries {
+            if let position = positions[entry.name] {
+                changed[position] = Changed(name: entry.name, settings: changed[position].settings + entry.settings)
+            } else {
+                positions[entry.name] = changed.count
+                changed.append(entry)
+            }
+        }
+    }
+}
+
+private extension SyncMergePlanValues.Setting {
+    init(_ setting: SyncMergePlan.Setting) {
+        self = switch setting {
+        case .permission(let here, let library):
+            .permission(on: setting.permissionHere(allowRemote: true) ?? library, off: setting.permissionHere(allowRemote: false) ?? here)
+        case .expiry(let date): .expires(date)
+        case .group(let name): .group(name)
+        }
+    }
+}
+
+extension SyncMergePlanValues {
+    /// One sentence for each kind of credential there is, and at least the first. Then what is lost.
     var counts: [String] {
         let language = AppLanguage.current
         var lines: [String] = []
@@ -53,7 +87,7 @@ extension SyncMergePlanValues {
             lines.append(AppLanguage.localizedCount("%lld are already the same.", oneKey: "%lld is already the same.",
                                                     count: same, language: language))
         }
-        return lines
+        return lines + [SyncLibraryPresentation.undecided(undecidedCount)].compactMap { $0 }
     }
 }
 

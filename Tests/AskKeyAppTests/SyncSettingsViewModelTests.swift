@@ -18,22 +18,26 @@ final class SyncTestPage {
     /// The answers to the window's own prompts, in order. Afterwards each one succeeds.
     var answers: [ManagementAuthenticationResult] = []
     private(set) var reasons: [String] = []
+    /// What Launch at Login was set to.
+    private(set) var launches: [Bool] = []
     var duringPrompt: (() async -> Void)?
 
     init(_ mac: SyncServicesMac, idleLimit: TimeInterval = Vault.managementSessionIdleLimit) throws {
         self.mac = mac
         let vault = mac.mac.vault, defaults = try XCTUnwrap(UserDefaults(suiteName: "AskKeyTests.\(UUID().uuidString)"))
-        var prompt: (String) async -> ManagementAuthenticationResult = { _ in .cancelled }
+        var prompt: (String) async -> ManagementAuthenticationResult = { _ in .cancelled }, launch: (Bool) -> Void = { _ in }
         window = VaultViewModel(
-            runtimeFileCleanupFailures: { false }, accessRecords: .empty, eraseLocalLibrary: { _, _, _ in },
+            runtimeFileCleanupFailures: { false }, accessRecords: .empty, eraseLocalLibrary: { _, _, _ in }, unlockVault: {},
+            beginManagementSession: { try vault.beginManagementSession(using: $0) },
             authenticateDeviceOwner: { await prompt($0.reasonKey) }, preferences: AppPreferences(defaults: defaults),
-            loginItem: LoginItemController(isEnabled: { true }, setEnabled: { _ in }), managementSessionIdleLimit: idleLimit,
+            loginItem: LoginItemController(isEnabled: { true }, setEnabled: { launch($0) }), managementSessionIdleLimit: idleLimit,
             agentAccessPolicyOperations: AgentAccessPolicyTestState().operations,
             credentialMutations: .readOnly { (try vault.listTextCredentials(), try vault.listRecycledTextCredentials(), [], false) })
         (window.isLocked, window.hasManagementSession) = (false, true)
         model = try XCTUnwrap(SyncSettingsViewModel(DevicesSettingsModel(coordinator: mac.devices),
                                                     clipboard: ClipboardController(pasteboard: pasteboard)))
         prompt = { [weak self] in await self?.answer($0) ?? .cancelled }
+        launch = { [weak self] in self?.launches.append($0) }
         window.reloadCredentials()
         // The window's preferences have chosen the system's.
         AppLanguage.current = "en"
