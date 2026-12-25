@@ -61,6 +61,11 @@ enum VaultE2EFixture {
                     _ = try vault.createTextCredential(credential, using: .allow)
                 }
             }
+            if isFresh, environment["ASKKEY_E2E_SCENARIO"] == E2ESyncScenario.name {
+                try vault.beginManagementSession(using: .allow)
+                defer { vault.endManagementSession() }
+                try E2ESyncScenario.createCredentials(in: vault, isSecondMac: false)
+            }
             return vault
         } catch {
             fatalError("AskKey E2E isolated vault could not be opened: \(error)")

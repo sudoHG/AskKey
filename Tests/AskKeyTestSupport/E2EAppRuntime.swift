@@ -15,14 +15,18 @@ package enum E2EAppRuntime {
         if ProcessInfo.processInfo.environment["ASKKEY_CLIENT_E2E"] != nil {
             return AppRuntimeConfiguration(startClient: DebugClientE2ERunner.startIfRequested)
         }
+        // Only the Devices screenshots show the Devices section; every
+        // other run stays a build without CloudKit.
+        var makeDeviceServices: DeviceServicesFactory?
+        if E2EDeviceScenario.isRequested(scenario) {
+            makeDeviceServices = { E2EDeviceScenario.makeBackend(for: scenario) }
+        }
         return AppRuntimeConfiguration(
             makeViewModel: makeViewModel,
             prepareServices: configureE2EAuthentication,
             didStart: startScenario,
             willStop: stop,
-            // Only the Devices screenshots show the Devices section; every
-            // other run stays a build without CloudKit.
-            makeDeviceServices: E2EDeviceScenario.isRequested(scenario) ? E2EDeviceScenario.makeBackend : nil
+            makeDeviceServices: makeDeviceServices
         )
     }
 
@@ -207,7 +211,9 @@ package enum E2EAppRuntime {
     static func startScenario() {
         driver = E2EBrokerScenario(directory: runDirectory, control: controlDirectory, scenario: scenario)
         driver?.start()
-        if E2EDeviceScenario.isRequested(scenario) { E2EDeviceScenario.start(control: controlDirectory) }
+        if E2EDeviceScenario.isRequested(scenario) {
+            E2EDeviceScenario.start(control: controlDirectory, sync: .init(folder: runDirectory.appendingPathComponent("second-mac")))
+        }
     }
 
     static func stop() {

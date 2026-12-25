@@ -148,11 +148,11 @@ package final class DeviceCoordinator {
     package internal(set) var storageFailureMessage: String?
 
     /// Credential sync; nil in a build without CloudKit.
-    let sync: SyncServices?
+    package let sync: SyncServices?
     /// Adding another Mac from this one. Nil with `sync`.
-    @ObservationIgnored private(set) var enrollment: SyncEnrollmentMember?
+    @ObservationIgnored package private(set) var enrollment: SyncEnrollmentMember?
     /// This Mac's join of a library, if there is one; nil like `sync`.
-    @ObservationIgnored private(set) lazy var syncJoin = sync.map { SyncEnrollmentJoin(self, sync: $0, clock: environment.backend!.clock) }
+    @ObservationIgnored package private(set) lazy var syncJoin = sync.map { SyncEnrollmentJoin(self, sync: $0, clock: environment.backend!.clock) }
     /// Removing another Mac, and leaving the library. Nil like `sync`.
     @ObservationIgnored private(set) var syncRemoval: SyncRemoval?
     @ObservationIgnored private(set) var syncLeaving: SyncLeaving?
@@ -160,7 +160,7 @@ package final class DeviceCoordinator {
     /// `sync`, and without a management window.
     @ObservationIgnored private(set) var syncRecoveryKeys: SyncRecoveryKeyFlows?
     /// The one open pairing session with another Mac, of either side (`EnrollmentPairing.swift`).
-    var syncPairing: SyncEnrollmentPairing?
+    package internal(set) var syncPairing: SyncEnrollmentPairing?
 
     @ObservationIgnored let environment: DeviceCoordinatorEnvironment
     @ObservationIgnored var services: DeviceServices?

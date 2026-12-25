@@ -3,7 +3,7 @@ import AskKeyVault
 import Foundation
 
 /// Why no enrollment begins on this Mac now, on either side.
-enum SyncEnrollmentRefusal: Error, Equatable, Sendable {
+package enum SyncEnrollmentRefusal: Error, Equatable, Sendable {
     /// The management session, this Mac's identity, its iCloud account or its inbox.
     case devices(PairingStartFailure)
     /// Another one is open, or waits for its end (`Vault.syncEnrollment`).
@@ -31,9 +31,9 @@ enum SyncEnrollmentRefusal: Error, Equatable, Sendable {
 /// alone and throws `sessionEnded` once it has ended, so what a call waited for never reaches another one.
 @Observable
 @MainActor
-final class SyncEnrollmentPairing {
+package final class SyncEnrollmentPairing {
     /// Nil until the session has begun. Codes are in here alone. The last one stays after the session has ended.
-    private(set) var phase: SyncEnrollmentPhase?
+    package private(set) var phase: SyncEnrollmentPhase?
     private(set) var isOpen = true
 
     @ObservationIgnored private weak var devices: DeviceCoordinator?
@@ -84,7 +84,7 @@ final class SyncEnrollmentPairing {
     }
 
     /// The code the person typed: code 1 on the member, code 2 on the joining Mac.
-    func enterCode(_ text: String) async throws {
+    package func enterCode(_ text: String) async throws {
         try await perform { messenger, _, attempt in try await messenger.enterSyncEnrollmentCode(text, attempt: attempt) }
     }
 

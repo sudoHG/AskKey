@@ -3,7 +3,7 @@ import AskKeyVault
 import Foundation
 
 /// Why a member adds no Mac now, or not this one.
-enum SyncAddRefusal: Error, Equatable, Sendable {
+package enum SyncAddRefusal: Error, Equatable, Sendable {
     /// Another member runs a newer version of the App.
     case needsNewerVersion
     /// The person has to choose a branch first.
@@ -23,7 +23,7 @@ enum SyncAddRefusal: Error, Equatable, Sendable {
 }
 
 /// A Mac that the member has added.
-struct SyncAddedMac: Equatable, Sendable {
+package struct SyncAddedMac: Equatable, Sendable {
     let name: String
     /// What a Remove names.
     let admission: SyncDigest

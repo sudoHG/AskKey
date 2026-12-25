@@ -6,7 +6,7 @@ import Foundation
 /// the copy is theirs. What only a person can end is here or in the status: another account than the library's in
 /// `waiting`, this Mac's removal in `ended`, and, while it runs, `isOverQuota`, `needsNewerVersion` and a `fetchFailure`
 /// of `zoneMissing` or `notResponding`.
-enum SyncServicesState: Equatable, Sendable {
+package enum SyncServicesState: Equatable, Sendable {
     /// Nobody knows yet: the App has just started, or this Mac's own vault is not open, as after a local erase.
     case undetermined
     /// This Mac's vault could not be prepared for sync (`askkey-0004-sync`), and works without it. The next start of the App
@@ -45,7 +45,7 @@ struct SyncUnavailable: Error, Equatable {
 /// made, from what is committed then, and after asking again whether they may run.
 @Observable
 @MainActor
-final class SyncServices {
+package final class SyncServices {
     final class Running {
         let coordinator: SyncCoordinator
         let binding: Data
@@ -65,7 +65,7 @@ final class SyncServices {
         }
     }
 
-    private(set) var state = SyncServicesState.undetermined
+    package private(set) var state = SyncServicesState.undetermined
 
     @ObservationIgnored let vault: Vault
     @ObservationIgnored private let backend: any DeviceServicesBackend

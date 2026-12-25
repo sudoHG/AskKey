@@ -3,7 +3,7 @@ import AskKeyVault
 import Foundation
 
 /// Where the member's side of an enrollment stands (credential-sync spec → Enrollment pairing). The views choose what to show.
-enum SyncEnrollmentMemberState: Equatable, Sendable {
+package enum SyncEnrollmentMemberState: Equatable, Sendable {
     case idle
     /// The library is read, and this Mac's identity and inbox are made ready.
     case preparing
@@ -35,9 +35,9 @@ enum SyncEnrollmentMemberState: Equatable, Sendable {
 /// itself. Without one it looks only whether the Add is there.
 @Observable
 @MainActor
-final class SyncEnrollmentMember {
+package final class SyncEnrollmentMember {
     /// Why nothing begins, or what the enrollment waits for.
-    enum Obstacle: Error, Equatable, Sendable {
+    package enum Obstacle: Error, Equatable, Sendable {
         case enrollment(SyncEnrollmentRefusal)
         case library(SyncAddRefusal)
         /// Sync does not run here now (`SyncServices.state`).
@@ -117,7 +117,7 @@ final class SyncEnrollmentMember {
         sync.onStatusChange = { [weak self] in self?.review() }
     }
 
-    var state: SyncEnrollmentMemberState {
+    package var state: SyncEnrollmentMemberState {
         guard let stored else { return settling == nil ? session?.step ?? step : .preparing }
         return stored.isClosed ? .ending(stored.joinerName, waitingFor: obstacle) : .adding(stored.joinerName, waitingFor: obstacle)
     }
@@ -133,7 +133,7 @@ final class SyncEnrollmentMember {
 
     /// Shows a link, or says why none is shown. On a Mac in no library it names the one that is founded with the other Mac. A
     /// join that was cancelled here is settled first.
-    func start() async {
+    package func start() async {
         guard let devices, pairing == nil, stored == nil, settling == nil else { return }
         let pairing: SyncEnrollmentPairing
         do {
@@ -193,7 +193,7 @@ final class SyncEnrollmentMember {
 
     /// The person consents to the Mac whose code is in: it will read every credential. `allowRemote` is the answer to Use Allow
     /// from other Macs, and counts only when this Mac founds. Code 2 is shown from then on, and nobody is asked again.
-    func consent(allowRemote: Bool) async throws {
+    package func consent(allowRemote: Bool) async throws {
         guard let session, let pairing = session.pairing else { throw DeviceMessengerError.sessionEnded }
         guard !session.isAsking, session.consent == nil else { throw DeviceMessengerError.confirmationInProgress }
         session.isAsking = true

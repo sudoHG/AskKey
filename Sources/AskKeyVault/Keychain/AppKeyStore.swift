@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-enum AppKeyStoreError: Error, Equatable, LocalizedError {
+package enum AppKeyStoreError: Error, Equatable, LocalizedError {
     case missingPendingKey
     case missingAppKey
     case securityFailure(OSStatus)
@@ -11,7 +11,7 @@ enum AppKeyStoreError: Error, Equatable, LocalizedError {
     case policyPersistenceUnknownWithConflict(AppKeychainItemKind)
     case policyReadAccessDenied
 
-    var errorDescription: String? {
+    package var errorDescription: String? {
         if case .policyReadAccessDenied = self { return AgentAccessPolicyReadFailure.accessDenied.messageKey }
         return conflictingItemKind?.conflictMessage
     }

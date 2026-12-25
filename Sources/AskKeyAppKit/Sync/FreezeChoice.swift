@@ -3,7 +3,7 @@ import AskKeyVault
 import Foundation
 
 /// A fork that this Mac has not decided, as the chooser shows it (credential-sync spec → Freeze and branch choice).
-struct SyncOpenFork: Equatable, Sendable {
+package struct SyncOpenFork: Equatable, Sendable {
     /// The last statement that the branches share.
     let predecessor: SyncDigest
     let branches: [SyncForkBranch]

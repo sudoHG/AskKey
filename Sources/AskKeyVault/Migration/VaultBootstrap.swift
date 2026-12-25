@@ -34,11 +34,11 @@ public enum VaultBootstrapError: Error, Equatable, LocalizedError {
     }
 }
 
-struct VaultBootstrapPaths {
+package struct VaultBootstrapPaths {
     let directory: URL
     let durabilityRoot: URL
 
-    init(directory: URL, durabilityRoot: URL? = nil) {
+    package init(directory: URL, durabilityRoot: URL? = nil) {
         self.directory = directory
         self.durabilityRoot = durabilityRoot ?? directory.deletingLastPathComponent()
     }

@@ -48,10 +48,11 @@ extension E2EBaseCase {
         return page
     }
 
-    /// Runs a fixture command of the device scenario and checks that it succeeded.
-    func deviceFixture(_ command: String, file: StaticString = #filePath, line: UInt = #line) throws {
+    /// Runs a fixture command of the device scenario and checks that it succeeded. The `timeout` is longer than what the
+    /// command itself may take, which is 30 seconds for one of the second Mac's.
+    func deviceFixture(_ command: String, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line) throws {
         try sendFixtureCommand(command)
-        XCTAssertEqual(try waitForEvidence("device-\(command).json")["ok"] as? Bool, true, command, file: file, line: line)
+        XCTAssertEqual(try waitForEvidence("device-\(command).json", timeout: timeout)["ok"] as? Bool, true, command, file: file, line: line)
     }
 
     /// Waits until the static text `identifier` shows `text`. Texts are found

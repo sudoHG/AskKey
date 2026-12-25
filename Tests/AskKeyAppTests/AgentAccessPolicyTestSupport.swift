@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import AskKeyBroker
+import AskKeyTestSupport
 @testable import AskKeyAppKit
 @testable import AskKeyVault
 
@@ -47,57 +48,6 @@ final class AgentAccessPolicyTestLibrary {
         if let store = try? store { try store.close() }
         try FileManager.default.removeItem(at: directory)
     }
-}
-
-final class AppPolicyMemoryStore: AppKeyStore {
-    var appKey: Data?
-    var pendingKey: Data?
-    var policy: Data?
-    var saveFailure: Error?
-    var loadFailure: Error?
-    var policyReads = 0
-    func savePendingKey(_ data: Data) throws { pendingKey = data }
-    func loadPendingKey() throws -> Data {
-        guard let pendingKey else { throw AppKeyStoreError.missingPendingKey }
-        return pendingKey
-    }
-    func promotePendingKey(expected data: Data) throws {
-        guard try loadPendingKey() == data else { throw AppKeyStoreError.conflictingKey }
-        appKey = data
-    }
-    func loadAppKey() throws -> Data {
-        guard let appKey else { throw AppKeyStoreError.missingAppKey }
-        return appKey
-    }
-    func deleteLegacyKey() throws { }
-    func deletePendingKey() throws { pendingKey = nil }
-    func deleteAppKey() throws { appKey = nil }
-    func loadAgentAccessPolicy() throws -> Data? {
-        policyReads += 1
-        if let loadFailure { throw loadFailure }
-        return policy
-    }
-    func saveAgentAccessPolicy(_ data: Data) throws {
-        if let saveFailure { throw saveFailure }
-        policy = data
-    }
-    func deleteAgentAccessPolicy() throws { policy = nil }
-    var deviceItems: [DeviceKeychainAccount: Data] = [:]
-    var deviceSaveFailure: Error?
-    var failingDeviceSaveAccount: DeviceKeychainAccount?
-    var afterDeviceSave: ((DeviceKeychainAccount) throws -> Void)?
-    var deviceLoadFailure: Error?
-    func loadDeviceItem(_ account: DeviceKeychainAccount) throws -> Data? {
-        if let deviceLoadFailure { throw deviceLoadFailure }
-        return deviceItems[account]
-    }
-    func saveDeviceItem(_ data: Data, account: DeviceKeychainAccount, onPublication: () -> Void) throws {
-        if let deviceSaveFailure, failingDeviceSaveAccount == nil || failingDeviceSaveAccount == account { throw deviceSaveFailure }
-        deviceItems[account] = data
-        onPublication()
-        try afterDeviceSave?(account)
-    }
-    func deleteDeviceItem(_ account: DeviceKeychainAccount) throws { deviceItems[account] = nil }
 }
 
 extension Vault {

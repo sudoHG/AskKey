@@ -125,7 +125,7 @@ extension SyncEnrollmentJoin {
     /// Returns once it has ended, and the state says how: this Mac has joined, or the plan is another one, or there is none
     /// any more, or it is the same one, after `cancel` or the end of the management session. An error, such as a prompt that
     /// was declined or a missing connection, means that nothing was written, and the person can try again.
-    func merge(allowRemote: Bool) async throws {
+    package func merge(allowRemote: Bool) async throws {
         guard devices?.managementSessionIsOpen() == true else { throw VaultError.managementAuthenticationRequired }
         guard merging == nil, let shown = state, case .plan(let plan, _) = shown.step else { throw SyncMergeError.changed }
         let merge = Merge(), known = reading
