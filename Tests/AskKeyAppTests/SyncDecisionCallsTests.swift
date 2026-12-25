@@ -9,6 +9,45 @@ import XCTest
 final class SyncDecisionCallsTests: SyncCoordinatorTestCase {
     private typealias Mac = SyncTestMac
 
+    func testOneDecisionPublishesOneVersionPerCredentialForAnotherMac() async throws {
+        let macs = try await library("A", "B", "C"), (a, b, c) = (macs[0], macs[1], macs[2])
+        let one = Mac.id("one"), two = Mac.id("two")
+        try await a.remove(c.admission)
+        insert(try await c.item(one, [(c, 1)], "SYNTHETIC-ONE", "synthetic-old"))
+        insert(try await c.item(two, [(c, 2)], "SYNTHETIC-TWO", "synthetic-two"))
+        for mac in [a, b] { try await mac.coordinator.refresh() }
+        insert(try await c.item(one, [(c, 3)], "SYNTHETIC-ONE", "synthetic-new"))
+        for mac in [a, b] {
+            try await mac.coordinator.refresh()
+            XCTAssertEqual(try mac.vault.syncHolds().count, 3)
+        }
+        let calls = SyncDecisionCalls.vault(a.vault), reasons = SyncReasons()
+        try calls.decide(calls.list().holds, .keep, reasons.authenticator)
+        XCTAssertEqual(reasons.values, [SyncResolutionCopy.resolveReason])
+
+        let log = try await a.logged(isFresh: true)
+        try await a.send()
+        // A retry can send the same version again under a different change tag.
+        let keys = try await a.pass.keyring.epochKeys
+        var sent = Set<SyncDigest>()
+        for save in log.batches.flatMap(\.saves) where save.name.recordType == .item {
+            let key = try SyncKeys.contentKey(epochKey: XCTUnwrap(keys[save.epoch]), libraryID: Mac.libraryID, epoch: save.epoch)
+            guard case .current(let version) = try SyncItemVersion.open(
+                record: save.body, name: save.name, libraryID: Mac.libraryID, formatVersion: 1,
+                epoch: Int64(save.epoch), contentKey: key) else { return XCTFail("unexpected version format") }
+            sent.insert(version.digest)
+        }
+        XCTAssertEqual(sent.count, 2)
+        try await b.sync()
+        let applied = try b.vault.store.readSyncTables { tables in
+            try [one, two].map { try XCTUnwrap(tables.itemRecord($0)?.payload.applied).version().digest }
+        }
+        XCTAssertEqual(Set(applied), sent)
+        XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-new, ask", "SYNTHETIC-TWO = synthetic-two, ask"])
+        XCTAssertEqual(try b.vault.syncHolds(), [])
+        XCTAssertEqual(try b.vault.syncConflicts(), [])
+    }
+
     func testEachDecisionReachesTheVault() async throws {
         let language = AppLanguage.current
         AppLanguage.current = "en"

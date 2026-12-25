@@ -70,14 +70,10 @@ struct SyncDecisionSheet: Equatable {
 
     var checked: [SyncHold] { holds.filter(isChecked) }
 
-    /// The checked ones that `choice` can decide now, in the Vault's order. Each decision changes what the next one on the same
-    /// credential is about, so that one is shown again first.
-    func next(_ choice: SyncHoldChoice) -> [SyncHold] {
-        var credentials = Set<SyncID>()
-        return checked.filter { $0.isReady && $0.choices.contains(choice) && credentials.insert($0.credentialItem).inserted }
+    /// A choice is available when at least one checked, ready hold offers it.
+    func can(_ choice: SyncHoldChoice) -> Bool {
+        work == nil && checked.contains { $0.isReady && $0.choices.contains(choice) }
     }
-
-    func can(_ choice: SyncHoldChoice) -> Bool { work == nil && !next(choice).isEmpty }
 
     var heldItems: [SyncHeldItem] {
         holds.map { SyncHeldItem($0, sides: sides[$0.token], isInLibrary: isInLibrary, isChecked: isChecked($0),

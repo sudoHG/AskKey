@@ -52,7 +52,8 @@ extension SyncResolutionTests {
             if isHeld {
                 let hold = try XCTUnwrap(try library.vault.syncHolds().first)
                 XCTAssertEqual(hold.waitsFor, .collision)
-                XCTAssertThrowsError(try keep(library, hold)) { XCTAssertEqual($0 as? SyncResolutionError, .notReady) }
+                try keep(library, hold)
+                XCTAssertEqual(try library.vault.syncHolds(), [hold])
             } else {
                 let shown = try conflict(library)
                 XCTAssertEqual(shown.waitsFor, .collision)
@@ -162,6 +163,7 @@ extension SyncResolutionTests {
     }
 
     private func keep(_ library: SyncPermissionLibrary, _ hold: SyncHold) throws {
-        try library.vault.decideSyncHold(hold, choice: .keep, renameSuffix: { "(from B \($0))" }, using: .allow)
+        try library.vault.decideSyncHolds([hold], choice: .keep,
+                                          renameSuffix: { _, number in "(from B \(number))" }, using: .allow)
     }
 }

@@ -14,9 +14,11 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
         private var stored = SyncDecisions()
         private var storedSides: [Data: States.Sides] = [:]
         private var storedCalls: [String] = []
+        private var storedWrites: [String] = []
         private var storedRenamed: [SyncDigest] = []
         private var storedUnreadable: Set<Data> = []
         private var failures: [any Error] = []
+        private var failureAfterWrite: (any Error)?
         private var gates: [String: DispatchSemaphore] = [:]
         private var ranOnMain = false
         private var decided: ((inout SyncDecisions) -> Void)?
@@ -41,6 +43,7 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
             set { locked { storedUnreadable = newValue } }
         }
         var calls: [String] { locked { storedCalls } }
+        var writes: [String] { locked { storedWrites } }
         /// The version that each rename was about.
         var renamed: [SyncDigest] { locked { storedRenamed } }
         var usedMainThread: Bool { locked { ranOnMain } }
@@ -48,6 +51,7 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
 
         /// The next writes and reveals throw these, one each.
         func fail(_ errors: any Error...) { locked { failures += errors } }
+        func failAfterWrite(_ error: any Error) { locked { failureAfterWrite = error } }
 
         /// What else a decision on a held change changes.
         var whenDecided: ((inout SyncDecisions) -> Void)? {
@@ -117,11 +121,25 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
                     locked { storedRenamed.append(collision.digest) }
                     try failIfAsked()
                 },
-                decide: { [self] hold, choice, _ in
-                    enter("\(choice) \(hold.token[0])")
+                decide: { [self] holds, choice, _ in
+                    let tokens = holds.map { String($0.token[0]) }.joined(separator: ",")
+                    enter("batch \(choice) \(tokens)")
                     try failIfAsked()
-                    locked {
-                        stored.holds.removeAll { $0.digest == hold.digest }
+                    try locked {
+                        for hold in holds {
+                            if hold.kind == .cleanup {
+                                stored.holds.removeAll { $0.digest == hold.digest }
+                                continue
+                            }
+                            guard hold.choices.contains(choice) else { continue }
+                            storedWrites.append("\(choice) \(hold.token[0])")
+                            stored.holds.removeAll { $0.digest == hold.digest }
+                            if let error = failureAfterWrite {
+                                failureAfterWrite = nil
+                                decided?(&stored)
+                                throw error
+                            }
+                        }
                         decided?(&stored)
                     }
                 }, markRevoked: { _, _ in }, ignoreSetAside: { _ in })
@@ -191,7 +209,7 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
     }
 
     var feedback: String? { model.sheet?.feedback?.text }
-    var written: [String] { library.calls.filter { $0.hasPrefix("keep ") || $0.hasPrefix("discard ") } }
+    var written: [String] { library.writes }
 
     // MARK: A choice
 
@@ -244,7 +262,8 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
         model.decide(.keep)
         try await settle()
         XCTAssertEqual(written, ["keep 2", "keep 3"])
-        XCTAssertEqual(reasons, Array(repeating: SyncResolutionCopy.resolveReason, count: 2), "one authentication for each (ADR 0017)")
+        XCTAssertEqual(reasons, [SyncResolutionCopy.resolveReason], "one authentication covers the checked changes")
+        XCTAssertEqual(library.calls.filter { $0.hasPrefix("batch keep") }, ["batch keep 2,3"])
         XCTAssertEqual(model.sheet?.holds.map(\.name), ["A"])
         XCTAssertEqual(model.sheet?.checked, [], "the person took this one out")
         XCTAssertNil(model.sheet?.opened)
@@ -257,32 +276,39 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
         XCTAssertEqual(written, ["keep 2", "keep 3", "discard 1"])
     }
 
-    /// Where the row of decisions ends, what was decided stands and the rest stays on the sheet.
-    func testTheFirstThatIsNotDecidedEndsTheOthers() async throws {
+    /// Authentication and a batch refusal leave every selected hold available for another attempt.
+    func testARefusedBatchKeepsTheCheckedHoldsAndShowsItsError() async throws {
         try await openHeld()
-        answers = [.authenticated(.allow), .cancelled]
+        answers = [.cancelled]
         model.decide(.keep)
         try await settle()
-        XCTAssertEqual(written, ["keep 1"])
-        XCTAssertEqual(reasons.count, 2)
+        XCTAssertEqual(written, [])
+        XCTAssertEqual(reasons.count, 1)
         XCTAssertEqual(feedback, "System authentication was cancelled; you can confirm again.")
-        XCTAssertEqual(model.sheet?.checked.map(\.name), ["B", "C"])
+        XCTAssertEqual(model.sheet?.checked.map(\.name), ["A", "B", "C"])
         for (error, sentence) in [(VaultError.credentialNameConflict("B"), UserFacingCopy.message(for: VaultError.credentialNameConflict("B"))),
                                   (SyncResolutionError.changed, "Something changed. Review it again.")] as [(any Error, String)] {
             library.fail(error)
             model.decide(.discard)
             try await settle()
             XCTAssertEqual(feedback, sentence)
-            XCTAssertEqual(model.sheet?.checked.map(\.name), ["B", "C"])
+            XCTAssertEqual(model.sheet?.checked.map(\.name), ["A", "B", "C"])
         }
-        XCTAssertEqual(written, ["keep 1", "discard 2", "discard 2"])
-        // Another window or Mac has decided this one.
-        library.fail(SyncResolutionError.notOpen)
-        library.decisions.holds.removeAll { $0.name == "B" }
+        XCTAssertEqual(written, [])
+        XCTAssertEqual(reasons.count, 3, "one authentication for each attempted batch")
+    }
+
+    func testBatchErrorRereadsHoldsThatRemainOpen() async throws {
+        try await openHeld()
+        let conflict = VaultError.credentialNameConflict("B")
+        library.failAfterWrite(conflict)
         model.decide(.discard)
         try await settle()
-        XCTAssertNil(feedback)
-        XCTAssertEqual(model.sheet?.checked.map(\.name), ["C"])
+        XCTAssertEqual(reasons, [SyncResolutionCopy.resolveReason])
+        XCTAssertEqual(written, ["discard 1"])
+        XCTAssertEqual(model.sheet?.holds.map(\.name), ["B", "C"])
+        XCTAssertEqual(model.sheet?.checked.map(\.name), ["B", "C"])
+        XCTAssertEqual(feedback, UserFacingCopy.message(for: conflict))
     }
 
     /// The next version of the same credential is about what the first decision leaves, so it is shown before it is decided.

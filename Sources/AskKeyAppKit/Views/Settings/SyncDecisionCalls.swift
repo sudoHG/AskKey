@@ -15,7 +15,7 @@ struct SyncDecisionCalls {
     var freeName: (SyncCollision) throws -> String
     var resolve: (SyncConflict, SyncResolutionChoice, ManagementAuthenticator) throws -> Void
     var rename: (SyncCollision, String, ManagementAuthenticator) throws -> Void
-    var decide: (SyncHold, SyncHoldChoice, ManagementAuthenticator) throws -> Void
+    var decide: ([SyncHold], SyncHoldChoice, ManagementAuthenticator) throws -> Void
     var markRevoked: (SyncDigest, [SyncExposureEntry]) throws -> Void
     /// As long as a second click may still follow the first.
     var waitForSecondClick: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(500)) }
@@ -58,9 +58,11 @@ struct SyncDecisionCalls {
                 try vault.resolveSyncCollision(itemID: collision.itemID, digest: collision.digest, choice: .rename(name),
                                                renameSuffix: SyncDecisionText.renameSuffix(mac: collision.macName), using: authenticator)
             },
-            decide: { hold, choice, authenticator in
-                try vault.decideSyncHold(hold, choice: choice, renameSuffix: SyncDecisionText.renameSuffix(mac: hold.macName),
-                                         using: authenticator)
+            decide: { holds, choice, authenticator in
+                try vault.decideSyncHolds(holds, choice: choice,
+                                          renameSuffix: { hold, number in
+                                              SyncDecisionText.renameSuffix(mac: hold.macName)(number)
+                                          }, using: authenticator)
             },
             markRevoked: { try vault.markSyncExposuresRevoked(admission: $0, $1) },
             ignoreSetAside: { try vault.ignoreSyncSetAsideRecords(using: $0) }, fork: fork)

@@ -56,8 +56,8 @@ extension SyncFreezeTests {
     func decideHolds(_ choice: SyncHoldChoice, on mac: Mac) async throws {
         for _ in 0..<10 {
             guard let hold = try mac.vault.syncHolds().first(where: \.isReady) else { break }
-            try mac.vault.decideSyncHold(hold, choice: hold.choices.contains(choice) ? choice : .discard,
-                                         renameSuffix: { "(copy \($0))" }, using: .accepted)
+            try mac.vault.decideSyncHolds([hold], choice: hold.choices.contains(choice) ? choice : .discard,
+                                          renameSuffix: { _, number in "(copy \(number))" }, using: .accepted)
             try await mac.sync()
         }
         XCTAssertEqual(try mac.vault.syncHolds(), [])

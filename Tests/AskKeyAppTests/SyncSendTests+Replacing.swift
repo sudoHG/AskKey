@@ -108,7 +108,8 @@ extension SyncSendTests {
             server.release(to: "A")
             for _ in 0..<3 {
                 guard let hold = try a.vault.syncHolds().first else { break }
-                try a.vault.decideSyncHold(hold, choice: choice, renameSuffix: { "(from C \($0))" }, using: .accepted)
+                try a.vault.decideSyncHolds([hold], choice: choice,
+                                            renameSuffix: { _, number in "(from C \(number))" }, using: .accepted)
                 try await a.sync()
             }
             XCTAssertEqual(try a.vault.syncHolds(), [])

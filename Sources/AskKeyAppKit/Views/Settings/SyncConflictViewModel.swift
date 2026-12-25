@@ -152,29 +152,27 @@ final class SyncConflictViewModel {
     func resolve(_ choice: SyncResolutionChoice) {
         guard let sheet, case .conflict(let conflict) = sheet.subject, sheet.sides[conflict.token] != nil else { return }
         let calls = calls
-        decide([{ try calls.resolve(conflict, choice, $0) }])
+        decide { try calls.resolve(conflict, choice, $0) }
     }
 
     func rename() {
         guard let sheet, case .collision(let collision) = sheet.subject else { return }
         let calls = calls
-        decide([{ try calls.rename(collision, sheet.name, $0) }])
+        decide { try calls.rename(collision, sheet.name, $0) }
     }
 
     /// Keep or Discard for the checked ones.
     func decide(_ choice: SyncHoldChoice) {
-        guard let holds = sheet?.next(choice), !holds.isEmpty else { return }
+        guard let sheet, sheet.can(choice) else { return }
+        let holds = sheet.checked
         let calls = calls
-        decide(holds.map { hold in { try calls.decide(hold, choice, $0) } })
+        decide { try calls.decide(holds, choice, $0) }
     }
 
-    /// Each decision has a system authentication of its own (ADR 0017 → Receiving a version). The first that is not made ends
-    /// the row, and those before it stand.
-    private func decide(_ writes: [(ManagementAuthenticator) throws -> Void]) {
+    /// One authentication covers the choice the person just reviewed, including holds that may stay open.
+    private func decide(_ write: @escaping (ManagementAuthenticator) throws -> Void) {
         act { model, visit in
-            for write in writes {
-                guard await model.attempt(SyncResolutionCopy.resolveReason, visit, write) != nil else { return }
-            }
+            guard await model.attempt(SyncResolutionCopy.resolveReason, visit, write) != nil else { return }
             await model.finish(visit)
         }
     }

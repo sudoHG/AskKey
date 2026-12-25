@@ -217,7 +217,8 @@ extension SyncSettingsRenderTests {
             view = open(held)
             try press("sync-\(choice)", in: view)
             Self.turn { model.sheet == nil }
-            XCTAssertEqual([1, 2].map { library.count("\(choice) \($0)") }, [1, 1])
+            XCTAssertEqual(library.count("batch \(choice) 1,2"), 1)
+            XCTAssertEqual(library.writes.suffix(2), ["\(choice) 1", "\(choice) 2"])
         }
     }
 

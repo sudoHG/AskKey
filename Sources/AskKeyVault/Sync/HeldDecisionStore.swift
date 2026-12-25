@@ -8,6 +8,14 @@ import GRDB
 /// recycle and shorter expiry in the row, with the local recycle clock, and a waiting change of the permission or
 /// recycle state stays here as well as being published (Astra R1-8, Fable R1-4, R1-7).
 extension VaultStore {
+    /// A removed Mac saved an older version again. Close just the checked hold, leaving the earlier Keep in place.
+    func closeCoveredSyncHold(_ tables: SyncTables, _ hold: SyncHold, by base: SyncVersionReference) throws -> [String] {
+        try tables.decideHeld(itemID: hold.itemID, digest: hold.digest, decision: .covered, covering: base)
+        guard let id = hold.credentialID else { return [] }
+        let change = try updateSyncPermission(tables.db, credentialID: id) { $0.closeHold(source: hold.digest.rawValue) }
+        return change == nil ? [] : [id]
+    }
+
     /// Returns the credentials whose row changed.
     func decideSyncHold(_ tables: SyncTables, _ open: SyncOpenHold, choice: SyncHoldChoice,
                         prepared: SyncHoldPreparation, rows: SyncResolutionRows) throws -> [String] {

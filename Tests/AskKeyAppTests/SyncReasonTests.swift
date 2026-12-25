@@ -23,7 +23,8 @@ final class SyncReasonTests: SyncCoordinatorTestCase {
             (SyncResolutionCopy.resolveReason, {
                 try vault.resolveSyncCollision(itemID: id, digest: digest, choice: .discard, renameSuffix: { "\($0)" }, using: $0)
             }),
-            (SyncResolutionCopy.resolveReason, { try vault.decideSyncHold(hold, choice: .keep, renameSuffix: { "\($0)" }, using: $0) }),
+            (SyncResolutionCopy.resolveReason, { try vault.decideSyncHolds([hold], choice: .keep,
+                                                                            renameSuffix: { _, number in "\(number)" }, using: $0) }),
             (CredentialManagementCopy.revealReason, { _ = try vault.revealSyncSides(of: conflict, using: $0) }),
             (CredentialManagementCopy.revealReason, { _ = try vault.revealSyncSides(of: hold, using: $0) }),
             (SyncSetAsideCopy.ignoreReason, { _ = try vault.ignoreSyncSetAsideRecords(using: $0) }),

@@ -164,7 +164,8 @@ extension SyncRotationTests {
                 XCTAssertEqual(inUse, [1, 2], "decided first: \(decidesFirst)")
                 if decides {
                     let hold = try XCTUnwrap(b.vault.syncHolds().first)
-                    try b.vault.decideSyncHold(hold, choice: .discard, renameSuffix: { "\($0)" }, using: .accepted)
+                    try b.vault.decideSyncHolds([hold], choice: .discard, renameSuffix: { _, number in "\(number)" },
+                                                using: .accepted)
                 } else {
                     insert(try await a.item(item, [(a, 1)], "SYNTHETIC-ONE", epoch: 2))
                 }

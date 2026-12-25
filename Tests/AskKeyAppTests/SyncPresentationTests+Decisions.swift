@@ -261,16 +261,17 @@ extension SyncPresentationTests {
         XCTAssertEqual(sheet.checked, [first])
     }
 
-    /// What the first decision leaves is what the second one is about, so that one is shown again before it is decided.
-    func testOneDecisionTakesOneChangeOfEachCredential() {
+    /// The batch includes each checked hold, while the buttons require at least one ready matching choice.
+    func testAllReviewedHoldsCanBeDecidedTogether() {
         let first = States.hold(1), follower = States.hold(2, origin: 1, waitsFor: .heldVersion(admission: States.digest(1), macName: States.air))
         let later = States.hold(3, origin: 1), other = States.hold(4, name: "NAS"), cleanup = States.hold(5, .cleanup, name: "OpenAI API")
         var sheet = States.sheet(States.held([first, follower, later, other, cleanup]), Array(repeating: States.values, count: 4))
         XCTAssertEqual(sheet.checked.count, 5)
-        XCTAssertEqual(sheet.next(.discard), [first, other, cleanup])
-        XCTAssertEqual(sheet.next(.keep), [first, other], "a cleanup offers no Keep")
+        XCTAssertTrue(sheet.can(.discard))
+        XCTAssertTrue(sheet.can(.keep), "a cleanup does not prevent Keep for the other checked holds")
         sheet.unchecked = [first.digest]
-        XCTAssertEqual(sheet.next(.keep), [later, other])
+        XCTAssertEqual(sheet.checked, [later, other, cleanup])
+        XCTAssertTrue(sheet.can(.keep))
     }
 
     /// A cleanup has nothing to show.
@@ -278,8 +279,8 @@ extension SyncPresentationTests {
         let shown = States.hold(1, name: "A"), unread = States.hold(2, name: "B"), cleanup = States.hold(3, .cleanup, name: "C")
         let sheet = States.sheet(States.held([shown, unread, cleanup]), [States.values])
         XCTAssertEqual(sheet.heldItems.map(\.canCheck), [true, false, true])
-        XCTAssertEqual(sheet.next(.discard), [shown, cleanup])
-        XCTAssertEqual(States.sheet(States.held([unread])).next(.keep), [])
+        XCTAssertTrue(sheet.can(.discard))
+        XCTAssertFalse(States.sheet(States.held([unread])).can(.keep))
     }
 
     func testAChangeThatWaitsForAnotherMacSaysSo() {

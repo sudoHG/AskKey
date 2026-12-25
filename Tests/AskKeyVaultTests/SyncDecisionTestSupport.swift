@@ -41,7 +41,8 @@ class SyncDecisionTestCase: SyncConflictTestCase {
     }
 
     func decideHold(_ library: SyncPermissionLibrary, _ hold: SyncHold, _ choice: SyncHoldChoice) throws {
-        try library.vault.decideSyncHold(hold, choice: choice, renameSuffix: { "(from B \($0))" }, using: .allow)
+        try library.vault.decideSyncHolds([hold], choice: choice,
+                                          renameSuffix: { _, number in "(from B \(number))" }, using: .allow)
     }
 
     /// Nothing takes a decision as its list gave it before what it shows changed.

@@ -224,7 +224,8 @@ extension SyncDecisionSidesTests {
             let sides = try XCTUnwrap(library.vault.syncSides(of: shown))
             XCTAssertNil(sides.thisMac, message)
             XCTAssertEqual(sides.other?.name, "SYNTHETIC-NOWHERE", message)
-            self.assertThrows(.choiceNotOffered, message) { try self.decideHold(library, shown, .keep) }
+            try self.decideHold(library, shown, .keep)
+            XCTAssertEqual(try self.hold(library), shown, message)
             let before = try self.storedRows(library).filter { $0.key != "sync_held" }
             try self.decideHold(library, shown, choice)
             XCTAssertEqual(try self.storedRows(library).filter { $0.key != "sync_held" }, before, message)
