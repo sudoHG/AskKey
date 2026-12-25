@@ -31,6 +31,9 @@ extension SyncSettingsViewModelTests {
         XCTAssertEqual(page.clipboard, link.text)
         try await until("it has expired") { page.clipboard == nil }
         XCTAssertEqual(page.phase, .showingLink(link))
+        a.mac.clock.advance(by: 1)
+        page.model.copy(link)
+        XCTAssertNil(page.clipboard, "a click before the sheet is drawn again")
     }
 
     func testASheetThatIsClosedEndsItsPairing() async throws {
@@ -41,6 +44,8 @@ extension SyncSettingsViewModelTests {
         try await until("it is over") { page.add == nil && a.enrollment.state == .idle }
         XCTAssertNil(page.clipboard)
         XCTAssertNil(a.devices.syncPairing)
+        page.model.copy(first)
+        XCTAssertNil(page.clipboard, "a click that comes late")
 
         // Another one, in a new sheet and then in the same.
         let second = try await showLink(page)

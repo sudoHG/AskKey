@@ -49,7 +49,7 @@ extension SyncSettingsViewModel {
     var addValues: SyncAddValues? {
         guard let sheet, let stage = stage(of: sheet) else { return nil }
         var values = SyncAddValues(stage: stage, founds: sheet.founds, undecidedCount: sheet.undecidedCount, feedback: sheet.feedback)
-        values.hasCopied = copied != nil
+        if case .pairing(.showingLink(let link)) = stage { values.hasCopied = copied?.link == link }
         if case .adding(_, let obstacle?) = enrollment.state { values.stop = SyncStop(obstacle) }
         return values
     }
@@ -185,7 +185,10 @@ extension SyncSettingsViewModel {
     // MARK: Steps
 
     func copy(_ link: SyncEnrollmentLink) {
-        copied = CopiedLink(link: link, copy: clipboard.copy(link.text, clearAfter: max(0, link.qrExpiry.timeIntervalSince(devices.coordinator.now))))
+        // A click may still arrive when the link has expired, or while the sheet goes to another step or closes.
+        let remaining = link.qrExpiry.timeIntervalSince(devices.coordinator.now)
+        guard sheet != nil, enrollment.pairing?.phase == .showingLink(link), remaining > 0 else { return }
+        copied = CopiedLink(link: link, copy: clipboard.copy(link.text, clearAfter: remaining))
     }
 
     func enter(_ code: String) async {
