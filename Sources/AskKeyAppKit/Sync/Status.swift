@@ -59,6 +59,11 @@ struct SyncStatus: Equatable, Sendable {
     var repairCount: Int
     /// Those that were damaged again after a repair and its hour: the library does not keep its records.
     var repeatedRepairCount: Int
+    /// The current members, by admission, of which no head shows the newest epoch yet: each may still write under an older one.
+    var membersBehind: Set<SyncDigest>
+    /// How many of the library's item records are still under an older epoch than the newest, so that a Mac which left or was
+    /// removed could read them.
+    var olderEpochCount: Int
     /// How many of the library's credentials and groups CloudKit has, and how many there are: the progress of the upload
     /// after founding.
     var confirmedCount: Int

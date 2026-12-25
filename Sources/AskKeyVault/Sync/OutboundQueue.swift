@@ -25,6 +25,8 @@ package struct SyncQueuedSend: Equatable, Sendable {
     package let target: SyncSendTarget
     /// It saves a version that CloudKit has had again (`Repair.swift`). It is no change of this Mac's.
     package var isRepair = false
+    /// The same, of a record that is as it should be, but under an older epoch (`Rewrap.swift`).
+    package var isRewrap = false
 
     package var name: SyncRecordName { .item(itemID) }
     package var usesAsset: Bool { SyncSealing.usesAsset(sealedCount: byteCount) }

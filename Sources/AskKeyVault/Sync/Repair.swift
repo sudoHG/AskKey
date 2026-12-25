@@ -27,40 +27,43 @@ package struct SyncRepairTime: Codable, Equatable, Sendable {
     }
 }
 
-/// This Mac's last repair of an item's record, kept in the item's row.
+/// This Mac's last repair or rewrap of an item's record, kept in the item's row.
 package struct SyncItemRepair: Codable, Equatable, Sendable {
-    package var time: SyncRepairTime
+    /// Of its last repair. A rewrap has no hour.
+    package var time: SyncRepairTime?
     /// The version that it saved again.
     let version: SyncVersionReference
     let library: Data
-    /// The epochs of the repairs since CloudKit was last known to have this version under the newest of them, or a later
+    /// The epochs of all of either since CloudKit was last known to have this version under the newest of them, or a later
     /// one. Its record may be under any of them.
     private(set) var epochs: [UInt32]
 
-    init(_ version: SyncItemVersion, under epoch: UInt32, at now: Date, after previous: SyncItemRepair?) {
+    /// `now` begins the hour of a repair, and is nil for a rewrap.
+    init(_ version: SyncItemVersion, under epoch: UInt32, at now: Date?, after previous: SyncItemRepair?) {
         self.version = SyncVersionReference(version)
         library = version.libraryID.rawValue
-        time = SyncRepairTime(at: now, after: previous?.time)
-        let earlier = previous?.library == library ? previous?.epochs ?? [] : []
-        epochs = earlier.contains(epoch) ? earlier : earlier + [epoch]
+        time = now.map { SyncRepairTime(at: $0, after: previous?.time) } ?? previous?.time
+        // One above the newest is of a branch of the chain that this Mac has left.
+        epochs = (previous?.library == library ? previous?.epochs.filter { $0 < epoch } ?? [] : []) + [epoch]
     }
 
     /// CloudKit has shown this record of the item, or has said that it saved it.
     mutating func meet(_ server: SyncServerRecord) {
         guard server.library == library, let newest = epochs.max() else { return }
         if server.version.digest == version.digest, server.wrapEpoch >= newest {
-            (epochs, time.hasLanded) = ([], true)
+            epochs = []
+            time?.hasLanded = true
         } else if let there = try? server.version.vector(), let own = try? version.vector(), there.compare(own) == .dominates {
             epochs = []
         }
     }
 }
 
-/// What is to be repaired.
+/// What is to be repaired or rewrapped.
 package struct SyncRepairs: Equatable, Sendable {
     /// Those that may go now.
     package var due: [SyncQueuedSend] = []
-    /// All that need it, those of the last hour too.
+    /// All that need a repair, those of the last hour too.
     package var waitingCount = 0
     /// Those that were damaged again after a repair, which means that the library does not keep its records.
     package var repeatedCount = 0
@@ -70,22 +73,31 @@ package struct SyncRepairs: Equatable, Sendable {
 /// nothing queues it and a stop loses nothing: CloudKit has no record of the item, or one that the version which this Mac's
 /// head lists dominates, or that version under an older epoch than the one recorded here. That version is saved again as
 /// it was signed, whoever wrote it. It goes through the send cycle as an entry of its own, never as a change of this Mac's.
+///
+/// The same scan finds what is to be rewrapped (→ Rewraps): CloudKit has that version as recorded here, but not under the
+/// newest epoch.
 extension Vault {
-    /// `missing` are the items of which another member has a version that is not here: that one saves its own.
-    package func syncRepairs(under epoch: UInt32, except missing: Set<SyncID>, at now: Date) throws -> SyncRepairs {
+    /// `missing` are the items of which another member has a version that is not here: that one saves its own. `rewraps` says
+    /// what this Mac may rewrap.
+    package func syncRepairs(under epoch: UInt32, except missing: Set<SyncID>, rewrapping rewraps: SyncRewraps = .none,
+                             at now: Date) throws -> SyncRepairs {
         try store.readSyncTables { tables in
             var repairs = SyncRepairs()
-            for id in try tables.recordedItems() where !missing.contains(id) {
+            for id in try tables.recordedItems() {
                 try autoreleasepool {
-                    guard let found = try tables.ifReadable({ () -> (send: SyncQueuedSend?, time: SyncRepairTime?)? in
+                    guard let (save, time) = try tables.ifReadable({ () -> (SyncTables.Resave?, SyncRepairTime?)? in
                         guard let record = try tables.itemRecord(id) else { return nil }
-                        return (try tables.repair(of: record, under: epoch), record.payload.repair?.time)
+                        return (try tables.resave(of: record, under: epoch), record.payload.repair?.time)
                     }) ?? nil else { return }
-                    if let send = found.send {
+                    // Of another member's version only the repair is its own: a rewrap brings nothing back.
+                    if let save, save.send.isRewrap, rewraps.include(save.version) { repairs.due.append(save.send) }
+                    guard !missing.contains(id) else { return }
+                    let needsRepair = save?.send.isRewrap == false
+                    if let save, needsRepair {
                         repairs.waitingCount += 1
-                        if found.time?.isOver(at: now) ?? true { repairs.due.append(send) }
+                        if time?.isOver(at: now) ?? true { repairs.due.append(save.send) }
                     }
-                    if found.time?.hasFailed(at: now, needsRepair: found.send != nil) == true { repairs.repeatedCount += 1 }
+                    if time?.hasFailed(at: now, needsRepair: needsRepair) == true { repairs.repeatedCount += 1 }
                 }
             }
             repairs.due.sort { ($0.byteCount, $0.itemID) < ($1.byteCount, $1.itemID) }
@@ -112,14 +124,15 @@ extension Vault {
         }
     }
 
-    /// CloudKit saved the repaired record, over whatever was set aside under its name.
+    /// CloudKit saved the repaired or rewrapped record, over whatever was set aside under its name.
     package func confirmSyncRepair(itemID: SyncID, wrapEpoch: UInt32, systemFields: Data) throws {
         try store.writeSyncTables { tables in
             guard var record = try tables.itemRecord(itemID), let repair = record.payload.repair else { return }
             record.payload.server = SyncServerRecord(repair, under: wrapEpoch, systemFields: systemFields)
-            // As the fetched copy would refresh it (the wrapping rule).
+            // As the fetched copy would refresh it (the wrapping rule). An epoch above the newest, which this one is, was one of a
+            // branch of the chain that this Mac has left.
             func rewrapped(_ stored: SyncStoredVersion) throws -> SyncStoredVersion {
-                guard try stored.version().digest.rawValue == repair.version.digest, stored.wrapEpoch <= wrapEpoch else { return stored }
+                guard try stored.version().digest.rawValue == repair.version.digest else { return stored }
                 var stored = stored
                 (stored.wrapEpoch, stored.systemFields) = (wrapEpoch, systemFields)
                 return stored
@@ -134,10 +147,12 @@ extension Vault {
 }
 
 extension SyncTables {
-    /// The save that repairs the item's record, whether or not its hour is over; nil when it needs none, or must have none:
-    /// what this Mac has not taken in is never overwritten, and a version that waits for its confirmation goes itself. What
-    /// fails to apply, or has a newer format, keeps its staged copy.
-    fileprivate func repair(of record: SyncItemRecord, under epoch: UInt32) throws -> SyncQueuedSend? {
+    fileprivate typealias Resave = (send: SyncQueuedSend, version: SyncItemVersion)
+
+    /// The save that repairs or rewraps the item's record, whether or not a repair's hour is over; nil when it needs none, or
+    /// must have none: what this Mac has not taken in is never overwritten, and a version that waits for its confirmation goes
+    /// itself. What fails to apply, or has a newer format, keeps its staged copy.
+    fileprivate func resave(of record: SyncItemRecord, under epoch: UInt32) throws -> Resave? {
         let itemID = record.itemID, name = SyncRecordName.item(itemID).text
         guard let library = try boundLibraryID(), let (version, wrapEpoch) = try savedVersion(of: record, in: library),
               version.firstEpoch <= epoch, try !hasStaged(name),
@@ -149,16 +164,20 @@ extension SyncTables {
         let marker = try setAsideRecord(name)
         guard marker?.ignored != false else { return nil }
         let server = record.payload.server.flatMap { $0.library == library.rawValue ? $0 : nil }
+        var isRewrap = false
         if marker == nil, let server {
-            // After a choice at a fork, the epoch recorded here may be one that the chain does not have.
-            let isDamaged = try version.digest.rawValue == server.version.digest ? server.wrapEpoch < min(wrapEpoch, epoch)
+            // After a choice at a fork, the epoch recorded here, or that of the record, may be one that the chain does not have.
+            let isThere = version.digest.rawValue == server.version.digest
+            let isDamaged = try isThere ? server.wrapEpoch < min(wrapEpoch, epoch)
                 : version.vector.compare(server.version.vector()) == .dominates
-            guard isDamaged else { return nil }
+            isRewrap = isThere && !isDamaged && server.wrapEpoch != epoch
+            guard isDamaged || isRewrap else { return nil }
         }
         let fields = marker.map(\.systemFields) ?? server?.systemFields
-        return SyncQueuedSend(itemID: itemID, digest: version.digest, byteCount: SyncWriterCap.sealedCount(innerCount: version.bytes.count),
-                              restricts: version.contentFormat == SyncItemVersion.tombstoneFormat, restrictionOnly: false,
-                              target: fields.map { .replacing(systemFields: $0) } ?? .new, isRepair: true)
+        let send = SyncQueuedSend(itemID: itemID, digest: version.digest, byteCount: SyncWriterCap.sealedCount(innerCount: version.bytes.count),
+                                  restricts: version.contentFormat == SyncItemVersion.tombstoneFormat, restrictionOnly: false,
+                                  target: fields.map { .replacing(systemFields: $0) } ?? .new, isRepair: true, isRewrap: isRewrap)
+        return (send, version)
     }
 
     /// One whose row does not open is not decided.
@@ -167,12 +186,12 @@ extension SyncTables {
         return try held > 0 && heldRows(on: itemID).count(where: \.arrival.decided) < held
     }
 
-    /// Whether the repair may still go. If so, its hour begins, and its epoch is in use until CloudKit is known to have it.
+    /// Whether the repair or rewrap may still go. If so, a repair's hour begins, and the epoch is in use until CloudKit is
+    /// known to have it.
     func handOverRepair(_ send: SyncQueuedSend, under epoch: UInt32, at now: Date) throws -> Bool {
-        guard var record = try itemRecord(send.itemID), record.payload.repair?.time.isOver(at: now) ?? true,
-              try repair(of: record, under: epoch) == send,
-              let library = try boundLibraryID(), let version = try savedVersion(of: record, in: library)?.version else { return false }
-        record.payload.repair = SyncItemRepair(version, under: epoch, at: now, after: record.payload.repair)
+        guard var record = try itemRecord(send.itemID), let found = try resave(of: record, under: epoch), found.send == send,
+              send.isRewrap || record.payload.repair?.time?.isOver(at: now) ?? true else { return false }
+        record.payload.repair = SyncItemRepair(found.version, under: epoch, at: send.isRewrap ? nil : now, after: record.payload.repair)
         try save(record)
         return true
     }

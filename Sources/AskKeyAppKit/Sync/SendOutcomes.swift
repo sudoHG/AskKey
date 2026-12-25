@@ -6,8 +6,8 @@ import Foundation
 enum SyncSentRecord {
     case version(SyncQueuedSend)
     case head(SyncHead)
-    /// A repair of an item's record, or of a statement's or the recovery envelope. When its record may be saved once more is
-    /// for its hour to say, whatever the answer.
+    /// A repair or a rewrap of an item's record, or a repair of a statement's or the recovery envelope. When a repair's record
+    /// may be saved once more is for its hour to say, whatever the answer. A rewrap rests like a version.
     case repair(SyncQueuedSend)
     case member(SyncRecordName)
     /// Of a replaced recovery envelope.
@@ -21,6 +21,12 @@ enum SyncSentRecord {
         case .head(let head): .head(head.headID)
         }
     }
+
+    fileprivate var isRewrap: Bool { if case .repair(let send) = self { send.isRewrap } else { false } }
+}
+
+private extension SyncSendOutcome {
+    var isSaved: Bool { if case .saved = self { true } else { false } }
 }
 
 /// What becomes of each record of a batch (credential-sync spec → Transport seam). Every write is under the permit of
@@ -31,6 +37,7 @@ extension SyncCoordinator {
     func settle(_ outcomes: [SyncRecordName: SyncSendOutcome], of sent: [SyncSentRecord], under epoch: UInt32, hasYielded: Bool,
                 _ turn: borrowing Turn) async throws -> Bool {
         noteSend(outcomes)
+        if sent.contains(where: { $0.isRewrap && outcomes[$0.name]?.isSaved != true }) { sending.repairs = nil }
         var goesOn = true, met: [(sent: SyncSentRecord, record: SyncFetchedRecord)] = []
         for record in sent {
             switch outcomes[record.name] ?? .failed(.other) {
@@ -120,8 +127,8 @@ extension SyncCoordinator {
         try store(sent) {
             switch sent {
             case .version(let send): try turn.checked { try vault.refuseSyncVersion(itemID: send.itemID, digest: send.digest) }
-            case .head, .deletion: leave(sent, .tooLarge)
-            case .repair, .member: break
+            case .head, .repair, .deletion: leave(sent, .tooLarge)
+            case .member: break
             }
         }
     }
@@ -133,6 +140,7 @@ extension SyncCoordinator {
         case .version(let send): sending.leaveUnanswered(send, error, hasYielded: hasYielded, at: clock.now())
         case .head: sending.restHead()
         case .deletion(let envelope): sending.restDeletion(envelope)
+        case .repair(let send) where send.isRewrap: sending.leaveUnanswered(send, error, hasYielded: hasYielded, at: clock.now())
         case .repair, .member: break
         }
     }
@@ -154,6 +162,8 @@ extension SyncCoordinator {
             case .head: sending.meetHead(leaving: record.systemFields)
             // Nothing is met over a deletion, which replaces no record.
             case .deletion: leave(sent, .other)
+            // Tried again over that record, unless Receiving took another version from it.
+            case .repair(let send) where send.isRewrap: sending.meet(send)
             case .repair, .member: break
             case .version(let send):
                 // Counted first: whatever fails below must not let a server keep the cycle busy.

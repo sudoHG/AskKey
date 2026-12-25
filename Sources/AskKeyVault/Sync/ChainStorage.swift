@@ -34,12 +34,18 @@ struct SyncRawRecordPayload: Codable {
 /// One of this Mac's own envelopes, with what its header binds.
 package struct SyncOwnEnvelope: Codable, Equatable, Sendable {
     package let bytes: Data
-    /// `T`, for the envelope of this Mac's Add.
+    /// `T`, for the envelope of this Mac's Add, and its admission for a re-seal.
     package let transcript: Data?
+    /// Of a re-seal, which no statement lists: the statement that it was made at.
+    package let statement: Data?
 
     package init(_ envelope: SyncEnvelope, transcript: SyncDigest? = nil) {
-        bytes = envelope.bytes
-        self.transcript = transcript?.rawValue
+        (bytes, self.transcript, statement) = (envelope.bytes, transcript?.rawValue, nil)
+    }
+
+    /// This Mac's re-seal of the keys that it keeps (purpose 3).
+    package init(_ envelope: SyncEnvelope, resealedAt statement: SyncDigest, by admission: SyncDigest) {
+        (bytes, transcript, self.statement) = (envelope.bytes, admission.rawValue, statement.rawValue)
     }
 }
 
@@ -182,6 +188,15 @@ extension Vault {
         }
     }
 
+    /// Puts a re-seal in the place of every other envelope, an earlier one included, in one transaction: it holds every key that
+    /// this Mac still uses.
+    package func replaceSyncEnvelopes(with reseal: SyncOwnEnvelope, binding: Data) throws {
+        try writeSync(binding) { tables, _ in
+            try tables.delete(.envelopes)
+            try tables.save(reseal)
+        }
+    }
+
     package func updateSyncChain(_ update: SyncChainUpdate, binding id: Data) throws {
         try writeSync(id) { tables, binding in
             for (statement, record) in update.statements {
@@ -189,9 +204,7 @@ extension Vault {
                                 payload: encoded(SyncRawRecordPayload(record)))
                 try tables.deleteSetAside(record.name)
             }
-            for own in update.envelopes {
-                try tables.save(.envelopes, [SyncEnvelope(bytes: own.bytes).digest.rawValue], payload: encoded(own))
-            }
+            for own in update.envelopes { try tables.save(own) }
             for (member, head) in update.heads { try tables.saveHeadClaim(head, of: member) }
             try tables.raiseCounters(seen: update.ownCounter)
             for sequence in update.processed { try tables.delete(.inbound, where: ["sequence": sequence]) }
@@ -223,6 +236,10 @@ extension Vault {
 extension SyncTables {
     func stage(_ record: SyncFetchedRecord) throws {
         try append(.inbound, [record.name], payload: encoded(SyncRawRecordPayload(record)))
+    }
+
+    fileprivate func save(_ own: SyncOwnEnvelope) throws {
+        try save(.envelopes, [SyncEnvelope(bytes: own.bytes).digest.rawValue], payload: encoded(own))
     }
 
     /// The name of the row in `sync_outbound` starts with `s_`; item sends never do.

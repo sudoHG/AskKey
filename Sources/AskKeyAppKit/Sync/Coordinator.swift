@@ -138,6 +138,7 @@ actor SyncCoordinator {
                 unreadableHeads: stored.unreadableHeads, unreadableHolds: stored.unreadableHolds,
                 isCounterMarkRefused: report?.isCounterMarkRefused ?? false, isStorageFailing: isStorageFailing,
                 waitingCount: sends.waiting.count, repairCount: repairs.waiting, repeatedRepairCount: repairs.repeated,
+                membersBehind: try pass?.membersBehind(in: vault) ?? [], olderEpochCount: try pass?.olderEpochCount(in: vault) ?? 0,
                 confirmedCount: sends.confirmedCount, itemCount: sends.itemCount,
                 notSynced: try notSynced(sends), unreadableSendCount: sends.unreadableCount,
                 isBuildFailing: sending.buildFailure != nil || report?.buildFailure != nil,
@@ -191,6 +192,8 @@ actor SyncCoordinator {
                 throw error
             }
             _ = try self.items.get()
+            // It keeps nothing from being sent.
+            try? self.retireEpochs(turn)
         }
     }
 

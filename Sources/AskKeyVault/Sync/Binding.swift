@@ -245,7 +245,7 @@ extension SyncTables {
     /// What the chain, the transport, the inbound queue and the recovery key hold for one binding, and the merge planned under it.
     fileprivate func deleteLibraryState() throws {
         for table in [SyncTable.chain, .envelopes, .heads, .inbound] { try delete(table) }
-        for key in [SyncStateKey.transport, .failing, .lastSync, .repairs, .pendingPlan, .recoveryEnvelope,
+        for key in [SyncStateKey.transport, .failing, .lastSync, .repairs, .unrecorded, .pendingPlan, .recoveryEnvelope,
                     .goneRecoveryEnvelopes, .pendingRecoveryKey] { try deleteState(key) }
         try deleteAppend()
     }

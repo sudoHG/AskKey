@@ -25,6 +25,8 @@ package enum SyncStateKey: String, CaseIterable, Sendable {
     case goneRecoveryEnvelopes = "gone-recovery-envelopes"
     /// The statement and recovery envelope records that are missing or damaged in CloudKit, and when each was last repaired.
     case repairs
+    /// The epoch of each item record in CloudKit that no row of `sync_records` stands for.
+    case unrecorded
     /// The digests of the statements with which this Mac has set a recovery key that nobody has confirmed, and nothing else.
     case pendingRecoveryKey = "pending-recovery-key"
 }

@@ -9,7 +9,9 @@ struct SyncKeyring: Sendable {
     let membershipKey: SymmetricKey
     private(set) var epochKeys: [UInt32: SymmetricKey]
 
-    init(_ keys: SyncLibraryKeys) { (membershipKey, epochKeys) = (keys.membershipKey, keys.epochKeys) }
+    init(_ keys: SyncLibraryKeys, upTo newest: UInt32 = .max) {
+        (membershipKey, epochKeys) = (keys.membershipKey, keys.epochKeys.filter { $0.key <= newest })
+    }
 
     /// False for keys with another membership key, which no envelope of this library holds.
     mutating func add(_ keys: SyncLibraryKeys) -> Bool {
@@ -50,6 +52,8 @@ struct SyncChainPass: Sendable {
     /// Statements on the path that owe this Mac an envelope it has not received or could not accept, so
     /// it lacks an epoch key.
     let missingEnvelopes: Set<SyncDigest>
+    /// The epochs up to this Mac's last re-seal that it holds no key of any more (`Retirement.swift`). None is missing.
+    let retired: Set<UInt32>
     /// By name, the last row over all windows so far that said something of a record.
     private let lastRows: [String: Int64]
     /// This Mac's envelopes as opened, by digest, so that the next pass need not use its keys again.
@@ -190,8 +194,9 @@ struct SyncChainPass: Sendable {
         self.lastRows = lastRows
         unsettledAppend = unsettled
         self.opened = Dictionary(opened.map { ($0.envelopeDigest, $0) }, uniquingKeysWith: { first, _ in first })
-        (keyring, missingEnvelopes) = try Self.accept(zip(held, opened).map { ($0, $1) }, on: chain, records: kept, admission: admission,
-                                                      identity: identity, storing: &update, isNew: { !rows.envelopes.contains($0) })
+        (keyring, missingEnvelopes, retired) = try Self.accept(
+            zip(held, opened).map { ($0, $1) }, on: chain, stored: stored.map(\.statement), records: kept, admission: admission,
+            identity: identity, storing: &update, isNew: { !rows.envelopes.contains($0) })
         var rejected = earlier?.rejected ?? .init()
         mayStillGrow = rejected.add(statements, waiting: waiting, on: chain) || earlier?.mayStillGrow == true
         (update.processed, update.setAside) = (processed, setAside)
@@ -308,8 +313,8 @@ struct SyncChainPass: Sendable {
         let opened = try held.map { own in
             let envelope = try SyncEnvelope(bytes: own.bytes)
             return try last?.opened[envelope.digest]
-                ?? envelope.open(identity: identity, purpose: .member, transcript: own.transcript.flatMap(SyncDigest.init(rawValue:)),
-                                 libraryID: libraryID)
+                ?? envelope.open(identity: identity, purpose: own.statement == nil ? .member : .local,
+                                 transcript: own.transcript.flatMap(SyncDigest.init(rawValue:)), libraryID: libraryID)
         }
         guard let recordKey = opened.first?.membershipRecordKey else { throw SyncRecordError.doesNotOpen }
         return (held, opened, { record in
@@ -321,14 +326,20 @@ struct SyncChainPass: Sendable {
         })
     }
 
-    /// Accepts every envelope the path issued to this Mac: those it holds, then those its records carry.
-    private static func accept(_ held: [Held], on chain: SyncChain, records: [SyncDigest: SyncFetchedRecord], admission: SyncDigest,
-                               identity: any DeviceIdentity, storing update: inout SyncChainUpdate,
-                               isNew: (SyncOwnEnvelope) -> Bool) throws -> (SyncKeyring, Set<SyncDigest>) {
+    /// Accepts every envelope the path issued to this Mac: those it holds, then those its records carry. This Mac's re-seal
+    /// stands for all up to the statement that it was made at. Those are not read again, because they may hold a key that is
+    /// retired.
+    private static func accept(_ held: [Held], on chain: SyncChain, stored: [SyncStatement], records: [SyncDigest: SyncFetchedRecord],
+                               admission: SyncDigest, identity: any DeviceIdentity, storing update: inout SyncChainUpdate,
+                               isNew: (SyncOwnEnvelope) -> Bool) throws -> (SyncKeyring, missing: Set<SyncDigest>, retired: Set<UInt32>) {
         var keyring: SyncKeyring?
-        var missing = Set<SyncDigest>()
+        var missing = Set<SyncDigest>(), covered = Set<SyncDigest>(), resealed = 0 as UInt32
+        if let reseal = held.first(where: { $0.own.statement != nil }) {
+            let accepted = try accept(reseal, on: chain, stored: stored)
+            (keyring, covered, resealed) = (accepted.keyring, accepted.covered, accepted.newest)
+        }
         let byDigest = Dictionary(held.map { ($0.opened.envelopeDigest, $0) }, uniquingKeysWith: { first, _ in first })
-        for statement in chain.path.drop(while: { $0.digest != admission }) {
+        for statement in chain.path.drop(while: { $0.digest != admission }) where !covered.contains(statement.digest) {
             let recipient = statement.digest == admission ? SyncDigest.zero : admission
             guard let entry = statement.envelopes.first(where: { $0.recipient == recipient }) else { continue }
             let signer = signerCard(of: statement, on: chain)
@@ -344,10 +355,24 @@ struct SyncChainPass: Sendable {
             if isNew(own) { update.envelopes.append(own) }
         }
         guard let keyring else { throw SyncRecordError.doesNotOpen }
-        return (keyring, missing)
+        return (keyring, missing, Set((0...resealed).dropFirst()).subtracting(keyring.epochKeys.keys))
     }
 
-    private static func signerCard(of statement: SyncStatement, on chain: SyncChain) -> DeviceCard? {
+    /// The keys of this Mac's re-seal, the statements that it stands for, and the newest epoch among those of the path. After a
+    /// choice at an earlier fork, its keys of later epochs are those of the branch that this Mac has left.
+    private static func accept(_ reseal: Held, on chain: SyncChain,
+                               stored: [SyncStatement]) throws -> (keyring: SyncKeyring, covered: Set<SyncDigest>, newest: UInt32) {
+        let statements = Dictionary(stored.map { ($0.digest, $0) }, uniquingKeysWith: { first, _ in first })
+        guard let digest = reseal.own.statement.flatMap(SyncDigest.init(rawValue:)), let statement = statements[digest],
+              let covered = SyncChain.ancestry(of: digest, in: stored).map(Set.init),
+              let signer = (statement.kind == .found ? statement : statements[statement.signer])?.body.admitted?.card,
+              let last = chain.path.last(where: { covered.contains($0.digest) }), let newest = chain.state(after: last.digest)?.newestEpoch else {
+            throw SyncRecordError.doesNotOpen
+        }
+        return (SyncKeyring(try reseal.opened.accept(statement, signerCard: signer), upTo: newest), covered, newest)
+    }
+
+    static func signerCard(of statement: SyncStatement, on chain: SyncChain) -> DeviceCard? {
         statement.kind == .found ? statement.body.admitted?.card : chain.state.admission(statement.signer)?.card
     }
 }

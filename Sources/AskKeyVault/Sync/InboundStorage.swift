@@ -200,6 +200,7 @@ extension SyncTables {
             row.arrival.version.systemFields = nil
             try saveHeld(row)
         }
+        try noteUnrecorded(itemID, under: nil)
         do {
             guard var record = try itemRecord(itemID), record.payload.server != nil else { return }
             record.payload.server = nil
