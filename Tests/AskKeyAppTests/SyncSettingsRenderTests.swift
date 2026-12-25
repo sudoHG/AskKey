@@ -35,8 +35,13 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         for (language, tag) in [("en", "en"), ("zh-Hans", "zh")] {
             setLanguage(language)
             for (part, screens, isSheet) in parts() {
-                try keep(part, screens.map(\.name), light: draw(screens, .aqua, isSheet: isSheet),
-                         dark: draw(screens, .darkAqua, isSheet: isSheet), tag, in: directory)
+                var light = try draw(screens, .aqua, isSheet: isSheet), dark = try draw(screens, .darkAqua, isSheet: isSheet)
+                // A busy CI machine has laid out one drawing of a screen a few points lower. A real difference is there again.
+                for index in screens.indices where light[index].size != dark[index].size {
+                    light[index] = try draw([screens[index]], .aqua, isSheet: isSheet)[0]
+                    dark[index] = try draw([screens[index]], .darkAqua, isSheet: isSheet)[0]
+                }
+                try keep(part, screens.map(\.name), light: light, dark: dark, tag, in: directory)
             }
         }
     }

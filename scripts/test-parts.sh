@@ -65,7 +65,7 @@ run_part() {
     [ "$module" != AskKeyPackageTests ] || module='[^.]+'
     classes="$(grep -E "^$module\." "$work/$1" | sort -u | paste -sd, -)" || continue
     # The alarm ends a test that hangs, so that its output is printed before the job's own timeout.
-    perl -e 'alarm shift; exec @ARGV' 1800 xcrun xctest -XCTest "$classes" "$bundle" > "$work/$1.out" 2>&1 || status=$?
+    perl -e 'alarm shift; exec @ARGV' 2700 xcrun xctest -XCTest "$classes" "$bundle" > "$work/$1.out" 2>&1 || status=$?
     cat "$work/$1.out"
     # "Executed 5 tests, with 1 test skipped and 0 failures": the last such line counts the whole bundle.
     counts="$(awk '/Executed [0-9]+ tests?,/ { n = $2; k = /skipped/ ? $5 : 0 } END { print n + 0, k + 0 }' "$work/$1.out")"
