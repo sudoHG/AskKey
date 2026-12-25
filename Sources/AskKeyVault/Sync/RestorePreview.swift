@@ -71,7 +71,7 @@ extension Vault {
         let key = try requireKey()
         return try store.readSyncTables { tables in
             try tables.requireNoLibrary()
-            let content = try SyncRestoreContent(inventory, tables), local = try tables.mergeLocalState(vaultKey: key)
+            let content = try SyncRestoreContent(inventory, tables, isCancellable: true), local = try tables.mergeLocalState(vaultKey: key)
             let earlier = try tables.binding()?.admission.flatMap(SyncDigest.init(rawValue:))
             let members = inventory.library.eligibility.state.members
                 .filter { $0.card.deviceID != inventory.ownDevice && $0.digest != earlier }.sorted { $0.position < $1.position }
@@ -123,10 +123,11 @@ struct SyncRestoreContent {
     /// Those that are there, also without a credential, by ascending record name.
     private(set) var groups: [String] = []
 
-    init(_ inventory: SyncRestoreInventory, _ tables: SyncTables) throws {
+    /// With `isCancellable` it ends early if its task is cancelled.
+    init(_ inventory: SyncRestoreInventory, _ tables: SyncTables, isCancellable: Bool) throws {
         (missing, newer) = (inventory.unreadable, inventory.newer)
         for record in inventory.library.records {
-            try Task.checkCancellation()
+            if isCancellable { try Task.checkCancellation() }
             try autoreleasepool {
                 let version = try inventory.library.item(record, tables).version, content = try? SyncItemContent(version)
                 guard content != .newer else {

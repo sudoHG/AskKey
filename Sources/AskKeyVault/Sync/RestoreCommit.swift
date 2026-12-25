@@ -45,7 +45,7 @@ extension Vault {
             try store.writeSyncTables { tables in
                 try tables.requireNoLibrary()
                 guard try tables.mergeLocalState(vaultKey: key).digest == preview.digests.local else { throw SyncMergeError.changed }
-                let content = try SyncRestoreContent(inventory, tables)
+                let content = try SyncRestoreContent(inventory, tables, isCancellable: false)
                 let plan = try SyncRestorePlan(content, writers: inventory.library.eligibility.state, isComplete: preview.isComplete,
                                                renameSuffix: renameSuffix)
                 try tables.clearForRestore()

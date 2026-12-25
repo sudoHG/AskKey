@@ -186,7 +186,7 @@ extension SyncRestoreFlowTests {
     func testConflicts() async throws {
         for deletion in ["none", "A", "B"] {
             try await startOver()
-            let macs = try await restorable("A", "B"), a = macs[0], b = macs[1], id = try a.create("SYNTHETIC-ONE")
+            let macs = try await restorable("A", "B"), a = macs[0], id = try a.create("SYNTHETIC-ONE")
             for _ in 0..<2 { for mac in macs { try await mac.sync() } }
             for mac in macs {
                 if mac.name == deletion {

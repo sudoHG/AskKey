@@ -95,12 +95,13 @@ extension SyncEnrollmentJoinTests {
             await flow.find()
             XCTAssertEqual(flow.failure, .doesNotOpen)
             XCTAssertNotNil(b.sync.reader)
-            try await assertItEnded(hasAdd ? .left : nil)
             if let add {
                 let isListed = try await isListed(add)
                 XCTAssertFalse(isListed)
             }
             flow.close()
+            await b.sync.ended()
+            try await assertItEnded(hasAdd ? .left : nil)
         }
     }
 

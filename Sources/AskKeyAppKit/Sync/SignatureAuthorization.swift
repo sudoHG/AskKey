@@ -113,8 +113,10 @@ struct SyncSignatureAuthorization {
     }
 
     /// The consent to cancel a join. Its enrollment keeps it (`SyncEnrollment.State.cancelled`), because the one Leave that it
-    /// is good for may have to wait for the Add, for a connection and for a relaunch.
-    func consent(reason: String, arguments: [String] = []) async throws { _ = try await authenticatedSession(reason, arguments) }
+    /// is good for may have to wait for the Add, for a connection and for a relaunch. What needs no signature, and has to wait
+    /// for its turn, asks then whether the management session is still the returned one.
+    @discardableResult
+    func consent(reason: String, arguments: [String] = []) async throws -> UInt64 { try await authenticatedSession(reason, arguments) }
 
     /// The grant of that Leave, made again each time from what is stored. It outlives the management session, and ends with
     /// the consent. Nil unless the join is cancelled.

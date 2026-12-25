@@ -32,7 +32,7 @@ final class SyncRestoreFlow: Identifiable {
         case preview(SyncRestorePreview, hasChanged: Bool)
         /// The system authentication, and then the library is read again. Both may take minutes.
         case checking(SyncRestorePreview)
-        /// What is here is replaced. Nothing stops this any more.
+        /// What is here is replaced. The person cannot stop this any more.
         case replacing
         /// It has been, and the new library is founded.
         case founding
@@ -101,16 +101,17 @@ final class SyncRestoreFlow: Identifiable {
     @ObservationIgnored private var hold: SessionExpiryHold?
     @ObservationIgnored private var idleIntervals = 0
     @ObservationIgnored private var reader: SyncRestoreReader?
-    /// The account whose libraries it reads.
+    /// The account whose libraries it reads, or in which the new one is founded.
     @ObservationIgnored private var accountName: String?
     /// The preview for which the person has asked, and authenticated, last.
     @ObservationIgnored private var asked: SyncRestorePreview?
     @ObservationIgnored private var grant: SyncSignatureGrant?
     @ObservationIgnored private var step: Task<Void, Never>?
 
-    fileprivate init(_ devices: DeviceCoordinator, sync: SyncServices, at phase: Phase,
+    /// `accountName` is that of the founding that a restore has left.
+    fileprivate init(_ devices: DeviceCoordinator, sync: SyncServices, at phase: Phase, accountName: String?,
                      renameSuffix: @escaping @Sendable (_ mac: String, _ number: Int) -> String) {
-        self.phase = phase
+        (self.phase, self.accountName) = (phase, accountName)
         (self.devices, self.sync, self.renameSuffix) = (devices, sync, renameSuffix)
         hold = SessionPolicy.holdIdleExpiry()
         keepSession()
@@ -155,6 +156,7 @@ final class SyncRestoreFlow: Identifiable {
             guard case .preview(let current, isChanged: false) = now, current.isSame(as: preview) else { return show(now) }
             phase = .replacing
             do {
+                defer { if case .ended = phase { stop() } }
                 try await reader.commit(current, founding: founding, session: session, renameSuffix: renameSuffix)
             } catch SyncMergeError.changed {
                 // An agent, or the person, has changed something here since.
@@ -176,7 +178,7 @@ final class SyncRestoreFlow: Identifiable {
     /// Stops what runs, if it can be stopped, and goes back to where it came from.
     func cancel() { if isCancellable { step?.cancel() } }
 
-    /// The sheet is closed. If this Mac's credentials were replaced, or are just being, the founding stays.
+    /// The sheet is closed. If this Mac's credentials were replaced, or are just being, the founding waits for another flow.
     func close() { end(.closed) }
 
     // MARK: Steps
@@ -242,10 +244,12 @@ final class SyncRestoreFlow: Identifiable {
         reader = nil
         sync.stopReading()
         await run(.founding) { [self] in
+            // Somebody else may have given it up.
+            guard try sync.vault.isInSyncLibrary() else { return end(.closed) }
             do {
                 try await sync.resumeFounding { [self] founding in
-                    if let grant, grant.isLive { return grant }
-                    let grant = try await authorize(.startSyncedLibrary, founding)
+                    if let grant = self.grant, grant.isLive { return grant }
+                    let grant = try await self.authorize(.startSyncedLibrary, founding)
                     self.grant = grant
                     return grant
                 }
@@ -255,8 +259,6 @@ final class SyncRestoreFlow: Identifiable {
                 throw error
             }
             try Task.checkCancellation()
-            // Somebody else may have given it up.
-            guard try sync.vault.syncBinding()?.isMember == true else { return end(.closed) }
             phase = .restored
             letGo()
         }
@@ -313,11 +315,17 @@ final class SyncRestoreFlow: Identifiable {
     func managementSessionEnded() { end(.managementSessionEnded) }
 
     private func end(_ reason: End) {
+        let isReplacing = phase == .replacing
         switch phase {
         case .ended, .restored: return
         default: phase = .ended(reason)
         }
         failure = nil
+        // A swap that runs is let go on, and there is no other flow before it has ended.
+        if !isReplacing { stop() }
+    }
+
+    private func stop() {
         step?.cancel()
         if reader != nil { sync.stopReading() }
         letGo()
@@ -343,6 +351,8 @@ private extension SyncRestoreFlow.Failure {
         case SyncRestoreError.inLibrary: .refused(.inLibrary)
         case SyncRestoreError.nothingToRestore: .nothingToRestore
         case let unavailable as SyncUnavailable: .unavailable(unavailable.state)
+        // Nobody has cancelled the step, so the gate has, or what runs has been stopped.
+        case SyncTransportError.cancelled: .failed(.stalePermit)
         case let error as SyncTransportError: .failed(error)
         case let held as SyncHeldBack: .failed(held.reason)
         case SyncCoordinatorError.needsNewerVersion: .needsNewerVersion
@@ -360,16 +370,16 @@ extension DeviceCoordinator {
         guard managementSessionIsOpen() else { throw SyncEnrollmentRefusal.devices(.managementRequired) }
         guard let sync else { throw SyncEnrollmentRefusal.devices(.storageUnavailable) }
         guard syncPairing == nil, syncRestore == nil else { throw SyncEnrollmentRefusal.enrollmentOpen }
-        let phase: SyncRestoreFlow.Phase = try SyncEnrollmentRefusal.reading {
-            guard let binding = try vault.requireReadableSyncBinding(), !binding.hasEnded else { return .key }
+        let (phase, accountName): (SyncRestoreFlow.Phase, String?) = try SyncEnrollmentRefusal.reading {
+            guard let binding = try vault.requireReadableSyncBinding(), !binding.hasEnded else { return (.key, nil) }
             if binding.isMember { throw SyncEnrollmentRefusal.inLibrary }
             // It is settled later, because that takes CloudKit.
-            if try vault.unfinishedSyncJoin()?.consentEnds != nil { return .key }
+            if try vault.unfinishedSyncJoin()?.consentEnds != nil { return (.key, nil) }
             // A founding for the first Add goes on with that one.
             guard try binding.founder != nil && vault.syncEnrollment() == nil else { throw SyncEnrollmentRefusal.unfinished }
-            return .foundingStopped
+            return (.foundingStopped, binding.userRecordName)
         }
-        let flow = SyncRestoreFlow(self, sync: sync, at: phase, renameSuffix: renameSuffix)
+        let flow = SyncRestoreFlow(self, sync: sync, at: phase, accountName: accountName, renameSuffix: renameSuffix)
         syncRestore = flow
         return flow
     }

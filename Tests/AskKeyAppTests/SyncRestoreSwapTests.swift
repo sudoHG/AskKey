@@ -64,6 +64,79 @@ final class SyncRestoreSwapTests: SyncRestoreSwapTestCase {
         XCTAssertEqual(try vault.syncBinding()?.isMember, true)
     }
 
+    /// What one credential is, with every byte of its value.
+    private struct Content: Equatable {
+        let value: CredentialComponentValue?
+        var group: String?
+        var permission = CredentialPermission.ask, isRecycled = false
+    }
+
+    private func contents(_ mac: Mac) throws -> [String: Content] {
+        let store = try mac.vault.store, rows = try store.db.read { try CredentialRecord.fetchAll($0) }
+        return try rows.reduce(into: [:]) { contents, row in
+            let credential = try row.snapshotCredential(key: store.requireCredentialAuthenticationKey(), validating: false)
+            contents[credential.name] = Content(value: credential.components.first?.value, group: credential.groupName,
+                                                permission: credential.permission, isRecycled: row.deletedAt != nil)
+        }
+    }
+
+    /// Everything that a library can hold goes to R, and from R's new library, with a key of that one, to another Mac. So the
+    /// new library has the content too, and not only as many records.
+    func testAnotherMacRestoresFromTheNewLibrary() async throws {
+        let macs = try await restorable("A", "B"), a = macs[0], b = macs[1]
+        let block = Data((0..<1_024).map { UInt8(truncatingIfNeeded: $0 * 7) })
+        var bytes = Data()
+        for _ in 0..<5_100 { bytes.append(block) }
+        try a.create("SYNTHETIC-ONE", permission: .allowed, group: "SYNTHETIC-TEAM")
+        try a.create("SYNTHETIC-HIDDEN", permission: .hidden)
+        for name in ["SYNTHETIC-BIN", "SYNTHETIC-TWO-SIDES"] { try a.create(name) }
+        try a.recycle("SYNTHETIC-BIN")
+        try a.vault.createCredentialGroup("SYNTHETIC-EMPTY", using: .allow)
+        _ = try a.vault.createFileCredential(.init(
+            name: "SYNTHETIC-FILE", snapshot: .init(originalFilename: "synthetic.bin", bytes: bytes), environmentVariable: "FILE_PATH",
+            permission: .ask), using: .allow)
+        for _ in 0..<2 { for mac in macs { try await mac.sync() } }
+        for mac in macs { try mac.change("SYNTHETIC-TWO-SIDES", to: "synthetic-\(mac.name)") }
+        for _ in 0..<2 { for mac in macs { try await mac.sync() } }
+        XCTAssertEqual(try b.vault.syncConflicts().count, 1)
+
+        let app = try await openApp(), flow = try begin(), preview = try await previewed(flow)
+        XCTAssertEqual([preview.credentials, preview.openConflicts, preview.missing, preview.needsUpdate], [6, 1, 0, 0])
+        await flow.restore()
+        assertIsRestored(flow)
+        let expected: [String: Content] = [
+            "SYNTHETIC-ONE": .init(value: .text("synthetic-value"), group: "SYNTHETIC-TEAM"),
+            "SYNTHETIC-HIDDEN": .init(value: .text("synthetic-value"), permission: .hidden),
+            "SYNTHETIC-BIN": .init(value: .text("synthetic-value"), isRecycled: true),
+            "SYNTHETIC-FILE": .init(value: .file(filename: "synthetic.bin", bytes: bytes)),
+            "SYNTHETIC-TWO-SIDES": .init(value: .text("synthetic-A")),
+            "SYNTHETIC-TWO-SIDES (from B)": .init(value: .text("synthetic-B")),
+        ]
+        let restored = try contents(app.mac)
+        XCTAssertTrue(restored == expected, "\(restored.keys.sorted())")
+        XCTAssertEqual(try app.mac.vault.listCredentialGroups(), ["SYNTHETIC-EMPTY", "SYNTHETIC-TEAM"])
+
+        var key = ""
+        let person = SyncRecoveryPerson(at: app.mac, services: app) { key = $0 }
+        try await person.carryOut(person.creation)
+        try await until("the new library has everything") { app.status?.restoredLibrary != nil }
+        let third = services(on: try mac("S"))
+        try third.mac.storeIdentity()
+        await third.launch()
+        let next = try third.devices.beginSyncRestore { "\($0) \($1)" }
+        next.key = key
+        await next.find()
+        guard case .library(let found) = next.phase else { return XCTFail("\(next.phase), \(String(describing: next.failure))") }
+        XCTAssertNotEqual(found.libraryID, Mac.libraryID)
+        XCTAssertEqual([found.credentials, found.openConflicts, found.missing, found.needsUpdate], [6, 0, 0, 0])
+        next.showPreview()
+        await next.restore()
+        XCTAssertEqual(next.phase, .restored, "\(String(describing: next.failure))")
+        let again = try contents(third.mac)
+        XCTAssertTrue(again == expected, "\(again.keys.sorted())")
+        XCTAssertEqual(try third.mac.vault.listCredentialGroups(), ["SYNTHETIC-EMPTY", "SYNTHETIC-TEAM"])
+    }
+
     /// A fork is decided before there is a preview, and nobody has to authenticate for it.
     func testAForkIsChosenFirst() async throws {
         let macs = try await restorable("A", "B"), a = macs[0], b = macs[1], c = try mac("C"), d = try mac("D")

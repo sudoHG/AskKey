@@ -59,6 +59,88 @@ extension SyncRestoreSwapTests {
         try await assertItIsOffered("everything is there")
     }
 
+    /// Apple has lost something of the new library, or all of it, and nobody has put it back yet.
+    func testNoOfferWhileTheNewLibraryIsDamaged() async throws {
+        let library = try await offered(), names = server.records(in: library).map(\.name)
+        let item = try XCTUnwrap(names.first { $0.hasPrefix("i_") }), looks = app.log.count(.read)
+        // A read of the whole zone does not name it, and nobody hears whether it is there.
+        server.withhold(from: "R") { $0 == item }
+        server.expireChangeTokens(in: library)
+        app.mac.transport.failNext(.missingRecords, with: .other)
+        app.sync.hintReceived()
+        try await until("a look has failed") { app.log.count(.read) > looks }
+        await settle(app)
+        XCTAssertEqual(app.status?.repairCount, 0)
+        XCTAssertNil(app.status?.restoredLibrary)
+        await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await self.delete() }
+        server.release(to: "R")
+        // A hint is heard ten seconds after the last one.
+        app.mac.clock.advance(by: 10)
+        app.sync.hintReceived()
+        try await assertItIsOffered("it is there")
+
+        app.log.onSend { _ in .init(error: .other, isSaved: false) }
+        server.deleteRecord(named: item, in: library)
+        app.mac.clock.advance(by: 10)
+        app.sync.hintReceived()
+        try await until("a record is missing") { app.status?.repairCount == 1 }
+        XCTAssertEqual(app.status?.waitingCount, 0)
+        XCTAssertNil(app.status?.restoredLibrary)
+        await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await self.delete() }
+        app.log.onSend(nil)
+        app.mac.clock.advance(by: 3_600)
+        app.sync.hintReceived()
+        try await assertItIsOffered("it is whole again")
+
+        server.deleteZone(library)
+        app.mac.clock.advance(by: 10)
+        app.sync.hintReceived()
+        try await until("the library is missing") { app.status?.fetchFailure == .zoneMissing }
+        XCTAssertNil(app.status?.restoredLibrary)
+        await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await self.delete() }
+        XCTAssertEqual(server.libraries, [Mac.libraryID])
+        XCTAssertEqual(app.log.count(.deleteZone), 0)
+    }
+
+    /// CloudKit has the Found of the new library, and nothing else of it.
+    func testTheOldLibraryStaysWhileTheNewOneIsFounded() async throws {
+        _ = try await library()
+        let app = try await openApp(), flow = try begin()
+        _ = try await previewed(flow)
+        var hold: InMemorySyncTransport.Hold?
+        app.prepare { _ in hold = app.hold(.send, at: .reply) }
+        let restoring = Task { await flow.restore() }
+        try await until("the Found is sent") { hold != nil }
+        await hold?.reached()
+        try await interrupt(.gate)
+        await hold?.release()
+        await restoring.value
+        try await goOn(after: .gate)
+        XCTAssertEqual(try app.mac.vault.syncBinding()?.isMember, false)
+        await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await self.delete() }
+        XCTAssertEqual(server.libraries.count, 2)
+        XCTAssertEqual(app.log.count(.deleteZone), 0)
+        await flow.proceed()
+        assertIsRestored(flow)
+    }
+
+    /// The consent is good for the management session in which it was given, also if the deletion has to wait for a fetch.
+    func testADeletionThatWaitsForTooLong() async throws {
+        _ = try await offered()
+        let hold = app.hold(.fetch)
+        app.sync.hintReceived()
+        await hold.reached()
+        let deleting = Task { try await self.delete() }
+        try await until("it waits") { app.script.authenticationReasons.last == Self.deleting && SessionPolicy.isIdleExpiryHeld }
+        app.mac.vault.endManagementSession()
+        try app.mac.vault.beginManagementSession(using: .allow)
+        await hold.release()
+        await assertThrows(VaultError.managementAuthenticationRequired) { try await deleting.value }
+        XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
+        XCTAssertEqual(app.log.count(.deleteZone), 0)
+        try await assertItIsOffered()
+    }
+
     func testDeletingTheOldLibrary() async throws {
         let library = try await offered()
         app.script.authenticationResults = [.cancelled, .failed]

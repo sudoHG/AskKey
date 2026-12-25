@@ -81,10 +81,10 @@ extension SyncRestoreSwapTests {
     }
 
     /// This Mac has the library's credentials by then. The one consent holds as long as the flow, and after it the system asks
-    /// again, unless the Found was signed.
+    /// again, unless the Found is in CloudKit.
     func testAStopWhileTheNewLibraryIsFounded() async throws {
-        let points: [(call: InMemorySyncTransport.Call, at: InMemorySyncTransport.Hold.Point, isSigned: Bool)] = [
-            (.createZone, .request, false), (.createZone, .reply, false), (.send, .request, true), (.send, .reply, true),
+        let points: [(call: InMemorySyncTransport.Call, at: InMemorySyncTransport.Hold.Point, isFound: Bool)] = [
+            (.createZone, .request, false), (.createZone, .reply, false), (.send, .request, false), (.send, .reply, true),
         ]
         for point in points {
             for interruption in Interruption.allCases {
@@ -116,7 +116,7 @@ extension SyncRestoreSwapTests {
                 XCTAssertEqual(current.phase, .foundingStopped, name)
                 await current.proceed()
                 assertIsRestored(current, name)
-                let asksAgain = interruption.end != nil && !point.isSigned
+                let asksAgain = interruption.end != nil && !point.isFound
                 XCTAssertEqual(app.script.authenticationReasons, [Self.replacing] + (asksAgain ? [Self.founding] : []), name)
                 let founded = try await assertItIsFounded(with: [Self.one], name)
                 XCTAssertEqual(founded.rawValue, library, name)
@@ -146,34 +146,104 @@ extension SyncRestoreSwapTests {
             XCTAssertEqual(flow.phase, .foundingStopped)
             XCTAssertEqual(flow.failure, failure)
         }
+        // Sync asks for nothing in the half minute after a lost connection.
+        await flow.proceed()
+        XCTAssertEqual(flow.phase, .foundingStopped)
+        XCTAssertEqual(flow.failure, .failed(.networkUnavailable))
+        app.mac.clock.advance(by: 30)
         await flow.proceed()
         assertIsRestored(flow)
+        XCTAssertEqual(app.script.authenticationReasons, [Self.replacing] + Array(repeating: Self.founding, count: 3),
+                       "the last consent holds for the next try")
         try await assertItIsFounded(with: [Self.one])
     }
 
-    /// Closed while the swap itself runs, which nothing stops: the founding is there for the next flow.
-    func testClosingDuringTheSwap() async throws {
+    /// The library is founded in the account of the restore, so another one ends the flow that waits, also after a relaunch.
+    func testAnotherAccountEndsAFoundingThatWaits() async throws {
         _ = try await library()
-        let app = try await openApp(), flow = try begin(), keys = app.mac.library.keys
-        _ = try await previewed(flow)
-        keys.afterDeviceSave = {
-            guard $0 == .syncAllowRemote else { return }
-            keys.afterDeviceSave = nil
-            DispatchQueue.main.sync { MainActor.assumeIsolated {
-                XCTAssertEqual(flow.phase, .replacing)
-                XCTAssertFalse(flow.isCancellable)
-                flow.close()
-            } }
-        }
-        await flow.restore()
-        XCTAssertEqual(flow.phase, .ended(.closed))
-        XCTAssertEqual(try app.mac.credentials, [Self.one])
-        XCTAssertEqual(server.libraries, [Mac.libraryID])
+        let app = try await openApp(), first = try begin()
+        _ = try await previewed(first)
+        app.prepare { $0.failNext(.createZone, with: .networkUnavailable) }
+        await first.restore()
+        try await interrupt(.relaunch)
+        try await goOn(after: .relaunch)
+        let flow = try begin()
+        try await interrupt(.gate)
+        XCTAssertEqual(flow.phase, .foundingStopped)
+        try await goOn(after: .gate)
+        try await interrupt(.account)
+        XCTAssertEqual(flow.phase, .ended(.accountChanged))
+        XCTAssertNil(app.devices.syncRestore)
+        try await goOn(after: .account)
+        app.mac.clock.advance(by: 30)
         let next = try begin()
-        XCTAssertEqual(next.phase, .foundingStopped)
         await next.proceed()
         assertIsRestored(next)
         try await assertItIsFounded(with: [Self.one])
+    }
+
+    /// Something else gives the founding up while the flow waits, so there is nothing to go on with.
+    func testAFoundingThatIsGivenUp() async throws {
+        _ = try await library()
+        let app = try await openApp(), flow = try begin()
+        _ = try await previewed(flow)
+        app.prepare { $0.failNext(.createZone, with: .networkUnavailable) }
+        await flow.restore()
+        XCTAssertEqual(flow.phase, .foundingStopped)
+        let isGone = try await app.sync.endFounding()
+        XCTAssertTrue(isGone)
+        await flow.proceed()
+        XCTAssertEqual(flow.phase, .ended(.closed))
+        XCTAssertNil(app.devices.syncRestore)
+        XCTAssertEqual(try app.mac.credentials, [Self.one])
+        XCTAssertEqual(server.libraries, [Mac.libraryID])
+    }
+
+    /// Closed while the swap runs, before or after its commit: it goes on, and the founding is there for the next flow. Until it
+    /// has ended there is no other one.
+    func testClosingDuringTheSwap() async throws {
+        for isCommitted in [false, true] {
+            try await startOver()
+            _ = try await library()
+            let app = try await openApp(), flow = try begin(), keys = app.mac.library.keys
+            nonisolated(unsafe) let vault = app.mac.vault
+            _ = try await previewed(flow)
+            @Sendable func close() {
+                DispatchQueue.main.sync { MainActor.assumeIsolated {
+                    XCTAssertEqual(flow.phase, .replacing)
+                    XCTAssertFalse(flow.isCancellable)
+                    flow.close()
+                    XCTAssertEqual(flow.phase, .ended(.closed))
+                    XCTAssertTrue(app.devices.syncRestore === flow, "no other one begins")
+                } }
+            }
+            if !isCommitted {
+                keys.afterDeviceSave = {
+                    guard $0 == .syncAllowRemote else { return }
+                    keys.afterDeviceSave = nil
+                    close()
+                }
+            }
+            // The one after the commit, and not that of the read authentication.
+            let observer = NotificationCenter.default.addObserver(forName: .askKeyCredentialSnapshotDidChange, object: nil, queue: nil) { _ in
+                if isCommitted, (try? vault.syncBinding())??.founder != nil { close() }
+            }
+            await flow.restore()
+            NotificationCenter.default.removeObserver(observer)
+            let name = "committed: \(isCommitted)"
+            XCTAssertEqual(flow.phase, .ended(.closed), name)
+            XCTAssertNil(flow.failure, name)
+            XCTAssertNil(app.devices.syncRestore, name)
+            XCTAssertFalse(SessionPolicy.isIdleExpiryHeld, name)
+            XCTAssertEqual(try app.mac.credentials, [Self.one], name)
+            XCTAssertEqual(server.libraries, [Mac.libraryID], name)
+            let next = try begin()
+            XCTAssertEqual(next.phase, .foundingStopped, name)
+            await next.proceed()
+            assertIsRestored(next, name)
+            XCTAssertEqual(app.script.authenticationReasons, [Self.replacing, Self.founding], name)
+            try await assertItIsFounded(with: [Self.one], name)
+        }
     }
 
     // MARK: The reader and the coordinator

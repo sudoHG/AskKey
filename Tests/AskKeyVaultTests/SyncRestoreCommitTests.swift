@@ -356,10 +356,11 @@ final class SyncRestoreCommitTests: SyncMergeTestCase {
         keys.deviceItemFailure = nil
         XCTAssertEqual(try rows(library), before, "Use Allow from other Macs")
         try assertAccess(access, stands: true, library, "Use Allow from other Macs")
-        XCTAssertEqual(changes.count, 0)
+        let tries = steps.count + 1
+        XCTAssertEqual(changes.count, tries, "each has turned read authentication on, and nothing else")
 
         try commit(library, macs, preview, inventory)
-        XCTAssertEqual(changes.count, 1)
+        XCTAssertEqual(changes.count, tries + 2)
         XCTAssertEqual(try shown(library), ["SYNTHETIC-ONE": .used("synthetic-1"), "SYNTHETIC-TWO": .used("synthetic-2"),
                                             "SYNTHETIC-BIN": .recycled()])
         try assertAccess(access, stands: false, library, "restored")
@@ -489,16 +490,30 @@ final class SyncRestoreCommitTests: SyncMergeTestCase {
         let (library, macs) = try await makeRestoring()
         let vault = library.vault, session = try XCTUnwrap(vault.managementSessionID)
         try local(library, "SYNTHETIC-HERE", "synthetic-here")
+        try vault.updateReadApprovalAuthentication(false, using: .allow)
         let inventory = try scan(library, macs, [remote(macs, "SYNTHETIC-THERE", "synthetic-there")])
         let preview = try vault.previewSyncRestore(inventory), before = try rows(library)
         vault.endManagementSession()
         try vault.beginManagementSession(using: .allow)
         XCTAssertThrowsError(try commit(library, macs, preview, inventory, session: session)) { XCTAssertTrue($0 is VaultError) }
+        XCTAssertFalse(try vault.agentAccessPolicyState().policy.readApprovalAuthentication, "nothing has begun")
         let other = SyncAccountPermit(try macs.access.permit(), userRecordName: "synthetic-other")
         XCTAssertThrowsError(try commit(library, macs, preview, inventory, under: other)) {
             XCTAssertEqual($0 as? SyncTransportError, .stalePermit)
         }
         XCTAssertEqual(try rows(library), before)
+    }
+
+    /// Reading for a preview ends with its task. A swap that has begun does not.
+    func testACancelledTaskDoesNotEndTheSwap() async throws {
+        let (library, macs) = try await makeRestoring()
+        try local(library, "SYNTHETIC-HERE", "synthetic-here")
+        let inventory = try scan(library, macs, [remote(macs, "SYNTHETIC-THERE", "synthetic-there")])
+        let preview = try library.vault.previewSyncRestore(inventory)
+        withUnsafeCurrentTask { $0?.cancel() }
+        XCTAssertThrowsError(try library.vault.previewSyncRestore(inventory)) { XCTAssertTrue($0 is CancellationError) }
+        try commit(library, macs, preview, inventory)
+        XCTAssertEqual(try shown(library), ["SYNTHETIC-THERE": .used("synthetic-there")])
     }
 
     // MARK: The old library

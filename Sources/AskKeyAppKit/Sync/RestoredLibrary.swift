@@ -14,19 +14,23 @@ extension SyncTransport {
 }
 
 /// The library that a restore has brought here stays in iCloud (credential-sync spec → Recovery key, rotation and restore).
-/// `SyncStatus.restoredLibrary` offers to delete it once iCloud has a complete copy without it.
+/// `SyncStatus.restoredLibrary` offers to delete it once iCloud has a complete copy without it, as far as this Mac knows.
 extension SyncCoordinator {
-    /// Everything here has been sent, and the new recovery key is saved, or the person has declined one.
+    /// This Mac is a member of the new library, whose last fetch was applied. Everything here has been sent, no record there
+    /// needs a repair or has still to be looked for, and the new recovery key is saved, or the person has declined one.
     func restoredLibrary(_ sends: SyncOutboundStatus) throws -> SyncRestoredLibrary? {
-        guard let binding = try vault.syncBinding(), let library = binding.restored, binding.offersRecoveryKey != true,
-              sends.waiting.isEmpty, sends.unreadableCount == 0, let pass, pass.update.ended == nil else { return nil }
+        guard let binding = try vault.syncBinding(), let library = binding.restored, binding.isMember, binding.offersRecoveryKey != true,
+              isApplied, sends.waiting.isEmpty, sends.unreadableCount == 0, let pass, pass.update.ended == nil,
+              sending.unnamed.isEmpty, try repairCounts.waiting == 0 else { return nil }
         guard pass.chain.state.recoveryKey != nil else { return library }
         return try recoveryKey.map { $0.isInCloud && !$0.isUnsaved } == true ? library : nil
     }
 
-    /// Deletes it, while it is offered. This Mac's own library stays as it is.
-    func deleteRestoredLibrary(_ library: SyncID) async throws {
+    /// Deletes it, if it still is offered once its turn has come, and if the management session is still the one in which the
+    /// person has authenticated. This Mac's own library stays as it is.
+    func deleteRestoredLibrary(_ library: SyncID, session: UInt64) async throws {
         try await serialized { (turn: borrowing Turn) in
+            guard self.vault.managementSessionID == session else { throw VaultError.managementAuthenticationRequired }
             guard try self.restoredLibrary(self.vault.syncOutboundStatus(writer: self.counters.device))?.libraryID == library else {
                 throw SyncCoordinatorError.changeNoLongerApplies
             }
@@ -46,9 +50,12 @@ extension SyncServices {
     /// offered again.
     func deleteRestoredLibrary(_ library: SyncID, authenticate: @escaping @MainActor (String, [String]) async -> ManagementAuthenticationResult)
         async throws {
-        try await SyncSignatureAuthorization(vault: vault, authenticate: authenticate)
+        let session = try await SyncSignatureAuthorization(vault: vault, authenticate: authenticate)
             .consent(reason: ManagementAuthenticationAction.deleteSyncedLibrary.reasonKey)
-        try await withCoordinator { try await $0.deleteRestoredLibrary(library) }
+        // A fetch may have to end first.
+        let hold = SessionPolicy.holdIdleExpiry()
+        defer { hold.release() }
+        try await withCoordinator { try await $0.deleteRestoredLibrary(library, session: session) }
         try keepRestoredLibrary(library)
     }
 }
