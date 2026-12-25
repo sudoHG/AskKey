@@ -8,6 +8,8 @@ package struct SyncWrapEpochs: Equatable, Sendable {
     package var items: Set<UInt32> = []
     /// Of each last head read, by admission.
     package var heads: [SyncDigest: UInt32] = [:]
+    /// Of the heads that this Mac has sent since its last one read, by admission: its record may be under any of them.
+    package var sentHeads: [SyncDigest: [UInt32]] = [:]
     /// Nothing here stands for a record without saying its epoch. Otherwise that may be any.
     package var isCertain = true
 }
@@ -50,7 +52,8 @@ extension Vault {
 
     /// The epochs of all that this Mac knows to be in CloudKit, or may be: for each item of `libraryID` the record last seen
     /// there, the applied version and the open conflict sides; every held version, unless it is decided and the item's record
-    /// is known; every staged record; and every version built here that is not confirmed.
+    /// is known; every staged record; and every version built here that is not confirmed, with each epoch that a send of it, or
+    /// of one that it replaced, has used.
     ///
     /// Not certain while a row of any of these does not open, or while a record is set aside, because that one keeps no
     /// epoch. A replaced version, which stays as a fallback, is not in CloudKit any more.
@@ -68,7 +71,7 @@ extension Vault {
             try tables.forEachRecord { id, record in
                 guard let payload = record?.payload else { return epochs.isCertain = false }
                 try certain {
-                    if let server = payload.server, try payload.applied.map({ try $0.version().libraryID == libraryID }) ?? true {
+                    if let server = payload.server, server.library == libraryID.rawValue {
                         epochs.items.insert(server.wrapEpoch)
                         seen.insert(id)
                     }
@@ -82,7 +85,10 @@ extension Vault {
                 }
             }
             for built in try tables.builtVersions() {
-                try certain { if try built.value.version().libraryID == libraryID { epochs.items.insert(built.value.epoch) } }
+                try certain {
+                    guard try built.value.version().libraryID == libraryID else { return }
+                    epochs.items.formUnion([built.value.epoch] + (built.value.sentEpochs ?? []))
+                }
             }
             if try !tables.unreadableHolds().isEmpty || !tables.refusedOutboundItems().isEmpty { epochs.isCertain = false }
             // Statements, the tip and recovery envelopes name no epoch. A record without a valid name may be anything.
@@ -101,7 +107,7 @@ extension Vault {
             }
             let setAside = try String.fetchAll(tables.db, sql: #"SELECT "record_name" FROM "sync_set_aside""#)
             if setAside.contains(where: hasEpoch) { epochs.isCertain = false }
-            epochs.heads = try tables.headEpochs()
+            (epochs.heads, epochs.sentHeads) = (try tables.headEpochs(), try tables.sentHeadEpochs())
             return epochs
         }
     }

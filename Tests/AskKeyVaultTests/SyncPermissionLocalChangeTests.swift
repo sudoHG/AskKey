@@ -151,7 +151,7 @@ final class SyncPermissionLocalChangeTests: SyncPermissionTestCase {
         try library.applyRemote(id, .allowed)
         XCTAssertEqual(try library.state(id).base, .allowed)
         XCTAssertEqual(try library.agent(id), .unavailable)
-        XCTAssertTrue(try library.state(id).needsHiddenPublished(over: .allowed), "Hidden is published over it")
+        XCTAssertTrue(try library.state(id).hasHideIntent, "Hidden is published over it")
         XCTAssertEqual(try library.state(id).publishing(.allowed), .hidden)
         // Both toggles leave the row Hidden.
         try vault.turnOffSyncAllowRemote(libraryID: library.libraryID)

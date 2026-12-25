@@ -143,8 +143,14 @@ package struct SyncBuiltVersion: Codable, Equatable, Sendable {
     package var choosesPermission: Bool? = nil
     /// It has been handed to the transport, so CloudKit may have it, whatever the send said.
     package var handedOver: Bool? = nil
+    /// The epochs that a send has sealed it under, or one that it replaced. CloudKit's copy may be under any of them.
+    package var sentEpochs: [UInt32]? = nil
     /// CloudKit refused its record for its size, sent alone. The same bytes are never sent again.
     package var refused: Bool? = nil
+    /// This Mac's entry in the vector of what it was built on, as far as CloudKit had confirmed that (`baseVector`).
+    package var baseCounter: UInt64? = nil
+    /// The versions that it replaced and that CloudKit may have (`OutboundReplacing.swift`).
+    package var replaced: [SyncReplacedVersion]? = nil
 
     package func version() throws -> SyncItemVersion {
         guard let version = try? SyncItemVersion(bytes: bytes) else {

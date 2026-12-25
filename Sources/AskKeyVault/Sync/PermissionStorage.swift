@@ -10,6 +10,8 @@ package struct SyncServerRecord: Codable, Equatable, Sendable {
     package let systemFields: Data
     package let version: SyncVersionReference
     package let wrapEpoch: UInt32
+    /// The library that the record is in. The row stays when this Mac joins another one.
+    package let library: Data?
 
     /// Nil when the item carries no system fields.
     init?(_ item: SyncInboundItem) {
@@ -17,6 +19,7 @@ package struct SyncServerRecord: Codable, Equatable, Sendable {
         self.systemFields = systemFields
         version = SyncVersionReference(item.version)
         wrapEpoch = item.wrapEpoch
+        library = item.version.libraryID.rawValue
     }
 }
 
@@ -64,8 +67,11 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
     /// here, several such branches' vectors merged, or the earlier marker alone when they do not merge (#467 Fable
     /// R1-1, R1-2, `awaitResolution`). No site fulfils the Hide intent while it is
     /// set, so a conflicting side offered again or a local change publishing nothing never ends it before the resolution
-    /// decides at its apply; a version that dominates it, applied or confirmed here, clears it (`ConflictClose.swift`).
+    /// decides at its apply. A version that dominates it clears it, and so does the resolution (`awaitedCleanups`); one
+    /// of this Mac's own by what it was built on, not by the new entry it names (`SyncItemRecord.awaitsResolution`).
     package var awaitedResolution: SyncVersionReference?
+    /// The cleanups that closed those branches, each until its resolution or a successor of it is here.
+    package var awaitedCleanups: [SyncAwaitedCleanup]?
     /// On an original record: the versions whose restriction applied alone while a freeze held their content, their
     /// vectors merged. A version built here that dominates it took them all in, so its confirmation ends
     /// `SyncPermissionState.restricted` (#467 Astra R1-1 = Fable R1-3). Nil while `restricted` is set means some of
@@ -84,6 +90,23 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         return try encoder.encode(self)
+    }
+}
+
+/// A cleanup that closed a branch here before its resolution applied (`SyncRecordPayload.awaitedCleanups`). The resolution
+/// names the same pair, and every version whose vector covers the cleanup's was built on that resolution.
+package struct SyncAwaitedCleanup: Codable, Equatable, Sendable {
+    let resolves: [Data]
+    let version: SyncVersionReference
+
+    init(_ cleanup: SyncItemVersion) {
+        (resolves, version) = (cleanup.resolves.map(\.rawValue), SyncVersionReference(cleanup))
+    }
+
+    func follows(_ version: SyncItemVersion, seen: SyncVersionVector?) -> Bool {
+        if !resolves.isEmpty, version.resolves.map(\.rawValue) == resolves { return true }
+        guard let seen, let cleanup = try? self.version.vector() else { return false }
+        return seen.covers(cleanup)
     }
 }
 

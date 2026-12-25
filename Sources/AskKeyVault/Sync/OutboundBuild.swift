@@ -60,6 +60,17 @@ package enum SyncWriterCap {
         return header + 2 + vectorCount * 24 + 1 + resolvesCount * 32 + 2 + 4 + contentCount + pairByteCount
     }
 
+    /// Whether the body of such a version goes into an asset, which may take long to upload.
+    static func usesAsset(vectorCount: Int, resolvesCount: Int, contentCount: Int) -> Bool {
+        usesAsset(innerCount: innerCount(vectorCount: vectorCount, resolvesCount: resolvesCount, contentCount: contentCount))
+    }
+
+    static func usesAsset(innerCount: Int) -> Bool { SyncSealing.usesAsset(sealedCount: sealedCount(innerCount: innerCount)) }
+
+    static func sealedCount(innerCount: Int) -> Int {
+        (SyncSealing.paddedCount(innerCount: innerCount) ?? SyncSealing.maximumPaddedCount) + SyncSealing.overhead
+    }
+
     static func fits(vectorCount: Int, contentCount: Int) -> Bool {
         innerCount(vectorCount: vectorCount, resolvesCount: 0, contentCount: contentCount) + reserve <= paddedCount - 4
     }
@@ -97,6 +108,9 @@ struct SyncBuildPlan {
     /// permission.
     var withoutRevision = false
     var choosesPermission = false
+    /// The intent that a restriction-only version leaves behind when it replaces a version awaiting confirmation: what
+    /// that one carried goes back into it.
+    var keeps: SyncIntent?
 }
 
 /// Building at send time (credential-sync spec → Sending → Intents, Counters; Restriction-only
@@ -105,7 +119,8 @@ struct SyncBuildPlan {
 /// counter; signs; stores the built version and clears the intent, in one transaction per version. A
 /// frozen Mac, an item with a hold or collision open, and content over the writer's cap or refused by
 /// a reader publish only a restriction (`OutboundRestriction.swift`), and their intent stays. An item
-/// with a version awaiting confirmation, or with a hold that stops every build, builds nothing.
+/// with a hold that stops every build builds nothing. A version awaiting confirmation stops none: what
+/// is built replaces it (`OutboundReplacing.swift`).
 extension Vault {
     /// Builds every version due, in queue order, and returns them for the send. When an item fails, the others
     /// still build, and the first failure is thrown at the end; `syncSendsDue()` then lists what was built.
@@ -142,6 +157,8 @@ extension Vault {
             candidates += try tables.heldCandidates()
             candidates += try tables.hiddenRepublishCandidates(now: now)
             candidates += try tables.conflictCandidates()
+            // A frozen Mac sends no content, so what a version built before the freeze restricts goes out alone.
+            if context.frozen { candidates += try tables.builtVersions().map { try $0.value.version().itemID } }
             var seen = Set<SyncID>()
             return candidates.filter { seen.insert($0).inserted }
         }
@@ -193,13 +210,12 @@ extension SyncTables {
         // A version awaiting confirmation that a conflict on the original meets is never confirmed: CloudKit
         // holds the other side, so it becomes this Mac's branch first (`ConflictBuild.swift`).
         if let plan = try conflictPlan(record, writer: writer, frozen: frozen) { return plan }
-        guard try !awaitsConfirmation(record) else { return nil }
-        guard let queued = try pendingIntent(itemID) else {
-            var republish = try hiddenRepublish(record, now: now)
-            republish?.choosesPermission = true
-            return republish
-        }
-        let intent = queued.value
+        let queued = try pendingIntent(itemID), awaited = try awaitedVersion(record)
+        if queued == nil, awaited == nil { return try hiddenRepublish(record, now: now) }
+        // A version that awaits confirmation, and no change since: the send offers it again.
+        if queued == nil, !frozen { return nil }
+        // Any later change replaces it.
+        guard let intent = try awaited.map({ try unsentChange(record, queued?.value, over: $0) }) ?? queued?.value else { return nil }
         // Keep Both saves the new item before the resolution (`ResolutionPlan.swift`).
         if try waitsForNewItem(record, intent: intent) { return nil }
         let base = try intent.base?.vector()
@@ -208,7 +224,7 @@ extension SyncTables {
             // Groups confer no authority: they wait while frozen, and a conflict is the resolution's.
             guard !frozen, (record.payload.conflicts ?? []).isEmpty, let revision = intent.revision else { return nil }
             return SyncBuildPlan(itemID: itemID, kind: .group, base: base, contentFormat: SyncItemVersion.contentFormat,
-                                 content: revision, restrictionOnly: false, clears: queued.sequence, resolves: resolves)
+                                 content: revision, restrictionOnly: false, clears: queued?.sequence, resolves: resolves)
         }
         // Only a delete builds for a credential deleted here for good.
         if intent.action != .delete, try record.payload.deleted == true || !rowExists(record) { return nil }
@@ -218,7 +234,8 @@ extension SyncTables {
         let waits: Bool
         if intent.resolves != nil {
             waits = try blocksResolution(record)
-        } else if try isCoveringIntent(intent) {
+        } else if try awaited?.restrictionOnly == false || isCoveringIntent(intent) {
+            // What replaces a version may go where that one could.
             waits = try blocksCovering(record)
         } else {
             waits = try hasOpenDecision(record)
@@ -227,21 +244,30 @@ extension SyncTables {
             if intent.action == .delete {
                 return SyncBuildPlan(itemID: itemID, kind: .credential, base: base,
                                      contentFormat: SyncItemVersion.tombstoneFormat, content: Data(), restrictionOnly: false,
-                                     clears: queued.sequence, resolves: resolves, decision: intent.decision)
+                                     clears: queued?.sequence, resolves: resolves, decision: intent.decision)
             }
+            let vectorCount = SyncWriterCap.vectorCount(base: base, writer: writer)
             if let content = try encodedContent(intent, record: record), Self.isValidContent(content),
-               SyncWriterCap.fits(vectorCount: SyncWriterCap.vectorCount(base: base, writer: writer),
-                                  contentCount: content.count) {
+               SyncWriterCap.fits(vectorCount: vectorCount, contentCount: content.count) {
+                if SyncWriterCap.usesAsset(vectorCount: vectorCount, resolvesCount: resolves.count, contentCount: content.count) {
+                    // The restriction goes first, and the content once CloudKit has that.
+                    switch try restriction(record, change: intent, rule: .beforeContent, now: now) {
+                    case .build(let plan): return plan
+                    case .awaitsConfirmation: return nil
+                    case .none: break
+                    }
+                }
                 return SyncBuildPlan(itemID: itemID, kind: .credential, base: base,
                                      contentFormat: SyncItemVersion.contentFormat, content: content, restrictionOnly: false,
-                                     clears: queued.sequence, resolves: resolves, decision: intent.decision,
+                                     clears: queued?.sequence, resolves: resolves, decision: intent.decision,
                                      withoutRevision: intent.revision == nil,
                                      choosesPermission: intent.choosesPermission == true)
             }
         }
-        var restricted = try restriction(record, intent: intent, now: now)
-        restricted?.choosesPermission = intent.choosesPermission == true
-        return restricted
+        guard case .build(let plan) = try restriction(record, change: intent, rule: frozen ? .frozen : .undecided, now: now) else {
+            return nil
+        }
+        return plan
     }
 
     /// The content a full build of a credential intent carries: its revision, or its base version's
@@ -275,12 +301,6 @@ extension SyncTables {
         }
     }
 
-    /// Whether a version built here awaits confirmation and no applied arrival has superseded it.
-    private func awaitsConfirmation(_ record: SyncItemRecord) throws -> Bool {
-        guard let built = try builtVersion(record.itemID)?.value.version() else { return false }
-        return try ownVersion(record)?.digest == built.digest
-    }
-
     private func rowExists(_ record: SyncItemRecord) throws -> Bool {
         guard let id = record.credentialID else { return false }
         return try CredentialRecord.exists(db, key: id)
@@ -304,12 +324,18 @@ extension SyncTables {
             writerAdmission: context.writerAdmission, firstEpoch: context.epoch, writtenAt: now, vector: vector,
             resolves: plan.resolves.sorted(), contentFormat: plan.contentFormat, content: plan.content,
             identity: context.identity)
+        let superseded = try builtVersion(plan.itemID)
         let built = SyncBuiltVersion(bytes: version.bytes, epoch: context.epoch, restrictionOnly: plan.restrictionOnly,
                                      decision: plan.decision, withoutRevision: plan.withoutRevision ? true : nil,
-                                     choosesPermission: plan.choosesPermission ? true : nil)
-        if let superseded = try builtVersion(plan.itemID) { try deleteOutbound(sequence: superseded.sequence) }
+                                     choosesPermission: plan.choosesPermission ? true : nil,
+                                     sentEpochs: superseded?.value.sentEpochs,
+                                     // CloudKit never confirmed the version replaced, so what that one was built on counts.
+                                     baseCounter: superseded.map { $0.value.baseCounter } ?? plan.base?.counter(for: me),
+                                     replaced: try superseded?.value.unconfirmed())
+        if let superseded { try deleteOutbound(sequence: superseded.sequence) }
         try saveBuilt(built, itemID: plan.itemID)
         if let sequence = plan.clears { try deleteOutbound(sequence: sequence) }
+        if let kept = plan.keeps { try saveIntent(kept) }
         try republishDominatedBranches(of: version)
         return built
     }

@@ -18,8 +18,9 @@ enum SyncSentRecord {
 /// What becomes of each record of a batch (credential-sync spec → Transport seam). Every write is under the permit of
 /// the turn that sent it, so an answer that comes after its end changes nothing here.
 extension SyncCoordinator {
-    /// Returns whether the cycle goes on. `epoch` is the one that the batch was sealed under.
-    func settle(_ outcomes: [SyncRecordName: SyncSendOutcome], of sent: [SyncSentRecord], under epoch: UInt32,
+    /// Returns whether the cycle goes on. `epoch` is the one that the batch was sealed under, and `hasYielded` says that the
+    /// call was cancelled for something that goes before it.
+    func settle(_ outcomes: [SyncRecordName: SyncSendOutcome], of sent: [SyncSentRecord], under epoch: UInt32, hasYielded: Bool,
                 _ permit: SyncPermit) async throws -> Bool {
         noteSend(outcomes)
         var goesOn = true, met: [(sent: SyncSentRecord, record: SyncFetchedRecord)] = []
@@ -37,7 +38,7 @@ extension SyncCoordinator {
                 // The next turn finds the wait and ends the cycle until then.
                 case .rateLimited, .networkUnavailable: break
                 // CloudKit may have it or not.
-                case .timedOut, .cancelled, .other: leave(record, error)
+                case .timedOut, .cancelled, .other: leave(record, error, hasYielded: hasYielded && error == .cancelled)
                 }
             }
         }
@@ -102,11 +103,11 @@ extension SyncCoordinator {
         }
     }
 
-    /// CloudKit may have the record or not. It is not sent again before the next scheduled fetch, and a head never is: a
-    /// fresh one replaces it.
-    private func leave(_ sent: SyncSentRecord, _ error: SyncTransportError) {
+    /// CloudKit may have the record or not. When it is sent again, `SyncSendState` says; a head never is: a fresh one
+    /// replaces it.
+    private func leave(_ sent: SyncSentRecord, _ error: SyncTransportError, hasYielded: Bool = false) {
         switch sent {
-        case .version(let send): sending.leaveUnanswered(send, error)
+        case .version(let send): sending.leaveUnanswered(send, error, hasYielded: hasYielded, at: clock.now())
         case .head: sending.restHead()
         }
     }

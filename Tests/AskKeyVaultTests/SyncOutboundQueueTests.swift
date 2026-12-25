@@ -219,12 +219,12 @@ final class SyncOutboundQueueTests: SyncConflictTestCase {
                 try library.vault.recordSyncExposures(try macs.state.exposures)
                 XCTAssertEqual(try names(), [])
             }
-            XCTAssertEqual(try library.vault.handOverSyncVersions([sent]), [sent.itemID])
+            XCTAssertEqual(try library.vault.handOverSyncVersions([sent], under: 1), [sent.itemID])
             if !departsFirst { try library.vault.recordSyncExposures(try macs.state.exposures) }
             let credential = try XCTUnwrap(record(library, sent.itemID)?.credentialID)
             XCTAssertEqual(try library.vault.syncCredentialsToChange().flatMap(\.entries).map(\.credentialID), [credential])
             // Once more, for a second try, changes nothing.
-            XCTAssertEqual(try library.vault.handOverSyncVersions([sent]), [sent.itemID])
+            XCTAssertEqual(try library.vault.handOverSyncVersions([sent], under: 1), [sent.itemID])
             XCTAssertEqual(try names().count, 1)
         }
     }
@@ -249,7 +249,7 @@ final class SyncOutboundQueueTests: SyncConflictTestCase {
             try $0.setState(.failing, try PropertyListEncoder().encode([fails: 1]))
         }
         try damage(library, damaged)
-        XCTAssertEqual(try vault.handOverSyncVersions(sends), [try item("kept")])
+        XCTAssertEqual(try vault.handOverSyncVersions(sends, under: 1), [try item("kept")])
         XCTAssertEqual(try vault.syncCredentialsToChange().flatMap(\.entries).map(\.name), ["SYNTHETIC-kept"])
         XCTAssertEqual(try queue(library, macs).map(\.itemID), [try item("kept")])
         XCTAssertNil(try vault.syncBuiltVersion(itemID: gone, digest: try XCTUnwrap(sends.first { $0.itemID == gone }).digest))

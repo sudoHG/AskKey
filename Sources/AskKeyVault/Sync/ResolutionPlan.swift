@@ -13,7 +13,8 @@ import GRDB
 /// An original keeps one plan per decided branch, so deciding a second branch loses no obligation of the first.
 /// The cleanup needs positive evidence (Astra R1-4, R2-2): the original's applied version, which CloudKit holds,
 /// covers both sides the plan decided, whether it is the resolution itself or a later version built on it, even
-/// one that a conflict turned the resolution into.
+/// one that a conflict turned the resolution into. A restriction that went before the resolution covers them too, and
+/// does not count (`isConfirmed`).
 package struct SyncResolutionPlan: Codable, Equatable, Sendable {
     package let originID: Data
     /// The branch the cleanup tombstone closes; nil when no branch carried either side.
@@ -107,14 +108,35 @@ extension SyncTables {
         return nil
     }
 
-    /// Whether CloudKit holds a version of the original that covers both sides the plan decided: its applied
-    /// version equals or dominates the plan's base, and no resolution of the plan is still unsent.
+    /// Whether the plan has a cleanup to build, now or once CloudKit has confirmed what goes before it. One whose branch
+    /// was never confirmed, or that another Mac has closed, owes none.
+    func owesCleanup(_ plan: SyncResolutionPlan) throws -> Bool {
+        guard plan.base != nil, let branchID = try plan.id(plan.branchID), try itemRecord(plan.origin) != nil,
+              let current = try itemRecord(branchID)?.payload.applied?.version() else { return false }
+        return current.meaning != .cleanup
+    }
+
+    /// Whether CloudKit holds what the plan decided: the original's applied version covers both sides, and is the
+    /// resolution, or nothing is on its way that may still carry the decision. The vector alone does not say so: a
+    /// restriction that goes before a resolution covers both sides as well, with the content from before.
     private func isConfirmed(_ plan: SyncResolutionPlan, on record: SyncItemRecord) throws -> Bool {
-        guard let base = try plan.base?.vector(), let applied = try record.payload.applied?.version() else { return false }
-        let pending: [Data]? = try pendingIntent(record.itemID)?.value.resolves
-        if pending == plan.resolves { return false }
-        let order = applied.vector.compare(base)
-        return order == .dominates || order == .equal
+        guard let base = try plan.base?.vector(), let applied = try record.payload.applied?.version(),
+              applied.vector.covers(base) else { return false }
+        return try applied.resolves.map(\.rawValue) == plan.resolves || !hasUnconfirmedDecision(record)
+    }
+
+    /// Whether something that CloudKit has not confirmed may carry a decision about the original: a resolution, whichever
+    /// pair it names, because a later one replaces the first and takes its decision along; any other version with content,
+    /// because an automatic resolution names no pair, and neither does the version that a Keep publishes in place of a
+    /// resolution, also while it is still to be built; or this Mac's branch, if a conflict turned the resolution into it.
+    /// None of them waits for a cleanup.
+    private func hasUnconfirmedDecision(_ record: SyncItemRecord) throws -> Bool {
+        if let waiting = try pendingIntent(record.itemID)?.value,
+           waiting.resolves != nil || waiting.revision != nil || waiting.action == .delete { return true }
+        if try awaitedVersion(record)?.restrictionOnly == false { return true }
+        guard let own = record.payload.ownBranch.flatMap(SyncID.init(rawValue:)), let branch = try itemRecord(own),
+              branch.payload.closed != true, branch.payload.applied == nil else { return false }
+        return try builtVersion(own) != nil
     }
 
     /// The sources of the decisions other branches of `original` carry, each decided on the original by its own

@@ -6,8 +6,9 @@ import Foundation
 extension SyncSchedule {
     /// This Mac has something new to send. A cycle that runs takes it along: each of its batches reads the queue again. So
     /// does the one that follows the fetch that runs. Otherwise one starts at once, and changes that come together share it.
-    /// While a wait is on, its fetch reads nothing and comes again at the wait's end.
-    func localChange() {
+    /// While a wait is on, its fetch reads nothing and comes again at the wait's end. What runs may have to end for it, which
+    /// the coordinator decides.
+    func localChange() async {
         guard !isStopped else { return }
         hasChange = true
         if cycle != nil {
@@ -15,6 +16,7 @@ extension SyncSchedule {
         } else if !isFetching {
             _ = start(beforeSend: true)
         }
+        await coordinator.noteChange()
     }
 
     /// A fetch has succeeded, so what it leaves to send may go. Whether that is anything, the coordinator knows.

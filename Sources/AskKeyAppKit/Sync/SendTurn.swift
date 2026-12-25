@@ -22,12 +22,13 @@ extension SyncCoordinator {
             self.sending.next = nil
             guard let scope = self.sendScope, let pass = self.pass else { return false }
             try self.build(pass, permit)
-            let queue = try self.vault.syncSendQueue(as: pass.update.admission, under: pass.chain.state.newestEpoch)
-                .filter { (scope == .everything || $0.restrictionOnly) && self.sending.mayOffer($0) }
+            let now = self.clock.now()
+            let queue = try self.sending.ordered(self.vault.syncSendQueue(as: pass.update.admission, under: pass.chain.state.newestEpoch)
+                .filter { (scope == .everything || $0.restrictionOnly) && self.sending.mayOffer($0, at: now) })
             let head = scope == .everything ? try self.headDue(pass) : nil
             guard head != nil || !queue.isEmpty else { return false }
             // Something is due. If a wait ends the cycle here or in this turn, the next one starts at the wait's end.
-            self.sending.next = self.clock.now()
+            self.sending.next = now
             if self.isWaiting { return false }
             do {
                 let goesOn = try await self.turn(queue, head, pass, permit)
@@ -83,15 +84,17 @@ extension SyncCoordinator {
         }
         let chosen = SyncOutboundBatch.records(from: queue)
         let taken = sends.filter { send in chosen.saves.contains { $0.name == send.name } }
-        // The last word before the transport: a decision or a deletion may have taken a version back since it was chosen.
-        let wanted = try permit.checked { try vault.handOverSyncVersions(taken) }
+        // The last word before the transport: a restriction, a deletion or a decision may have taken a version back since it
+        // was chosen. Nothing here waits between this and the call, so one recorded later finds the call and ends it.
+        let wanted = try permit.checked { try vault.handOverSyncVersions(taken, under: pass.chain.state.newestEpoch) }
         let sent = taken.filter { wanted.contains($0.itemID) }
         // Whatever took all of them back has announced itself, so the cycle goes round again for the rest. What cannot be
         // sealed rests, and the others are next.
         guard !sent.isEmpty else { return hasFailed }
         let batch = SyncOutboundBatch.records(from: chosen.saves.filter { record in sent.contains { $0.name == record.name } })
-        let outcomes = await transport.send(batch, permit: permit)
-        return try await settle(outcomes, of: sent.map(SyncSentRecord.version), under: pass.chain.state.newestEpoch, permit)
+        let (outcomes, hasYielded) = await carry(batch, sent, as: sent[0].restricts ? .restriction : .other, permit)
+        return try await settle(outcomes, of: sent.map(SyncSentRecord.version), under: pass.chain.state.newestEpoch,
+                                hasYielded: hasYielded, permit)
     }
 
     /// Nil when the item no longer has that version.

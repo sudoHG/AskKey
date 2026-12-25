@@ -139,9 +139,9 @@ extension SyncTestMac {
         try vault.permanentlyDeleteRecycledTextCredential(id: credential.id, expectedTag: self.credential(name).rowTag, using: .allow)
     }
 
-    /// Decides the only open conflict.
-    func decide(_ choice: SyncResolutionChoice) throws {
-        let conflicts = try vault.syncConflicts()
+    /// Decides the only open conflict, or the one of the credential `name`.
+    func decide(_ choice: SyncResolutionChoice, on name: String? = nil) throws {
+        let itemID = try name.map(item), conflicts = try vault.syncConflicts().filter { itemID == nil || $0.itemID == itemID }
         XCTAssertEqual(conflicts.count, 1)
         try vault.resolveSyncConflict(try XCTUnwrap(conflicts.first), choice: choice, renameSuffix: { "(copy \($0))" }, using: .allow)
     }
@@ -160,8 +160,25 @@ extension SyncTestMac {
     var isIdle: Bool { get throws { try vault.syncOutboundStatus(writer: identity.deviceID).waiting.isEmpty } }
 }
 
-/// The version that the server has of an item, as `mac` opens it.
 extension SyncCoordinatorTestCase {
+    func name(_ mac: SyncTestMac, _ credential: String) throws -> SyncRecordName { .item(try mac.item(credential)) }
+
+    /// A value whose record is an asset.
+    func large(_ letter: String = "x") -> String { String(repeating: letter, count: 1_000_000) }
+
+    /// Lets the others run until `condition` holds, and ends the test when it still does not after twenty seconds.
+    func until(_ what: String, line: UInt = #line, _ condition: () async throws -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(20)
+        while try await !condition() {
+            guard ContinuousClock.now < end else {
+                XCTFail("still waiting until \(what)", line: line)
+                throw CancellationError()
+            }
+            await Task.yield()
+        }
+    }
+
+    /// The version that the server has of an item, as `mac` opens it.
     func onServer(_ itemID: SyncID, for mac: SyncTestMac) async throws -> SyncItemVersion? {
         guard let record = server.records(in: SyncTestMac.libraryID).first(where: { $0.name == SyncRecordName.item(itemID).text }) else {
             return nil

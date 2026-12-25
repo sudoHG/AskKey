@@ -245,8 +245,12 @@ struct SyncApplyTransaction {
         let origin = try version.originID.flatMap { try tables.itemRecord($0) }
         if let origin, origin.kind != .credential { return .done(.setAside) }
         if try isCovered(by: version.kind == .branch ? origin : record) { return .done(.ignored) }
-        if version.kind == .branch, let current = try record?.payload.applied?.version(),
-           version.vector.compare(current.vector) == .dominated { return .done(.ignored) }
+        if version.kind == .branch, let record {
+            // This Mac's own branch may come back in a version that a later one replaced before CloudKit confirmed it. That is no
+            // conflict with this Mac's credential, and nobody could decide it.
+            let newer = try [record.payload.applied?.version(), tables.builtVersion(record.itemID)?.value.version()].compactMap { $0 }
+            if newer.contains(where: { version.vector.compare($0.vector) == .dominated }) { return .done(.ignored) }
+        }
         if try isSupersededByHeldCollision() { return .done(.ignored) }
         if let held = try alreadyHeld() { return .done(held) }
         switch arrival.verdict {

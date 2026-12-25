@@ -13,11 +13,6 @@ extension SyncPermissionState {
         hasHideIntent ? .hidden : permission
     }
 
-    /// Whether this Mac must publish Hidden over a version that applied without it.
-    package func needsHiddenPublished(over applied: CredentialPermission) -> Bool {
-        hasHideIntent && applied != .hidden
-    }
-
     /// Fulfils the intent once a confirmed version carrying Hidden is the item's current
     /// version with no conflict, hold or collision open. That version is now the applied
     /// one, so the synced permission and the base become Hidden and the row stays Hidden.

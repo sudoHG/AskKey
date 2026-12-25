@@ -19,18 +19,6 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
         return (schedule, log)
     }
 
-    /// Lets the others run until `condition` holds, and ends the test when it still does not after twenty seconds.
-    private func until(_ what: String, line: UInt = #line, _ condition: () async throws -> Bool) async throws {
-        let end = ContinuousClock.now + .seconds(20)
-        while try await !condition() {
-            guard ContinuousClock.now < end else {
-                XCTFail("still waiting until \(what)", line: line)
-                throw CancellationError()
-            }
-            await Task.yield()
-        }
-    }
-
     /// Returns once no fetch and no cycle runs, and the tasks that a change has started have reached the schedule. A fetch
     /// that is due by now and has not started is not over either.
     private func rest(_ schedule: SyncSchedule, line: UInt = #line) async throws {
@@ -197,7 +185,7 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
         let macs = try await library("A", "B"), a = macs[0]
         for name in ["first", "second"] { try a.create("SYNTHETIC-\(name)") }
         try await assertSame(macs)
-        let (schedule, log) = try await started(a), large = String(repeating: "l", count: 1_000_000)
+        let (schedule, log) = try await started(a), large = large()
         let holdFetch = a.transport.holdNext(.fetch)
         try a.change("SYNTHETIC-first", to: large)
         try a.change("SYNTHETIC-second", to: large + large)
@@ -221,6 +209,35 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
         XCTAssertEqual(log.batches.last { $0.saves.contains { $0.name.recordType == .item } }?.saves.first?.epoch, 2)
         await schedule.stop()
         try await assertSame(macs)
+    }
+
+    /// A Hide does not wait for the upload of another credential, nor for a fetch that was given longer because the
+    /// connection is slow. Recording it is all that takes.
+    func testAHideWaitsForNothingThatTakesLong() async throws {
+        for isFetch in [false, true] {
+            try await startOver()
+            let macs = try await library("A", "B"), a = macs[0], b = macs[1]
+            try a.create("SYNTHETIC-ONE", permission: .allowed)
+            try await assertSame(macs)
+            let (schedule, log) = try await started(a), one = try name(a, "SYNTHETIC-ONE")
+            if isFetch {
+                a.transport.failNext(.fetch, with: .timedOut)
+                try await pass(300, schedule, a)
+            }
+            let hold = a.transport.holdNext(isFetch ? .fetch : .send)
+            if isFetch { a.clock.advance(by: 300) } else { try a.create("SYNTHETIC-TWO", large()) }
+            await hold.reached()
+            log.clear()
+            try a.set("SYNTHETIC-ONE", .hidden)
+            await hold.cancelled()
+            try await until("the Hide is sent") { log.items.contains([one]) }
+            try await rest(schedule)
+            XCTAssertEqual(log.items, isFetch ? [[one]] : [[one], [try name(a, "SYNTHETIC-TWO")]])
+            await schedule.stop()
+            try await b.coordinator.refresh()
+            XCTAssertTrue(try b.shown.contains("SYNTHETIC-ONE = synthetic-value, hidden"))
+            try await assertSame(macs)
+        }
     }
 
     // MARK: Waits
@@ -305,7 +322,7 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
 
     /// A send may take 600 seconds, and a scheduled fetch comes after 300, so one is waiting when a send times out. It does
     /// not let the version go again that has just timed out: what is after it in the queue goes, the head too. The version
-    /// goes once more after the next scheduled fetch.
+    /// goes once more after the next scheduled fetch, or after an hour if it is an upload.
     func testASendThatTimesOutLetsTheOthersGo() async throws {
         // A restriction in an asset before an edit, and two versions that take a batch each.
         for (name, first, second) in [("a restriction", 1_000_000, 10), ("a batch", 300_000, 350_000)] {
@@ -338,6 +355,10 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
             let status = try await a.status
             XCTAssertEqual(status.notSynced.map(\.value), [.timedOut], name)
             try await pass(300, schedule, a)
+            if name == "a restriction" {
+                XCTAssertEqual(log.items.count, 2)
+                try await pass(3_300, schedule, a)
+            }
             try await until("it goes again") { try a.isIdle }
             XCTAssertEqual(log.items.map(Set.init).last, sent, name)
             await schedule.stop()

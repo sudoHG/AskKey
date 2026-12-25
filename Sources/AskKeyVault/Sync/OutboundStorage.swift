@@ -110,6 +110,11 @@ extension SyncTables {
         return rows.filter { $0.value.library ?? library == library }
     }
 
+    /// Every row, in queue order, for a scan that opens one at a time.
+    func outboundSequences() throws -> [Int64] {
+        try Int64.fetchAll(db, sql: #"SELECT "sequence" FROM "sync_outbound" ORDER BY "sequence""#)
+    }
+
     /// Every item's rows, in queue order. One that does not open stops only its own item, whose own reads refuse it
     /// (#467 Astra R1-4).
     func outboundRows() throws -> [SyncQueued<SyncOutboundPayload>] { try scannedOutbound().rows }

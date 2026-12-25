@@ -18,6 +18,8 @@ struct SyncSendState {
     static let meetingLimit = 3
     /// The least time between two heads.
     static let headInterval: TimeInterval = 60
+    /// How long an upload that reached its deadline waits: another try soon would only take the time of everything else.
+    static let uploadInterval: TimeInterval = 3_600
 
     /// What waits for the next scheduled fetch.
     private enum Rest: Hashable {
@@ -39,6 +41,14 @@ struct SyncSendState {
     private var meetings: [SyncDigest?: Int] = [:]
     /// The versions whose last send ended without an answer, so that CloudKit may have them or not.
     private(set) var unanswered: [SyncID: (digest: SyncDigest, error: SyncTransportError)] = [:]
+    /// The versions whose upload reached its deadline, and when each may be tried again.
+    private var late: [SyncDigest: Date] = [:]
+    /// The versions whose last send made room for another one. They go after the others of their class.
+    private var yielded = Set<SyncDigest>()
+    /// The batch that the transport has now (`SendRunning.swift`).
+    var running: SyncRunningSend?
+    /// What ended the fetch that ran needs one before it is sent.
+    var hasCutFetch = false
     /// The most records of a batch: half as many as in the last one that CloudKit refused for its size.
     private(set) var recordLimit = SyncOutboundBatch.maximumRecordCount
     /// CloudKit refused the last save because the storage is full.
@@ -57,7 +67,18 @@ struct SyncSendState {
     /// When something that is due may go at the earliest, if that is what ended the cycle.
     var next: Date?
 
-    func mayOffer(_ send: SyncQueuedSend) -> Bool { resting[.version(send.digest)] == nil }
+    func mayOffer(_ send: SyncQueuedSend, at now: Date) -> Bool {
+        resting[.version(send.digest)] == nil && late[send.digest].map { now >= $0 } ?? true
+    }
+
+    /// `queue`, which is by class and size, with the versions that made room after the others of their class and kind.
+    func ordered(_ queue: [SyncQueuedSend]) -> [SyncQueuedSend] {
+        func place(_ index: Int) -> (Int, Int, Int, Int) {
+            let send = queue[index]
+            return (send.restricts ? 0 : 1, send.usesAsset ? 1 : 0, yielded.contains(send.digest) ? 1 : 0, index)
+        }
+        return queue.indices.sorted { place($0) < place($1) }.map { queue[$0] }
+    }
 
     /// A fetch is asked for, and waits for its turn. The number it gets says what began to rest before that.
     mutating func ask() -> Int {
@@ -89,14 +110,23 @@ struct SyncSendState {
     mutating func confirm(_ send: SyncQueuedSend) {
         unanswered[send.itemID] = nil
         meetings[send.digest] = nil
+        (late[send.digest], _) = (nil, yielded.remove(send.digest))
     }
 
     private mutating func begin(_ rest: Rest) { resting[rest] = asked }
 
-    /// It was sent, and CloudKit may have it or not.
-    mutating func leaveUnanswered(_ send: SyncQueuedSend, _ error: SyncTransportError) {
+    /// It was sent, and CloudKit may have it or not. `hasYielded` says that it was cancelled for something else, which costs
+    /// it only its place in the queue.
+    mutating func leaveUnanswered(_ send: SyncQueuedSend, _ error: SyncTransportError, hasYielded: Bool = false, at now: Date) {
         unanswered[send.itemID] = (send.digest, error)
-        rest(send)
+        yielded.remove(send.digest)
+        if hasYielded {
+            yielded.insert(send.digest)
+        } else if error == .timedOut, send.usesAsset {
+            late[send.digest] = now + Self.uploadInterval
+        } else {
+            rest(send)
+        }
     }
 
     mutating func rest(_ send: SyncQueuedSend) { begin(.version(send.digest)) }
@@ -113,7 +143,8 @@ struct SyncSendState {
         return meetings[digest, default: 0]
     }
 
-    mutating func confirmHead() { (headFields, meetings[nil]) = (nil, nil) }
+    /// An earlier one that was lost holds the next one back no longer.
+    mutating func confirmHead() { (headFields, meetings[nil], resting[.head]) = (nil, nil, nil) }
 
     /// The server has another head record of this Mac's than the one to replace, or none. A fresh head goes over it.
     mutating func meetHead(leaving fields: Data?) {

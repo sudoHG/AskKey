@@ -5,13 +5,13 @@ import XCTest
 
 /// This Mac's own head (credential-sync spec → Heads; Sending → Unconfirmed versions).
 extension SyncSendTests {
-    private func headOnServer(_ mac: Mac) async throws -> SyncHead? {
+    func headOnServer(_ mac: Mac) async throws -> SyncHead? {
         let name = SyncRecordName.head(mac.member.headID)
         guard let record = server.records(in: Mac.libraryID).first(where: { $0.name == name.text }) else { return nil }
         return try await head(of: mac, try XCTUnwrap(record.body), under: UInt32(record.epoch))
     }
 
-    private func head(of mac: Mac, _ body: Data, under epoch: UInt32) async throws -> SyncHead? {
+    func head(of mac: Mac, _ body: Data, under epoch: UInt32) async throws -> SyncHead? {
         let keys = try await mac.pass.keyring.epochKeys, key = try XCTUnwrap(keys[epoch])
         let opened = try SyncHead.open(record: body, name: .head(mac.member.headID), libraryID: Mac.libraryID, formatVersion: 1, epoch: Int64(epoch),
                                        contentKey: SyncKeys.contentKey(epochKey: key, libraryID: Mac.libraryID, epoch: epoch))
@@ -19,7 +19,7 @@ extension SyncSendTests {
         return head
     }
 
-    private func isOnlyHead(_ batch: SyncOutboundBatch) -> Bool { batch.saves.count == 1 && batch.saves[0].name.recordType == .head }
+    func isOnlyHead(_ batch: SyncOutboundBatch) -> Bool { batch.saves.count == 1 && batch.saves[0].name.recordType == .head }
 
     /// At most one a minute, and only when it says something new: what was sent, what was applied, and the chain's tip.
     func testAHeadGoesOnceAMinuteWhenItSaysSomethingNew() async throws {
@@ -325,7 +325,7 @@ extension SyncSendTests {
     func testAHeadThatCannotBeMadeHoldsNothingUp() async throws {
         let macs = try await library("A", "B"), a = macs[0], log = try await a.logged()
         try a.create("SYNTHETIC-LARGE", large())
-        a.transport.failNext(.send, with: .timedOut)
+        a.transport.failNext(.send, with: .other)
         try await a.send()
         XCTAssertEqual(try a.vault.syncBuiltVersions().count, 1)
         try await a.coordinator.refresh()

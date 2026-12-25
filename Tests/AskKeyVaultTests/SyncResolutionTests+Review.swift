@@ -20,50 +20,60 @@ extension SyncResolutionTests {
 
     // MARK: Several decisions on one original (Fable R1-7, Astra R1-5)
 
-    /// Two branches of one original, decided in turn across a restart: each resolution builds on the one before,
-    /// every obligation stays, and each cleanup follows its own confirmed resolution.
+    /// Two branches of one original, decided in turn across a restart: each resolution builds on the one before, every
+    /// obligation stays, and each cleanup follows a confirmed version that covers its resolution. The second one need not
+    /// wait for the first: it replaces that, with a pair of its own.
     func testTwoBranchesOfOneOriginalAreResolvedInTurnAcrossARestart() async throws {
-        let (library, macs) = try await makeMember()
-        let (remote, first, id) = try arrivedBranch(library, macs, "SYNTHETIC-TWO")
-        let item = remote.version.itemID
-        let second = try macs.item("B", Macs.id("second branch"), ["B": 2], kind: .branch, origin: item,
-                                   content: Macs.credential("SYNTHETIC-TWO", value: "synthetic-b2"))
-        XCTAssertEqual(try receive(library, macs, second), [.conflict])
-        try resolve(library, try conflict(library, source: first.version.itemID.rawValue), .keepThisMacs)
-        let waiting = try conflict(library, source: second.version.itemID.rawValue)
-        XCTAssertFalse(waiting.isReady, "the first resolution is unsent")
-        XCTAssertThrowsError(try resolve(library, waiting, .keepTheOthers)) {
-            XCTAssertEqual($0 as? SyncResolutionError, .notReady)
+        for confirmsFirst in [true, false] {
+            let label = "confirms first: \(confirmsFirst)"
+            let (library, macs) = try await makeMember()
+            let (remote, first, id) = try arrivedBranch(library, macs, "SYNTHETIC-TWO")
+            let item = remote.version.itemID
+            let second = try macs.item("B", Macs.id("second branch"), ["B": 2], kind: .branch, origin: item,
+                                       content: Macs.credential("SYNTHETIC-TWO", value: "synthetic-b2"))
+            XCTAssertEqual(try receive(library, macs, second), [.conflict])
+            try resolve(library, try conflict(library, source: first.version.itemID.rawValue), .keepThisMacs)
+            let waiting = try conflict(library, source: second.version.itemID.rawValue)
+            XCTAssertFalse(waiting.isReady, "the first resolution is unsent")
+            XCTAssertThrowsError(try resolve(library, waiting, .keepTheOthers)) {
+                XCTAssertEqual($0 as? SyncResolutionError, .notReady)
+            }
+            let firstResolution = try XCTUnwrap(try build(library, macs).first)
+            XCTAssertEqual(firstResolution.itemID, item, "it builds while the second branch stays open")
+            XCTAssertEqual(firstResolution.resolves, [remote.version.digest, first.version.digest].sorted())
+            try assertFresh(firstResolution, over: [remote.version.vector, first.version.vector], macs)
+
+            try restart(library)
+            try resolve(library, try conflict(library, source: second.version.itemID.rawValue), .keepTheOthers)
+            XCTAssertEqual(try value(library, id), "synthetic-b2")
+            var cleanups: [SyncItemVersion] = []
+            if confirmsFirst {
+                try confirm(library, [firstResolution])
+                cleanups = try build(library, macs)
+                XCTAssertEqual(cleanups.map(\.itemID), [first.version.itemID], label)
+                try assertFresh(cleanups[0], over: [first.version.vector, firstResolution.vector], macs)
+            }
+
+            try restart(library)
+            let built = try build(library, macs)
+            XCTAssertEqual(built.map(\.itemID), [item], "no cleanup before a resolution is confirmed")
+            let secondResolution = try XCTUnwrap(built.first)
+            XCTAssertEqual(secondResolution.resolves, [firstResolution.digest, second.version.digest].sorted())
+            try assertFresh(secondResolution, over: [firstResolution.vector, second.version.vector], macs)
+            XCTAssertEqual(try library.vault.syncBuiltVersions().map { try $0.version().digest },
+                           (cleanups + [secondResolution]).map(\.digest), label)
+            try confirm(library, cleanups + [secondResolution])
+            while let next = try build(library, macs).first {
+                cleanups.append(next)
+                // Astra R1-10, Fable R1-10: this Mac's own cleanup, fetched back, is confirmed and leaves the queue.
+                XCTAssertEqual(try receive(library, macs, arrival(next)), [.confirmed], label)
+            }
+            XCTAssertEqual(cleanups.map(\.itemID), [first.version.itemID, second.version.itemID], label)
+            XCTAssertEqual(cleanups.map(\.resolves), [firstResolution.resolves, secondResolution.resolves], label)
+            try assertFresh(cleanups[1], over: [second.version.vector, secondResolution.vector], macs)
+            XCTAssertEqual(try library.vault.syncBuiltVersions(), [], label)
+            XCTAssertEqual(try library.vault.syncConflicts(), [], label)
         }
-        let firstResolution = try XCTUnwrap(try build(library, macs).first)
-        XCTAssertEqual(firstResolution.itemID, item, "it builds while the second branch stays open")
-        XCTAssertEqual(firstResolution.resolves, [remote.version.digest, first.version.digest].sorted())
-        try assertFresh(firstResolution, over: [remote.version.vector, first.version.vector], macs)
-
-        try restart(library)
-        try resolve(library, try conflict(library, source: second.version.itemID.rawValue), .keepTheOthers)
-        XCTAssertEqual(try value(library, id), "synthetic-b2")
-        XCTAssertEqual(try build(library, macs), [], "the second waits for the first's confirmation")
-        try confirm(library, [firstResolution])
-        let firstCleanup = try XCTUnwrap(try build(library, macs).first)
-        XCTAssertEqual(firstCleanup.itemID, first.version.itemID)
-        XCTAssertEqual(firstCleanup.resolves, firstResolution.resolves)
-        try assertFresh(firstCleanup, over: [first.version.vector, firstResolution.vector], macs)
-
-        try restart(library)
-        let secondResolution = try XCTUnwrap(try build(library, macs).first)
-        XCTAssertEqual(secondResolution.itemID, item)
-        XCTAssertEqual(secondResolution.resolves, [firstResolution.digest, second.version.digest].sorted())
-        try assertFresh(secondResolution, over: [firstResolution.vector, second.version.vector], macs)
-        try confirm(library, [firstCleanup, secondResolution])
-        let secondCleanup = try XCTUnwrap(try build(library, macs).first)
-        XCTAssertEqual(secondCleanup.itemID, second.version.itemID)
-        try assertFresh(secondCleanup, over: [second.version.vector, secondResolution.vector], macs)
-        // Astra R1-10, Fable R1-10: this Mac's own cleanup, fetched back, is confirmed and leaves the queue.
-        XCTAssertEqual(try receive(library, macs, arrival(secondCleanup)), [.confirmed])
-        XCTAssertEqual(try library.vault.syncBuiltVersions(), [])
-        XCTAssertEqual(try build(library, macs), [])
-        XCTAssertEqual(try library.vault.syncConflicts(), [])
     }
 
     /// Astra R2-1: deciding one branch keeps another open branch's recycle in the row.

@@ -77,13 +77,12 @@ extension SyncCoordinator {
     /// that ends before the handoff, or before the answer, shows as `stalePermit`, like any other end of the
     /// permit; `finishAppend` then tells whether the statement got through.
     ///
-    /// It does not wait for a fetch that was given longer than the standard deadline: that one is cancelled and keeps
-    /// the pages it committed. Before the first complete fetch it waits, because only that longer one may ever bring the
-    /// chain that the append needs. While CloudKit or the network asks for a wait, it says so at once and tries nothing.
+    /// It does not wait for the upload of an item, nor for a fetch that was given longer than the standard deadline
+    /// (`makeRoom`). While CloudKit or the network asks for a wait, it says so at once and tries nothing.
     @discardableResult
     func append(approvedBy grant: SyncSignatureGrant? = nil,
                 _ draft: @escaping @Sendable (SyncChainPass) throws -> SyncChainDraft?) async throws -> SyncStatement {
-        if isFetchingSlowly, hasFetched { transport.cancelAll() }
+        makeRoom(for: .statement, readsItself: true)
         return try await serialized { try await self.append($0, approvedBy: grant, draft) }
     }
 
@@ -120,8 +119,12 @@ extension SyncCoordinator {
     /// dropped, it could still arrive late, beside another one.
     ///
     /// A Leave that a refresh settled has ended the binding, and this with it: it shows in `pass` instead.
+    ///
+    /// With a statement stored, it does not wait for an upload or a slow fetch, like a new append (`makeRoom`). With none
+    /// it has nothing to send, so it ends nothing.
     func finishAppend(approvedBy grant: SyncSignatureGrant? = nil) async throws -> SyncStatement? {
-        try await serialized { permit in
+        if (try? vault.syncChainRows(binding: bindingID))?.append != nil { makeRoom(for: .statement, readsItself: true) }
+        return try await serialized { permit in
             let statement = try await self.send(permit, grant) ?? self.settled
             if let statement { grant?.complete(statement.body) }
             self.settled = nil

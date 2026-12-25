@@ -32,18 +32,6 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
         return (macs[0], b, SyncSchedule(b.coordinator, vault: b.vault, clock: b.clock), reads)
     }
 
-    /// Lets the others run until `condition` holds, and ends the test when it still does not after twenty seconds.
-    private func until(_ what: String, line: UInt = #line, _ condition: () async throws -> Bool) async throws {
-        let end = ContinuousClock.now + .seconds(20)
-        while try await !condition() {
-            guard ContinuousClock.now < end else {
-                XCTFail("still waiting until \(what)", line: line)
-                throw CancellationError()
-            }
-            await Task.yield()
-        }
-    }
-
     /// Waits until `count` fetches have started and the last one has ended, and says in how many seconds the next one starts.
     private func wait(_ schedule: SyncSchedule, _ mac: Mac, for count: Int, _ reads: Reads, line: UInt = #line) async throws -> TimeInterval? {
         try await until("fetch \(count) has started", line: line) { reads.count >= count }

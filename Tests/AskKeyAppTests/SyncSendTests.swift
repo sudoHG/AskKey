@@ -9,9 +9,6 @@ import XCTest
 final class SyncSendTests: SyncCoordinatorTestCase {
     typealias Mac = SyncTestMac
 
-    func name(_ mac: Mac, _ credential: String) throws -> SyncRecordName { .item(try mac.item(credential)) }
-    func large(_ letter: String = "x") -> String { String(repeating: letter, count: 1_000_000) }
-
     /// Nothing goes, and the queue is as it was.
     func assertNothingGoes(_ mac: Mac, _ log: SyncSendLog, _ message: String, file: StaticString = #filePath, line: UInt = #line) async throws {
         log.clear()
@@ -222,8 +219,8 @@ final class SyncSendTests: SyncCoordinatorTestCase {
         XCTAssertEqual(try b.vault.listCredentialGroups(), ["SYNTHETIC-GROUP"])
     }
 
-    /// A record that times out every time holds up neither the others nor a statement, and it is tried once after each
-    /// scheduled fetch.
+    /// A record that times out every time holds up neither the others nor a statement. It is an upload, so it is tried once
+    /// an hour, after a scheduled fetch.
     func testARecordThatAlwaysTimesOutHoldsNothingUp() async throws {
         let macs = try await library("A", "B"), a = macs[0], b = macs[1], log = try await a.logged()
         try a.create("SYNTHETIC-LARGE", large())
@@ -231,6 +228,12 @@ final class SyncSendTests: SyncCoordinatorTestCase {
         let transport = a.transport!
         log.onSend { if $0.saves.contains(where: { $0.name == slow }) { transport.failNext(.send, with: .timedOut) } }
         for round in 1...3 {
+            if round > 1 {
+                a.clock.advance(by: 3_599)
+                try await a.sync()
+                XCTAssertEqual(log.items.count { $0 == [slow] }, round - 1, "not within the hour")
+                a.clock.advance(by: 1)
+            }
             try a.create("SYNTHETIC-\(round)")
             try await a.coordinator.refresh()
             try await a.send()
@@ -252,6 +255,7 @@ final class SyncSendTests: SyncCoordinatorTestCase {
             XCTAssertEqual(try b.credentials.count, round)
         }
         log.onSend(nil)
+        a.clock.advance(by: 3_600)
         try await assertSame(macs)
         XCTAssertEqual(try b.credentials.count, 4)
     }

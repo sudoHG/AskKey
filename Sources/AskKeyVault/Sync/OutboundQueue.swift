@@ -18,7 +18,7 @@ package struct SyncQueuedSend: Equatable, Sendable {
     package let digest: SyncDigest
     /// The size of its sealed record.
     package let byteCount: Int
-    /// A deletion, or a version stricter than the one the other Macs have: the second class of the send order.
+    /// A deletion, or a version stricter than one that the other Macs have or may have: the second class of the send order.
     package let restricts: Bool
     /// All that a frozen Mac sends.
     package let restrictionOnly: Bool
@@ -38,7 +38,7 @@ extension Vault {
         try store.readSyncTables { tables in
             let failing = try tables.applyFailures()
             var queue: [SyncQueuedSend] = []
-            for sequence in try Int64.fetchAll(tables.db, sql: #"SELECT "sequence" FROM "sync_outbound" ORDER BY "sequence""#) {
+            for sequence in try tables.outboundSequences() {
                 try autoreleasepool {
                     let queued: SyncQueuedSend?? = try tables.ifReadable {
                         guard let built = try tables.outboundRow(sequence)?.payload.built else { return nil }
@@ -58,14 +58,15 @@ extension Vault {
         try store.readSyncTables { try $0.builtVersion(itemID)?.value.version() }.flatMap { $0.digest == digest ? $0 : nil }
     }
 
-    /// The last step before the transport takes a batch, in one transaction: returns the items whose version may still go,
-    /// and counts the values of these as published from here on (credential-sync spec → Sending → Unconfirmed versions).
-    /// Every departure recorded here that could read one lists it, and one recorded later finds the version marked.
-    package func handOverSyncVersions(_ sends: [SyncQueuedSend]) throws -> Set<SyncID> {
+    /// The last step before the transport takes a batch, sealed under `epoch`, in one transaction: returns the items whose
+    /// version may still go, and counts the values of these as published from here on (credential-sync spec → Sending →
+    /// Unconfirmed versions). Every departure recorded here that could read one lists it, and one recorded later finds the
+    /// version marked.
+    package func handOverSyncVersions(_ sends: [SyncQueuedSend], under epoch: UInt32) throws -> Set<SyncID> {
         try store.writeSyncTables { tables in
             let failing = try tables.applyFailures()
             var wanted = Set<SyncID>()
-            for send in sends where try tables.ifReadable({ try tables.handOver(send, failing: failing) }) == true {
+            for send in sends where try tables.ifReadable({ try tables.handOver(send, under: epoch, failing: failing) }) == true {
                 wanted.insert(send.itemID)
             }
             return wanted
@@ -95,21 +96,12 @@ extension SyncTables {
     fileprivate func queuedSend(_ built: SyncBuiltVersion, as admission: SyncDigest, under epoch: UInt32,
                                 failing: [String: Int]) throws -> SyncQueuedSend? {
         let version = try built.version()
-        guard version.writerAdmission == admission, try mayBeSent(built, version.itemID, failing: failing) else { return nil }
-        let padded = SyncSealing.paddedCount(innerCount: built.bytes.count) ?? SyncSealing.maximumPaddedCount
-        return SyncQueuedSend(itemID: version.itemID, digest: version.digest, byteCount: padded + SyncSealing.overhead,
-                              restricts: try restricts(version), restrictionOnly: built.restrictionOnly,
-                              target: try target(of: version, under: epoch))
-    }
-
-    /// Whether the other Macs are to get this version before any content: a deletion, or a version stricter than the one
-    /// of its original that they have. A cleanup only closes a branch.
-    private func restricts(_ version: SyncItemVersion) throws -> Bool {
-        guard version.contentFormat != SyncItemVersion.tombstoneFormat else { return version.meaning != .cleanup }
-        guard let applied = try itemRecord(version.originID ?? version.itemID)?.payload.applied?.version(),
-              let theirs = try Self.credential(of: applied), let ours = try Self.credential(of: version) else { return false }
-        return ours.permission.strictness > theirs.permission.strictness || (ours.deletedAt != nil && theirs.deletedAt == nil)
-            || ours.expiresAt.map { expiry in theirs.expiresAt.map { expiry < $0 } ?? true } ?? false
+        guard version.writerAdmission == admission, try mayBeSent(built, version, failing: failing) else { return nil }
+        return SyncQueuedSend(itemID: version.itemID, digest: version.digest,
+                              byteCount: SyncWriterCap.sealedCount(innerCount: built.bytes.count),
+                              restricts: try restricts(SyncVersionLimits(version), original: version.originID ?? version.itemID,
+                                                       unconfirmed: built.replaced ?? []),
+                              restrictionOnly: built.restrictionOnly, target: try target(of: version, under: epoch))
     }
 
     /// What the save replaces. A record set aside that the person ignored is replaced as it is. Otherwise the version must
@@ -125,13 +117,14 @@ extension SyncTables {
     }
 
     /// Whether the version may still go. If so, it counts as published from here on.
-    fileprivate func handOver(_ send: SyncQueuedSend, failing: [String: Int]) throws -> Bool {
+    fileprivate func handOver(_ send: SyncQueuedSend, under epoch: UInt32, failing: [String: Int]) throws -> Bool {
         guard let queued = try builtVersion(send.itemID), case let version = try queued.value.version(), version.digest == send.digest,
-              try mayBeSent(queued.value, send.itemID, failing: failing) else { return false }
+              try mayBeSent(queued.value, version, failing: failing) else { return false }
         try recordConfirmedExposureValues(of: version)
-        guard queued.value.handedOver != true else { return true }
         var built = queued.value
         built.handedOver = true
+        if built.sentEpochs?.contains(epoch) != true { built.sentEpochs = (built.sentEpochs ?? []) + [epoch] }
+        guard built != queued.value else { return true }
         try saveOutbound(SyncOutboundPayload(built: built), send.itemID, at: queued.sequence)
         return true
     }

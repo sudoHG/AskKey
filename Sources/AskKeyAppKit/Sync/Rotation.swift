@@ -47,12 +47,14 @@ extension SyncChainPass {
     /// wraps, or may wrap, a current item or the head of a current member as this Mac last fetched them. An envelope that is
     /// issued holds these, and none of them is retired (T10c). Whatever cannot be told counts: with a record of which
     /// nothing says the epoch every epoch is in use, and a member of whom no head is here may have written one since it
-    /// came. This Mac may hold no key for some of them.
+    /// came. Of an item or a head of this Mac's that nobody confirmed, every epoch that a send of it used counts. This Mac
+    /// may hold no key for some of them.
     func epochsInUse(in vault: Vault) throws -> [UInt32] {
         let state = chain.state, wrapping = try vault.syncWrapEpochs(libraryID: chain.libraryID)
         guard wrapping.isCertain else { return Array(1...state.newestEpoch) }
         let unknown = state.members.filter { wrapping.heads[$0.digest] == nil }.map(\.firstEpoch).min() ?? state.newestEpoch
-        return state.epochsInUse(itemWrapEpochs: wrapping.items.union(unknown...state.newestEpoch), headEpochs: wrapping.heads)
+        let sent = wrapping.sentHeads[update.admission] ?? []
+        return state.epochsInUse(itemWrapEpochs: wrapping.items.union(unknown...state.newestEpoch).union(sent), headEpochs: wrapping.heads)
     }
 
     /// The members of a branch not chosen hold the epoch that the chosen one had at the fork, so a new one comes first

@@ -3,7 +3,7 @@ import XCTest
 @testable import AskKeyDevices
 @testable import AskKeyVault
 
-/// A cycle that stops anywhere, and an answer that never comes (credential-sync spec → Seam 3).
+/// A cycle that stops anywhere, and one that starts (credential-sync spec → Seam 3).
 extension SyncSendTests {
     // MARK: Stops
 
@@ -111,110 +111,22 @@ extension SyncSendTests {
         try await assertSame(macs)
     }
 
-    // MARK: Lost answers
+    // MARK: Starts
 
-    /// What A has just made and sends without hearing back.
-    private enum Subject: CaseIterable { case edit, create, resolution, copy, keep, branch }
-    /// What the person does before the next cycle.
-    private enum Next: CaseIterable { case nothing, hide, unhide, delete, edit }
-
-    /// Leaves A with `subject` to send, and returns all Macs and the credential's name.
-    private func prepare(_ subject: Subject) async throws -> (macs: [Mac], name: String) {
-        let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], name = "SYNTHETIC-ONE"
-        guard subject != .create else {
-            try a.create(name, "synthetic-mine")
-            return (macs, name)
-        }
-        try a.create(name)
-        for _ in 0..<2 { for mac in macs { try await mac.sync() } }
-        guard subject != .edit else {
-            try a.change(name, to: "synthetic-mine")
-            return (macs, name)
-        }
-        if subject == .keep {
-            try macs[2].change(name, to: "synthetic-mine")
-            try await macs[2].sync()
-            try await a.sync()
-            try await b.remove(macs[2].admission)
-            try await a.coordinator.refresh()
-            try a.vault.decideSyncHold(try XCTUnwrap(a.vault.syncHolds().first), choice: .keep, renameSuffix: { "(\($0))" }, using: .allow)
-            return ([a, b], name)
-        }
-        try b.change(name, to: "synthetic-other")
-        try await b.sync()
-        try a.change(name, to: "synthetic-mine")
-        // The fetch builds the branch.
-        try await a.coordinator.refresh()
-        guard subject != .branch else { return (macs, name) }
-        try await a.send()
-        try a.decide(subject == .copy ? .keepBoth : .keepThisMacs)
-        return (macs, subject == .copy ? "\(name) (copy 1)" : name)
-    }
-
-    /// Every way a send can end without an answer, with CloudKit having saved it and not, before each thing that the person
-    /// may do next. Both Macs show the same library, and it is the one that the person last saw.
-    private func loseAnswers(of subject: Subject) async throws {
-        let ends: [SyncTransportError] = [.timedOut, .cancelled, .other, .networkUnavailable]
-        // While a conflict is open, only a Hide is taken.
-        let steps: [Next] = subject == .branch ? [.nothing, .hide] : Next.allCases
-        for (index, next) in steps.enumerated() {
-            for isSaved in [false, true] {
-                try await startOver()
-                let (macs, name) = try await prepare(subject), a = macs[0], end = ends[(index + (isSaved ? 2 : 0)) % ends.count]
-                let what = "\(subject), \(end), saved: \(isSaved), then \(next)", log = try await a.logged(isFresh: true)
-                let transport = a.transport!
-                log.onSend { if $0.saves.contains(where: { $0.name.recordType == .item }) { transport.failNext(.send, with: end, after: isSaved ? 200 : 0) } }
-                try await a.send()
-                log.onSend(nil)
-                XCTAssertGreaterThan(log.items.count, 0, what)
-                XCTAssertFalse(try a.isIdle, what)
-
-                switch next {
-                case .nothing: break
-                case .hide: try a.set(name, .hidden)
-                case .unhide:
-                    try a.set(name, .hidden)
-                    try a.set(name, .ask)
-                case .delete: try a.delete(name)
-                case .edit: try a.change(name, to: "m")
-                }
-                a.clock.advance(by: 60)
-                if subject == .branch {
-                    for _ in 0..<3 { for mac in macs { try await mac.sync() } }
-                    XCTAssertEqual(try a.vault.syncConflicts().count, 1, what)
-                    try a.decide(.keepThisMacs)
-                }
-                let value = subject == .copy ? "synthetic-other" : "synthetic-mine"
-                var expected = switch next {
-                case .nothing, .unhide: ["\(name) = \(value), ask"]
-                case .hide: ["\(name) = \(value), hidden"]
-                case .delete: [String]()
-                case .edit: ["\(name) = m, ask"]
-                }
-                if subject == .copy { expected.append("SYNTHETIC-ONE = synthetic-mine, ask") }
-                try await assertSame(macs, expected, what)
-            }
-        }
-    }
-
-    func testALostAnswerToAnEdit() async throws { try await loseAnswers(of: .edit) }
-    func testALostAnswerToANewCredential() async throws { try await loseAnswers(of: .create) }
-    func testALostAnswerToAResolution() async throws { try await loseAnswers(of: .resolution) }
-    func testALostAnswerToTheCopyOfKeepBoth() async throws { try await loseAnswers(of: .copy) }
-    func testALostAnswerToAKeep() async throws { try await loseAnswers(of: .keep) }
-    func testALostAnswerToABranch() async throws { try await loseAnswers(of: .branch) }
-
-    /// A relaunch forgets which send had no answer, and offers the version again.
+    /// A relaunch forgets which send had no answer, and offers the version again, an upload that timed out as well.
     func testARelaunchOffersEverythingAgain() async throws {
-        let macs = try await library("A", "B"), a = macs[0]
-        var log = try await a.logged()
-        let id = try a.create("SYNTHETIC-ONE")
-        a.transport.failNext(.send, with: .timedOut)
-        try await a.send()
-        log = try await a.logged(isFresh: true)
-        try await a.send()
-        XCTAssertEqual(log.items, [[.item(id)]])
-        try await assertSame(macs)
+        for value in ["synthetic-value", large()] {
+            try await startOver()
+            let macs = try await library("A", "B"), a = macs[0]
+            var log = try await a.logged()
+            let id = try a.create("SYNTHETIC-ONE", value)
+            a.transport.failNext(.send, with: .timedOut)
+            try await a.send()
+            log = try await a.logged(isFresh: true)
+            try await a.send()
+            XCTAssertEqual(log.items, [[.item(id)]])
+            try await assertSame(macs)
+        }
     }
 
     /// The first complete fetch after a start comes before anything is sent, a restriction too, and that then goes first.
@@ -231,27 +143,6 @@ extension SyncSendTests {
         let log = try await a.logged(isFresh: true)
         try await a.send()
         XCTAssertEqual(log.items, [[try name(a, "SYNTHETIC-two")], [try name(a, "SYNTHETIC-one")]])
-        try await assertSame(macs)
-    }
-
-    /// A Hide while an asset goes up: it waits for that send, and goes next.
-    func testAHideDuringAnUploadGoesNext() async throws {
-        let macs = try await library("A", "B"), a = macs[0], b = macs[1], log = try await a.logged()
-        try a.create("SYNTHETIC-HIDE", large())
-        try a.create("SYNTHETIC-OTHER", large() + large())
-        let hide = try name(a, "SYNTHETIC-HIDE"), hold = a.transport.holdNext(.send, at: .request), coordinator = a.coordinator!
-        let first = Task { try await coordinator.sendBatch() }
-        await hold.reached()
-        try a.set("SYNTHETIC-HIDE", .hidden)
-        await hold.release()
-        let goesOn = try await first.value
-        XCTAssertTrue(goesOn)
-        XCTAssertEqual(log.items, [[hide]])
-        _ = try await coordinator.sendBatch()
-        XCTAssertEqual(log.items, [[hide], [hide]])
-        try await b.coordinator.refresh()
-        XCTAssertEqual(try b.credentials, ["SYNTHETIC-HIDE = \(large()), hidden"])
-        try await a.send()
         try await assertSame(macs)
     }
 }
