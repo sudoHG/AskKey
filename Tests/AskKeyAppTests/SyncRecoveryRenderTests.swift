@@ -9,6 +9,7 @@ import XCTest
 @MainActor
 final class SyncRecoveryRenderTests: AppLanguageExperienceTestSupport {
     private typealias States = SyncRecoveryScreenStates
+    private typealias Base = SyncScreenStates
     private typealias Renders = SyncSettingsRenderTests
     private typealias Screen = SyncSettingsRenderTests.Screen
 
@@ -142,6 +143,34 @@ final class SyncRecoveryRenderTests: AppLanguageExperienceTestSupport {
         XCTAssertFalse(hasKey(after: [.reading, .library(.init(macs: [], lastActive: SyncScreenStates.synced)), .key(nil)]))
     }
 
+    /// What is typed of a new key goes with its screen, also when the sheet comes back to one.
+    func testTheLastGroupLeavesItsFieldWithTheKey() {
+        final class Model: ObservableObject {
+            @Published var stage = States.newKey()
+            /// What stands in the field from the start. Nothing is typed again.
+            @Published var entry = States.lastGroup
+        }
+        struct Host: View {
+            @ObservedObject var model: Model
+
+            var body: some View {
+                SyncRecoveryKeySheet(stage: model.stage, actions: .none, lastGroup: model.entry).frame(width: 560, height: 620)
+            }
+        }
+        func hasGroup(after stages: [SyncRecoveryKeyStage]) -> Bool {
+            let model = Model(), view = Renders.host(Host(model: model))
+            for stage in stages {
+                (model.stage, model.entry) = (stage, "")
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                view.layoutSubtreeIfNeeded()
+            }
+            return Renders.accessibilityTexts(in: view).contains(States.lastGroup)
+        }
+        XCTAssertTrue(hasGroup(after: []))
+        XCTAssertTrue(hasGroup(after: [States.newKey(isConfirmed: true), States.newKey(isConfirmed: true, .other)]), "it is the same screen")
+        XCTAssertFalse(hasGroup(after: [.working, States.newKey()]))
+    }
+
     /// Where one row alone stands beside the one with the button, it is as tall as the row that restored the click (#299), and
     /// an open question below them changes nothing about that.
     func testOneRowAloneBesideAButtonIsTall() throws {
@@ -152,6 +181,21 @@ final class SyncRecoveryRenderTests: AppLanguageExperienceTestSupport {
         let intro = try height("no library")
         XCTAssertEqual(try height("unreadable"), intro, accuracy: 1)
         XCTAssertGreaterThan(try height("unreadable, Leave"), intro + 40)
+    }
+
+    /// Without such a button the status is as tall as ever, however few rows there are (#499).
+    func testTheStatusIsNoTallerAboveTheMembers() {
+        for library in [nil, SyncLibraryValues(flows: States.flows)] {
+            let heights = (1...4).map { count in
+                let values = Base.waiting(.temporarilyUnavailable) {
+                    $0.library = library
+                    $0.admissions = Base.admissions(Array([Base.studio, Base.air, Base.mini, "iMac"].prefix(count)))
+                }
+                return Renders.host(SyncSettingsSection(values: values, actions: .none).frame(width: Renders.groupWidth)).bounds.height
+            }
+            let steps = zip(heights, heights.dropFirst()).map { $1 - $0 }
+            for step in steps { XCTAssertEqual(step, steps[0], accuracy: 0.5, "\(heights)") }
+        }
     }
 
     // MARK: What the buttons do
@@ -173,6 +217,31 @@ final class SyncRecoveryRenderTests: AppLanguageExperienceTestSupport {
                 for element in shown { element.perform(NSSelectorFromString("accessibilityPerformPress")) }
             }
             XCTAssertEqual(performed.map { "\($0)" }.sorted(), buttons.filter(\.isEnabled).map { "\($0.action)" }.sorted(), name)
+        }
+    }
+
+    /// **Remove…** is about the Mac in whose row it stands.
+    func testRemoveIsAboutTheMacOfItsRow() throws {
+        var performed: [SyncGroupAction] = []
+        var actions = SyncSettingsActions.none
+        actions.perform = { performed.append($0) }
+        let values = States.member(), view = Renders.host(SyncSettingsSection(values: values, actions: actions))
+        func text(_ element: NSObject) -> [String] {
+            ["Label", "Value"].compactMap { Renders.accessibility(element, $0) as? String }
+        }
+        func below(_ element: NSObject) -> [NSObject] {
+            [element] + ((Renders.accessibility(element, "Children") as? [NSObject]) ?? []).flatMap(below)
+        }
+        try Renders.withAccessibilityElements(of: view) { elements in
+            let rows = elements.filter { Renders.accessibility($0, "Identifier") as? String == "settings-sync-member" }.map(below)
+            XCTAssertEqual(rows.count, 3)
+            for entry in values.admissions {
+                let row = try XCTUnwrap(rows.first { $0.flatMap(text).contains(entry.name) }, entry.name)
+                let button = row.first { Renders.accessibility($0, "Identifier") as? String == "settings-sync-remove" }
+                performed = []
+                button?.perform(NSSelectorFromString("accessibilityPerformPress"))
+                XCTAssertEqual(performed, entry.admission == values.ownAdmission ? [] : [.remove(entry.admission)], entry.name)
+            }
         }
     }
 
@@ -246,6 +315,61 @@ final class SyncRecoveryRenderTests: AppLanguageExperienceTestSupport {
         XCTAssertFalse(try texts("lost or not").contains(reason))
         XCTAssertTrue(try texts("confirm, keep the key").contains("Replace…"))
         XCTAssertFalse(try texts("confirm, no replacement").contains("Replace…"))
+    }
+
+    func testEachChoiceForTheKeyReachesItsAction() throws {
+        var performed: [String] = []
+        let values = try XCTUnwrap(States.removeScreens().first { $0.name == "confirm, keep the key" }).values
+        let sheet = SyncRemoveSheet(values: values, actions: .recording { performed.append($0) })
+        try Renders.withAccessibilityElements(of: Renders.host(sheet)) { elements in
+            for title in ["Clear", "Replace…", "Keep"] {
+                let button = try XCTUnwrap(elements.first { element in
+                    ["Label", "Title"].contains { Renders.accessibility(element, $0) as? String == title }
+                        && Renders.accessibility(element, "Role") as? String == NSAccessibility.Role.button.rawValue
+                }, title)
+                button.perform(NSSelectorFromString("accessibilityPerformPress"))
+            }
+        }
+        XCTAssertEqual(performed, ["choose clear", "choose replace", "choose keep"])
+    }
+
+    func testOnlyAPreviewThatHasChangedSaysSo() throws {
+        for state in States.restoreScreens() {
+            let texts = Renders.accessibilityTexts(in: Renders.host(SyncRestoreSheet(values: state.values, actions: .none, key: state.key)))
+            XCTAssertEqual(texts.contains("Something changed. Review it again."), state.name == "preview, changed", state.name)
+        }
+    }
+
+    /// Return in a field does what the button does that it stands above, and nothing while that is off.
+    func testReturnSubmitsAFieldOnlyWhenItsButtonIsOn() throws {
+        var performed: [String] = []
+        func submitted(_ view: some View) throws -> [String] {
+            performed = []
+            let hosted = Renders.host(view)
+            let window = NSWindow(contentRect: hosted.frame, styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = hosted
+            hosted.layoutSubtreeIfNeeded()
+            let field = try XCTUnwrap(Self.fields(in: hosted).first)
+            XCTAssertTrue(window.makeFirstResponder(field))
+            try XCTUnwrap(field.currentEditor()).doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            return performed
+        }
+        for (isConfirmed, entry, actions) in [(true, States.lastGroup, ["done"]), (false, "10P3", []), (false, "", [])] {
+            let sheet = SyncRecoveryKeySheet(stage: States.newKey(isConfirmed: isConfirmed), actions: .recording { performed.append($0) },
+                                             lastGroup: entry)
+            XCTAssertEqual(try submitted(sheet), actions, "last group: \(entry)")
+        }
+        let key = States.key.groupedText
+        for (entry, actions) in [(key, ["open \(key)"]), ("  ", []), ("", [])] {
+            let sheet = SyncRestoreSheet(values: States.restore(.key(nil)), actions: .recording { performed.append($0) }, key: entry)
+            XCTAssertEqual(try submitted(sheet), actions, "key: \(entry)")
+        }
+    }
+
+    private static func fields(in view: NSView) -> [NSTextField] {
+        view.subviews.flatMap { [$0 as? NSTextField].compactMap { $0 } + fields(in: $0) }.filter(\.isEditable)
     }
 
     // MARK: The first-run page

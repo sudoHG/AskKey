@@ -164,7 +164,7 @@ What the rule implies:
 - It sends only under the epoch of the latest rotation in its chain, and only if no Remove or Leave follows that rotation.
 - It also stops when verified evidence shows a chain position or an epoch beyond its own: a statement or another member's head. It resumes once it has fetched and applied up to that point. If it cannot get there, it freezes as for a fork, and shows that it may have been removed or that changes are being withheld.
 
-**Visibility.** Every member, the enroller included, lists the members, who added each and when, and which Mac last set the recovery key. A notice about a new member or a changed recovery key stays until the person dismisses it. Heads carry each member's chain position and the digest there. A member whose last head is at an earlier position than the end of this Mac's chain, or does not open, shows as not yet updated; a digest that differs from this Mac's at the same position is a fork.
+**Visibility.** Every member, the enroller included, lists the members, who added each and when, and which Mac last set the recovery key. A notice about a new member or a changed recovery key stays until the person dismisses it. Heads carry each member's chain position and the digest there. The spec says which members show as [not updated yet](../specs/credential-sync.md#mac-app-and-copy); a digest that differs from this Mac's at the same position is a fork.
 
 ### Joining a Mac
 

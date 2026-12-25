@@ -3595,6 +3595,14 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac keeps its credentials and stops syncing.!!]" } }
       }
     },
+    "This Mac set the recovery key. Leaving clears it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac set the recovery key. Leaving clears it." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "恢复密钥是本机设的，退出后会清除该密钥。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac set the recovery key. Leaving clears it.!!]" } }
+      }
+    },
     "Remove its old entry on another Mac.": {
       "extractionState": "manual",
       "localizations": {
@@ -3609,6 +3617,14 @@
         "en": { "stringUnit": { "state": "translated", "value": "Leave" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "退出" } },
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Leave!!]" } }
+      }
+    },
+    "These may not have reached your other Macs: %@": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "These may not have reached your other Macs: %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "可能还没发到其他 Mac：%@" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!These may not have reached your other Macs: %@!!]" } }
       }
     },
     "These may not have reached your other Macs: %@.": {
@@ -3707,12 +3723,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Remove “%@”?!!]" } }
       }
     },
-    "It keeps what it received. Its changes that have arrived stay in effect.": {
+    "It keeps what it received. Its changes applied on this Mac stay in effect.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "It keeps what it received. Its changes that have arrived stay in effect." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "它会保留已收到的内容，已到达的更改继续有效。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!It keeps what it received. Its changes that have arrived stay in effect.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "It keeps what it received. Its changes applied on this Mac stay in effect." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "它会保留已收到的内容，已在本机生效的更改继续有效。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!It keeps what it received. Its changes applied on this Mac stay in effect.!!]" } }
       }
     },
     "Added by “%@”:": {

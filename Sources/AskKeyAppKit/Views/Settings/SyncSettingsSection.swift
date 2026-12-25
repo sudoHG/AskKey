@@ -4,7 +4,8 @@ import SwiftUI
 /// values. Without rows there is no group.
 ///
 /// No group here with a button or a switch has a single row: on macOS 26 the button got no clicks then (#299). The members
-/// or, in no library, the intro stand beside it. One row alone beside it is as tall as the row that restored the click.
+/// or, in no library, the intro stand beside it. The status alone above **Leave Sync…** is as tall as the row that restored the
+/// click.
 struct SyncSettingsSection: View {
     let values: SyncSettingsValues
     let actions: SyncSettingsActions
@@ -14,7 +15,8 @@ struct SyncSettingsSection: View {
         let _ = AppLanguage.store.resolved
         let rows = SyncSettingsPresentation(values).rows
         // An open question changes no height above it.
-        let isAlone = rows.filter { if case .question = $0 { false } else { true } }.count == 2
+        let standing = rows.filter { if case .question = $0 { false } else { true } }
+        let isAlone = if standing.count == 2, case .library = standing[1] { true } else { false }
         if !rows.isEmpty {
             GroupedList(header: appLocalized("Sync")) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { index, row in

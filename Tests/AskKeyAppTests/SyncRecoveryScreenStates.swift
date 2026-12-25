@@ -124,6 +124,7 @@ enum SyncRecoveryScreenStates {
 
     private static func waysOut() -> [(name: String, values: SyncSettingsValues)] {
         let waitingToSend = Base.status { $0.waitingCount = 1_000 }
+        func ownKey(_ library: inout SyncLibraryValues) { library.recoveryKey = .set(SyncSetRecoveryKey(setter: Base.digest(0))) }
         return [
             ("a Mac is being removed", member { $0.removals = [Base.digest(2): .running] }),
             ("a Remove that failed", member { $0.removals = [Base.digest(1): .failed(.stopped(.iCloud))] }),
@@ -140,15 +141,19 @@ enum SyncRecoveryScreenStates {
             ("old library not deleted", asking(.oldLibrary, failure: .stopped(.iCloud)) { $0.oldLibrary = [studio, air] }),
             ("Leave", asking(.leave(.asked))),
             ("Leave, one Mac without a key", asking(.leave(.asked), { $0.recoveryKey = .notSet }, others: twoMacs)),
+            ("Leave, this Mac's key", asking(.leave(.asked), ownKey)),
+            ("Leave, this Mac's key, one Mac stays", asking(.leave(.asked), ownKey, others: twoMacs)),
             ("Leave, on this Mac only", asking(.leave(.asked), status: Base.status { $0.isOverQuota = true })),
             ("leaving", asking(.leave(.asked), isRunning: true)),
             ("Leave, 3 not sent",
              asking(.leave(.unsent(["Deploy Key", "OpenAI API", "Staging Database"], count: 3)), status: waitingToSend)),
             ("Leave, 1,000 not sent", asking(.leave(.unsent(names(1_000), count: 1_000)), status: waitingToSend)),
+            ("Leave, 3 not sent, one name", asking(.leave(.unsent(["Deploy Key"], count: 3)), status: waitingToSend)),
+            ("Leave, 1 not sent, this Mac's key", asking(.leave(.unsent(["Deploy Key"], count: 1)), ownKey)),
             ("Leave, names unknown", asking(.leave(.unsent([], count: 2)), status: waitingToSend)),
             ("leaving anyway", asking(.leave(.unsent(["Deploy Key"], count: 1)), isRunning: true)),
             ("Leave failed", asking(.leave(.failed), failure: .stopped(.notResponding))),
-            ("Leave failed, tried again", asking(.leave(.failed), isRunning: true)),
+            ("Leave failed, tried again", asking(.leave(.asked), isRunning: true)),
             ("delete the library", asking(.deleteLibrary)),
             ("deleting the library", asking(.deleteLibrary, isRunning: true)),
             ("library not deleted", asking(.deleteLibrary, failure: .refused(.device(.iCloudUnavailable)))),

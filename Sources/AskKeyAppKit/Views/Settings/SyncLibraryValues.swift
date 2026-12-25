@@ -73,11 +73,12 @@ struct SyncQuestion: Equatable {
 }
 
 enum SyncLeaveStep: Equatable {
-    /// Also while it runs, but for the time in which this Mac still sends.
+    /// Also while it runs, after **Try Again** too, but for the time in which this Mac still sends.
     case asked
     /// With the credentials that CloudKit has not confirmed, as far as their names are known, and how many changes wait.
     case unsent([String], count: Int)
-    /// It did not get through. A cancelled authentication is none of this: it asks again.
+    /// It did not get through, and runs only once it ends sync on this Mac alone. A cancelled authentication is none of this: it
+    /// asks again.
     case failed
 }
 

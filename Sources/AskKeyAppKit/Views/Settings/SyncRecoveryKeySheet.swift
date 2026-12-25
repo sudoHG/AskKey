@@ -6,12 +6,7 @@ struct SyncRecoveryKeySheet: View {
     let stage: SyncRecoveryKeyStage
     var afterRestore = false
     let actions: SyncRecoveryKeyActions
-    @State private var lastGroup: String
-
-    init(stage: SyncRecoveryKeyStage, afterRestore: Bool = false, actions: SyncRecoveryKeyActions, lastGroup: String = "") {
-        (self.stage, self.afterRestore, self.actions) = (stage, afterRestore, actions)
-        _lastGroup = State(initialValue: lastGroup)
-    }
+    var lastGroup = ""
 
     var body: some View {
         let _ = AppLanguage.store.resolved
@@ -19,12 +14,7 @@ struct SyncRecoveryKeySheet: View {
         SyncRecoverySheetFrame(sheet: sheet, perform: perform) {
             switch sheet.content {
             case .working: SyncWait(mac: nil)
-            case .newKey(let new):
-                VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
-                    NewRecoveryKeyView(key: new.key.groupedText, copy: actions.copy)
-                    RecoveryKeyLastGroupField(entry: $lastGroup) { if new.isConfirmed { actions.done() } }
-                }
-                .onChange(of: lastGroup) { actions.type(lastGroup) }
+            case .newKey(let new): SyncNewKey(new: new, actions: actions, lastGroup: lastGroup)
             case .none, .removal, .keyEntry, .library, .preview: EmptyView()
             }
         }
@@ -39,5 +29,22 @@ struct SyncRecoveryKeySheet: View {
         case .close: actions.close()
         case .back, .exportBackup, .cancel, .lost, .notLost, .remove, .open, .review, .restore: break
         }
+    }
+}
+
+/// What is typed goes with the key.
+private struct SyncNewKey: View {
+    let new: SyncShownRecoveryKey
+    let actions: SyncRecoveryKeyActions
+    @State var lastGroup: String
+
+    var body: some View {
+        // A separate view keeps its body across the parent's redraw, so it subscribes to the language itself.
+        let _ = AppLanguage.store.resolved
+        VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
+            NewRecoveryKeyView(key: new.key.groupedText, copy: actions.copy)
+            RecoveryKeyLastGroupField(entry: $lastGroup) { if new.isConfirmed { actions.done() } }
+        }
+        .onChange(of: lastGroup) { actions.type(lastGroup) }
     }
 }

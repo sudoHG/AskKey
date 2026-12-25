@@ -95,7 +95,7 @@ struct SyncRecoverySheetPresentation: Equatable {
                  [.cancel, .lost(isEnabled: values.failure == nil), .notLost(isEnabled: values.failure == nil)],
                  failure: values.failure)
         case .confirming:
-            Self(title, appLocalized("It keeps what it received. Its changes that have arrived stay in effect."),
+            Self(title, appLocalized("It keeps what it received. Its changes applied on this Mac stay in effect."),
                  .removal(Self.removal(values)), [.back, .cancel, .remove],
                  failure: values.failure, isAuthenticating: values.isAuthenticating)
         // The new key ends with the sheet, and with it the Remove. Any other goes on.

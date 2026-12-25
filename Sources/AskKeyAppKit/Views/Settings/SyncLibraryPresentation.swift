@@ -103,6 +103,12 @@ struct SyncLibraryPresentation {
         }
     }
 
+    /// The others clear the key that this Mac has set once they hear that it left.
+    private var clearedKey: String? {
+        guard !leavesHereOnly, others > 0, case .set(let key) = library.recoveryKey, key.setter == values.ownAdmission else { return nil }
+        return appLocalized("This Mac set the recovery key. Leaving clears it.")
+    }
+
     // MARK: In no library
 
     func erase() -> [SyncGroupButton] {
@@ -224,11 +230,11 @@ struct SyncLibraryPresentation {
         let oldEntry = isGone || isOnlyMember ? nil : appLocalized("Remove its old entry on another Mac.")
         switch step {
         case .asked:
-            let after = leavesHereOnly ? oldEntry : leavesOneWithoutKey ? Self.withoutKey : nil
-            return self.question(question.subject, [sentence, after], title: "Leave", isEnabled: canLeave)
+            let after = leavesHereOnly ? [oldEntry] : [clearedKey, leavesOneWithoutKey ? Self.withoutKey : nil]
+            return self.question(question.subject, [sentence] + after, title: "Leave", isEnabled: canLeave)
         case .unsent(let names, let count):
             // It still sends, so its answers are on while everything else waits for it.
-            return [row([Self.unsent(names, count: count)],
+            return [row([Self.unsent(names, count: count), clearedKey],
                         [cancel(hasSpinner: !question.isRunning), SyncGroupButton(title: "Leave Anyway", "leave-anyway", .leaveAnyway, .danger,
                                                  isEnabled: !question.isRunning, hasSpinner: question.isRunning)],
                         isAnswered: true)]
@@ -288,8 +294,11 @@ struct SyncLibraryPresentation {
             return AppLanguage.localizedCount("%lld changes waiting to send", oneKey: "%lld change waiting to send",
                                               count: count, language: AppLanguage.current)
         }
-        let named = names.prefix(namedCredentials) + (names.count > namedCredentials ? ["…"] : [])
-        return appLocalizedFormat("These may not have reached your other Macs: %@.", list(named))
+        guard names.count > namedCredentials || names.count < count else {
+            return appLocalizedFormat("These may not have reached your other Macs: %@.", list(names))
+        }
+        // The ellipsis ends the sentence.
+        return appLocalizedFormat("These may not have reached your other Macs: %@", list(names.prefix(namedCredentials) + ["…"]))
     }
 
     private static func list(_ names: some Sequence<String>) -> String {

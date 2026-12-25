@@ -34,7 +34,7 @@ extension SyncRecoveryPresentationTests {
         XCTAssertEqual(refused.buttons, [.cancel, .lost(isEnabled: false), .notLost(isEnabled: false)])
         let plain = Sheet.Removal(added: [], clearedKey: nil, choice: nil, choices: [], withoutKey: .never)
         check(Sheet(States.remove()), "Remove “MacBook Air”?",
-              "It keeps what it received. Its changes that have arrived stay in effect.", .removal(plain),
+              "It keeps what it received. Its changes applied on this Mac stay in effect.", .removal(plain),
               [.back, .cancel, .remove])
         check(Sheet(States.remove(.removing)), "Remove “MacBook Air”?", nil, .working, [.close])
         guard case .removal(let six) = Sheet(States.removeScreens().first { $0.name == "it added six Macs" }!.values).content else {
@@ -290,10 +290,22 @@ extension SyncRecoveryPresentationTests {
         XCTAssertGreaterThan(chinese.count, 60)
     }
 
+    /// In Chinese too the ellipsis ends the sentence.
+    func testALeaveThatStillSendsNamesItsCredentialsInChinese() {
+        AppLanguage.current = "zh-Hans"
+        for (names, count, sentence) in [(["NAS"], 1, "可能还没发到其他 Mac：NAS。"), (["NAS"], 2, "可能还没发到其他 Mac：NAS、…"),
+                                         (["A", "B", "C", "D", "E", "F"], 6, "可能还没发到其他 Mac：A、B、C、D、E、…")] {
+            let rows = SyncSettingsPresentation(States.asking(.leave(.unsent(names, count: count)))).rows
+            XCTAssertTrue(rows.contains { if case .question(sentence, _) = $0 { true } else { false } }, sentence)
+        }
+    }
+
     /// The words of the specification's copy tables, and those that this part adds to them (#513).
     func testTheChineseWordsAreThoseOfTheSpecification() {
         let words = [
-            "It keeps what it received. Its changes that have arrived stay in effect.": "它会保留已收到的内容，已到达的更改继续有效。",
+            "It keeps what it received. Its changes applied on this Mac stay in effect.":
+                "它会保留已收到的内容，已在本机生效的更改继续有效。",
+            "This Mac set the recovery key. Leaving clears it.": "恢复密钥是本机设的，退出后会清除该密钥。",
             "This starts a new synced library from this Mac. Your other Macs have to join again.":
                 "将以本机的凭证新建同步凭证库，其他 Mac 需要重新加入。",
             "Start Over": "重新开始", "Start Over…": "重新开始…",

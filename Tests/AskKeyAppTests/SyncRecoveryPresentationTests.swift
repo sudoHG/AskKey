@@ -300,6 +300,7 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
         let subjects: [(SyncQuestion.Subject, String, SyncStatus)] = [
             (.startOver, "confirm-question", States.gone), (.removeRecoveryKey, "confirm-question", Base.status()),
             (.deleteLibrary, "confirm-question", Base.status()), (.leave(.asked), "confirm-question", Base.status()),
+            // After **Try Again** it is the question before again. This is the end on this Mac only.
             (.leave(.failed), "leave-here-only", Base.status()), (.leave(.failed), "leave-here-only", States.gone),
             (.leave(.unsent(["NAS"], count: 1)), "leave-anyway", Base.status()),
             (.departure(Base.digest(3), .lostOrOutOfControl), "lost", Base.status()),
@@ -448,6 +449,7 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
 
     /// A Leave that sends something ends the key with it, one that sends nothing leaves this Mac on the others' lists.
     func testLeaveSaysWhatItLeavesBehind() {
+        let clears = "This Mac set the recovery key. Leaving clears it."
         func text(_ status: SyncStatus = Base.status(), setter: Int?, others: Int = 2) -> [String] {
             let names = Array([Base.studio, Base.air, Base.mini].prefix(others + 1))
             return questions(States.asking(.leave(.asked), status: status, {
@@ -457,7 +459,9 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
         XCTAssertEqual(text(setter: 1), [leaving])
         XCTAssertEqual(text(setter: nil), [leaving], "two Macs stay")
         XCTAssertEqual(text(setter: 1, others: 1), [leaving])
-        XCTAssertEqual(text(setter: 0, others: 1), [leaving, Self.withoutKey], "the key that this Mac has set goes with it")
+        XCTAssertEqual(text(setter: 0), [leaving, clears], "the key that this Mac has set goes with it")
+        XCTAssertEqual(text(setter: 0, others: 1), [leaving, clears, Self.withoutKey])
+        XCTAssertEqual(text(setter: 0, others: 0), [leaving], "nobody is there to clear it")
         XCTAssertEqual(text(setter: nil, others: 1), [leaving, Self.withoutKey])
         XCTAssertEqual(text(setter: nil, others: 0), [leaving], "nobody stays")
         let unknown = States.asking(.leave(.asked), { $0.recoveryKey = .unknown }, others: States.twoMacs)
@@ -468,6 +472,7 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
         ]
         for change in sendsNothing {
             XCTAssertEqual(text(Base.status(change), setter: nil, others: 1), [leaving, oldEntry])
+            XCTAssertEqual(text(Base.status(change), setter: 0, others: 1), [leaving, oldEntry], "the others don't hear of it")
             XCTAssertEqual(text(Base.status(change), setter: nil, others: 0), [leaving], "no other Mac has an entry to remove")
         }
         XCTAssertEqual(text(States.gone, setter: nil, others: 1), [leaving], "the entries are gone with the library")
@@ -480,13 +485,20 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
     }
 
     func testALeaveThatStillSendsNamesFiveCredentialsAtMost() {
-        func text(_ names: [String], count: Int) -> [String] {
-            questions(States.asking(.leave(.unsent(names, count: count))))[0].text
+        func text(_ names: [String], count: Int, setter: Int = 1,
+                  others change: @escaping (inout SyncSettingsValues) -> Void = { _ in }) -> [String] {
+            questions(States.asking(.leave(.unsent(names, count: count)), {
+                $0.recoveryKey = .set(SyncSetRecoveryKey(setter: Base.digest(setter)))
+            }, others: change))[0].text
         }
         let start = "These may not have reached your other Macs: "
         XCTAssertEqual(text(["NAS"], count: 1), [start + "NAS."])
         XCTAssertEqual(text(["A", "B", "C", "D", "E"], count: 5), [start + "A, B, C, D, E."])
-        XCTAssertEqual(text(["A", "B", "C", "D", "E", "F"], count: 6), [start + "A, B, C, D, E, …."])
+        XCTAssertEqual(text(["A", "B", "C", "D", "E", "F"], count: 6), [start + "A, B, C, D, E, …"])
+        XCTAssertEqual(text(["A", "B"], count: 3), [start + "A, B, …"], "the name of one is not known")
+        // **Leave Anyway** clears the key too.
+        XCTAssertEqual(text(["NAS"], count: 1, setter: 0), [start + "NAS.", "This Mac set the recovery key. Leaving clears it."])
+        XCTAssertEqual(text(["NAS"], count: 1, setter: 0, others: States.onlyThisMac), [start + "NAS."])
         XCTAssertEqual(text([], count: 1), ["1 change waiting to send"])
         XCTAssertEqual(text([], count: 1_000), ["1,000 changes waiting to send"])
         let buttons = questions(States.asking(.leave(.unsent([], count: 1))))[0].buttons
@@ -504,6 +516,12 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
         XCTAssertEqual(failed.buttons.map(\.action), [.cancel, .confirm, .leaveHereOnly])
         XCTAssertEqual(failed.buttons.map(\.role), [.plain, .plain, .danger])
         XCTAssertEqual(question(.other, States.onlyThisMac).text, [leaving, "That didn't work. Try again."])
+        // **Try Again** is the question again, and its own answer runs.
+        let again = questions(States.group().first { $0.name == "Leave failed, tried again" }!.values)[0]
+        XCTAssertEqual(again.text, [leaving])
+        XCTAssertEqual(again.buttons.map(\.title), ["Cancel", "Leave"])
+        XCTAssertEqual(again.buttons.map(\.hasSpinner), [false, true])
+        XCTAssertEqual(again.buttons.map(\.isEnabled), [true, false])
         // Where sync cannot go on, trying again would send nothing either.
         let hereOnly = [States.waiting(.accountChanged, .init(subject: .leave(.failed))),
                         States.asking(.leave(.failed), status: Base.status { $0.isOverQuota = true })]
