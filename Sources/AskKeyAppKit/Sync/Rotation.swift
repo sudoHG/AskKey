@@ -137,6 +137,41 @@ extension SyncCoordinator {
         applyStaged(turn)
     }
 
+    /// `append` for a statement that the person waits for and that no pending Leave lets through: a Remove, or one that changes
+    /// the recovery key. The Rotate goes first.
+    func appendAfterLeaves(approvedBy grant: SyncSignatureGrant,
+                           _ draft: @escaping @Sendable (SyncChainPass) throws -> SyncChainDraft?) async throws {
+        makeRoom(for: .statement, readsItself: true)
+        try await serialized { (turn: borrowing Turn) in
+            try await self.resumeRemoval(turn)
+            try await self.send(turn, grant)
+            try await self.appendAfterLeaves(turn, approvedBy: grant, draft)
+        }
+    }
+
+    /// `appendNext` with the same.
+    func appendAfterLeaves(_ turn: borrowing Turn, approvedBy grant: SyncSignatureGrant? = nil,
+                           _ draft: (SyncChainPass) throws -> SyncChainDraft?) async throws {
+        var isRotated = false
+        while true {
+            do {
+                try await appendNext(turn, approvedBy: grant, draft)
+                break
+            } catch SyncChainViolation.leavePending {} catch SyncRecoveryKeyRefusal.leavePending {}
+            try await rotateForLeaves(turn)
+            isRotated = true
+        }
+        if isRotated { applyStaged(turn) }
+    }
+
+    /// Appends the Rotate that pending Leaves wait for, at once: it waits for nothing that a leaver's last head names. Another
+    /// member's may be there already.
+    func rotateForLeaves(_ turn: borrowing Turn) async throws {
+        do {
+            try await appendNext(turn) { $0.chain.state.pendingLeaves.isEmpty ? nil : try $0.draft(for: .rotate, in: self.vault) }
+        } catch SyncCoordinatorError.changeNoLongerApplies where pass?.update.ended == nil {}
+    }
+
     /// Whether a Rotate comes next and nothing speaks against it. While frozen this Mac waits: it may have been removed, and
     /// its statement would make a fork, and what a leaver wrote stays staged, though a Rotate is to list it. What a head says
     /// counts also when the freeze could not be stored. Without every key, the others would have to do without some epoch

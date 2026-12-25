@@ -195,6 +195,9 @@ final class SyncEnrollmentMemberTests: SyncEnrollmentMemberTestCase {
         let first = try XCTUnwrap(saves.firstIndex { $0.recordType == .head }), before = saves[..<first].filter { $0.recordType == .item }
         XCTAssertEqual(before.count, names.count)
         XCTAssertEqual(Set(before), Set(items.map(SyncRecordName.item)))
+        // And the Add before any of them.
+        let start = try XCTUnwrap(saves.firstIndex { $0.recordType == .item })
+        XCTAssertEqual(saves[..<start].count { $0.text.hasPrefix("s_") }, 2)
         XCTAssertEqual(try listed(a), items)
     }
 
@@ -220,6 +223,27 @@ final class SyncEnrollmentMemberTests: SyncEnrollmentMemberTestCase {
         XCTAssertEqual(try listed(a), [try a.mac.item("SYNTHETIC-A")])
         XCTAssertFalse(try a.mac.isIdle, "it still waits")
         XCTAssertEqual(a.prompts, 1)
+    }
+
+    /// A new library syncs once nothing of its Add runs any more, also if that has failed, or if the person has cancelled.
+    func testALibraryWhoseAddDoesNotGetThrough() async throws {
+        for cancels in [false, true] {
+            let (a, b) = try await pair(.founder), result = try await confirm(a, b), name = "cancelled: \(cancels)"
+            if cancels {
+                let hold = try await takeAndHoldTheAdd(a, at: .request), cancel = Task { await a.enrollment.cancel() }
+                try await until("it is stored") { try a.mac.vault.syncEnrollment()?.isClosed == true }
+                await hold.release()
+                await cancel.value
+            } else {
+                a.log.onSend { $0.isAdd ? .init(error: .other, isSaved: false) : nil }
+                try await take(a)
+            }
+            try await until("A syncs: \(name)") {
+                if case .running(let status?) = a.state, status.hasFetched, try a.mac.isIdle { true } else { false }
+            }
+            XCTAssertEqual(server.records(in: result.libraryID).count { $0.name.hasPrefix("i_") }, 1, name)
+            XCTAssertEqual(adds(in: result.libraryID).count, 0, name)
+        }
     }
 
     /// Whoever hears of the Add first, the enrollment ends with it.

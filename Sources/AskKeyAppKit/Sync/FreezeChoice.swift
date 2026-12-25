@@ -27,7 +27,7 @@ struct SyncForkBranch: Equatable, Sendable {
     let recoveryKeyChanges: [RecoveryKeyChange]
 
     /// `chain` follows `child`.
-    fileprivate init(_ child: SyncDigest, on chain: SyncChain) {
+    init(_ child: SyncDigest, on chain: SyncChain) {
         let statements = chain.path.drop { $0.digest != child }
         self.child = child
         members = chain.state.members

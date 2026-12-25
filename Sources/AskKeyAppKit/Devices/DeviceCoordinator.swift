@@ -15,6 +15,8 @@ package struct DeviceCoordinatorEnvironment {
     package var authenticate: @MainActor (String, [String]) async -> ManagementAuthenticationResult
     /// Whether the person's management session is open in the App.
     package var isManagementSessionActive: @MainActor () -> Bool
+    /// What the flows that change the recovery key need of the management window; nil without one.
+    var recoveryKeyWindow: SyncRecoveryKeyFlows.Window?
     /// The name this Mac proposes to the iPhone.
     package var displayName: @MainActor () -> String
     package var log: @Sendable (DeviceServicesEvent) -> Void
@@ -151,6 +153,12 @@ package final class DeviceCoordinator {
     @ObservationIgnored private(set) var enrollment: SyncEnrollmentMember?
     /// This Mac's join of a library, if there is one; nil like `sync`.
     @ObservationIgnored private(set) lazy var syncJoin = sync.map { SyncEnrollmentJoin(self, sync: $0, clock: environment.backend!.clock) }
+    /// Removing another Mac, and leaving the library. Nil like `sync`.
+    @ObservationIgnored private(set) var syncRemoval: SyncRemoval?
+    @ObservationIgnored private(set) var syncLeaving: SyncLeaving?
+    /// Creating, replacing and removing the recovery key, also with the Remove of a Mac (`SyncRemoval.replacing`). Nil like
+    /// `sync`, and without a management window.
+    @ObservationIgnored private(set) var syncRecoveryKeys: SyncRecoveryKeyFlows?
     /// The one open pairing session with another Mac, of either side (`EnrollmentPairing.swift`).
     var syncPairing: SyncEnrollmentPairing?
 
@@ -230,6 +238,9 @@ package final class DeviceCoordinator {
         launchTime = environment.launchTime ?? environment.backend?.clock.now() ?? Date()
         sync = environment.backend.map { SyncServices(vault: environment.vault, backend: $0, log: environment.log) }
         enrollment = sync.map { SyncEnrollmentMember(self, sync: $0) }
+        syncRemoval = sync.map { SyncRemoval($0, environment) }
+        syncLeaving = sync.map { SyncLeaving($0, environment) }
+        if let sync, let window = environment.recoveryKeyWindow { syncRecoveryKeys = SyncRecoveryKeyFlows(sync, window: window) }
         let log = environment.log
         vault.deviceAccess.onGateChange { [weak self] change in
             switch change {

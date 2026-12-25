@@ -85,7 +85,8 @@ final class SyncRecoveryPerson {
     var replacement: SyncRecoveryKeyChange { get async throws { .replace(try await key().statement, in: mac.vault) } }
     var removal: SyncRecoveryKeyChange { get async throws { .remove(try await key().statement, in: mac.vault) } }
 
-    /// The Remove of `other` that replaces the key, as T13 will make it: it asks nothing of the chain beforehand.
+    /// The Remove of `other` that replaces the key, without what `SyncRemoval` adds to it: it asks nothing of the chain
+    /// beforehand, and does not go on without the key.
     func removal(of other: SyncTestMac) throws -> SyncRecoveryKeyChange {
         let vault = mac.vault, target = try other.admission
         return SyncRecoveryKeyChange(
@@ -147,7 +148,7 @@ class SyncRecoveryTestCase: SyncCoordinatorTestCase {
         return person
     }
 
-    /// Removes `target` as T13 will.
+    /// Removes `target`, without what `SyncRemoval` adds to it.
     @discardableResult
     func remove(_ target: Mac, by mac: Mac, recoveryKey: SyncRotation.RecoveryKey = .keep) async throws -> SyncStatement {
         let vault = mac.vault, target = try target.admission

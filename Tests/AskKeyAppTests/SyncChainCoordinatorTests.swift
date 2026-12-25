@@ -306,6 +306,22 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
         XCTAssertEqual(staged, server.records(in: SyncTestMac.libraryID).count)
     }
 
+    /// A member may hold what this record is, so nothing is judged without it. Only a restore goes on.
+    func testAScanWithoutOneRecordIsIncomplete() async throws {
+        let a = try mac("A"), b = try mac("B")
+        try await a.found()
+        insert(try await a.item(SyncTestMac.id("item"), [(a, 1)], "SYNTHETIC-ONE"))
+        try b.begin()
+        b.transport.unreadableRecords = [SyncRecordName.item(SyncTestMac.id("item")).text: .other]
+        await assertThrows(SyncTransportError.other) { try await b.coordinator.refresh() }
+        var isComplete = await b.coordinator.isComplete
+        XCTAssertFalse(isComplete)
+        b.transport.unreadableRecords = [:]
+        try await b.coordinator.refresh()
+        isComplete = await b.coordinator.isComplete
+        XCTAssertTrue(isComplete)
+    }
+
     /// The transport does not notice a binding that ends once the last page is staged.
     func testACompletedScanIsCheckedAgain() async throws {
         let a = try mac("A"), b = try mac("B"), store = try b.vault.store

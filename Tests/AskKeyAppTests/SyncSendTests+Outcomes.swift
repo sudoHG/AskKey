@@ -120,7 +120,7 @@ extension SyncSendTests {
         await assertThrows(SyncTransportError.networkUnavailable, found)
         a.clock.advance(by: SyncTransportWait.standard)
         await assertThrows(SyncTransportError.other, found)
-        try await found()
+        _ = try await found()
     }
 
     /// A wait that begins during an append ends what is known no more than any other: only a read that has failed does.

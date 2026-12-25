@@ -17,10 +17,12 @@ struct SyncStatus: Equatable, Sendable {
     static let missingWait: TimeInterval = 10 * 60
 
     var account: Account
-    /// Why the last fetch failed; nil once one succeeded. `zoneMissing` means that the library is gone from iCloud, and
-    /// `notResponding` that sync stopped until the App restarts, or until the call returns after all. These two, and an
-    /// account that is missing, are said whichever call finds them, a send included.
+    /// Why the last fetch failed; nil once one succeeded. `zoneMissing` means that the library is gone from iCloud, and is said
+    /// until then, whatever fails next. `notResponding` means that sync stopped until the App restarts, or until the call
+    /// returns after all. These two, and an account that is missing, are said whichever call finds them, a send included.
     var fetchFailure: SyncTransportError?
+    /// A fetch or scan since the gate last opened has read everything.
+    var hasFetched: Bool
     /// CloudKit refused the last save because the storage is full.
     var isOverQuota: Bool
     /// The last fetches timed out before a page arrived, so the next one gets longer.
@@ -50,7 +52,7 @@ struct SyncStatus: Equatable, Sendable {
     var unreadableHolds: [SyncID]
     /// The departures whose Credentials to Change do not open. The list says so too, also without a library.
     var unreadableDepartureCount: Int
-    /// The Keychain counter mark does not open, so this Mac sends nothing until its identity is reset.
+    /// The Keychain counter mark does not open, so this Mac sends nothing until sync ends here or its identity is reset.
     var isCounterMarkRefused: Bool
     /// The last items could not be applied, or not to their end: the storage failed.
     var isStorageFailing: Bool

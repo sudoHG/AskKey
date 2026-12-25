@@ -12,6 +12,7 @@ enum ManagementAuthenticationAction: CaseIterable {
     case joinSync, cancelSyncJoin
     case createRecoveryKey, replaceRecoveryKey, removeRecoveryKey
     case resolveSyncConflict, ignoreSyncRecords, chooseMacList, useSyncedAllow
+    case removeSyncMac, leaveSync, deleteSyncedLibrary, startSyncedLibrary
 
     var reasonKey: String {
         switch self {
@@ -44,6 +45,10 @@ enum ManagementAuthenticationAction: CaseIterable {
         case .ignoreSyncRecords: SyncSetAsideCopy.ignoreReason
         case .chooseMacList: SyncChoiceCopy.reason
         case .useSyncedAllow: SyncPermissionCopy.turnOnReason
+        case .removeSyncMac: "remove a Mac from sync"
+        case .leaveSync: "leave sync"
+        case .deleteSyncedLibrary: "delete the synced library from iCloud"
+        case .startSyncedLibrary: "start a new synced library"
         }
     }
 

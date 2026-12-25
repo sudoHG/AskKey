@@ -39,14 +39,15 @@ public protocol SyncTransport: Sendable {
     func missingRecords(named names: [SyncRecordName], zone: SyncID,
                         permit: SyncPermit) async throws(SyncTransportError) -> Set<SyncRecordName>
 
-    /// Stages the whole zone page by page, without a transport state. Returns only once all of it
-    /// was read; a record that could not be read is left out of its page, and the scan throws. It
-    /// also throws when its change token expires. A new scan needs a cleared stage: what this one
-    /// staged stays, and may be gone from the server.
+    /// Stages the whole zone page by page, without a transport state. Returns only once every page
+    /// was read, with the records that CloudKit could not hand over, which are left out of their
+    /// pages: without any, the scan is complete, and otherwise its caller decides. It throws when
+    /// its change token expires. A new scan needs a cleared stage: what this one staged stays, and
+    /// may be gone from the server.
     /// `limit` is as for `fetch`, for each of the scan's operations. A caller with a `SyncPermit`
     /// passes its `accountPermit`.
     func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration,
-                  sink: any SyncInboundSink) async throws(SyncTransportError)
+                  sink: any SyncInboundSink) async throws(SyncTransportError) -> [SyncUnreadRecord]
 
     /// Succeeds, changing nothing, when the zone exists.
     func createZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError)
@@ -80,7 +81,7 @@ public extension SyncTransport {
         try await fetch(zone: zone, permit: permit, limit: SyncTransportDeadline.standard, sink: sink)
     }
 
-    func scanZone(zone: SyncID, permit: SyncAccountPermit, sink: any SyncInboundSink) async throws(SyncTransportError) {
+    func scanZone(zone: SyncID, permit: SyncAccountPermit, sink: any SyncInboundSink) async throws(SyncTransportError) -> [SyncUnreadRecord] {
         try await scanZone(zone: zone, permit: permit, limit: SyncTransportDeadline.standard, sink: sink)
     }
 }
@@ -116,6 +117,14 @@ public struct SyncInboundPage: Equatable, Sendable {
 extension SyncInboundPage {
     /// The names of its records, the deleted ones included.
     package var names: [String] { records.map(\.name) + deletions }
+}
+
+/// A record of the zone that a scan could not read, by the name that the server gives it.
+public struct SyncUnreadRecord: Equatable, Sendable {
+    public let name: String
+    public let error: SyncTransportError
+
+    public init(name: String, error: SyncTransportError) { (self.name, self.error) = (name, error) }
 }
 
 /// A record as the server returned it, not yet opened. Every field is the server's claim.

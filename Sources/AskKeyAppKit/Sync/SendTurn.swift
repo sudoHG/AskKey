@@ -20,7 +20,7 @@ extension SyncCoordinator {
     func sendBatch() async throws -> Bool {
         try await serialized { (turn: borrowing Turn) in
             self.sending.next = nil
-            guard let scope = self.sendScope, let pass = self.pass else { return false }
+            guard try !self.awaitsLeave, let scope = self.sendScope, let pass = self.pass else { return false }
             try self.build(pass, turn)
             let now = self.clock.now(), sendsAll = scope == .everything
             let own = try self.vault.syncSendQueue(as: pass.update.admission, under: pass.chain.state.newestEpoch)

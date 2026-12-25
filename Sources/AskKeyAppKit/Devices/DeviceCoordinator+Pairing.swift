@@ -196,6 +196,8 @@ extension DeviceCoordinator {
     package func managementSessionEnded() async {
         syncPairing?.managementSessionEnded()
         enrollment?.managementSessionEnded()
+        syncLeaving?.cancel()
+        syncRecoveryKeys?.managementSessionEnded()
         guard pairingIsLive else {
             finishPairingSession()
             return

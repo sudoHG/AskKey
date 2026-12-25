@@ -222,6 +222,23 @@ extension SyncServicesTests {
         XCTAssertEqual(b.log.events, [])
     }
 
+    /// What a flow does with the news may take its time. Neither a comparison nor a step of another flow waits for it.
+    func testAFlowThatTakesItsTimeHoldsNothingUp() async throws {
+        let (_, b) = try await launched(), gate = SyncGate(), hasStepped = Flag()
+        b.sync.onNews.append { await gate.pass() }
+        b.sync.compare()
+        await gate.arrived()
+        let step = Task {
+            try await b.sync.withCoordinator { _ in }
+            _ = hasStepped.raise()
+        }
+        try await until("the step has ended") { hasStepped.isRaised }
+        try await step.value
+        b.mac.backend.signalAccountChange()
+        try await rest(b, "another coordinator has synced", made: 2)
+        await gate.open()
+    }
+
     // MARK: A wait
 
     /// What CloudKit or the network asked for holds for the next coordinator too: a gate that closes and opens again ends no

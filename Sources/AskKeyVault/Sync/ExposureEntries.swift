@@ -26,9 +26,11 @@ package struct SyncDepartureExposure: Equatable, Sendable {
     package let statement: SyncDigest
     /// `L`, the end of its epoch range.
     package let lastEpoch: UInt32
-    /// The Remove's answer, or after a Leave the one given here; nil until then. With "replaced or reset",
-    /// the entries show as one row that expands.
+    /// The Remove's answer, or after a Leave the one given here, or else that of the next departure of the same Mac that has
+    /// one; nil until then. With "replaced or reset", the entries show as one row that expands.
     package let answer: SyncStatement.Exposure?
+    /// Whether the Mac was lost has still to be answered. Only the newest departure of a Mac asks.
+    package let asks: Bool
     /// The entries not marked revoked.
     package let entries: [SyncExposureEntry]
 }
@@ -58,6 +60,8 @@ struct SyncExposurePayload: Codable, Equatable {
     var answer: UInt8?
     /// The answer given here after a Leave; never set where the Remove signed one.
     var localAnswer: UInt8?
+    /// It is this Mac's own earlier departure. Nil until the member list has said so.
+    var isOwn: Bool?
     var entries: [Entry]
 
     /// Whether versions of `other` compare with this departure.
@@ -76,6 +80,8 @@ struct SyncComponentFingerprint: Codable, Equatable, Sendable {
 /// fallback, conflict sides and branches included, so a value a later version kept stays listed. An entry shows
 /// "Replacement saved" once the credential's current version was first written above `L` and changed that
 /// value, clears only when marked revoked, and forces nothing: no permission, restriction or send follows.
+///
+/// The departure of a Mac that is a member again is listed only if that Mac was lost, and so is an earlier one of this Mac.
 extension Vault {
     /// Records the entries for each departure, additively. The receiver passes `SyncChainState.exposures` at the
     /// chain step, once the statements are verified and before the fetch's items apply, so the versions current at
@@ -161,6 +167,9 @@ extension SyncTables {
         if payload.statement != exposure.statement.rawValue {
             (payload.statement, payload.lastEpoch) = (exposure.statement.rawValue, exposure.lastEpoch)
             payload.answer = exposure.answer?.rawValue
+        }
+        if payload.isOwn == nil, let own = try binding()?.admission.flatMap(SyncDigest.init(rawValue:)) {
+            payload.isOwn = SyncDepartedMacs(try memberList(), library: nil).areOfOneMac(own, exposure.admission)
         }
         let coversAll = isNew && leaving?.isMember(exposure.admission) == true
         for (itemID, versions) in try heldVersionsByCredential(where: isOfThisLibrary) {
@@ -265,10 +274,29 @@ extension SyncTables {
     }
 
     func departureExposures() throws -> SyncDecisionList<SyncDepartureExposure> {
-        let macs = try memberList()
+        let rows = try scannedRows(.exposures).map { row in try ifReadable { try departure(row.columns, row.opened) } }
+        let payloads = Dictionary(rows.compactMap { $0.map { ($0.admission, $0.payload) } }) { first, _ in first }
+        // It says who is a member, whatever became of this Mac's own binding.
+        let library = try (ifReadable { try binding() } ?? nil).flatMap { SyncID(rawValue: $0.libraryID) }
+        let list = try memberList(), macs = SyncDepartedMacs(list, library: library)
         var departures: SyncDecisionList<SyncDepartureExposure> = []
-        for scanned in try scannedRows(.exposures) {
-            try departures.add(self) { try departure(scanned.columns, scanned.opened, macs) }
+        for row in rows {
+            guard let (admission, statement, payload) = row else {
+                departures.addMissing()
+                continue
+            }
+            let later = macs.after(admission).compactMap { payloads[$0] }
+            let answer = ([payload] + later).lazy.compactMap { $0.answer ?? $0.localAnswer }.first
+                .flatMap(SyncStatement.Exposure.init(rawValue:))
+            let isBack = payload.isOwn == true || macs.isBack(admission)
+            if isBack, answer != .lostOrOutOfControl { continue }
+            try departures.add(self) {
+                let entries = try entries(of: payload)
+                if isBack, entries.isEmpty { return nil }
+                return SyncDepartureExposure(admission: admission, macName: list.name(of: admission), statement: statement,
+                                             lastEpoch: payload.lastEpoch, answer: answer, asks: answer == nil && later.isEmpty,
+                                             entries: entries)
+            }
         }
         return departures
     }
@@ -278,13 +306,20 @@ extension SyncTables {
         try scannedRows(.exposures).count { row in row.opened.flatMap { try? Self.exposurePayload($0.payload) } == nil }
     }
 
-    private func departure(_ columns: [DatabaseValue], _ row: SyncStoredRow?, _ macs: SyncMemberList) throws -> SyncDepartureExposure {
-        guard let row, case .blob(let raw) = columns[0].storage, let admission = SyncDigest(rawValue: raw),
-              let statement = SyncDigest(rawValue: try Self.exposurePayload(row.payload).statement) else {
+    private func departure(_ columns: [DatabaseValue], _ row: SyncStoredRow?) throws
+        -> (admission: SyncDigest, statement: SyncDigest, payload: SyncExposurePayload) {
+        guard let row, case .blob(let raw) = columns[0].storage, let admission = SyncDigest(rawValue: raw) else {
             throw SyncStorageError.rowRefused(table: SyncTable.exposures.rawValue)
         }
         let payload = try Self.exposurePayload(row.payload)
-        let entries = try payload.entries.filter { !$0.revoked }.map { entry -> SyncExposureEntry in
+        guard let statement = SyncDigest(rawValue: payload.statement) else {
+            throw SyncStorageError.rowRefused(table: SyncTable.exposures.rawValue)
+        }
+        return (admission, statement, payload)
+    }
+
+    private func entries(of payload: SyncExposurePayload) throws -> [SyncExposureEntry] {
+        try payload.entries.filter { !$0.revoked }.map { entry in
             guard let itemID = SyncID(rawValue: entry.itemID) else {
                 throw SyncStorageError.rowRefused(table: SyncTable.exposures.rawValue)
             }
@@ -292,11 +327,6 @@ extension SyncTables {
             return SyncExposureEntry(itemID: itemID, credentialID: entry.credentialID, name: shown.name,
                                      component: entry.component, replacementSaved: shown.isReplaced, revision: entry.revision)
         }
-        return SyncDepartureExposure(admission: admission, macName: macs.name(of: admission), statement: statement,
-                                     lastEpoch: payload.lastEpoch,
-                                     answer: (payload.answer ?? payload.localAnswer)
-                                         .flatMap(SyncStatement.Exposure.init(rawValue:)),
-                                     entries: entries)
     }
 
     /// What an entry shows now. The name is the credential's current one, resolved when listed, so a rename that applied

@@ -56,6 +56,9 @@ package struct SyncPendingAppend: Codable, Equatable, Sendable {
     package let envelopes: Data?
     package let enrollmentTag: Data?
     package let recoveryEnvelope: Data?
+    /// The person was told that it failed, so nothing sends it any more. It stays, because the server may have it all the
+    /// same. Nil in a row from before there was such a note.
+    package var isGivenUp: Bool?
 
     package init(statement: Data, envelopes: Data?, enrollmentTag: Data?, recoveryEnvelope: Data?) {
         self.statement = statement
@@ -174,6 +177,16 @@ extension Vault {
         }
     }
 
+    /// Notes that the person was told that the stored append failed (`SyncPendingAppend.isGivenUp`).
+    package func giveUpSyncAppend(binding: Data) throws {
+        try writeSync(binding) { tables, _ in
+            guard let (sequence, name, append) = try tables.appendRow() else { return }
+            var givenUp = append
+            givenUp.isGivenUp = true
+            try tables.save(.outbound, [sequence, name], payload: SyncOutboundPayload(append: givenUp).encoded())
+        }
+    }
+
     package func syncChainRows(binding: Data) throws -> SyncChainRows {
         try store.readSyncTables { tables in
             let heads = try tables.headClaims()
@@ -251,9 +264,13 @@ extension SyncTables {
         try Int64.fetchAll(db, sql: #"SELECT "sequence" FROM "sync_outbound" WHERE substr("record_name", 1, 2) = 's_'"#)
     }
 
-    func pendingAppend() throws -> SyncPendingAppend? {
-        try appendRows().first.flatMap { try row(.outbound, where: ["sequence": $0]) }
-            .flatMap { try SyncOutboundPayload(encoded: $0.payload).append }
+    func pendingAppend() throws -> SyncPendingAppend? { try appendRow()?.append }
+
+    fileprivate func appendRow() throws -> (sequence: Int64, name: String, append: SyncPendingAppend)? {
+        guard let sequence = try appendRows().first, let row = try row(.outbound, where: ["sequence": sequence]),
+              case .string(let name) = row.columns[1].storage,
+              let append = try SyncOutboundPayload(encoded: row.payload).append else { return nil }
+        return (sequence, name, append)
     }
 
     func deleteAppend() throws {

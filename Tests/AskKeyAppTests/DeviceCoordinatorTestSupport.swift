@@ -51,7 +51,7 @@ final class DeviceCoordinatorHarness {
 
     static func makeCoordinator(vault: Vault, backend: FakeDeviceServicesBackend,
                                 script: DeviceTestScript, automaticPolling: Bool) -> DeviceCoordinator {
-        DeviceCoordinator(environment: DeviceCoordinatorEnvironment(
+        var environment = DeviceCoordinatorEnvironment(
             vault: vault,
             backend: backend,
             inboxState: VaultDeviceInboxStateStore(vault: vault),
@@ -78,7 +78,9 @@ final class DeviceCoordinatorHarness {
             ),
             accountRetryWait: { try await script.accountRetry.wait($0) },
             networkPathBecameSatisfied: { script.network.changes() }
-        ))
+        )
+        environment.recoveryKeyWindow = .init(authenticate: environment.authenticate, noteActivity: {}, copy: { _ in })
+        return DeviceCoordinator(environment: environment)
     }
 
     var macDeviceID: DeviceID? { coordinator.services?.deviceID }

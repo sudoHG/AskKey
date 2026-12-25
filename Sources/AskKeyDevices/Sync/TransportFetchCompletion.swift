@@ -18,8 +18,6 @@ struct SyncFetchCompletion: Sendable {
         /// says `moreComing`.
         case zoneFetched(SyncTransportError?)
         case zoneDeleted
-        /// One record in a scan's page came back as an error. The page itself can still succeed.
-        case recordFailed(SyncTransportError)
     }
 
     private var firstError: SyncTransportError?
@@ -40,8 +38,6 @@ struct SyncFetchCompletion: Sendable {
             error = failure
         case .zoneDeleted:
             error = .zoneMissing
-        case .recordFailed(let failure):
-            error = failure
         }
         firstError = firstError ?? error
     }

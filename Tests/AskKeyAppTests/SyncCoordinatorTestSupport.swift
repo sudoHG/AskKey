@@ -85,7 +85,11 @@ final class SyncTestMac {
 
     var vault: Vault { library.vault }
     var card: DeviceCard { identity.frozenCard! }
-    var member: SyncStatement.Member { .init(card: card, headID: Self.digest("head \(name)").id, displayName: name) }
+    /// Counts the times that this Mac is added. Each admission has a head and an enrollment of its own.
+    var stay = 1
+    private var stayName: String { stay == 1 ? name : "\(name) \(stay)" }
+    var member: SyncStatement.Member { .init(card: card, headID: Self.digest("head \(stayName)").id, displayName: name) }
+    var transcript: SyncDigest { Self.transcript(stayName) }
     var admission: SyncDigest { get throws { try XCTUnwrap(vault.syncBinding()?.admission.flatMap(SyncDigest.init(rawValue:))) } }
     var pass: SyncChainPass { get async throws { let pass = await coordinator.pass; return try XCTUnwrap(pass) } }
     /// The bytes of a statement stored and not yet settled.
@@ -176,13 +180,13 @@ final class SyncTestMac {
 
     /// A consent to add `other`.
     func consent(toAdd other: SyncTestMac) async throws -> SyncSignatureGrant {
-        try await grant(.add(other.member, enrollmentTag: SyncEnrollmentDerivation.enrollmentTag(transcript: Self.transcript(other.name))))
+        try await grant(.add(other.member, enrollmentTag: SyncEnrollmentDerivation.enrollmentTag(transcript: other.transcript)))
     }
 
     /// Its envelope holds every epoch, or `epochs` when the others are retired.
     @discardableResult
     func add(_ other: SyncTestMac, holding epochs: Set<UInt32>? = nil, approvedBy grant: SyncSignatureGrant? = nil) async throws -> SyncStatement {
-        let (member, transcript) = (other.member, Self.transcript(other.name))
+        let (member, transcript) = (other.member, other.transcript)
         let tag = SyncEnrollmentDerivation.enrollmentTag(transcript: transcript)
         let consent = if let grant { grant } else { try await consent(toAdd: other) }
         return try await coordinator.append(approvedBy: consent) { pass in
@@ -194,7 +198,7 @@ final class SyncTestMac {
     /// Joins after `member` added this Mac.
     func join(addedBy member: SyncTestMac) async throws {
         try begin()
-        let joined = try await coordinator.join(transcript: Self.transcript(name), addedBy: member.card)
+        let joined = try await coordinator.join(transcript: transcript, addedBy: member.card)
         XCTAssertEqual(joined, .joined)
         try becomeMember()
         try await coordinator.refresh()
@@ -387,11 +391,13 @@ struct SyncObservedReads: SyncTransport {
     var handing: @Sendable (any SyncInboundSink) -> Void = { _ in }
     var then: @Sendable () -> Void = {}
 
-    func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
+    func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration,
+                  sink: any SyncInboundSink) async throws(SyncTransportError) -> [SyncUnreadRecord] {
         starting(limit)
         handing(sink)
-        try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
+        let unread = try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
         then()
+        return unread
     }
     func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) -> SyncFetchExtent {
         starting(limit)

@@ -42,6 +42,7 @@ extension SyncServices {
     /// The first step alone, with the `enrollment` of the first other Mac if it is founded for one. `resumeFounding` goes on.
     func begin(_ founding: SyncFounding, allowRemote: Bool, enrollment: SyncEnrollment? = nil) throws {
         if let problem = accountProblem(founding.userRecordName) { throw SyncUnavailable(state: .waiting(problem)) }
+        try endUnfinishedElsewhere()
         _ = try vault.beginSyncFounding(libraryID: founding.libraryID, as: founding.founder, allowRemote: allowRemote,
                                         userRecordName: founding.userRecordName, enrollment: enrollment)
     }
@@ -76,14 +77,14 @@ extension SyncServices {
     /// The person gives the founding up. False if the library stays: CloudKit has it, with this Mac alone, and the founding
     /// is offered again. Once a Found is stored, CloudKit may have it, so only a complete read lets go of it. Without one
     /// this throws, and the founding stays as it is.
+    ///
+    /// While another account is signed in, no read can say it, and the founding goes (`endUnfinishedElsewhere`).
     func endFounding() async throws -> Bool {
-        foundingEnds += 1
-        for grant in foundingGrants { grant.end() }
-        foundingGrants = []
+        endFoundingConsents()
         defer { compare() }
         func isGone() throws -> Bool { try vault.syncBinding()?.hasEnded ?? true }
         guard let founding = try vault.unfinishedSyncFounding() else { return try isGone() }
-        if try vault.endSyncFounding(founding.binding) { return true }
+        if try vault.endSyncFounding(founding.binding, isElsewhere: isElsewhere(founding.userRecordName)) { return true }
         return try await withCoordinator { coordinator in
             // Read again, because the call that ran may have stored one since.
             guard let founding = try vault.unfinishedSyncFounding() else { return try isGone() }
@@ -97,6 +98,29 @@ extension SyncServices {
             return try vault.endSyncFounding(founding.binding, absent: found)
         }
     }
+
+    private func endFoundingConsents() {
+        foundingEnds += 1
+        for grant in foundingGrants { grant.end() }
+        foundingGrants = []
+    }
+
+    /// Makes room for another library where nobody can ask what became of the last one: a founding, or a join that the
+    /// person has cancelled, of another account than the one that is signed in. It ends on this Mac only. A library that is
+    /// there stays in that account, and lists this Mac if the Found or its Add got through.
+    func endUnfinishedElsewhere() throws {
+        if let founding = try vault.unfinishedSyncFounding(), isElsewhere(founding.userRecordName) {
+            endFoundingConsents()
+            _ = try vault.endSyncFounding(founding.binding, isElsewhere: true)
+            compare()
+        }
+        if let join = try vault.unfinishedSyncJoin(), join.consentEnds != nil, isElsewhere(join.userRecordName) {
+            try vault.endSyncEnrollment(join.enrollment.transcript, from: join.enrollment.state, libraryIsGone: true)
+            compare()
+        }
+    }
+
+    private func isElsewhere(_ account: String) -> Bool { accountProblem(account) == .accountChanged }
 
     /// Whether the Found is on the chain, which only CloudKit can say while one is stored: an answer may have been lost. It
     /// is read by name, and the Found is sent again only while the consent of this run stands.

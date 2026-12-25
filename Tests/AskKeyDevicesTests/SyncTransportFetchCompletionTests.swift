@@ -12,7 +12,6 @@ final class SyncTransportFetchCompletionTests: XCTestCase {
             case "page": completion.record(.page(error))
             case "didZone": completion.record(.zoneFetched(error))
             case "zoneDeleted": completion.record(.zoneDeleted)
-            case "record": completion.record(.recordFailed(.networkUnavailable))
             default: break
             }
         }
@@ -48,7 +47,7 @@ final class SyncTransportFetchCompletionTests: XCTestCase {
             ("didZone", nil),
             ("", .other),
             ("page > page", .other),
-            ("page > record! > page > didZone", .networkUnavailable),
+            ("page > page! > didZone", .networkUnavailable),
         ]
         for (order, expected) in orders { XCTAssertEqual(failure(.scan, order), expected, order) }
     }

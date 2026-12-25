@@ -16,7 +16,7 @@ enum SyncCounterError: Error, Equatable {
 /// A mark that another device ID wrote, as before an identity reset that was cut short, counts as a floor too, and
 /// this Mac's own then replaces it: a counter that is too high harms nothing, a reused one hides a change. One that
 /// does not open gives no counter at all: what it held is unknown, and `saveSyncWriterMark` never overwrites it.
-/// Only an identity reset clears it. A missing one leaves the other two floors.
+/// Only an identity reset clears it, and the end of sync on this Mac alone. A missing one leaves the other two floors.
 final class SyncCounterSource: @unchecked Sendable {
     /// Entries from here on are no floor. No Mac counts this far, so only a hostile writer can have made one, and
     /// above it there would soon be no counter left; this Mac then writes nothing over that one item, whose

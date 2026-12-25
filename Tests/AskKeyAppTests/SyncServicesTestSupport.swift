@@ -48,10 +48,11 @@ private struct SyncCountedTransport: SyncTransport {
     let base: any SyncTransport
     let log: SyncTransportLog
 
-    func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
+    func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration,
+                  sink: any SyncInboundSink) async throws(SyncTransportError) -> [SyncUnreadRecord] {
         log.note(.scan)
         if let error = log.fetchError { throw error }
-        try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
+        return try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
     }
     func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) -> SyncFetchExtent {
         log.note(.fetch)

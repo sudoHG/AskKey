@@ -104,11 +104,15 @@ final class ManagementAuthenticationProcessTests: AskKeyAppTestCase {
         XCTAssertEqual(english.reason, "Pair an iPhone that can approve Agent requests")
     }
 
-    /// Joining a synced library, and cancelling that, each ask with a reason of their own.
-    func testTheSubprocessAcceptsAndDescribesTheReasonsOfAJoin() {
+    /// Everything that changes who is in a synced library asks with a reason of its own.
+    func testTheSubprocessAcceptsAndDescribesTheReasonsOfSync() {
         let reasons: [(ManagementAuthenticationAction, english: String, chinese: String)] = [
             (.joinSync, "join a synced library", "加入同步凭证库"),
             (.cancelSyncJoin, "cancel joining a synced library", "取消加入同步凭证库"),
+            (.removeSyncMac, "remove a Mac from sync", "将一台 Mac 移出同步"),
+            (.leaveSync, "leave sync", "退出同步"),
+            (.deleteSyncedLibrary, "delete the synced library from iCloud", "从 iCloud 删除同步凭证库"),
+            (.startSyncedLibrary, "start a new synced library", "新建同步凭证库"),
         ]
         for (action, english, chinese) in reasons {
             XCTAssertTrue(ManagementAuthenticationSubprocess.accepts(reasonKey: action.reasonKey, argumentCount: 0))

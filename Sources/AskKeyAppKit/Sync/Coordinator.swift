@@ -67,8 +67,11 @@ actor SyncCoordinator {
     private(set) var isFetchingSlowly = false
     /// A read of this coordinator has reached the server's current state.
     private(set) var hasFetched = false
-    /// Why the last fetch failed, or what else a call found that ends sync until a fetch succeeds; nil once one has.
-    private var fetchFailure: SyncTransportError?
+    /// Why the last fetch failed, or what else a call found that ends sync until a fetch succeeds; nil once one has. That the
+    /// library is gone stays true until then, whatever fails next.
+    private var fetchFailure: SyncTransportError? {
+        didSet { if oldValue == .zoneMissing, fetchFailure != nil { fetchFailure = oldValue } }
+    }
     /// What CloudKit or the network asked every call to wait for.
     let wait: SyncTransportWait
     /// What the send cycle keeps between two batches (`SendState.swift`).
@@ -78,6 +81,8 @@ actor SyncCoordinator {
     private(set) var missing: [SyncDigest: [SyncID: Date]] = [:]
     /// Since when each pending Leave waits for its final head, or for a version that one names (`Rotation.swift`).
     var leaveWaits: [SyncDigest: Date] = [:]
+    /// Why the Remove that a fetch went on with has failed, until its flow has taken it (`Removal+Chain.swift`).
+    var failedRemoval: (target: SyncDigest, error: any Error)?
     /// How many pages had been committed when a pass last processed all that was staged.
     private var processedPages = 0
 
@@ -104,7 +109,7 @@ actor SyncCoordinator {
         self.budget = budget
         counters = SyncCounterSource(vault: vault, device: DeviceID(messagePublicKey: identity.messagePublicKey))
         // Called under the gate lock, never inside a storage transaction.
-        vault.deviceAccess.onSyncTrafficStop { transport.cancelAll() }
+        vault.deviceAccess.onSyncTrafficStop(for: sink) { transport.cancelAll() }
     }
 
     /// Every page up to the server's current state is staged, and nothing has ended since. Any failed
@@ -128,7 +133,8 @@ actor SyncCoordinator {
             let isWaiting = processedPages != vault.deviceAccess.serialized { sink.pages }
             let repairs = try repairCounts
             return SyncStatus(
-                account: isBound.map { $0 ? .bound : .other } ?? .unverified, fetchFailure: fetchFailure, isOverQuota: sending.isOverQuota,
+                account: isBound.map { $0 ? .bound : .other } ?? .unverified, fetchFailure: fetchFailure, hasFetched: hasFetched,
+                isOverQuota: sending.isOverQuota,
                 isSlow: fetchLimit > SyncTransportDeadline.standard, lastSync: stored.lastSync,
                 freeze: stored.freeze, needsNewerVersion: pass?.needsNewerVersion ?? false,
                 newerFormatCount: (report?.newerFormats ?? 0) + stored.newerContentCount, setAsideCount: stored.setAsideCount,
@@ -150,6 +156,19 @@ actor SyncCoordinator {
         }
     }
 
+    /// What this Mac follows. Before the first read of this run it is made from what is stored. It asks nobody, waits for no
+    /// call that is out, and changes nothing.
+    var known: SyncChainPass? {
+        get throws {
+            if let pass { return pass }
+            let rows = try vault.syncChainRows(binding: bindingID)
+            guard let admission = rows.binding.admission.flatMap(SyncDigest.init(rawValue:)) else { return nil }
+            let window = try SyncChainPass.windows(rows, limit: budget, load: load, admission: admission, opening: nil, after: nil,
+                                                   identity: identity).first
+            return try SyncChainPass(rows, window: window ?? [], load: load, admission: admission, identity: identity)
+        }
+    }
+
     /// What the person has to choose between, the first fork first; empty without an open one. It asks nobody and changes
     /// nothing.
     var openForks: [SyncOpenFork] {
@@ -163,7 +182,7 @@ actor SyncCoordinator {
     /// coordinator before creating the next.
     func stop() async {
         vault.deviceAccess.serialized { sink.isStopped = true }
-        vault.deviceAccess.onSyncTrafficStop(nil)
+        vault.deviceAccess.endSyncTrafficStop(for: sink)
         transport.cancelAll()
         await turn()
         passTurn()
@@ -186,8 +205,9 @@ actor SyncCoordinator {
                 try await self.read(turn)
             }
             self.sending.offerAgain(after: number, at: self.clock.now(), isScheduled: !beforeSend)
-            // The Rotate reads once more, which forgets them.
+            // What follows reads once more, which forgets them.
             let items = self.items
+            try? await self.resumeRemoval(turn)
             do { try await self.rotateIfDue(turn) } catch {
                 _ = try items.get()
                 throw error
@@ -269,7 +289,9 @@ actor SyncCoordinator {
                 let limit = fetchLimit
                 try turn.checked { try vault.clearSyncStage(binding: bindingID) }
                 try await fetch(within: limit, isScan: true) {
-                    try await transport.scanZone(zone: libraryID, permit: turn.permit.accountPermit, limit: limit, sink: sink)
+                    // Without a single record, it is as incomplete as without a page.
+                    if let unread = try await transport.scanZone(zone: libraryID, permit: turn.permit.accountPermit, limit: limit,
+                                                                 sink: sink).first { throw unread.error }
                 }
             }
         } catch { failure = error }
@@ -300,20 +322,21 @@ actor SyncCoordinator {
     private func fetch(within limit: Duration, isScan: Bool = false, _ body: () async throws -> Void) async throws {
         let before = vault.deviceAccess.serialized { sink.pages }
         isFetchingSlowly = limit > SyncTransportDeadline.standard
+        var failure: SyncTransportError?
         do {
             try await body()
-            (fetchFailure, hasFetched) = (nil, true)
+            hasFetched = true
         } catch {
             note(error)
-            fetchFailure = error as? SyncTransportError ?? .other
+            failure = error as? SyncTransportError ?? .other
         }
-        isFetchingSlowly = false
-        if !isScan, fetchFailure == nil || vault.deviceAccess.serialized({ sink.pages }) > before {
+        (fetchFailure, isFetchingSlowly) = (failure, false)
+        if !isScan, failure == nil || vault.deviceAccess.serialized({ sink.pages }) > before {
             fetchLimit = SyncTransportDeadline.standard
-        } else if fetchFailure == .timedOut {
+        } else if failure == .timedOut {
             fetchLimit = min(max(fetchLimit, limit * 2), .seconds(3_600))
         }
-        if let fetchFailure { throw fetchFailure }
+        if let failure { throw failure }
     }
 
     /// After a statement of this Mac's own: what it removes is withdrawn at once, and nothing was fetched.
