@@ -75,7 +75,7 @@ extension SyncRotationTests {
             }, then: { _, b, _ in
                 try b.change(name, to: "synthetic-local")
                 _ = try b.vault.buildSyncVersions(try await b.buildContext)
-                XCTAssertEqual(try b.vault.syncBuiltVersions().map(\.epoch), [2])
+                XCTAssertEqual(try b.vault.syncBuiltVersions().map(\.epoch), [2, 2])
             }),
             Trace(name: "a head sent without an answer", then: { _, b, _ in
                 let head = try await b.signedHead(1_000, epoch: 1)
@@ -122,14 +122,18 @@ extension SyncRotationTests {
             try await a.rotate()
             for mac in macs { try await mac.coordinator.refresh() }
             for mac in macs { insert(try await mac.head()) }
+            // Something that waits here keeps this Mac from retiring the first epoch (`SyncRetirementTests`), and names none.
+            try b.create("SYNTHETIC-WAITING")
             try await b.coordinator.refresh()
             try await trace.then(a, b, c)
             try await b.coordinator.refresh()
             let inUse = try await epochsInUse(on: b)
             XCTAssertEqual(inUse, trace.expected, trace.name)
-            // What an earlier library left counts for no other one.
+            // What an earlier library left counts for no other one. A new binding begins without staged rows, and without the
+            // epochs of records that have no item row.
             let foreign = try b.vault.syncWrapEpochs(libraryID: Mac.id("other library"))
-            if !trace.name.contains("staged") { XCTAssertEqual(foreign.items, [], trace.name) }
+            let unrecorded = Set(try b.vault.store.readSyncTables { try $0.unrecordedEpochs() }.values)
+            if !trace.name.contains("staged") { XCTAssertEqual(foreign.items.subtracting(unrecorded), [], trace.name) }
         }
         // A row that no pass has read yet.
         let a = macs[0], b = macs[1]

@@ -71,7 +71,7 @@ extension SyncRepairTests {
                 a.leavesOutOwnSaves = true
                 try await assertSame(macs)
                 try await a.rotate()
-                try await assertSame(macs)
+                for mac in macs { try await mac.coordinator.refresh() }
                 func inUse() throws -> Set<UInt32> { try a.vault.syncWrapEpochs(libraryID: Mac.libraryID).items }
                 XCTAssertEqual(try inUse(), [1])
                 server.deleteRecord(named: SyncRecordName.item(id).text, in: Mac.libraryID)
@@ -90,9 +90,6 @@ extension SyncRepairTests {
                 try await assertSame(macs)
                 // Nothing keeps the second one once the record is under the third.
                 try await a.rotate()
-                try await assertSame(macs)
-                let there = try await onServer(id, for: a)
-                insert(try await a.sealed(try XCTUnwrap(there), epoch: 3))
                 try await assertSame(macs)
                 XCTAssertEqual(try inUse(), [3], "saved: \(isSaved)")
             }

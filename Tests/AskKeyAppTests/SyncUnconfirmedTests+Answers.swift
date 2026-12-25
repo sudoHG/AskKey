@@ -52,7 +52,7 @@ extension SyncUnconfirmedTests {
             XCTAssertEqual(log.items, way == "save" ? [[.item(itemID)]] : [], what)
             let after = try await onServer(itemID, for: a)?.digest
             XCTAssertEqual(after, digest, what)
-            XCTAssertEqual(try a.vault.syncItemsWrapped(before: rotates ? 2 : 1), rotates ? [itemID] : [], what)
+            XCTAssertEqual(try a.vault.syncItemsNotWrapped(under: rotates ? 2 : 1), rotates ? [itemID] : [], what)
             server.release(to: "A")
             try await assertSame(macs, ["\(Self.one) = synthetic-second, ask"], what)
         }

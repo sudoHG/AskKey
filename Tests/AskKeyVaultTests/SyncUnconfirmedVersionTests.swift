@@ -480,8 +480,8 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
         XCTAssertFalse(try library.state(id).hasHideIntent)
     }
 
-    /// The records under an older epoch than the newest are listed for the repair, whoever wrapped them.
-    func testWhatIsWrappedUnderAnOlderEpochIsListed() async throws {
+    /// The records under another epoch than the newest are listed, whoever wrapped them.
+    func testWhatIsWrappedUnderAnotherEpochIsListed() async throws {
         let (library, macs) = try await makeMember()
         let theirs = try macs.item("B", Macs.id("theirs"), ["B": 1], content: Macs.credential("SYNTHETIC-THEIRS"))
         let remote = SyncInboundItem(version: theirs.version, wrapEpoch: 1, systemFields: Data([1]))
@@ -490,20 +490,20 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
         let mine = try XCTUnwrap(build(library, macs).first), permit = try macs.permit
         XCTAssertTrue(try library.vault.confirmSyncVersion(itemID: mine.itemID, digest: mine.digest, wrapEpoch: 2, systemFields: Data([2]),
                                                            permit: permit))
-        XCTAssertEqual(try library.vault.syncItemsWrapped(before: 1), [])
-        XCTAssertEqual(try library.vault.syncItemsWrapped(before: 2), [remote.version.itemID])
-        XCTAssertEqual(Set(try library.vault.syncItemsWrapped(before: 3)), [remote.version.itemID, mine.itemID])
+        XCTAssertEqual(try library.vault.syncItemsNotWrapped(under: 1), [mine.itemID], "of a branch that was left")
+        XCTAssertEqual(try library.vault.syncItemsNotWrapped(under: 2), [remote.version.itemID])
+        XCTAssertEqual(try library.vault.syncItemsNotWrapped(under: 3), [remote.version.itemID, mine.itemID])
 
         // The rows of an earlier library stay, and none of their records is in this one.
         let next = SyncID.random()
         try library.store.writeSyncTables { try $0.setState(.binding, SyncBindingPayload(libraryID: next).encoded()) }
-        XCTAssertEqual(try library.vault.syncItemsWrapped(before: 3), [])
+        XCTAssertEqual(try library.vault.syncItemsNotWrapped(under: 3), [])
         let id = try credentialID(library, mine.itemID)
         try save(library, id, value: "synthetic-second")
         let here = try XCTUnwrap(build(library, macs, libraryID: next).first)
         XCTAssertTrue(try library.vault.confirmSyncVersion(itemID: here.itemID, digest: here.digest, wrapEpoch: 2, systemFields: Data([3]),
                                                            permit: permit))
-        XCTAssertEqual(try library.vault.syncItemsWrapped(before: 3), [mine.itemID])
+        XCTAssertEqual(try library.vault.syncItemsNotWrapped(under: 3), [mine.itemID])
     }
 
     // MARK: The status

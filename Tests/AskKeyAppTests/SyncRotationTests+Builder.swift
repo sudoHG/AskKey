@@ -137,11 +137,8 @@ extension SyncRotationTests {
         try await b.coordinator.refresh()
         inUse = try await epochsInUse(on: b)
         XCTAssertEqual(inUse, [1, 2], "of B itself no head is here")
-        insert(try await b.head())
-        try await b.coordinator.refresh()
-        inUse = try await epochsInUse(on: b)
-        XCTAssertEqual(inUse, [2])
         insert(try await c.head(epoch: 1))
+        insert(try await b.head())
         insert(try await a.sealed(version, epoch: 1))
         try await b.coordinator.refresh()
         inUse = try await epochsInUse(on: b)
@@ -158,16 +155,16 @@ extension SyncRotationTests {
         for mac in [a, b] { XCTAssertEqual(try epochs(for: mac, in: rotate, signedBy: b), [2, 3], mac.name) }
         inUse = try await epochsInUse(on: b)
         XCTAssertEqual(inUse, [2, 3])
-        // The Mac keeps the key of an epoch that is not in use until it is retired (T10c).
+        // The key of an epoch that is not in use went with the fetch (`SyncRetirementTests`).
         let held = try await b.pass.keyring.epochKeys.keys.sorted()
-        XCTAssertEqual(held, [1, 2, 3])
+        XCTAssertEqual(held, [2, 3])
 
-        // With a row that does not open nothing says which epochs it needs.
+        // With a row that does not open nothing says which epochs it needs. The one that is retired is not among them.
         _ = try b.damage(item)
         inUse = try await epochsInUse(on: b)
-        XCTAssertEqual(inUse, [1, 2, 3])
+        XCTAssertEqual(inUse, [2, 3])
         let removed = try await remove(a, by: b)
-        XCTAssertEqual(try epochs(for: b, in: removed, signedBy: b), [1, 2, 3, 4])
+        XCTAssertEqual(try epochs(for: b, in: removed, signedBy: b), [2, 3, 4])
     }
 
     /// A chain that never retires an epoch has more than an envelope holds. The members have the oldest from earlier ones.
