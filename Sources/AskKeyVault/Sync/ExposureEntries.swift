@@ -41,8 +41,8 @@ struct SyncExposurePayload: Codable, Equatable {
         var revoked: Bool
     }
 
-    let statement: Data
-    let lastEpoch: UInt32
+    var statement: Data
+    var lastEpoch: UInt32
     /// The Remove's signed answer; nil after a Leave.
     var answer: UInt8?
     /// The answer given here after a Leave; never set where the Remove signed one.
@@ -126,13 +126,22 @@ extension SyncTables {
         }
     }
 
-    func recordExposure(_ exposure: SyncExposure) throws {
-        let new = {
-            SyncExposurePayload(statement: exposure.statement.rawValue, lastEpoch: exposure.lastEpoch,
-                                answer: exposure.answer?.rawValue, entries: [])
+    /// A row that names another statement than the chain does has it from the branch that a choice at a fork left: it takes
+    /// this one's statement, `L` and answer, and keeps its entries and the answer given here. With `leaving`, the state at
+    /// that fork, a new row of a Mac that was a member there lists everything: on the branch left that Mac may have
+    /// read it, whatever its epoch.
+    func recordExposure(_ exposure: SyncExposure, leaving: SyncChainState? = nil) throws {
+        var isNew = false
+        guard var payload = try recordable(exposure.admission, new: {
+            isNew = true
+            return SyncExposurePayload(statement: exposure.statement.rawValue, lastEpoch: exposure.lastEpoch,
+                                       answer: exposure.answer?.rawValue, entries: [])
+        }) else { return }
+        if payload.statement != exposure.statement.rawValue {
+            (payload.statement, payload.lastEpoch) = (exposure.statement.rawValue, exposure.lastEpoch)
+            payload.answer = exposure.answer?.rawValue
         }
-        guard var payload = try recordable(exposure.admission, new: new) else { return }
-        if payload.answer == nil { payload.answer = exposure.answer?.rawValue }
+        let coversAll = isNew && leaving?.isMember(exposure.admission) == true
         for (itemID, versions) in try heldVersionsByCredential() {
             // Nil when the item's row does not open: what this Mac holds of it elsewhere is recorded all the same, and an
             // entry keeps the credential it names.
@@ -143,14 +152,14 @@ extension SyncTables {
                 if let current { payload.entries[index].name = current }
                 if found != nil { payload.entries[index].credentialID = record?.credentialID }
             }
-            for version in versions where exposure.covers(version) {
+            for version in versions where coversAll || exposure.covers(version) {
                 Self.add(version, item: itemID, credentialID: record?.credentialID, name: current, to: &payload)
             }
         }
         // CloudKit may still have a version that a later one, unconfirmed as well, has replaced here.
         for built in try builtVersions() {
             let version = try built.value.version(), itemID = version.originID ?? version.itemID
-            for replaced in built.value.replaced ?? [] where replaced.firstEpoch <= exposure.lastEpoch {
+            for replaced in built.value.replaced ?? [] where coversAll || replaced.firstEpoch <= exposure.lastEpoch {
                 let credential = try ifReadable { try itemRecord(itemID)?.credentialID } ?? nil
                 Self.add(replaced.values, item: itemID, credentialID: credential, name: replaced.name, to: &payload)
             }

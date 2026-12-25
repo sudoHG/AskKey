@@ -113,10 +113,14 @@ extension Vault {
     package func syncUnreadableHolds() throws -> [SyncID] { try store.readSyncTables { try $0.unreadableHolds() } }
 
     /// The departures on the chain up to the statement `tip` have been applied to what this Mac held
-    /// (`SyncBindingPayload.departuresSettled`).
-    package func saveSyncDeparturesSettled(_ tip: SyncDigest, binding id: Data) throws {
+    /// (`SyncBindingPayload.departuresSettled`). With `leaving`, the state at the fork where a choice left the branch this
+    /// Mac had followed, its own versions from there are queued again in the same transaction (`queueVersionsAgain`).
+    package func saveSyncDeparturesSettled(_ tip: SyncDigest, leaving: SyncChainState? = nil, binding id: Data) throws {
         try writeSync(id) { tables, binding in
             var binding = binding
+            if let leaving, let own = binding.admission.flatMap(SyncDigest.init(rawValue:)) {
+                try tables.queueVersionsAgain(by: own, above: leaving.newestEpoch)
+            }
             binding.departuresSettled = tip.rawValue
             try tables.setState(.binding, binding.encoded())
         }

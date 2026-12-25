@@ -431,6 +431,12 @@ final class SyncChainTests: XCTestCase {
         XCTAssertFalse(chain.hasOpenFork)
         XCTAssertEqual(chain.ignored, [olderByB.digest, removeA.digest])
         XCTAssertEqual(chain.branch(of: olderByB.digest), .rejected)
+        // What a branch shares with the path is found though neither fork is listed any more.
+        XCTAssertEqual(chain.forks, [])
+        XCTAssertEqual(chain.sharedState(with: onRejected.digest)?.digest, addC.digest)
+        XCTAssertEqual(chain.sharedState(with: olderByB.digest)?.members.count, 2)
+        XCTAssertEqual(chain.sharedState(with: addB.digest)?.digest, addB.digest)
+        XCTAssertNil(chain.sharedState(with: T.digest("stranger")))
         chain = try macs.chain(following: removeB.digest)
         XCTAssertEqual(chain.forks.map(\.predecessor), [addB.digest, addC.digest])
         XCTAssertEqual(chain.ignored, [])

@@ -79,6 +79,35 @@ final class SyncEligibilityTests: XCTestCase {
         XCTAssertEqual(verdicts(excluding, [newer], wrapEpoch: 2), [.held])
     }
 
+    /// What a choice at a fork leaves out of the chain is withdrawn, unless its writer is a member still. A version held
+    /// before stays held there, but only while a pair that can be verified verifies.
+    func testWhatAChoiceLeavesOutIsWithdrawnAndStaysHeld() async throws {
+        let macs = SyncTestMacs()
+        try await macs.found("A")
+        let addB = try await macs.append(macs.add("B"), by: "A"), addC = try await macs.append(macs.add("C"), by: "A")
+        let left = try await macs.append(macs.add("D"), by: "B", after: addC)
+        let remove = try await macs.append(.remove(target: addB.digest, exposure: .lostOrOutOfControl, newEpoch: 2, departed: [],
+                                                   recoveryKey: .keep), by: "A", after: addC, to: ["A", "C"])
+        let state = try macs.chain(chosen: [remove.digest], following: remove.digest).state
+        let eligibility = SyncEligibility(state: state)
+        let unknown = try macs.version(by: "D", admission: left.digest), later = try macs.version(by: "B", firstEpoch: 2)
+        let member = try macs.version(by: "C", firstEpoch: 3), stranger = try macs.version(by: "C", library: T.id("other library"))
+        var forged = later.bytes
+        forged[forged.count - HybridSignature.byteCount] ^= 1
+        let unverified = try SyncItemVersion(bytes: forged)
+        XCTAssertEqual(unverified.digest, later.digest)
+        let all = [unknown, later, member, stranger, unverified]
+        XCTAssertEqual(verdicts(eligibility, all, wrapEpoch: 3), [
+            .setAside(.unknownWriter), .setAside(.epochOutsideRange), .setAside(.epochOutsideRange), .setAside(.wrongLibrary),
+            .setAside(.badSignature)
+        ])
+        XCTAssertEqual(all.map { eligibility.withdraws($0, wrapEpoch: 3) }, [true, true, false, false, false])
+        XCTAssertEqual(try [macs.version(by: "B"), macs.version(by: "C")].map { eligibility.withdraws($0, wrapEpoch: 1) }, [true, false])
+        let excluding = eligibility.excluding(all.map(\.digest))
+        XCTAssertEqual(verdicts(excluding, all, wrapEpoch: 3), [.held, .held, .held, .setAside(.wrongLibrary), .setAside(.badSignature)])
+        XCTAssertEqual(all.map { excluding.withdraws($0, wrapEpoch: 3) }, [true, true, true, false, false])
+    }
+
     func testALeaversFinalHeadDecidesUntilItsRotate() async throws {
         let macs = SyncTestMacs()
         try await macs.found("A")

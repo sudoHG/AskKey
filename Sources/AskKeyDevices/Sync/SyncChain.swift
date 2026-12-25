@@ -147,6 +147,13 @@ public struct SyncChain: Sendable {
         return forks.first { $0.predecessor == leaving.predecessor }?.isChosen == true ? .rejected : .competing
     }
 
+    /// The state after the last statement that both the followed path and the line to `digest` have, by ancestry alone,
+    /// so also at a fork that `forks` no longer lists. Nil if that line does not reach this chain's Found.
+    public func sharedState(with digest: SyncDigest) -> SyncChainState? {
+        guard let line = try? records.line(to: digest, above: Set(path.map(\.digest))) else { return nil }
+        return state(after: line.first.flatMap { records.copies[$0]?.first?.predecessor } ?? digest)
+    }
+
     /// The digests from position 0 to `digest` along predecessor links, or nil if a link is
     /// missing. A joining Mac passes its Add's ancestry as `chosen`, and its first element as
     /// `found`; a restore does the same with its anchor.

@@ -127,20 +127,24 @@ extension Vault {
     /// Returns an outcome per collision, in key order.
     @discardableResult
     package func retrySyncCollisions(context: SyncApplyContext) throws -> [SyncApplyOutcome] {
-        var local = context
-        local.isLocalReoffer = true
-        return try applySyncItems(try store.readSyncTables { try $0.collisionArrivals() }, context: local)
+        try offerSyncCollisions(endedOnly: false, context: context)
     }
 
-    /// After a withdrawal: offers again only the collisions whose admission ended and that are not eligible, which
+    /// After a withdrawal: offers again only the collisions that are withdrawn (`SyncEligibility.withdraws`), which
     /// become holds, frozen or not. One that fails stays a collision, and the next retry or replay offers it again.
     func holdEndedSyncCollisions(context: SyncApplyContext) throws {
-        let ended = try store.readSyncTables { try $0.collisionArrivals() }.filter {
-            context.eligibility.verdict(for: $0.version, wrapEpoch: $0.wrapEpoch) == .held
-        }
-        guard !ended.isEmpty else { return }
-        var local = context
+        _ = try offerSyncCollisions(endedOnly: true, context: context)
+    }
+
+    /// The withdrawn ones are offered as excluded versions, so that one whose writer the chain does not name is held
+    /// instead of set aside.
+    private func offerSyncCollisions(endedOnly: Bool, context: SyncApplyContext) throws -> [SyncApplyOutcome] {
+        let arrivals = try store.readSyncTables { try $0.collisionArrivals() }
+        let ended = arrivals.filter { context.eligibility.withdraws($0.version, wrapEpoch: $0.wrapEpoch) }
+        guard !(endedOnly ? ended : arrivals).isEmpty else { return [] }
+        var local = SyncApplyContext(permit: context.permit, eligibility: context.eligibility.excluding(ended.map(\.version.digest)),
+                                     frozen: context.frozen, ownDevice: context.ownDevice)
         local.isLocalReoffer = true
-        _ = try applySyncItems(ended, context: local)
+        return try applySyncItems(endedOnly ? ended : arrivals, context: local)
     }
 }
