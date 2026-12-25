@@ -181,9 +181,9 @@ The joining Mac must be in no library. Both Macs need macOS 26, a Secure Enclave
 7. **The joining Mac plans its merge.** It fetches the zone for the bound library ID, finds its envelope by the transcript tag and opens it. With the membership key it follows the chain from Found to its Add, and checks that the Add is signed by the member it paired with and covers that envelope. It then checks items against a head from that member with at least the Add's counter. It writes nothing yet, and plans the merge of its own credentials:
    - a credential whose name is free is added to the library;
    - a credential identical in content by ADR 0012's rule is linked to the library's record;
-   - where linked copies differ in permission, recycle state, expiry or group, the plan lists the difference, and the more restrictive permission and recycle state and the earlier expiry apply;
+   - where linked copies differ in permission, recycle state, expiry or group, the plan lists the difference. The more restrictive permission and the earlier expiry apply, and the library's recycle state and group: a deletion on one Mac is no decision about a library that this Mac was not in;
    - a different credential under a taken name is renamed with the joining Mac's name as a suffix;
-   - a recycled credential is uploaded as recycled, and keeps its local recycle time;
+   - a recycled credential that is identical to one of the library's gives way to it. Any other is uploaded as recycled, and keeps its local recycle time;
    - a former member, which keeps its record-name mapping, marks each credential whose record now holds a tombstone, and adds it as recycled.
 
    Nothing is skipped and nothing is overwritten.

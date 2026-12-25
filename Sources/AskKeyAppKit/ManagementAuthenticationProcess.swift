@@ -8,7 +8,7 @@ enum ManagementAuthenticationAction: CaseIterable {
     case clearAccessRecords, eraseLibrary, revealFrozenFile
     case approveRead, approveWrite, permanentlyDelete, replaceImportedCredential
     case disableReadAuthentication, changeTimedAllowanceEnd, legacyRelease, legacyUnlock
-    case exportBackup, importBackup, pairDevice, addSyncMac
+    case exportBackup, importBackup, pairDevice, addSyncMac, mergeCredentials
     case joinSync, cancelSyncJoin
 
     var reasonKey: String {
@@ -34,6 +34,7 @@ enum ManagementAuthenticationAction: CaseIterable {
         case .addSyncMac: "add a Mac to sync"
         case .joinSync: "join a synced library"
         case .cancelSyncJoin: "cancel joining a synced library"
+        case .mergeCredentials: SyncMergeCopy.reason
         }
     }
 

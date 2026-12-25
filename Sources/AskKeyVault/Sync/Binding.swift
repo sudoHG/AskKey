@@ -105,8 +105,12 @@ extension Vault {
     /// The consent behind a choice at a fork (credential-sync spec → Freeze and branch choice): the management session
     /// and fresh system authentication. Returns the session, which must still be open when the choice is stored.
     package func authorizeSyncChoice(using authenticator: ManagementAuthenticator) throws -> UInt64 {
+        try authorizeSyncSession(using: authenticator, reason: SyncChoiceCopy.reason)
+    }
+
+    func authorizeSyncSession(using authenticator: ManagementAuthenticator, reason: String) throws -> UInt64 {
         try requireManagementSession()
-        try authorizeManagement(authenticator, reason: SyncChoiceCopy.reason)
+        try authorizeManagement(authenticator, reason: reason)
         _ = try requireKey()
         guard let session = managementSessionID else { throw VaultError.managementAuthenticationRequired }
         return session

@@ -1,0 +1,231 @@
+import AskKeyBroker
+import AskKeyDevices
+import Foundation
+import XCTest
+@testable import AskKeyVault
+
+/// What a merge would do (credential-sync spec → Joining and the merge plan → Plan rules). Synthetic values only.
+final class SyncMergePlanTests: SyncMergeTestCase {
+    private typealias Rename = SyncMergePlan.Rename
+
+    func testEveryCredentialEndsInOneWay() async throws {
+        let (library, macs) = try await makeJoining()
+        try local(library, "SYNTHETIC-SAME", "synthetic-same")
+        try local(library, "SYNTHETIC-HERE", "synthetic-here")
+        // Another one of the library has the name, and an identical one the first or the second candidate.
+        try local(library, "SYNTHETIC-FIRST", "synthetic-first")
+        try local(library, "SYNTHETIC-SECOND", "synthetic-second")
+        try local(library, "SYNTHETIC-DIFFERENT", "synthetic-here")
+        try local(library, "SYNTHETIC-BIN", "synthetic-bin", recycled: true)
+        try local(library, "SYNTHETIC-BIN-FIRST", "synthetic-bin", recycled: true)
+        try local(library, "SYNTHETIC-BIN-HERE", "synthetic-here", recycled: true)
+        try local(library, "SYNTHETIC-BIN-DIFFERENT", "synthetic-here", recycled: true)
+        let items = try [
+            remote(macs, "SYNTHETIC-SAME", "synthetic-same"),
+            remote(macs, "SYNTHETIC-THERE", "synthetic-there"),
+            remote(macs, "SYNTHETIC-FIRST", "synthetic-b"), remote(macs, "SYNTHETIC-FIRST (Here)", "synthetic-first"),
+            remote(macs, "SYNTHETIC-SECOND", "synthetic-b"), remote(macs, "SYNTHETIC-SECOND (Here)", "synthetic-b"),
+            remote(macs, "SYNTHETIC-SECOND (Here 2)", "synthetic-second"),
+            remote(macs, "SYNTHETIC-DIFFERENT", "synthetic-b"),
+            remote(macs, "SYNTHETIC-BIN", "synthetic-bin"),
+            remote(macs, "SYNTHETIC-BIN-FIRST", "synthetic-b"), remote(macs, "SYNTHETIC-BIN-FIRST (Here)", "synthetic-bin"),
+            remote(macs, "SYNTHETIC-BIN-DIFFERENT", "synthetic-b"),
+        ]
+        let before = try storedRows(library), plan = try plan(library, macs, items)
+        XCTAssertEqual(plan.same, 5)
+        XCTAssertEqual(plan.addedHere, items.count - 5)
+        XCTAssertEqual(plan.joining, 4)
+        XCTAssertEqual(plan.renamed, [
+            Rename(from: "SYNTHETIC-DIFFERENT", to: "SYNTHETIC-DIFFERENT (Here)"),
+            Rename(from: "SYNTHETIC-FIRST", to: "SYNTHETIC-FIRST (Here)"),
+            Rename(from: "SYNTHETIC-SECOND", to: "SYNTHETIC-SECOND (Here 2)"),
+            Rename(from: "SYNTHETIC-BIN-DIFFERENT", to: "SYNTHETIC-BIN-DIFFERENT (Here)"),
+        ])
+        XCTAssertEqual(plan.restoredHere, ["SYNTHETIC-BIN", "SYNTHETIC-BIN-FIRST (Here)"])
+        XCTAssertEqual(plan.recycledHere, [])
+        XCTAssertEqual(plan.differing, [])
+        XCTAssertEqual(plan.notSynced, [])
+        XCTAssertEqual([plan.openConflicts, plan.removedMacChanges, plan.newerRecords, plan.decisionsEnding], [0, 0, 0, 0])
+
+        // It stores its digests and nothing else.
+        var after = try storedRows(library)
+        XCTAssertNotEqual(after["sync_state"], before["sync_state"])
+        after["sync_state"] = before["sync_state"]
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(try library.vault.syncMergeDigests(), plan.digests)
+    }
+
+    /// Names are compared without case, a library credential takes one local one, and a name that a version waiting for a
+    /// decision has is taken as well.
+    func testNames() async throws {
+        let (library, macs) = try await makeJoining(adding: ["B", "C", "Here"])
+        try local(library, "SYNTHETIC-CASE", "synthetic-case")
+        try local(library, "SYNTHETIC-HELD", "synthetic-here")
+        try local(library, "SYNTHETIC-HELD-SAME", "synthetic-held")
+        try local(library, "SYNTHETIC-HELD-HERE", "synthetic-here")
+        try local(library, "SYNTHETIC-FREE", "synthetic-here")
+        try local(library, "SYNTHETIC-ONCE", "synthetic-once")
+        try local(library, "SYNTHETIC-ONCE (HERE)", "synthetic-once")
+        try local(library, "SYNTHETIC-TAKEN", "synthetic-here")
+        try local(library, "SYNTHETIC-TAKEN (Here)", "synthetic-other")
+        let items = try [
+            remote(macs, "Synthetic-Case", "synthetic-case"),
+            remote(macs, "SYNTHETIC-HELD", "synthetic-c", writer: "C"),
+            remote(macs, "SYNTHETIC-HELD-SAME", "synthetic-held", writer: "C"),
+            // Only a different one of the library's under the own name leads to a candidate's.
+            remote(macs, "SYNTHETIC-HELD-HERE", "synthetic-c", writer: "C"), remote(macs, "SYNTHETIC-HELD-HERE (Here)", "synthetic-here"),
+            // It is in no use as a name, because nothing here is called so.
+            remote(macs, "SYNTHETIC-FREE (Here)", "synthetic-b"),
+            remote(macs, "SYNTHETIC-ONCE", "synthetic-b"),
+            remote(macs, "SYNTHETIC-ONCE (Here)", "synthetic-once"),
+            remote(macs, "SYNTHETIC-TAKEN", "synthetic-b"), remote(macs, "SYNTHETIC-TAKEN (Here 2)", "synthetic-c", writer: "C"),
+        ]
+        try await macs.remove("C", by: "A")
+        let plan = try plan(library, macs, items)
+        XCTAssertEqual(plan.renamed, [
+            Rename(from: "SYNTHETIC-HELD", to: "SYNTHETIC-HELD (Here)"),
+            Rename(from: "SYNTHETIC-HELD-HERE", to: "SYNTHETIC-HELD-HERE (Here 2)"),
+            Rename(from: "SYNTHETIC-HELD-SAME", to: "SYNTHETIC-HELD-SAME (Here)"),
+            Rename(from: "SYNTHETIC-ONCE", to: "SYNTHETIC-ONCE (Here 2)"),
+            Rename(from: "SYNTHETIC-TAKEN", to: "SYNTHETIC-TAKEN (Here 3)"),
+        ], "another spelling is the library's, without a word")
+        XCTAssertEqual([plan.same, plan.joining, plan.addedHere, plan.removedMacChanges], [2, 7, 4, 4])
+    }
+
+    /// Two long names have the same candidate once they are shortened. It goes to one of them.
+    func testACandidateIsGivenOnce() async throws {
+        let (library, macs) = try await makeJoining()
+        let start = "SYNTHETIC-X" + String(repeating: "X", count: CredentialName.maximumLength - 12), names = [start + "A", start + "B"]
+        for name in names { try local(library, name, "synthetic-here") }
+        let renamed = try merge(library, macs, names.map { try remote(macs, $0, "synthetic-b") }).renamed
+        XCTAssertEqual(renamed.map(\.from), names)
+        XCTAssertEqual(renamed.map { String($0.to.drop { $0 == "X" || "SYNTHETIC-".contains($0) }) }, ["(Here)", "(Here 2)"])
+        XCTAssertEqual(try shown(library).count, 4)
+    }
+
+    func testThisMacsNameInACandidate() async throws {
+        let (library, macs) = try await makeJoining()
+        try local(library, "SYNTHETIC-TAKEN", "synthetic-here")
+        let long = "SYNTHETIC-X" + String(repeating: "X", count: CredentialName.maximumLength - 11)
+        try local(library, long, "synthetic-here")
+        let items = try [remote(macs, "SYNTHETIC-TAKEN", "synthetic-b"), remote(macs, long, "synthetic-b")]
+        func renamed(_ mac: String, _ name: String = "SYNTHETIC-TAKEN") throws -> String? {
+            try plan(library, macs, items, ownName: DeviceDisplayName.clean(mac)).renamed.first { $0.from == name }?.to
+        }
+        XCTAssertEqual(try renamed("Studio"), "SYNTHETIC-TAKEN (Studio)")
+        XCTAssertEqual(try renamed("Studio\u{200D} Mac"), "SYNTHETIC-TAKEN (Studio Mac)")
+        XCTAssertEqual(try renamed("Mac 🖥️"), "SYNTHETIC-TAKEN (Mac 🖥️)")
+        XCTAssertEqual(try renamed("👩\u{200D}💻"), "SYNTHETIC-TAKEN (👩💻)", "without the joiner")
+        XCTAssertEqual(try renamed("  \u{200B}\n "), "SYNTHETIC-TAKEN (Mac)")
+        XCTAssertEqual(try renamed(""), "SYNTHETIC-TAKEN (Mac)")
+        let shortened = try XCTUnwrap(try renamed(String(repeating: "\u{9577}", count: 400), long))
+        XCTAssertEqual(shortened.count, CredentialName.maximumLength)
+        XCTAssertTrue(shortened.hasPrefix("SYNTHETIC-X") && shortened.hasSuffix(" (" + String(repeating: "\u{9577}", count: 64) + ")"),
+                      shortened)
+    }
+
+    func testWhatCannotBeSentIsSaid() async throws {
+        let (library, macs) = try await makeJoining()
+        let denied = try local(library, "SYNTHETIC-DENIED", "synthetic-denied")
+        var row = try XCTUnwrap(try library.store.fetchCredential(id: denied))
+        row.encryptedEnvironmentVariable = try VaultCrypto.encrypt("PATH", using: library.library.key)
+        row.encryptedComponentMetadata = try CredentialComponentMetadata(singleKind: .text, mapping: "PATH")
+            .encrypted(using: library.library.key)
+        try library.store.updateCredential(row)
+        let historical = try local(library, "SYNTHETIC-HISTORICAL", "synthetic")
+        row = try XCTUnwrap(try library.store.fetchCredential(id: historical))
+        row.encryptedPayload = try VaultCrypto.encrypt(String(repeating: "X", count: 5 * 1024 * 1024 + 1), using: library.library.key)
+        try library.store.updateCredential(row)
+        let large = try library.vault.createTextCredential(.init(
+            name: "SYNTHETIC-LARGE", value: "synthetic",
+            privateNotes: String(repeating: "n", count: SyncWriterCap.paddedCount - SyncWriterCap.reserve / 2)), using: .allow).id
+        let items = try [remote(macs, "SYNTHETIC-DENIED", "synthetic-b")]
+
+        let plan = try merge(library, macs, items)
+        XCTAssertEqual(plan.notSynced, [
+            .init(name: "SYNTHETIC-DENIED (Here)", reason: .invalid, deniedMapping: "PATH"),
+            .init(name: "SYNTHETIC-HISTORICAL", reason: .invalid, deniedMapping: nil),
+            .init(name: "SYNTHETIC-LARGE", reason: .tooLarge, deniedMapping: nil),
+        ])
+        XCTAssertEqual(try library.vault.syncOutboundStatus(writer: here(macs)).notSynced,
+                       [denied: .invalid, historical: .invalid, large: .tooLarge], "as after the commit")
+        XCTAssertEqual(try intents(library).count, 3, "they wait")
+    }
+
+    /// What the library has not decided, or this reader cannot read, is counted and stays staged.
+    func testTheLibrarysOpenDecisionsAreCounted() async throws {
+        let (library, macs) = try await makeJoining(adding: ["B", "C", "D", "Here"])
+        let original = Macs.id("SYNTHETIC-CONFLICT"), newer = Macs.id("SYNTHETIC-NEWER")
+        func branch(_ name: String, of origin: SyncID, _ counters: [String: UInt64]) throws -> SyncInboundItem {
+            try macs.item("A", Macs.id(name), counters, kind: .branch, origin: origin,
+                          content: Macs.credential("SYNTHETIC-CONFLICT", value: "synthetic-a"))
+        }
+        let items = try [
+            remote(macs, "SYNTHETIC-CONFLICT", "synthetic-b", counters: ["A": 1, "B": 2]),
+            branch("open", of: original, ["A": 2, "B": 1]), branch("covered", of: original, ["A": 1, "B": 1]),
+            macs.item("B", newer, ["B": 3], content: Data("synthetic".utf8), contentFormat: 9),
+            branch("of a newer one", of: newer, ["A": 3]),
+            remote(macs, "SYNTHETIC-REMOVED", "synthetic-c", writer: "C"),
+            remote(macs, "SYNTHETIC-LEAVER", "synthetic-d", writer: "D"),
+        ]
+        try await macs.remove("C", by: "A")
+        try await macs.leave("D")
+        let plan = try library.vault.planSyncMerge(scan(library, macs, items, newerRecords: 2))
+        XCTAssertEqual(plan.openConflicts, 1)
+        XCTAssertEqual(plan.removedMacChanges, 2, "the removed one's, and the leaver's, whose final head is still to come")
+        XCTAssertEqual(plan.newerRecords, 3)
+        XCTAssertEqual(plan.addedHere, 1)
+        XCTAssertEqual(plan.arrivals.map(\.item), [original] + [Macs.id("covered"), Macs.id("open")].sorted {
+            SyncRecordName.item($0).text < SyncRecordName.item($1).text
+        })
+    }
+
+    /// Identical is what ADR 0012 compares, and text to the byte.
+    func testWhatCountsAsIdentical() async throws {
+        let (library, macs) = try await makeJoining()
+        let composed = "synthetic-\u{E9}", decomposed = "synthetic-e\u{301}"
+        XCTAssertEqual(composed, decomposed)
+        try local(library, "SYNTHETIC-BYTES", decomposed)
+        try local(library, "SYNTHETIC-NAME-\u{E9}", "synthetic-name")
+        try local(library, "SYNTHETIC-SETTINGS", "synthetic-settings", .allowed, group: "SYNTHETIC-HERE",
+                  expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
+        _ = try library.vault.createTextCredential(.init(name: "SYNTHETIC-NOTES", value: "synthetic-notes",
+                                                         privateNotes: "synthetic"), using: .allow)
+        let plan = try plan(library, macs, [
+            remote(macs, "SYNTHETIC-BYTES", composed), remote(macs, "SYNTHETIC-NAME-e\u{301}", "synthetic-name"),
+            remote(macs, "SYNTHETIC-SETTINGS", "synthetic-settings", .hidden),
+            remote(macs, "SYNTHETIC-NOTES", "synthetic-notes"),
+        ])
+        XCTAssertEqual(plan.renamed.map(\.from), ["SYNTHETIC-BYTES", "SYNTHETIC-NOTES"])
+        XCTAssertEqual(plan.differing, [.init(name: "SYNTHETIC-SETTINGS", settings: [.permission, .expiry, .group])])
+        XCTAssertEqual([plan.same, plan.joining, plan.addedHere], [2, 2, 2])
+    }
+
+    func testAPlanShowsNoNameAndNoValue() async throws {
+        let (library, macs) = try await makeJoining()
+        try local(library, "SYNTHETIC-TAKEN", "synthetic-secret-here")
+        let plan = try plan(library, macs, [remote(macs, "SYNTHETIC-TAKEN", "synthetic-secret-b")])
+        var dumped = ""
+        dump(plan, to: &dumped)
+        for text in ["\(plan)", String(reflecting: plan), dumped] {
+            XCTAssertFalse(text.localizedCaseInsensitiveContains("synthetic"), text)
+        }
+        XCTAssertEqual("\(plan)", "SyncMergePlan(addedHere: 1, joining: 1, same: 0, renamed: 1, differing: 0, recycledHere: 0, "
+            + "restoredHere: 0, notSynced: 0)")
+    }
+
+    /// Only a binding that waits to merge has a plan.
+    func testOnlyAWaitingBindingHasAPlan() async throws {
+        let (library, macs) = try await makeJoining()
+        let inventory = try scan(library, macs, [])
+        try library.store.writeSyncTables { try $0.endBinding(.left) }
+        XCTAssertThrowsError(try library.vault.planSyncMerge(inventory)) { XCTAssertEqual($0 as? SyncMergeError, .refused) }
+        // Another binding, without this Mac's Add.
+        _ = try library.vault.beginSyncBinding(libraryID: macs.libraryID, userRecordName: "synthetic-account")
+        XCTAssertThrowsError(try library.vault.planSyncMerge(inventory)) { XCTAssertEqual($0 as? SyncMergeError, .refused) }
+        XCTAssertThrowsError(try library.vault.planSyncMerge(scan(library, macs, []))) {
+            XCTAssertEqual($0 as? SyncMergeError, .refused)
+        }
+        XCTAssertNil(try library.vault.syncMergeDigests())
+    }
+}

@@ -2851,6 +2851,14 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Import credentials from a backup file!!]" } }
       }
     },
+    "merge this Mac's credentials": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "merge this Mac's credentials" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "确认合并这台 Mac 的凭证" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!merge this Mac's credentials!!]" } }
+      }
+    },
     "Backup": {
       "extractionState": "manual",
       "localizations": {

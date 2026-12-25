@@ -97,6 +97,8 @@ struct SyncApplyEnvironment {
     let now: Date
     let ownDevice: DeviceID?
     var isLocalReoffer = false
+    /// Whether what changes goes into the log. Not for a merge, which the person has just read and confirmed.
+    var recordsEvents = true
 }
 
 struct SyncApplyStep {
@@ -398,7 +400,7 @@ struct SyncApplyTransaction {
             let rowChanged = previous.map { CredentialRowTag($0) } != CredentialRowTag(after)
             if rowChanged { changed.insert(id) }
             let changes = SyncEvent.changes(before: previous, after: after).union(flags[id] ?? [])
-            guard rowChanged || !(flags[id] ?? []).isEmpty, !changes.isEmpty else { continue }
+            guard environment.recordsEvents, rowChanged || !(flags[id] ?? []).isEmpty, !changes.isEmpty else { continue }
             try tables.appendEvent(SyncEvent(appliedAt: environment.now, version: version, credentialID: id,
                                              changes: changes))
         }

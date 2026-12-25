@@ -137,7 +137,7 @@ extension VaultStore {
     }
 
     /// 33 bytes, so it never equals a 32-byte name index.
-    private static func temporaryNameIndex(_ credentialID: String) -> Data {
+    static func temporaryNameIndex(_ credentialID: String) -> Data {
         Data([0]) + Data(SHA256.hash(data: Data(credentialID.utf8)))
     }
 }
