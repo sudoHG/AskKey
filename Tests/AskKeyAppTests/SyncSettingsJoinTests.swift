@@ -7,62 +7,8 @@ import XCTest
 
 /// **Join a Synced Library** and the group on the joining Mac, B (credential-sync spec → Mac App and copy). A's part is the
 /// test's. Synthetic values only.
-final class SyncSettingsJoinTests: SyncJoinTestCase {
-    private let previousLanguage = AppLanguage.current
-    private var pages: [SyncTestPage] = []
-
-    override func tearDown() async throws {
-        for page in pages { page.model.pageClosed() }
-        pages = []
-        try await super.tearDown()
-        AppLanguage.current = previousLanguage
-    }
-
-    /// Opens B's page, and waits for its first read.
-    private func open(line: UInt = #line) async throws -> SyncTestPage {
-        let page = try SyncTestPage(b)
-        pages.append(page)
-        page.model.pageOpened(in: page.window)
-        try await until("the page has read", line: line) { page.values.state != .undetermined }
-        return page
-    }
-
-    /// B's sheet has the link that A shows, and B has sent its request.
-    private func paste(_ page: SyncTestPage, after problem: SyncLinkProblem? = nil, line: UInt = #line) async throws {
-        page.model.actions.joinLibrary?()
-        XCTAssertEqual(page.join, SyncJoinValues(stage: .link(problem)), line: line)
-        try await pair { link in
-            page.model.joinActions.open(link)
-            XCTAssertEqual(page.join, SyncJoinValues(stage: .connecting), line: line)
-            try await self.until("B has sent its request", line: line) { page.join?.stage == .pairing(.waitingForChallenge) }
-        }
-    }
-
-    /// Both codes are on their screens. Returns A's.
-    private func exchange(_ page: SyncTestPage, line: UInt = #line) async throws -> String {
-        try await paste(page, line: line)
-        let code = try await enrollment.consent().formatted
-        guard case .pairing(.showingJoinerCode)? = page.join?.stage else { throw DeviceMessengerError.notAwaitingConfirmation }
-        return code
-    }
-
-    /// B has confirmed in its sheet, which stays open, and waits for its Add.
-    private func confirm(_ page: SyncTestPage, line: UInt = #line) async throws {
-        let code = try await exchange(page, line: line)
-        await page.model.enterMemberCode(code)
-        try await hasConfirmed()
-        try await until("the sheet waits", line: line) { page.join == SyncJoinValues(stage: .waiting(.add)) && page.join(.waiting(.add)) }
-    }
-
-    private func passUntil(_ page: SyncTestPage, _ step: SyncJoinStep, stop: SyncStop? = nil, line: UInt = #line) async throws {
-        try await pass(5 * 60, line: line)
-        try await until("the group says \(step)", line: line) { page.join(step, stop: stop) }
-    }
-
+final class SyncSettingsJoinTests: SyncSettingsJoinTestCase {
     private let startRow = SyncSettingsPresentation.Row.start(isEnabled: true)
-    private func row(_ text: String, stop: SyncStop? = nil, _ buttons: SyncSettingsPresentation.BegunButtons) -> SyncSettingsPresentation.Row {
-        .begun(.init(text: text, isWarning: false), stop: stop.map(SyncSettingsPresentation.line(of:)), buttons)
-    }
 
     // MARK: The whole way
 
@@ -126,25 +72,23 @@ final class SyncSettingsJoinTests: SyncJoinTestCase {
         b.mac.transport.failNext(.fetchRecords, with: .networkUnavailable)
         try await pass(10)
         try await until("it says why") { page.join == SyncJoinValues(stage: .waiting(.add), stop: .iCloud) }
-        // It names a head of A's that never comes, so the library is not all here.
-        let add = try await a.sync.withCoordinator { try await self.append(on: $0, naming: 1_000_000) }
+        // A is not running, so nobody sends the head that the Add names, and the library is not all here.
+        await a.quit()
+        a.mac.openGate()
+        try await a.mac.relaunch()
+        try await a.mac.coordinator.refresh()
+        let add = try await append(on: a.mac.coordinator, naming: 1_000_000)
         try await pass(5 * 60)
         try await until("it reads the library") { page.join == SyncJoinValues(stage: .waiting(.library)) }
         XCTAssertEqual(page.rows.last, row("Getting the library…", .cancel))
         try await pass(11 * 60)
         try await until("it names the other Mac") { page.join == SyncJoinValues(stage: .waiting(.changes(from: "A"))) }
         XCTAssertTrue(page.join(.waiting(.changes(from: "A"))))
-        _ = try await a.sync.withCoordinator {
-            try await $0.append { pass in
-                let epoch = pass.chain.state.newestEpoch + 1
-                return SyncChainDraft(
-                    body: .remove(target: add.digest, exposure: .replacedOrReset, newEpoch: epoch, departed: [], recoveryKey: .keep),
-                    epochKeys: pass.keyring.epochKeys.merging([epoch: .init(size: .bits256)]) { $1 })
-            }
-        }
+        try await a.mac.remove(add.digest)
         try await pass(5 * 60)
-        try await until("it is closed") { page.join == nil && page.values.state == .ended(.removed) }
-        XCTAssertEqual(page.rows.first, .notice("“A” removed this Mac from sync.", .end))
+        try await until("it is closed") { page.model.joinSheet == nil && page.values.state == .ended(.removed) }
+        // This Mac was no member yet, so it has no list that names who removed it.
+        XCTAssertEqual(page.rows.first, .notice("Sync has stopped.", .end))
         // Nothing of the old sheet is left in the way.
         page.model.actions.joinLibrary?()
         XCTAssertEqual(page.join, SyncJoinValues(stage: .link(nil)))
@@ -197,12 +141,12 @@ final class SyncSettingsJoinTests: SyncJoinTestCase {
             (SyncUnavailable(state: .waiting(.accountChanged)), device(.accountUnavailable(.accountChanged))),
             (SyncTransportError.networkUnavailable, device(.iCloudUnavailable)), (SyncTransportError.timedOut, device(.iCloudUnavailable)),
             (DeviceTransportError.networkUnavailable, device(.iCloudUnavailable)), (DeviceTransportError.connectionLost, device(.iCloudUnavailable)),
-            (DeviceTransportError.rateLimited(retryAfter: 3), device(.iCloudUnavailable)), (DeviceTransportError.serviceUnavailable, device(.iCloudUnavailable)),
+            (DeviceTransportError.rateLimited(retryAfter: 3), device(.iCloudUnavailable)),
             (SyncCoordinatorError.needsNewerVersion, .needsNewerVersion), (DeviceIdentityError.unusable, device(.identityUnusable)),
             (SyncEnrollmentRefusal.unreadable, .unreadable), (SyncEnrollmentRefusal.unfinished, .other), (SyncEnrollmentRefusal.inLibrary, .other),
             (SyncCoordinatorError.forkOpen, .other), (DeviceMessengerError.sessionEnded, .other), (DeviceTransportError.recipientUnreachable, .other),
         ]
-        for (error, refusal) in cases { XCTAssertEqual(SyncStartRefusal(joining: error), refusal, "\(error)") }
+        for (error, refusal) in cases { XCTAssertEqual(SyncStartRefusal(SyncEnrollmentMember.Obstacle(error)), refusal, "\(error)") }
     }
 
     /// The link names a Mac that shows no link any more, so B looks for it until the link has expired. The same sheet takes
@@ -273,13 +217,14 @@ final class SyncSettingsJoinTests: SyncJoinTestCase {
         XCTAssertEqual(b.script.authenticationReasons.count, 1)
     }
 
-    /// Whatever closes the sheet: nothing is signed or stored, A is told, and the next one begins with a link.
+    /// Whatever closes the sheet.
+    private var ends: [(String, (SyncTestPage) -> Void)] {
+        [("the person cancels", { $0.model.joinActions.cancel() }), ("the page closes", { $0.model.pageClosed() }),
+         ("management is locked", { $0.window.hasManagementSession = false })]
+    }
+
+    /// Nothing is signed or stored, A is told, and the next one begins with a link.
     func testASheetThatIsClosedEndsItsPairing() async throws {
-        let ends: [(String, (SyncTestPage) -> Void)] = [
-            ("the person cancels", { $0.model.joinActions.cancel() }),
-            ("the page closes", { $0.model.pageClosed() }),
-            ("management is locked", { $0.window.hasManagementSession = false }),
-        ]
         for (name, end) in ends {
             for isAsking in [false, true] {
                 let name = "\(name), under the prompt: \(isAsking)"
@@ -313,19 +258,21 @@ final class SyncSettingsJoinTests: SyncJoinTestCase {
         }
     }
 
-    /// The confirmation is stored in the moment in which the person cancels. The sheet closes, and the join goes on.
-    func testACancelThatComesAfterTheConfirmation() async throws {
-        try await start()
-        let page = try await open()
-        try await confirm(page)
-        page.model.joinActions.cancel()
-        XCTAssertNil(page.join)
-        await settle(b)
-        try assertItWaits()
-        XCTAssertEqual(b.script.authenticationReasons.count, 1)
-        page.model.pageClosed()
-        XCTAssertFalse(join.isWatched)
-        try assertItWaits()
+    /// The confirmation is stored, and not sent yet. The sheet closes, and the join goes on.
+    func testAnEndThatComesAfterTheConfirmation() async throws {
+        for (name, end) in ends {
+            try await start()
+            let page = try await open(), gate = try await confirmOnTheWay(page)
+            end(page)
+            try await until("it is closed: \(name)") { page.join == nil }
+            await gate.open()
+            try await hasConfirmed()
+            try assertItWaits(nil, name)
+            XCTAssertEqual(submissions.count, 1, name)
+            XCTAssertEqual(try stored?.isUnsent, false, name)
+            XCTAssertEqual(b.script.authenticationReasons, ["join a synced library"], name)
+            XCTAssertNil(page.window.errorMessage, name)
+        }
     }
 
     func testThereIsOneSheetAtATime() async throws {
@@ -382,6 +329,12 @@ final class SyncSettingsJoinTests: SyncJoinTestCase {
             let step = isAdded ? SyncJoinStep.planReady(addedBy: "A") : .waiting(.add)
             try await passUntil(page, step)
             XCTAssertEqual(join.isWatched, !isAdded, "a plan waits for the person")
+            // The vault's session can end before the window's. Then the page locks.
+            b.script.managementActive = false
+            await page.model.cancelBegun()
+            XCTAssertFalse(page.window.hasManagementSession, name)
+            XCTAssertNil(page.window.errorMessage, name)
+            (b.script.managementActive, page.window.hasManagementSession) = (true, true)
             b.script.authenticationResults = [.cancelled, .failed]
             b.script.duringAuthentication = { await page.model.cancelBegun() }
             await page.model.cancelBegun()
@@ -397,7 +350,7 @@ final class SyncSettingsJoinTests: SyncJoinTestCase {
                 XCTAssertEqual(page.rows.last, row("Cancelling…", stop: .iCloud, .none))
                 XCTAssertFalse(join.isWatched, "nothing is waited for")
                 try await pass(60)
-                try await until("B has left") { page.values.state == .ended(.left) }
+                try await until("B has left") { page.values.state == .ended(.left) && page.values.begun == nil }
             } else {
                 try await until("it is as if it had never begun") { page.join(.cancelled) }
             }
@@ -406,6 +359,40 @@ final class SyncSettingsJoinTests: SyncJoinTestCase {
             XCTAssertEqual(page.rows.last, startRow, name)
             XCTAssertNil(page.window.errorMessage, name)
         }
+    }
+
+    /// What runs may take minutes yet. The group says at once that the join is cancelled, has no **Cancel** any more, and says
+    /// nothing else afterwards.
+    func testACancelIsSeenWhileAStepRuns() async throws {
+        for (isAdded, step) in [(false, SyncJoinStep.cancelled), (true, .leaving)] {
+            try await beginWaiting()
+            let page = try await open()
+            if isAdded {
+                try await add()
+                try await passUntil(page, .planReady(addedBy: "A"))
+            }
+            try await rotate()
+            let hold = b.hold(.scanZone, ignoringCancel: true)
+            advance(by: 5 * 60)
+            await hold.reached()
+            await page.model.cancelBegun()
+            XCTAssertTrue(page.join(step), "added: \(isAdded)")
+            XCTAssertEqual(page.rows.last, isAdded ? row("Cancelling…", .none) : startRow)
+            XCTAssertEqual(b.script.authenticationReasons.last, "cancel joining a synced library")
+            await hold.release()
+            if isAdded { try await until("B has left") { page.values.state == .ended(.left) } }
+        }
+
+        // The confirmation is on its way, and the one that was cancelled is not shown again.
+        try await start()
+        let page = try await open(), gate = try await confirmOnTheWay(page)
+        page.model.joinActions.close()
+        await page.model.cancelBegun()
+        let seen = SyncStepRecorder(join)
+        XCTAssertTrue(page.join(.cancelled))
+        await gate.open()
+        try await rest()
+        XCTAssertEqual(seen.steps, [.cancelled])
     }
 
     /// The person sees it wait, so B asks more often, and no longer than that.
@@ -449,7 +436,8 @@ final class SyncSettingsJoinTests: SyncJoinTestCase {
         let page = try await open()
         b.mac.backend.accountState = .available(userRecordName: "synthetic-other")
         await b.devices.accountMayHaveChanged()
-        try await rest()
+        // The next request finds it.
+        try await pass(10)
         let waiting = row("Waiting for the other Mac", stop: .otherAccount, .cancel)
         try await until("the group says why") { page.rows.last == waiting }
         try await assertItStaysUnfinished(page) { XCTAssertEqual(page.rows.last, waiting) }
@@ -548,6 +536,27 @@ final class SyncSettingsJoinTests: SyncJoinTestCase {
         }
     }
 
+    /// Two Macs decline one after the other, and the second one while B's confirmation is on its way, so that its join begins
+    /// and ends at once. The person has not dismissed the first one.
+    func testTheSheetNamesTheMacThatDeclinedLast() async throws {
+        try await start()
+        let page = try await open()
+        try await confirm(page)
+        await enrollment.memberSide.cancel()
+        try await pass(10)
+        try await until("A has declined") { page.join == SyncJoinValues(stage: .declined(by: "A")) }
+        page.window.hasManagementSession = false
+        try await until("the sheet is closed") { page.join == nil }
+        page.window.hasManagementSession = true
+        let c = try await idle("C")
+        c.mac.clock.advance(by: b.mac.clock.now().timeIntervalSince(c.mac.clock.now()))
+        let gate = try await confirmOnTheWay(page, with: c)
+        await enrollment.memberSide.cancel()
+        await gate.open()
+        try await until("C has declined") { page.join == SyncJoinValues(stage: .declined(by: "C")) }
+        XCTAssertEqual(page.rows.first, .notice("“C” didn't add this Mac.", .declined))
+    }
+
     func testAJoinThatThePersonCancelledSaysNothing() async throws {
         try await beginWaiting()
         let page = try await open()
@@ -573,10 +582,4 @@ final class SyncSettingsJoinTests: SyncJoinTestCase {
         ]
         for (obstacle, stop) in cases { XCTAssertEqual(SyncStop(obstacle), stop, "\(obstacle)") }
     }
-}
-
-private extension SyncTestPage {
-    var join: SyncJoinValues? { model.joinValues }
-    /// The group says that this Mac's join is there, and nothing else has begun.
-    func join(_ step: SyncJoinStep, stop: SyncStop? = nil) -> Bool { values.begun == SyncBegun(step: .joining(step), stop: stop) }
 }

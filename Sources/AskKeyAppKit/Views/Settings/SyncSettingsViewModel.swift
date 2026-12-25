@@ -161,7 +161,8 @@ final class SyncSettingsViewModel {
         // It asks more often while the person sees it wait.
         let isWatched = if case .waiting? = joining { true } else { false }
         if join.isWatched != isWatched { join.isWatched = isWatched }
-        if now.state != before?.state || now.enrollment != before?.enrollment { readAgain() }
+        // A join may begin and end between two looks of the services at what is stored.
+        if now.state != before?.state || now.enrollment != before?.enrollment || (now.join == nil) != (before?.join == nil) { readAgain() }
         // Before this Mac is a member, nothing asks CloudKit again by itself.
         if mayAskAgain, now.state == .unfinished, case .ending = now.enrollment {
             mayAskAgain = false
@@ -198,6 +199,8 @@ final class SyncSettingsViewModel {
     func cancelBegun() async {
         await act(.cancelBegun) {
             guard join.state != nil else { return await enrollment.cancel() }
+            // As for **Continue**.
+            guard devices.coordinator.managementSessionIsOpen() else { window?.endManagementSession(); return }
             // Without the consent nothing changes, and there is nothing to say.
             do { try await join.cancel() } catch DeviceIdentityError.authenticationCancelled {}
         }

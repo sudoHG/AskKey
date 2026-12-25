@@ -127,7 +127,7 @@ extension SyncSettingsViewModel {
                 default:
                     // What ended the session has a screen of its own.
                     if case .ended? = pairing(of: sheet)?.phase { return }
-                    sheet.step = .refused(SyncStartRefusal(joining: error))
+                    sheet.step = .refused(SyncStartRefusal(SyncEnrollmentMember.Obstacle(error)))
                 }
             }
         }
@@ -176,18 +176,6 @@ extension SyncJoinStep {
         case .joined: return nil
         case .cancelled: self = .cancelled
         case .leaving: self = .leaving
-        }
-    }
-}
-
-extension SyncStartRefusal {
-    /// Why no join began.
-    init(joining error: any Error) {
-        self = switch error {
-        case DeviceTransportError.networkUnavailable, DeviceTransportError.connectionLost, DeviceTransportError.rateLimited,
-             DeviceTransportError.serviceUnavailable:
-            .device(.iCloudUnavailable)
-        default: SyncStartRefusal(SyncEnrollmentMember.Obstacle(error))
         }
     }
 }

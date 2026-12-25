@@ -207,7 +207,10 @@ final class SyncEnrollmentJoin {
         // The prompt may have been open for long, and the Add found meanwhile.
         while let join = try await unfinished(), join.enrollment.transcript == asked.enrollment.transcript, join.consentEnds == nil {
             let consentEnds = clock.now().addingTimeInterval(Self.consentDuration)
-            do { return try await update(join, to: .cancelled(consentEnds: consentEnds)) } catch is SyncEnrollmentChanged {}
+            do { try await update(join, to: .cancelled(consentEnds: consentEnds)) } catch is SyncEnrollmentChanged { continue }
+            // The step that runs may take minutes yet, and the next one would be the first to show it.
+            if let cancelled = try? await unfinished() { show(cancelled) }
+            return
         }
     }
 

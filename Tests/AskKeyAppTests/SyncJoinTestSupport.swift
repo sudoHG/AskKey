@@ -73,11 +73,12 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
         enrollment = try await SyncTestEnrollment(a, b, libraryID: libraryID, isJoin: true) { self.verified = $0 }
     }
 
-    /// The same, and `open` takes the link in B's window. That one also takes A's code, and `hasConfirmed` follows it.
-    func pair(opening open: (String) async throws -> Void) async throws {
+    /// The same with `member`, which is A if there is none, and `open` takes the link in B's window. That one also takes the
+    /// member's code, and `hasConfirmed` follows it.
+    func pair(with member: SyncServicesMac? = nil, opening open: (String) async throws -> Void) async throws {
         a.devices.syncPairing?.finish()
         verified = nil
-        enrollment = try await SyncTestEnrollment(a, b, onConfirmation: { self.verified = $0 }, opening: open)
+        enrollment = try await SyncTestEnrollment(member ?? a, b, onConfirmation: { self.verified = $0 }, opening: open)
     }
 
     func hasConfirmed() async throws {
