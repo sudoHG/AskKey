@@ -79,6 +79,40 @@ extension SyncRestoreFlowTests {
         XCTAssertEqual(try Set(preview(there).members), ["A", "B", "C"])
     }
 
+    /// B follows the side that the person does not choose, so what it lists is not missing on the other one, also if it
+    /// writes under an epoch that only its side has. It counts as a Mac without a head.
+    func testAHeadOnTheOtherSideSaysNothing() async throws {
+        let macs = try await restorable("A", "B"), a = macs[0], b = macs[1], c = try mac("C")
+        let (ofA, ofB) = try await fork(a, { try await a.add(c) }, { try await b.rotate() })
+        b.clock.advance(by: 500)
+        let listed = try b.version(Mac.id("theirs"), [(b, 1)], content: Mac.content("SYNTHETIC-THEIRS")).listing
+        for epoch in [UInt32(1), 2] {
+            let head = try await b.signedHead(listing: [listed], at: ofB.position, digest: ofB.digest, epoch: epoch)
+            insert(try await b.sealed(head))
+            let asked = try await find(), theirs = try preview(try await choose(ofB, of: asked))
+            XCTAssertEqual(theirs.missing, 1, "epoch \(epoch)")
+            XCTAssertEqual(theirs.lastActivity, head.writtenAt, "epoch \(epoch)")
+            let again = try await find(), ours = try preview(try await choose(ofA, of: again))
+            XCTAssertEqual([ours.missing, ours.needsUpdate], [0, 0], "epoch \(epoch)")
+            XCTAssertEqual(ours.lastActivity, ofA.createdAt, "epoch \(epoch)")
+        }
+    }
+
+    /// The person has closed the sheet while the records are read, and nobody waits for the rest of the library.
+    func testACancelledTaskEndsTheReading() async throws {
+        let macs = try await restorable("A", "B"), a = macs[0], b = macs[1], c = try mac("C"), d = try mac("D")
+        try a.create("SYNTHETIC-A")
+        try await a.sync()
+        let (ofA, _) = try await fork(a, { try await a.add(c) }, { try await b.add(d) })
+        let asked = try openFork(try await find()), side = try XCTUnwrap(asked.branches.first { $0.child == ofA.digest })
+        let reading = Task { [reader] in try await reader!.choose(side) }
+        reading.cancel()
+        guard case .failure(let error) = await reading.result else { return XCTFail("it has read them all") }
+        XCTAssertTrue(error is CancellationError, "\(error)")
+        let later = try preview(try await reader.readAgain())
+        XCTAssertEqual(later.credentials, 1)
+    }
+
     /// The Mac that was lost signs a statement beside the Remove that ended it, and saves a copy of the Remove with another
     /// recovery envelope, which the anchor does not cover, but without its signature. If that copy counted as one that set
     /// the key, the Remove would be on one side of a fork that the person has to decide.

@@ -5,7 +5,8 @@ import Foundation
 
 /// The staged heads and items of a library, judged on the chain of a restore. One record is open at a time.
 struct SyncRestoreRecords {
-    /// By admission: the newest head of each current member, and the final head of each Mac that left with one.
+    /// By admission: the newest head of each current member, unless it follows a side of a fork that was not chosen, and the
+    /// final head of each Mac that left with one.
     let heads: [SyncDigest: SyncHead]
     /// The newest copy of each item that verifies, whatever its verdict.
     private(set) var items: [SyncID: SyncMergeRecord] = [:]
@@ -17,8 +18,8 @@ struct SyncRestoreRecords {
     let missingHeads: Int, otherNewer: Int
     let eligibility: SyncEligibility
 
-    /// `rows` come in fetch order for each record.
-    init(_ rows: [SyncStagedRow], on chain: SyncChain, epochKeys: [UInt32: SymmetricKey],
+    /// `rows` come in fetch order for each record. It ends early if its task is cancelled.
+    init(_ rows: [SyncStagedRow], on chain: SyncChain, rejected: SyncRejectedStatements, epochKeys: [UInt32: SymmetricKey],
          load: (SyncStagedRow) throws -> SyncFetchedRecord) throws {
         let state = chain.state, finals = SyncEligibility(state: state)
         let admissions = Dictionary(uniqueKeysWithValues: state.admissions.map { ($0.member.headID, $0) })
@@ -28,11 +29,17 @@ struct SyncRestoreRecords {
             if case .left(_, .some)? = admission.departure?.cause, admission.departure?.rotate == nil { unread[admission.digest] = false }
         }
         for row in rows {
+            try Task.checkCancellation()
             try autoreleasepool {
                 switch SyncRecordName(text: row.name) {
                 case .head(let id)?:
                     guard let member = admissions[id] else { return }
-                    let reading = try load(row).head(of: member, on: chain, epochKeys: epochKeys)
+                    let record = try load(row), reading = record.head(of: member, on: chain, epochKeys: epochKeys)
+                    // What it lists is not of this library as the person chose it.
+                    guard !member.isCurrent || !rejected.explains(reading, epoch: record.epoch, of: member, on: chain) else {
+                        unread[member.digest] = nil
+                        return
+                    }
                     if case .head(let head) = reading {
                         let known = heads[member.digest]?.counter ?? 0
                         guard member.isCurrent ? head.counter > known : finals.isFinalHead(head) else { return }
@@ -52,6 +59,7 @@ struct SyncRestoreRecords {
         eligibility = SyncEligibility(state: state, finalHeads: Array(heads.values))
         for row in rows {
             guard case .item(let id)? = SyncRecordName(text: row.name) else { continue }
+            try Task.checkCancellation()
             try autoreleasepool {
                 switch try load(row).item(on: chain, epochKeys: epochKeys) {
                 case .version(let version, let wrapEpoch):
@@ -66,6 +74,17 @@ struct SyncRestoreRecords {
                 }
                 if items[id] == nil, !newer.contains(id) { unreadable.insert(id) } else { unreadable.remove(id) }
             }
+        }
+    }
+}
+
+private extension SyncRejectedStatements {
+    /// Whether a head reads like this because its member follows a branch that is not this chain's.
+    func explains(_ reading: SyncHeadReading, epoch: Int64, of member: SyncAdmission, on chain: SyncChain) -> Bool {
+        switch reading {
+        case .head(let head): contains(head.chainDigest, on: chain)
+        case .keyMissing, .unopened: gave(epoch, to: member.digest)
+        case .newer, .malformed, .foreign: false
         }
     }
 }

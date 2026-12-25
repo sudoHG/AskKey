@@ -174,7 +174,8 @@ actor SyncRestoreReader {
 
     private func inventory(_ library: Library, on chain: SyncChain) throws -> SyncRestoreInventory {
         let epochKeys = library.statements.epochKeys(on: chain)
-        let records = try SyncRestoreRecords(vault.syncRestoreRows(), on: chain, epochKeys: epochKeys, load: vault.syncRestoreRecord)
+        let records = try SyncRestoreRecords(vault.syncRestoreRows(), on: chain, rejected: library.statements.rejected(by: chain),
+                                             epochKeys: epochKeys, load: vault.syncRestoreRecord)
         let staged = SyncLibraryInventory(
             libraryID: chain.libraryID, tip: chain.tip.digest, eligibility: records.eligibility, records: Array(records.items.values),
             newerRecords: records.newer.count) { staged in

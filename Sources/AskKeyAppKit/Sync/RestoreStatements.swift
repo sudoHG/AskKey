@@ -93,6 +93,13 @@ struct SyncRestoreStatements: Sendable {
         return (chain.path.dropFirst(last + 1).first { $0.body.clearsRecoveryKey || $0.body.recoveryKeysSet != nil } ?? chain.tip).createdAt
     }
 
+    /// The statements that `chain` never follows.
+    func rejected(by chain: SyncChain) -> SyncRejectedStatements {
+        var rejected = SyncRejectedStatements()
+        _ = rejected.add(statements, waiting: statements.filter { chain.unlinked.contains($0.digest) }, on: chain)
+        return rejected
+    }
+
     /// The epoch keys that the statements on this chain issued to the key.
     func epochKeys(on chain: SyncChain) -> [UInt32: SymmetricKey] {
         var keyring: SyncKeyring?

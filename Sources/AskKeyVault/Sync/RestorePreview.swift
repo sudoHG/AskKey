@@ -97,6 +97,7 @@ struct SyncRestoreContent {
     init(_ inventory: SyncRestoreInventory, _ tables: SyncTables) throws {
         (missing, newer) = (inventory.unreadable, inventory.newer)
         for record in inventory.library.records {
+            try Task.checkCancellation()
             try autoreleasepool {
                 let version = try inventory.library.item(record, tables).version, content = try? SyncItemContent(version)
                 guard content != .newer else {
