@@ -35,6 +35,17 @@ final class SyncTestEnrollment {
         joinerSide = try await Self.begin(link, joiner, isJoin: isJoin)
     }
 
+    /// The same, and `open` takes the link on the joining Mac, as its window does.
+    init(_ member: SyncServicesMac, _ joiner: SyncServicesMac, onConfirmation: @escaping Handler, opening open: (String) async throws -> Void)
+        async throws {
+        (self.member, self.joiner) = (member, joiner)
+        memberSide = try member.devices.beginSyncPairing()
+        try await memberSide.prepare()
+        link = try await Self.show(memberSide, member, onConfirmation: onConfirmation)
+        try await open(link.text)
+        joinerSide = try XCTUnwrap(joiner.devices.syncPairing)
+    }
+
     private static func begin(_ link: SyncEnrollmentLink, _ joiner: SyncServicesMac, isJoin: Bool) async throws -> SyncEnrollmentPairing {
         if isJoin {
             try await joiner.join.join(linkText: link.text)

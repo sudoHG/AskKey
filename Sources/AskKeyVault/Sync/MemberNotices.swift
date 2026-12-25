@@ -12,6 +12,8 @@ package enum SyncMemberNotice: Hashable, Sendable {
     /// This Mac left, was removed, or its identity was reset. The binding's state says which, so `SyncMembers.notices` never
     /// has it.
     case ended
+    /// The other Mac did not add this one. `SyncMembers.declinedBy` has it, and `notices` never does.
+    case declined
 }
 
 /// The Macs of the library that this Mac syncs with, or synced with last, as far as it has read the chain (credential-sync
@@ -27,6 +29,10 @@ package struct SyncMembers: Equatable, Sendable {
     /// The oldest first, without those that the person dismissed.
     package fileprivate(set) var notices: [SyncMemberNotice] = []
     package fileprivate(set) var isEndDismissed = false
+    /// This Mac founds the library or joins it, and is no member yet.
+    package fileprivate(set) var isJoining = false
+    /// The Mac whose Add never came for the last join, until the person dismisses that.
+    package fileprivate(set) var declinedBy: String?
 
     package init() {}
 }
@@ -42,6 +48,7 @@ extension Vault {
             members.entries = list.entries.filter { $0.library == library && $0.isOnPath }
             members.ownAdmission = binding.admission.flatMap(SyncDigest.init(rawValue:))
             members.isEndDismissed = binding.isEndDismissed ?? false
+            (members.isJoining, members.declinedBy) = (binding.state == .joining, binding.declinedBy)
             let others = members.entries.filter { $0.departure == nil && $0.admission != members.ownAdmission }
             let heads = others.isEmpty ? [:] : try tables.headClaims().readable
             members.notUpdated = Set(others.map(\.admission).filter { member in
@@ -70,6 +77,7 @@ extension Vault {
             case .ended:
                 guard binding.hasEnded else { return }
                 binding.isEndDismissed = true
+            case .declined: binding.declinedBy = nil
             }
             try tables.setState(.binding, binding.encoded())
         }
@@ -103,7 +111,7 @@ private extension SyncMembers {
         notices.removeAll { entry in
             switch entry.notice {
             case .joined(let statement), .recoveryKeyChanged(_, let statement): dismissed.contains(statement.rawValue)
-            case .restoredFromOlderCopy, .ended: false
+            case .restoredFromOlderCopy, .ended, .declined: false
             }
         }
         // It caught up with everything up to that position.

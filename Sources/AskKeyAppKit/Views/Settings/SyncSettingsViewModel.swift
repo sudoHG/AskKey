@@ -21,6 +21,9 @@ final class SyncSettingsViewModel {
         let state: SyncServicesState
         let enrollment: SyncEnrollmentMemberState
         let phase: SyncEnrollmentPhase?
+        let join: SyncJoinState?
+        /// What the Join sheet shows, which may also hold a code.
+        let joinStage: SyncJoinValues.Stage?
         let isManaging: Bool
     }
 
@@ -34,6 +37,7 @@ final class SyncSettingsViewModel {
     let devices: DevicesSettingsModel
     @ObservationIgnored let sync: SyncServices
     @ObservationIgnored let enrollment: SyncEnrollmentMember
+    @ObservationIgnored let join: SyncEnrollmentJoin
     @ObservationIgnored let clipboard: ClipboardController
     /// Whose page this is on: its credentials, its system prompt and its alert.
     @ObservationIgnored private(set) weak var window: VaultViewModel?
@@ -43,9 +47,12 @@ final class SyncSettingsViewModel {
     /// **Continue** has not returned, also after its sheet was closed.
     var isResuming = false
     @ObservationIgnored var copied: CopiedLink?
+    /// **Join a Synced Library**, while it is open (`SyncSettingsViewModel+Join.swift`). There is one sheet at a time.
+    var joinSheet: JoinSheet?
 
     /// As last read. What was read before stays until the next read has returned.
     private var reading: Reading?
+    var members: SyncMembers? { reading?.members }
     private var acting: Set<Action> = []
     @ObservationIgnored private var isOpen = false
     @ObservationIgnored private var followed: Sources?
@@ -58,21 +65,31 @@ final class SyncSettingsViewModel {
 
     /// Nil in a build without CloudKit.
     init?(_ devices: DevicesSettingsModel, clipboard: ClipboardController? = nil) {
-        guard let sync = devices.coordinator.sync, let enrollment = devices.coordinator.enrollment else { return nil }
-        (self.devices, self.sync, self.enrollment, self.clipboard) = (devices, sync, enrollment, clipboard ?? ClipboardController())
+        let coordinator = devices.coordinator
+        guard let sync = coordinator.sync, let enrollment = coordinator.enrollment, let join = coordinator.syncJoin else { return nil }
+        (self.devices, self.sync, self.enrollment, self.join) = (devices, sync, enrollment, join)
+        self.clipboard = clipboard ?? ClipboardController()
     }
 
     // MARK: Values
 
+    /// Until this Mac is a member, each step of what has begun turns the services to `waiting` and back while they can't run, as
+    /// under another account. What has begun gives the reason itself.
+    var state: SyncServicesState {
+        if case .waiting = sync.state, joining != nil || members?.isJoining == true { return .unfinished }
+        return sync.state
+    }
+
     /// Nothing is known before the first read, and the group shows nothing then.
     func values(in window: VaultViewModel) -> SyncSettingsValues {
-        var values = SyncSettingsValues(state: reading == nil ? .undetermined : sync.state, availability: devices.availability,
+        var values = SyncSettingsValues(state: reading == nil ? .undetermined : state, availability: devices.availability,
                                         account: devices.coordinator.account)
         values.isPairing = devices.coordinator.pairing != nil || devices.coordinator.syncPairing != nil
         if let reading {
             let members = reading.members
             (values.admissions, values.ownAdmission, values.behind) = (members.entries, members.ownAdmission, members.notUpdated)
             (values.notices, values.isEndDismissed, values.allowRemote) = (members.notices, members.isEndDismissed, reading.allowRemote)
+            values.declinedBy = members.declinedBy
         }
         let credentials = window.credentials + window.recycledCredentials
         values.credentials = Dictionary(credentials.map { ($0.id, SyncCredentialLabel($0)) }) { first, _ in first }
@@ -82,8 +99,12 @@ final class SyncSettingsViewModel {
         return values
     }
 
+    /// Where a join stands that has begun and not ended.
+    private var joining: SyncJoinStep? { join.state.flatMap(SyncJoinStep.init) }
+
     private var begun: SyncBegun? {
-        switch enrollment.state {
+        if let joining { return SyncBegun(step: .joining(joining), stop: join.state?.obstacle.flatMap(SyncStop.init)) }
+        return switch enrollment.state {
         case .adding(let mac, let obstacle): SyncBegun(step: .adding(mac: mac), stop: obstacle.flatMap(SyncStop.init))
         case .ending(_, let obstacle):
             SyncBegun(step: .cancellingAdd, stop: obstacle.flatMap(SyncStop.init), isCancelling: acting.contains(.cancelBegun))
@@ -91,12 +112,12 @@ final class SyncSettingsViewModel {
         }
     }
 
-    /// Closures without a flow yet are nil, and their buttons are not drawn: joining and the merge come with T15, part 2b, and
-    /// **Ignore…** with T16a.
+    /// Closures without a flow yet are nil, and their buttons are not drawn: the merge comes with the next part of T15,
+    /// and **Ignore…** with T16a.
     var actions: SyncSettingsActions {
         SyncSettingsActions(
             addMac: { Task { await self.addMac() } },
-            joinLibrary: nil,
+            joinLibrary: { self.joinLibrary() },
             continueAdd: { Task { await self.continueAdd() } },
             reviewMerge: nil,
             cancelBegun: { Task { await self.cancelBegun() } },
@@ -113,19 +134,22 @@ final class SyncSettingsViewModel {
         follow(visits)
     }
 
-    /// Without its sheet nobody can go on with a pairing, so it ends. An Add that the other Mac has confirmed goes on.
+    /// Without its sheet nobody can go on with a pairing, so it ends. An Add that the other Mac has confirmed goes on, and so
+    /// does a join that this one has.
     func pageClosed() {
         // The last phase may hold a code.
         (isOpen, followed) = (false, nil)
         if sheet != nil { leaveSheet() }
+        leaveJoinSheet()
+        join.isWatched = false
     }
 
     /// Follows the services and the enrollment for as long as the page is open.
     private func follow(_ visit: Int) {
         guard isOpen, visit == visits else { return }
         let now = withObservationTracking {
-            Sources(state: sync.state, enrollment: enrollment.state, phase: enrollment.pairing?.phase,
-                    isManaging: window?.hasManagementSession == true)
+            Sources(state: state, enrollment: enrollment.state, phase: enrollment.pairing?.phase, join: join.state,
+                    joinStage: joinValues?.stage, isManaging: window?.hasManagementSession == true)
         } onChange: { [weak self] in
             Task { @MainActor in self?.follow(visit) }
         }
@@ -133,6 +157,10 @@ final class SyncSettingsViewModel {
         followed = now
         sheet?.follow(now.phase)
         if now.isManaging { settleSheet() } else if sheet != nil { leaveSheet() }
+        if now.isManaging { settleJoinSheet(at: now.joinStage, now.join) } else { leaveJoinSheet() }
+        // It asks more often while the person sees it wait.
+        let isWatched = if case .waiting? = joining { true } else { false }
+        if join.isWatched != isWatched { join.isWatched = isWatched }
         if now.state != before?.state || now.enrollment != before?.enrollment { readAgain() }
         // Before this Mac is a member, nothing asks CloudKit again by itself.
         if mayAskAgain, now.state == .unfinished, case .ending = now.enrollment {
@@ -168,16 +196,19 @@ final class SyncSettingsViewModel {
     // MARK: Actions of the group
 
     func cancelBegun() async {
-        await act(.cancelBegun) { await enrollment.cancel() }
+        await act(.cancelBegun) {
+            guard join.state != nil else { return await enrollment.cancel() }
+            // Without the consent nothing changes, and there is nothing to say.
+            do { try await join.cancel() } catch DeviceIdentityError.authenticationCancelled {}
+        }
     }
 
     func dismiss(_ dismissal: SyncSettingsActions.Dismissal) async {
         let notice: SyncMemberNotice
         switch dismissal {
         case .end: notice = .ended
+        case .declined: notice = .declined
         case .notice(let told): notice = told
-        // A join that nobody answered is T15's, part 2b.
-        case .declined: return
         }
         await act(.dismiss(dismissal)) { [vault = sync.vault] in
             try await Self.offMain { try vault.dismissSyncNotice(notice) }

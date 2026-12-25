@@ -721,14 +721,6 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Cancelling…!!]" } }
       }
     },
-    "Couldn't leave. Remove this Mac from another Mac.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Couldn't leave. Remove this Mac from another Mac." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未能退出。请在另一台 Mac 上移除本机。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Couldn't leave. Remove this Mac from another Mac.!!]" } }
-      }
-    },
     "Review the Merge": {
       "extractionState": "extracted_with_value",
       "localizations": {

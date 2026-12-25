@@ -257,8 +257,8 @@ struct SyncSettingsPresentation: Equatable {
         case .joined(let mac): values.name(mac).map { appLocalizedFormat("“%@” joined sync.", $0) }
         case .recoveryKeyChanged(let mac, _): values.name(mac).map { appLocalizedFormat("“%@” changed the recovery key.", $0) }
         case .restoredFromOlderCopy: appLocalized("This Mac was restored from an older copy and has caught up.")
-        // The state says it (`endNotice`).
-        case .ended: nil
+        // The state says it (`endNotice`), or `declinedBy`.
+        case .ended, .declined: nil
         }
     }
 
@@ -289,10 +289,8 @@ struct SyncSettingsPresentation: Equatable {
         case .joining(.planReady(let mac)): (appLocalizedFormat("“%@” added this Mac.", mac), .reviewMerge)
         case .cancellingAdd: (appLocalized("Cancelling…"), isMember ? .none : .cancelAgain(isEnabled: !begun.isCancelling))
         case .joining(.cancelled), .joining(.leaving): (appLocalized("Cancelling…"), .none)
-        case .joining(.leaveFailed): (appLocalized("Couldn't leave. Remove this Mac from another Mac."), .none)
         }
-        // Only the person can end this one, on another Mac.
-        return .begun(Line(text: text, isWarning: begun.step == .joining(.leaveFailed)), stop: begun.stop.map(line(of:)), buttons)
+        return .begun(Line(text: text, isWarning: false), stop: begun.stop.map(line(of:)), buttons)
     }
 
     // MARK: Sentences that the sheets share

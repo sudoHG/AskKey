@@ -226,6 +226,8 @@ extension SyncTables {
         if case .appending = enrollment.state { return try deleteState(.enrollment) }
         guard enrollment.state != .pendingMerge, binding.admission == nil || libraryIsGone else { throw SyncEnrollmentChanged() }
         if case .cancelled = enrollment.state { return try endJoin(binding, as: nil) }
+        var binding = binding
+        binding.declinedBy = enrollment.memberName
         try endJoin(binding, as: .notAdded)
     }
 

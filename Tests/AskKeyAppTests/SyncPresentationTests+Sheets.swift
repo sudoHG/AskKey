@@ -111,6 +111,7 @@ extension SyncPresentationTests {
                                    "consent, founder", "consent, undecided changes", "consent, authenticating", "consent, cancelled",
                                    "consent, failed", "code 2", "link expired", "name of 64 characters", "consent, 64 characters", "link, empty", "link, pasted",
                                    "link, not a sync link", "link, expired", "waiting for code 1", "both codes", "code 2, typed",
+                                   "both codes, authenticating",
                                    "code 2, wrong", "authenticating", "authentication cancelled", "both codes, 64 characters"]
         for (name, sheet) in screens() {
             let isBefore = before.contains(name.split(separator: ":", maxSplits: 1)[1].trimmingCharacters(in: .whitespaces))
@@ -176,7 +177,7 @@ extension SyncPresentationTests {
             }
             redacted += "\(sheet)".contains("PairingCode(redacted)") ? 1 : 0
         }
-        XCTAssertEqual(redacted, 5, "the screens with a code hold the code itself")
+        XCTAssertEqual(redacted, 6, "the screens with a code hold the code itself")
     }
 
     // MARK: The merge plan

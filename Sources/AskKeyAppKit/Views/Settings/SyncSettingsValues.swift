@@ -71,7 +71,6 @@ enum SyncJoinStep: Equatable {
     case cancelled
     /// Taken back once its Add was there, so this Mac has to leave.
     case leaving
-    case leaveFailed
 }
 
 /// What a join waits for, which the group and the sheet say in the same words.

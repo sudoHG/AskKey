@@ -73,6 +73,18 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
         enrollment = try await SyncTestEnrollment(a, b, libraryID: libraryID, isJoin: true) { self.verified = $0 }
     }
 
+    /// The same, and `open` takes the link in B's window. That one also takes A's code, and `hasConfirmed` follows it.
+    func pair(opening open: (String) async throws -> Void) async throws {
+        a.devices.syncPairing?.finish()
+        verified = nil
+        enrollment = try await SyncTestEnrollment(a, b, onConfirmation: { self.verified = $0 }, opening: open)
+    }
+
+    func hasConfirmed() async throws {
+        enrolled = try XCTUnwrap(b.mac.vault.syncEnrollment())
+        try await rest()
+    }
+
     /// The same with the link that A's own flow shows.
     func pairWithAsFlow() async throws {
         enrollment = try await SyncTestEnrollment(a, b, memberSide: XCTUnwrap(a.enrollment.pairing), isJoin: true)

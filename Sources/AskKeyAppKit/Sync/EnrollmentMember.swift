@@ -463,7 +463,7 @@ extension SyncEnrollmentPairing {
     }
 }
 
-private extension SyncEnrollmentMember.Obstacle {
+extension SyncEnrollmentMember.Obstacle {
     init(_ error: any Error) {
         self = switch error {
         case let obstacle as Self: obstacle

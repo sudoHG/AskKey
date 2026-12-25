@@ -99,8 +99,8 @@ extension SyncSettingsViewModel {
     // MARK: Opening and closing
 
     func addMac() async {
-        guard sheet == nil else { return }
-        let founds = switch sync.state {
+        guard sheet == nil, joinSheet == nil else { return }
+        let founds = switch state {
         case .running, .waiting: false
         case .undetermined, .storageUnavailable, .noLibrary, .unfinished, .ended, .unreadable: true
         }
@@ -134,7 +134,7 @@ extension SyncSettingsViewModel {
 
     /// **Continue**, with a consent that has ended or an Add that waits. While an earlier one goes on, it shows that.
     func continueAdd() async {
-        guard sheet == nil else { return }
+        guard sheet == nil, joinSheet == nil else { return }
         // A long run keeps the window open past the end of the vault's session. Unlocking opens both.
         guard devices.coordinator.managementSessionIsOpen() else { window?.endManagementSession(); return }
         sheet = AddSheet(founds: false)

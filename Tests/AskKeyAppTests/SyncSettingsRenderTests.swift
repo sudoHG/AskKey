@@ -168,8 +168,8 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         }
         for steps in [["link, empty", "link, not a sync link", "link, expired", "waiting for code 1", "authenticating",
                        "authentication cancelled", "waiting for the Add", "getting the library", "library, waiting for iCloud",
-                       "changes missing", "merging"],
-                      ["both codes", "code 2, wrong"],
+                       "library gone", "changes missing", "merging"],
+                      ["both codes", "code 2, wrong", "both codes, authenticating"],
                       ["plan", "plan, without Allow", "plan, authenticating", "plan, authentication cancelled", "plan, waiting for iCloud"]] {
             XCTAssertEqual(Set(try steps.map(height(join:))).count, 1, "\(language) \(steps)")
         }
@@ -243,7 +243,6 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
     func testAButtonWithoutAFlowIsNotDrawn() throws {
         let groups = Dictionary(uniqueKeysWithValues: SyncScreenStates.group().map { ($0.name, $0.values) })
         for (state, missing, others) in [
-            ("no library", "settings-sync-join", ["settings-sync-add"]),
             ("joining, plan ready", "settings-sync-review-merge", ["settings-sync-cancel"]),
             ("every notice at once", "settings-sync-ignore", ["settings-sync-add", "settings-sync-continue", "settings-sync-dismiss"]),
         ] {
@@ -440,7 +439,7 @@ extension SyncSettingsActions {
 
     /// Those that the App has a flow for.
     static var built: Self {
-        Self(addMac: {}, joinLibrary: nil, continueAdd: {}, reviewMerge: nil, cancelBegun: {}, dismiss: { _ in },
+        Self(addMac: {}, joinLibrary: {}, continueAdd: {}, reviewMerge: nil, cancelBegun: {}, dismiss: { _ in },
              ignoreSetAside: nil, setAllowRemote: { _ in })
     }
 }

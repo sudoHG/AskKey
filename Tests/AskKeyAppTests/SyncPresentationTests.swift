@@ -342,13 +342,12 @@ final class SyncPresentationTests: AskKeyAppTestCase {
             (.joining(.planReady(addedBy: States.studio)), "“Mac Studio” added this Mac.", .reviewMerge),
             (.joining(.waiting(.merge)), "Merging…", .cancel),
             (.joining(.leaving), "Cancelling…", .none),
-            (.joining(.leaveFailed), "Couldn't leave. Remove this Mac from another Mac.", .none),
         ]
         for (step, text, buttons) in steps {
             // The binding may not be written yet, or an earlier one may have ended.
             for state in [SyncServicesState.unfinished, .noLibrary, .ended(.removed)] {
                 XCTAssertEqual(rows(States.values(state) { $0.begun = SyncBegun(step: step) }),
-                               [intro, .begun(line(text, isWarning: step == .joining(.leaveFailed)), stop: nil, buttons)])
+                               [intro, .begun(line(text), stop: nil, buttons)])
             }
         }
         XCTAssertEqual(rows(States.joining(.cancelled)), rows(States.values(.noLibrary)),
