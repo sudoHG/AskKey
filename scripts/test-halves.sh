@@ -62,7 +62,9 @@ run_half second > "$work/second.log" 2>&1 < /dev/null & halves+=($!)
 set +m
 passed='' failed=''
 if wait "${halves[0]}"; then passed+=' first'; else failed+=' first'; fi
+unset 'halves[0]' # Another process may get the number of one that has ended.
 if wait "${halves[1]}"; then passed+=' second'; else failed+=' second'; fi
+unset 'halves[1]'
 for half in $passed $failed; do echo "=== The $half half ==="; cat "$work/$half.log"; done
 cat "$work"/*.summary
 [ -z "$failed" ] || { echo "Failed:$failed"; exit 1; }
