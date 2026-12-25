@@ -226,7 +226,7 @@ extension SyncTables {
     /// What the chain, the transport and the inbound queue hold for one binding.
     fileprivate func deleteLibraryState() throws {
         for table in [SyncTable.chain, .envelopes, .heads, .inbound] { try delete(table) }
-        for key in [SyncStateKey.transport, .failing, .lastSync] { try deleteState(key) }
+        for key in [SyncStateKey.transport, .failing, .lastSync, .repairs] { try deleteState(key) }
         try deleteAppend()
     }
 }

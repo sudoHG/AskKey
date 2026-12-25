@@ -21,6 +21,11 @@ package struct SyncServerRecord: Codable, Equatable, Sendable {
         wrapEpoch = item.wrapEpoch
         library = item.version.libraryID.rawValue
     }
+
+    /// The record as a repair has saved it.
+    init(_ repair: SyncItemRepair, under wrapEpoch: UInt32, systemFields: Data) {
+        (self.systemFields, version, self.wrapEpoch, library) = (systemFields, repair.version, wrapEpoch, repair.library)
+    }
 }
 
 /// The sealed payload of a `sync_records` row (credential-sync spec → Local storage),
@@ -34,8 +39,12 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
     package var applied: SyncStoredVersion?
     /// The version the applied one replaced, kept when another admission wrote it.
     package var fallback: SyncStoredVersion?
-    /// What CloudKit last held under this item's name, as far as this Mac knows.
-    package var server: SyncServerRecord?
+    /// What CloudKit last held under this item's name, as far as this Mac knows. Nil once it is known to be missing.
+    package var server: SyncServerRecord? {
+        didSet { if let server { repair?.meet(server) } }
+    }
+    /// This Mac's last repair of that record (`Repair.swift`).
+    package var repair: SyncItemRepair?
     /// Concurrent versions of the original record still open as conflicts here.
     package var conflicts: [SyncStoredVersion]?
     /// A branch closed by a resolution naming it or by its cleanup tombstone.

@@ -51,9 +51,9 @@ extension Vault {
     }
 
     /// The epochs of all that this Mac knows to be in CloudKit, or may be: for each item of `libraryID` the record last seen
-    /// there, the applied version and the open conflict sides; every held version, unless it is decided and the item's record
-    /// is known; every staged record; and every version built here that is not confirmed, with each epoch that a send of it, or
-    /// of one that it replaced, has used.
+    /// there, the applied version, the open conflict sides, and each epoch that a repair without an answer has used; every
+    /// held version, unless it is decided and the item's record is known; every staged record; and every version built here
+    /// that is not confirmed, with each epoch that a send of it, or of one that it replaced, has used.
     ///
     /// Not certain while a row of any of these does not open, or while a record is set aside, because that one keeps no
     /// epoch. A replaced version, which stays as a fallback, is not in CloudKit any more.
@@ -75,6 +75,7 @@ extension Vault {
                         epochs.items.insert(server.wrapEpoch)
                         seen.insert(id)
                     }
+                    if let repair = payload.repair, repair.library == libraryID.rawValue { epochs.items.formUnion(repair.epochs) }
                     for stored in [payload.applied].compactMap({ $0 }) + (payload.conflicts ?? []) { try count(stored) }
                 }
             }

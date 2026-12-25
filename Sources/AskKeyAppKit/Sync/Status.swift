@@ -54,6 +54,11 @@ struct SyncStatus: Equatable, Sendable {
     var isStorageFailing: Bool
     /// The credentials, groups and branches with something that CloudKit has not confirmed yet.
     var waitingCount: Int
+    /// The records that CloudKit lost or returns in an older state, and that this Mac is to save again. They hold no change of
+    /// its own.
+    var repairCount: Int
+    /// Those that were damaged again after a repair and its hour: the library does not keep its records.
+    var repeatedRepairCount: Int
     /// How many of the library's credentials and groups CloudKit has, and how many there are: the progress of the upload
     /// after founding.
     var confirmedCount: Int

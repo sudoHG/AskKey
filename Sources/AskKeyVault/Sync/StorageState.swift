@@ -18,6 +18,8 @@ package enum SyncStateKey: String, CaseIterable, Sendable {
     case lastSync = "last-sync"
     case pendingPlan = "pending-plan"
     case recoveryEnvelope = "recovery-envelope"
+    /// The statement and recovery envelope records that are missing or damaged in CloudKit, and when each was last repaired.
+    case repairs
     /// A statement digest only.
     case pendingRecoveryKey = "pending-recovery-key"
 }

@@ -23,6 +23,8 @@ package struct SyncQueuedSend: Equatable, Sendable {
     /// All that a frozen Mac sends.
     package let restrictionOnly: Bool
     package let target: SyncSendTarget
+    /// It saves a version that CloudKit has had again (`Repair.swift`). It is no change of this Mac's.
+    package var isRepair = false
 
     package var name: SyncRecordName { .item(itemID) }
     package var usesAsset: Bool { SyncSealing.usesAsset(sealedCount: byteCount) }
@@ -61,13 +63,17 @@ extension Vault {
     /// The last step before the transport takes a batch, sealed under `epoch`, in one transaction: returns the items whose
     /// version may still go, and counts the values of these as published from here on (credential-sync spec → Sending →
     /// Unconfirmed versions). Every departure recorded here that could read one lists it, and one recorded later finds the
-    /// version marked.
-    package func handOverSyncVersions(_ sends: [SyncQueuedSend], under epoch: UInt32) throws -> Set<SyncID> {
+    /// version marked. The hour of each repair begins at `now`.
+    package func handOverSyncVersions(_ sends: [SyncQueuedSend], under epoch: UInt32, at now: Date) throws -> Set<SyncID> {
         try store.writeSyncTables { tables in
             let failing = try tables.applyFailures()
             var wanted = Set<SyncID>()
-            for send in sends where try tables.ifReadable({ try tables.handOver(send, under: epoch, failing: failing) }) == true {
-                wanted.insert(send.itemID)
+            for send in sends {
+                let isWanted = try tables.ifReadable {
+                    try send.isRepair ? tables.handOverRepair(send, under: epoch, at: now)
+                        : tables.handOver(send, under: epoch, failing: failing)
+                }
+                if isWanted == true { wanted.insert(send.itemID) }
             }
             return wanted
         }
@@ -85,10 +91,7 @@ extension Vault {
 
     /// CloudKit no longer has the record that a save of the item was to replace, whichever that was: the next one creates it.
     package func forgetSyncServerRecord(itemID: SyncID) throws {
-        try store.writeSyncTables { tables in
-            try tables.forgetServerRecord(itemID)
-            try tables.deleteSetAside(SyncRecordName.item(itemID).text)
-        }
+        try store.writeSyncTables { try $0.forgetServerRecord(itemID) }
     }
 }
 

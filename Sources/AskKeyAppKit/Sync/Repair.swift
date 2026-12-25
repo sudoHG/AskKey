@@ -1,0 +1,129 @@
+import AskKeyDevices
+import AskKeyVault
+import Foundation
+
+/// Repair (credential-sync spec → Sending → Repair): what CloudKit lost, or returns in an older state, is saved again. It is
+/// no cycle of its own but more entries of the send cycle, which offers them only when content may be sent, so after an
+/// applied complete fetch and never on a frozen Mac. They wait for this Mac's own changes of their class and kind, end no
+/// call that runs, and give way to a restriction like any upload.
+///
+/// Every save names the record last seen, so one that changed meanwhile goes through Receiving. Its commits, in order, and
+/// what a stop after each leaves:
+///
+/// 1. A record that is missing is staged as deleted, by a page or once it was looked for by name (`lookForUnnamed`). The
+///    pass over the stage makes that a repair which is due.
+/// 2. The handover, which begins the record's hour and keeps the epoch in use. Without an answer it is due again after it.
+/// 3. The answer. If it is lost, the next fetch, or the record that the next repair meets, says the same.
+extension SyncCoordinator {
+    /// The item records to repair now. Only a pass over the items, or the end of an hour, makes more of them, and a fetch
+    /// comes sooner than that, so they are looked for once after each. A change made here since then goes itself, so its
+    /// item's is left out: `own` are those.
+    func itemRepairs(_ pass: SyncChainPass, besides own: [SyncQueuedSend]) throws -> [SyncQueuedSend] {
+        let due = try sending.repairs
+            ?? vault.syncRepairs(under: pass.chain.state.newestEpoch, except: itemsElsewhere(pass), at: clock.now()).due
+        sending.repairs = due
+        let changed = Set(own.map(\.itemID))
+        return due.filter { !changed.contains($0.itemID) }
+    }
+
+    /// The items of which another member has a version that is not here. Its own Mac repairs that one, and this Mac's would
+    /// bring back what it replaced.
+    private func itemsElsewhere(_ pass: SyncChainPass) -> Set<SyncID> {
+        pass.chain.state.members.reduce(into: []) { $0.formUnion(missing[$1.digest, default: [:]].keys) }
+    }
+
+    /// The records of the followed path, and of the recovery envelope that its newest key still has. Never the tip, which the
+    /// next append writes.
+    private func memberRepairs(_ pass: SyncChainPass) throws -> SyncMemberRepairs {
+        let envelope = pass.chain.state.recoveryKey == nil ? nil : pass.chain.path.last { $0.recoveryEnvelope != nil }?.recoveryEnvelope
+        return try vault.syncMemberRepairs(of: pass.chain.path.map(\.recordName) + [envelope.map(SyncRecordName.recoveryEnvelope)].compactMap { $0 },
+                                           at: clock.now())
+    }
+
+    /// The first of them to save now, with every field. One of which the copy here is not whole either is another member's.
+    func memberRepairDue(_ pass: SyncChainPass) throws -> SyncOutboundRecord? {
+        for (name, fields) in try memberRepairs(pass).due {
+            switch name {
+            case .statement(let digest):
+                guard let statement = pass.chain.path.first(where: { $0.digest == digest }), let kept = try vault.syncChainRecord(of: digest),
+                      statement.isWhole(kept), let body = kept.body else { continue }
+                return SyncOutboundRecord(name: name, epoch: 0, body: body, envelopes: kept.envelopes, enrollmentTag: kept.enrollmentTag,
+                                          systemFields: fields)
+            case .recoveryEnvelope:
+                guard let bytes = try vault.syncRecoveryEnvelope(), try SyncEnvelope(bytes: bytes).recoveryRecordName == name else { continue }
+                return SyncOutboundRecord(name: name, epoch: 0, body: bytes, systemFields: fields)
+            case .item, .head, .tip: continue
+            }
+        }
+        return nil
+    }
+
+    /// Alone, and not as a statement batch, which would write the tip too.
+    func repair(_ record: SyncOutboundRecord, _ turn: borrowing Turn) async throws -> Bool {
+        try turn.checked { try vault.handOverSyncMemberRepair(record.name, at: clock.now(), binding: bindingID) }
+        let (outcomes, hasYielded) = await carry(.records(from: [record]), [], as: .other, turn)
+        return try await settle(outcomes, of: [.member(record.name)], under: 0, hasYielded: hasYielded, turn)
+    }
+
+    // MARK: A read of the whole zone
+
+    /// A read of the whole zone reports no deletion. What this Mac has seen in CloudKit and no page named may be gone, but
+    /// may also have come since, or have been saved by this Mac itself. Kept only in memory: a relaunch gives them up.
+    func noteUnnamed(_ named: Set<String>, _ pass: SyncChainPass) throws {
+        let envelope = try vault.syncRecoveryEnvelope().map { (try SyncEnvelope(bytes: $0).recoveryRecordName, $0.count) }
+        let members = pass.chain.path.map { ($0.recordName, $0.bytes.count) } + [envelope].compactMap { $0 }
+        sending.unnamed = try (members + vault.syncSeenItems()).filter { !named.contains($0.0.text) }
+    }
+
+    /// Asks for some of them by name. Those that CloudKit does not have either are staged as deleted; of the others there is
+    /// nothing to say. It comes after everything that there is to send.
+    func lookForUnnamed(_ turn: borrowing Turn) async throws -> Bool {
+        let names = sending.nextUnnamed(within: SyncStagedRow.budget), there: [SyncRecordName: SyncFetchedRecord]
+        do {
+            there = try await fetchRecords(named: names, turn)
+        } catch SyncTransportError.stalePermit {
+            throw SyncTransportError.stalePermit
+        } catch {
+            sending.restUnnamed(names)
+            return true
+        }
+        let gone = names.filter { there[$0] == nil }
+        if !gone.isEmpty, let pass {
+            try stage([], deletions: gone, turn)
+            try follow(turn, admission: pass.update.admission)
+            applyStaged(turn)
+        }
+        sending.unnamed.removeAll { names.contains($0.name) }
+        return true
+    }
+
+    // MARK: Status
+
+    /// How many records wait for a repair, and how many were damaged again after one.
+    var repairCounts: (waiting: Int, repeated: Int) {
+        get throws {
+            guard let pass else { return (0, 0) }
+            let items = try vault.syncRepairs(under: pass.chain.state.newestEpoch, except: itemsElsewhere(pass), at: clock.now())
+            let members = try memberRepairs(pass)
+            return (items.waitingCount + members.waitingCount, items.repeatedCount + members.repeatedCount)
+        }
+    }
+}
+
+extension SyncSendState {
+    /// The next of what a read of the whole zone did not name: as many as one call takes, and as may be in memory if they are
+    /// there after all.
+    func nextUnnamed(within limit: Int) -> [SyncRecordName] {
+        var held = 0
+        return unnamed.prefix(SyncOutboundBatch.maximumRecordCount).enumerated().prefix { index, record in
+            held += record.byteCount
+            return index == 0 || held <= limit
+        }.map(\.element.name)
+    }
+
+    /// It could not be asked for them now, so the others are first after the next scheduled fetch.
+    mutating func restUnnamed(_ names: [SyncRecordName]) {
+        unnamed = unnamed.filter { !names.contains($0.name) } + unnamed.filter { names.contains($0.name) }
+        begin(.unnamed)
+    }
+}

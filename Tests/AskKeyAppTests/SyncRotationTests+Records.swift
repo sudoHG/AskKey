@@ -71,7 +71,7 @@ extension SyncRotationTests {
                 try b.create(name)
                 _ = try b.vault.buildSyncVersions(try await b.buildContext)
                 let queue = try b.vault.syncSendQueue(as: b.admission, under: 1)
-                XCTAssertEqual(try b.vault.handOverSyncVersions(queue, under: 1).count, 1)
+                XCTAssertEqual(try b.vault.handOverSyncVersions(queue, under: 1, at: Date()).count, 1)
             }, then: { _, b, _ in
                 try b.change(name, to: "synthetic-local")
                 _ = try b.vault.buildSyncVersions(try await b.buildContext)

@@ -74,11 +74,13 @@ extension Vault {
     }
 
     /// Puts what the server holds by name in the place of staged rows that do not open, in one transaction, so that a stop
-    /// never leaves neither. A record the server does not have leaves nothing.
+    /// never leaves neither. One that it does not have is staged as deleted, which a statement of the path is repaired for.
     package func replaceSyncStage(_ rows: [SyncStagedRow], with records: [SyncFetchedRecord], binding: Data) throws {
         try writeSync(binding) { tables, _ in
             for row in rows { try tables.delete(.inbound, where: ["sequence": row.sequence]) }
             for record in records { try tables.stage(record) }
+            let there = Set(records.map(\.name))
+            for name in Set(rows.map(\.name)).subtracting(there).sorted() { try tables.append(.inbound, [name], payload: Data()) }
         }
     }
 
@@ -189,8 +191,10 @@ extension SyncTables {
                           arguments: [name, sequence]) == true
     }
 
-    /// The server has no record of the item. An item row that does not open keeps no usable system fields either.
+    /// The server has no record of the item, so nor has it the one that was set aside. An item row that does not open keeps
+    /// no usable system fields either.
     func forgetServerRecord(_ itemID: SyncID) throws {
+        try deleteSetAside(SyncRecordName.item(itemID).text)
         do {
             guard var record = try itemRecord(itemID), record.payload.server != nil else { return }
             record.payload.server = nil

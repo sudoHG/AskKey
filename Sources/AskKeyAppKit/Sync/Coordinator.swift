@@ -75,7 +75,7 @@ actor SyncCoordinator {
     var sending = SyncSendState()
     /// By member, or by a Mac that left with a final head, the items its last head lists in a version that is not here, each
     /// since the applied fetch that first missed it. Empty until a fetch of this run is applied.
-    private var missing: [SyncDigest: [SyncID: Date]] = [:]
+    private(set) var missing: [SyncDigest: [SyncID: Date]] = [:]
     /// Since when each pending Leave waits for its final head, or for a version that one names (`Rotation.swift`).
     var leaveWaits: [SyncDigest: Date] = [:]
     /// How many pages had been committed when a pass last processed all that was staged.
@@ -126,6 +126,7 @@ actor SyncCoordinator {
             let isStorageFailing = if case .failure(let error) = reported { !(error is SyncTransportError) } else { false }
             let isBound = vault.deviceAccess.isVerified(account: userRecordName)
             let isWaiting = processedPages != vault.deviceAccess.serialized { sink.pages }
+            let repairs = try repairCounts
             return SyncStatus(
                 account: isBound.map { $0 ? .bound : .other } ?? .unverified, fetchFailure: fetchFailure, isOverQuota: sending.isOverQuota,
                 isSlow: fetchLimit > SyncTransportDeadline.standard, lastSync: stored.lastSync,
@@ -136,7 +137,8 @@ actor SyncCoordinator {
                 failedOfferCount: report?.failedOffers ?? 0, unreadableItems: stored.unreadableItems,
                 unreadableHeads: stored.unreadableHeads, unreadableHolds: stored.unreadableHolds,
                 isCounterMarkRefused: report?.isCounterMarkRefused ?? false, isStorageFailing: isStorageFailing,
-                waitingCount: sends.waiting.count, confirmedCount: sends.confirmedCount, itemCount: sends.itemCount,
+                waitingCount: sends.waiting.count, repairCount: repairs.waiting, repeatedRepairCount: repairs.repeated,
+                confirmedCount: sends.confirmedCount, itemCount: sends.itemCount,
                 notSynced: try notSynced(sends), unreadableSendCount: sends.unreadableCount,
                 isBuildFailing: sending.buildFailure != nil || report?.buildFailure != nil,
                 missingChanges: isWaiting ? [] : Set(missing.filter { _, items in
@@ -279,10 +281,12 @@ actor SyncCoordinator {
     func read(_ turn: borrowing Turn, within limit: Duration = SyncTransportDeadline.standard) async throws {
         try wait.check(at: clock.now())
         (completed, items) = (nil, .success(.init()))
-        var failure: (any Error)?
+        var failure: (any Error)?, extent = SyncFetchExtent.changes
         do {
             if try vault.syncBinding()?.isMember == true {
-                try await fetch(within: limit) { try await transport.fetch(zone: libraryID, permit: turn.permit, limit: limit, sink: sink) }
+                try await fetch(within: limit) {
+                    extent = try await transport.fetch(zone: libraryID, permit: turn.permit, limit: limit, sink: sink)
+                }
             } else {
                 try turn.checked { try vault.clearSyncStage(binding: bindingID) }
                 try await fetch(within: limit) {
@@ -307,6 +311,7 @@ actor SyncCoordinator {
         }
         applyStaged(turn)
         if let failure { throw failure }
+        if case .wholeZone(let named) = extent, let pass { try noteUnnamed(named, pass) }
     }
 
     /// Runs a fetch or scan and sets the next one's deadline: twice this one's after a timeout that committed no page, up
@@ -366,7 +371,7 @@ actor SyncCoordinator {
             }
             items = .success(report)
         } catch { items = .failure(error) }
-        reported = items
+        (reported, sending.repairs) = (items, nil)
     }
 
     /// Whatever has arrived ends its wait, and only an applied fetch starts one: what the members' heads list, and the final
@@ -422,9 +427,9 @@ actor SyncCoordinator {
         }
     }
 
-    /// Stages records that a call other than a fetch returned, for the next pass.
-    func stage(_ records: [SyncFetchedRecord], _ turn: borrowing Turn) throws {
-        try turn.checked { try sink.stage(SyncInboundPage(records: records)) }
+    /// Stages what a call other than a fetch said of records, for the next pass.
+    func stage(_ records: [SyncFetchedRecord], deletions: [SyncRecordName] = [], _ turn: borrowing Turn) throws {
+        try turn.checked { try sink.stage(SyncInboundPage(records: records, deletions: deletions.map(\.text))) }
     }
 
     /// What the error of any call says for the others: how long nothing may start, and what ends completeness until a

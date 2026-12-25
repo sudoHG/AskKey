@@ -93,6 +93,8 @@ package struct SyncChainRows: Sendable {
     package let unreadableHeads: [SyncDigest]
     package let staged: [SyncStagedRow]
     package let append: SyncPendingAppend?
+    /// The bytes of the current recovery envelope, once this Mac keeps one.
+    package let recoveryEnvelope: Data?
 }
 
 /// What one pass over the chain changes, committed in one transaction.
@@ -105,6 +107,8 @@ package struct SyncChainUpdate: Sendable {
     /// The staged rows it is done with.
     package var processed: [Int64] = []
     package var setAside: [SyncSetAsideRecord] = []
+    /// By name, what the staged rows say of the records that this Mac could save again.
+    package var records: [String: SyncMemberRecordState] = [:]
     package var admission: SyncDigest
     package var following: SyncDigest
     /// The stored append, once it is on the chain.
@@ -168,7 +172,7 @@ extension Vault {
                 envelopes: try tables.rows(.envelopes).map { try decoded(SyncOwnEnvelope.self, $0, .envelopes) },
                 heads: heads.readable, unreadableHeads: heads.refused,
                 staged: try tables.stagedRows(orderedBy: #""sequence""#),
-                append: try tables.pendingAppend())
+                append: try tables.pendingAppend(), recoveryEnvelope: try tables.ifReadable { try tables.state(.recoveryEnvelope) } ?? nil)
         }
     }
 
@@ -186,6 +190,7 @@ extension Vault {
             try tables.raiseCounters(seen: update.ownCounter)
             for sequence in update.processed { try tables.delete(.inbound, where: ["sequence": sequence]) }
             for record in update.setAside { try tables.mergeSetAside(record) }
+            try tables.noteMemberRecords(update.records)
             if update.appended != nil || update.dropsAppend { try tables.deleteAppend() }
             // This Mac's head is due after an Add, and a Rotate or a choice may let the queue go on.
             if update.appended != nil || update.chosen != nil { tables.noteChange() }

@@ -59,9 +59,11 @@ extension Vault {
                         guard try tables.heldReason(itemID: item.version.itemID, digest: item.version.digest) == .newerFormat
                         else { continue }
                         try tables.deleteHeld(itemID: item.version.itemID, digest: item.version.digest)
-                        // An existing marker for the same record keeps its Ignore (R4 Fable R1-9 = Astra R1-6).
-                        try tables.mergeSetAside(SyncSetAsideRecord(recordName: SyncRecordName.item(item.version.itemID).text,
-                                                                    systemFields: item.systemFields))
+                        // An existing marker for the same record keeps its Ignore (R4 Fable R1-9 = Astra R1-6). One for another
+                        // record stays as it is: that one came under the name later (#467 Astra R1-6 = Fable R1-4).
+                        let marker = SyncSetAsideRecord(recordName: SyncRecordName.item(item.version.itemID).text, systemFields: item.systemFields)
+                        let later = try tables.ifReadable { try tables.setAsideRecord(marker.recordName) } ?? nil
+                        if later == nil || later?.systemFields == marker.systemFields { try tables.mergeSetAside(marker) }
                     }
                 }
             }
