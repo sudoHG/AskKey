@@ -33,6 +33,8 @@ struct SyncSendState {
         case recordLimit
         /// The look for what a read of the whole zone did not name (`Repair.swift`).
         case unnamed
+        /// The deletion of a replaced recovery envelope (`RecoveryKeyEnvelopes.swift`).
+        case deletion(SyncDigest)
     }
 
     /// Each with how many fetches had been asked for when it began (`ask`).
@@ -83,6 +85,8 @@ struct SyncSendState {
 
     /// Whether its upload has reached its deadline, also once it may be tried again.
     func isLate(_ send: SyncQueuedSend) -> Bool { late[send.digest] != nil }
+
+    func mayDelete(_ envelope: SyncDigest) -> Bool { resting[.deletion(envelope)] == nil }
 
     /// `queue`, which is by class and size, with the versions that made room after the others of their class and kind, and
     /// the repairs after both.

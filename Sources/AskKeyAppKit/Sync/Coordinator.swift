@@ -143,7 +143,8 @@ actor SyncCoordinator {
                 isBuildFailing: sending.buildFailure != nil || report?.buildFailure != nil,
                 missingChanges: isWaiting ? [] : Set(missing.filter { _, items in
                     items.values.contains { now.timeIntervalSince($0) >= SyncStatus.missingWait }
-                }.keys))
+                }.keys),
+                recoveryKey: try recoveryKey)
         }
     }
 
@@ -327,6 +328,8 @@ actor SyncCoordinator {
     private func applyItems(_ turn: borrowing Turn, _ step: (SyncItemPass) throws -> SyncItemPass.Report?) {
         do {
             guard let pass, try vault.syncBinding()?.isMember == true else { return }
+            // Whatever fails there holds no item back.
+            try? readRecoveryEnvelopes(turn, pass, isComplete: completed != nil)
             let freeze = try SyncFreeze(vault: vault, permit: turn.permit, chain: pass, isComplete: completed != nil)
             try freeze.begin()
             let heads = SyncHeadPass(vault: vault, binding: bindingID, permit: turn.permit, chain: pass, isComplete: completed != nil,

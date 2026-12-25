@@ -7934,6 +7934,30 @@
         }
       }
     },
+    "create a recovery key": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "create a recovery key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "创建恢复密钥" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!create a recovery key!!]" } }
+      }
+    },
+    "replace the recovery key": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "replace the recovery key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更换恢复密钥" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!replace the recovery key!!]" } }
+      }
+    },
+    "remove the recovery key": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "remove the recovery key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "移除恢复密钥" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!remove the recovery key!!]" } }
+      }
+    },
     "Pair an iPhone that can approve Agent requests": {
       "extractionState": "manual",
       "localizations": {

@@ -37,7 +37,7 @@ public struct SyncRecoveryPublicKeys: Hashable, Sendable {
 /// The software keys derived from a recovery key's 16-byte secret for one library. They are held
 /// in memory only while a key is created or a restore runs; the Vault parses and generates the
 /// secret in ADR 0012's format.
-public struct SyncRecoveryKey: Sendable {
+public struct SyncRecoveryKey: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public static let secretByteCount = 16
 
     public let libraryID: SyncID
@@ -68,6 +68,11 @@ public struct SyncRecoveryKey: Sendable {
         self.agreementKey = agreementKey
         self.libraryID = libraryID
     }
+
+    // Printing, interpolating or dumping the key never shows it.
+    public var description: String { "SyncRecoveryKey(redacted)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
 
     /// `MAC(anchorKey, S("recovery anchor") ‖ libraryID ‖ foundDigest ‖ prefix)`, where `prefix` is
     /// the setting statement's bytes from its format byte up to the anchor field.

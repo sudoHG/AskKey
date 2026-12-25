@@ -1,6 +1,29 @@
 import Foundation
 import AskKeyVault
 
+/// How the person confirms that they have a recovery key which is shown only once: by typing its last group.
+enum RecoveryKeyConfirmation {
+    /// The groups of four of the key as it is shown.
+    static func groups(of key: String?) -> [String] { key?.split(separator: "-").map(String.init) ?? [] }
+
+    /// Whether `typed` is the last group of `key`, read the way a recovery key is read: case, spaces and hyphens are
+    /// ignored, and I and L read as 1 and O as 0.
+    static func isLastGroup(_ typed: String, of key: String?) -> Bool {
+        groups(of: key).last.map { symbols(typed) == $0 } ?? false
+    }
+
+    private static func symbols(_ text: String) -> String {
+        String(text.uppercased().compactMap { character -> Character? in
+            switch character {
+            case "-", " ", "\t", "\n": nil
+            case "O": "0"
+            case "I", "L": "1"
+            default: character
+            }
+        })
+    }
+}
+
 /// Export Backup (ADR 0012): fresh system authentication → the recovery key,
 /// shown once → the person re-enters its last group → save panel → an atomic
 /// owner-only write. Nothing is written before the last step, and cancelling
@@ -27,17 +50,10 @@ final class BackupExportFlow: Identifiable {
     }
 
     /// The recovery key's groups of four, for display.
-    var recoveryKeyGroups: [String] {
-        recoveryKey?.split(separator: "-").map(String.init) ?? []
-    }
+    var recoveryKeyGroups: [String] { RecoveryKeyConfirmation.groups(of: recoveryKey) }
 
-    /// True once the typed text matches the key's last group, read the way a
-    /// recovery key is read: case, spaces and hyphens are ignored, and I and L
-    /// read as 1 and O as 0.
-    var isConfirmed: Bool {
-        guard let last = recoveryKeyGroups.last else { return false }
-        return Self.symbols(confirmation) == last
-    }
+    /// True once the typed text matches the key's last group.
+    var isConfirmed: Bool { RecoveryKeyConfirmation.isLastGroup(confirmation, of: recoveryKey) }
 
     /// Authenticates and seals the whole library under a new recovery key.
     /// Returns false when authentication or the export did not succeed; the
@@ -104,16 +120,5 @@ final class BackupExportFlow: Identifiable {
         fileBytes = nil
         recoveryKey = nil
         confirmation = ""
-    }
-
-    private static func symbols(_ text: String) -> String {
-        String(text.uppercased().compactMap { character -> Character? in
-            switch character {
-            case "-", " ", "\t", "\n": nil
-            case "O": "0"
-            case "I", "L": "1"
-            default: character
-            }
-        })
     }
 }

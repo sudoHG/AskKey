@@ -101,6 +101,18 @@ extension SyncTables {
         }
     }
 
+    /// The record is noted as missing or damaged.
+    func needsRepair(_ name: String) throws -> Bool { try memberRepairs()[name]?.isDue == true }
+
+    func hasMemberRepair(_ matches: (String) -> Bool) throws -> Bool { try memberRepairs().keys.contains(where: matches) }
+
+    /// Forgets the repairs of records that nobody saves again. Returns the names of those that were missing.
+    func forgetMemberRepairs(_ matches: (String) -> Bool) throws -> [String] {
+        let forgotten = try memberRepairs().filter { matches($0.key) }
+        try changeMemberRepairs { repairs in repairs = repairs.filter { forgotten[$0.key] == nil } }
+        return forgotten.filter { $0.value.isDue && $0.value.systemFields == nil }.map(\.key)
+    }
+
     /// A row that does not open says nothing, and the next change replaces it: the records are looked at again as they come.
     fileprivate func memberRepairs() throws -> [String: SyncMemberRepair] {
         try ifReadable { try state(.repairs) }?.flatMap { try? PropertyListDecoder().decode([String: SyncMemberRepair].self, from: $0) } ?? [:]

@@ -10,6 +10,7 @@ enum ManagementAuthenticationAction: CaseIterable {
     case disableReadAuthentication, changeTimedAllowanceEnd, legacyRelease, legacyUnlock
     case exportBackup, importBackup, pairDevice, addSyncMac, mergeCredentials
     case joinSync, cancelSyncJoin
+    case createRecoveryKey, replaceRecoveryKey, removeRecoveryKey
 
     var reasonKey: String {
         switch self {
@@ -35,6 +36,9 @@ enum ManagementAuthenticationAction: CaseIterable {
         case .joinSync: "join a synced library"
         case .cancelSyncJoin: "cancel joining a synced library"
         case .mergeCredentials: SyncMergeCopy.reason
+        case .createRecoveryKey: "create a recovery key"
+        case .replaceRecoveryKey: "replace the recovery key"
+        case .removeRecoveryKey: "remove the recovery key"
         }
     }
 

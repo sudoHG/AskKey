@@ -17,10 +17,13 @@ package enum SyncStateKey: String, CaseIterable, Sendable {
     /// When a complete fetch was last applied.
     case lastSync = "last-sync"
     case pendingPlan = "pending-plan"
+    /// The bytes of the current recovery envelope.
     case recoveryEnvelope = "recovery-envelope"
+    /// The digests of replaced recovery envelopes whose records are gone from CloudKit.
+    case goneRecoveryEnvelopes = "gone-recovery-envelopes"
     /// The statement and recovery envelope records that are missing or damaged in CloudKit, and when each was last repaired.
     case repairs
-    /// A statement digest only.
+    /// The digests of the statements with which this Mac has set a recovery key that nobody has confirmed, and nothing else.
     case pendingRecoveryKey = "pending-recovery-key"
 }
 

@@ -73,4 +73,6 @@ struct SyncStatus: Equatable, Sendable {
     /// head lists a version that is still not here ten minutes after an applied fetch of this run. It says nothing while
     /// something that was fetched is not processed yet, and it never means that anything was deleted.
     var missingChanges: Set<SyncDigest>
+    /// The recovery key that is set; nil without one.
+    var recoveryKey: SyncRecoveryKeyStatus?
 }

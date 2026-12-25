@@ -3,24 +3,37 @@ import AskKeyVault
 import CryptoKit
 import Foundation
 
-/// A statement that ends an epoch as members go, or after a choice at a fork.
+/// A statement that seals envelopes anew: it ends an epoch as members go, after a choice at a fork, or with a recovery key,
+/// or it sets the first one.
 enum SyncRotation: Sendable {
+    /// What becomes of the recovery key as a member is removed.
+    enum RecoveryKey: Sendable {
+        case keep, clear
+        case replace(SyncRecoveryKey)
+    }
+
     /// Lists every pending Leave, or none after a choice.
     case rotate
-    /// `recoveryKey` is what the person chose. One that replaces the key takes `SyncChainDraft.recoveryKey` too (T14a).
-    case remove(SyncDigest, exposure: SyncStatement.Exposure, recoveryKey: SyncStatement.RecoveryKeyChange)
+    /// `recoveryKey` is what the person chose.
+    case remove(SyncDigest, exposure: SyncStatement.Exposure, recoveryKey: RecoveryKey)
+    /// The only one that brings no epoch.
+    case setRecoveryKey(SyncRecoveryKey)
+    /// Ends the key that the person saw, which this statement had set.
+    case replaceRecoveryKey(SyncDigest, with: SyncRecoveryKey)
+    case removeRecoveryKey(SyncDigest)
 }
 
 extension SyncChainPass {
-    /// The draft of a Remove or a Rotate after this chain (credential-sync spec → Membership statements → Departed entries,
-    /// New epochs): what departs, a fresh key for the next epoch, and envelopes with it and the epochs in use, which
-    /// `SyncChainDraft` seals for exactly the members left. An append asks for it again on each attempt, so that all of it
-    /// comes from the chain and the library as they are then. Nil when the target is no other member any more. While a Leave
-    /// is pending a Remove throws `leavePending`, as the chain refuses it, so a flow that removes a Mac appends the Rotate
-    /// first.
+    /// The draft of a Remove, a Rotate or a Recovery after this chain (credential-sync spec → Membership statements →
+    /// Departed entries, New epochs): what departs, a fresh key for the next epoch, and envelopes with it and the epochs in
+    /// use, which `SyncChainDraft` seals for exactly the members left. An append asks for it again on each attempt, so that
+    /// all of it comes from the chain and the library as they are then. Nil when the target is no other member any more, or
+    /// the recovery key is another than the one that the person saw. While a Leave is pending a Remove throws
+    /// `leavePending`, as the chain refuses it, so a flow that removes a Mac appends the Rotate first. A Recovery throws why
+    /// it may not go now (`recoveryKeyRefusal`).
     func draft(for rotation: SyncRotation, in vault: Vault) throws -> SyncChainDraft? {
-        let state = chain.state
-        let epoch = state.newestEpoch + 1, departing: Set<SyncDigest>, body: SyncStatement.Body
+        let state = chain.state, epoch = state.newestEpoch + 1, body: SyncStatement.Body
+        var departing = Set<SyncDigest>(), newKey: SyncRecoveryKey?
         switch rotation {
         case .rotate:
             departing = Set(state.admissions.filter { $0.departure.map { state.pendingLeaves.contains($0.statement) } == true }.map(\.digest))
@@ -32,15 +45,36 @@ extension SyncChainPass {
             // Before the library is read and anything is signed.
             guard state.pendingLeaves.isEmpty else { throw SyncChainViolation.leavePending }
             departing = [target]
-            body = .remove(target: target, exposure: exposure, newEpoch: epoch, departed: [], recoveryKey: recoveryKey)
+            let change: SyncStatement.RecoveryKeyChange
+            switch recoveryKey {
+            case .keep: change = .keep
+            case .clear: change = .clear
+            case .replace(let key):
+                guard state.recoveryKey != nil else { return nil }
+                (change, newKey) = (.replace(key.publicKeys), key)
+            }
+            body = .remove(target: target, exposure: exposure, newEpoch: epoch, departed: [], recoveryKey: change)
+        case .setRecoveryKey(let key):
+            if let refusal = try recoveryKeyRefusal(in: vault) { throw refusal }
+            guard state.recoveryKey == nil else { return nil }
+            (body, newKey) = (.recovery(.set(key.publicKeys)), key)
+        case .replaceRecoveryKey(let setting, let key):
+            if let refusal = try recoveryKeyRefusal(in: vault) { throw refusal }
+            guard state.recoveryKey?.statement == setting else { return nil }
+            (body, newKey) = (.recovery(.replace(key.publicKeys, newEpoch: epoch)), key)
+        case .removeRecoveryKey(let setting):
+            if let refusal = try recoveryKeyRefusal(in: vault) { throw refusal }
+            guard state.recoveryKey?.statement == setting else { return nil }
+            body = .recovery(.remove(newEpoch: epoch))
         }
         let eligibility = SyncEligibility(state: state, finalHeads: try SyncHeadPass.finalHeads(state, in: vault),
                                           departureExclusions: try vault.syncHeldDigests())
         // An envelope holds 255 epochs. Those left out are the oldest, which every member has from an earlier one.
-        let used = try epochsInUse(in: vault).suffix(SyncEnvelope.maximumEpochCount - 1)
+        let used = try epochsInUse(in: vault).suffix(SyncEnvelope.maximumEpochCount - (body.newEpoch == nil ? 0 : 1))
         var keys = keyring.epochKeys.filter { used.contains($0.key) }
-        keys[epoch] = SymmetricKey(size: .bits256)
-        return SyncChainDraft(body: body.listing(try vault.syncDepartedVersions(of: departing, eligibility: eligibility)), epochKeys: keys)
+        if let epoch = body.newEpoch { keys[epoch] = SymmetricKey(size: .bits256) }
+        return SyncChainDraft(body: body.listing(try vault.syncDepartedVersions(of: departing, eligibility: eligibility)), epochKeys: keys,
+                              recoveryKey: newKey)
     }
 
     /// The epochs in use, ascending (credential-sync spec → Membership statements → New epochs): the newest, and each that

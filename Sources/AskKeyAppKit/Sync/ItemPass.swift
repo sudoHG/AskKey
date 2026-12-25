@@ -183,7 +183,7 @@ struct SyncItemPass {
     }
 
     /// The rows that are its own: items, and names of no kind. The chain pass reads statements and the tip, and the head
-    /// pass the heads; recovery envelopes wait for the recovery key.
+    /// pass the heads. The chain pass and `readRecoveryEnvelopes` read the recovery envelopes, which hold nothing back.
     private static func reads(_ row: SyncStagedRow) -> Bool {
         switch SyncRecordName(text: row.name) {
         case .item?: true

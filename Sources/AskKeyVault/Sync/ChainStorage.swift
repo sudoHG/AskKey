@@ -149,13 +149,15 @@ extension Vault {
         try writeSync(binding) { tables, _ in try tables.setState(.transport, state) }
     }
 
-    /// Stores the append in place of any earlier one, or, with nil, drops that.
+    /// Stores the append in place of any earlier one, or, with nil, drops that. One that sets a recovery key is noted as
+    /// unsaved with the same commit.
     package func storeSyncAppend(_ append: SyncPendingAppend?, binding: Data) throws {
         try writeSync(binding) { tables, _ in
             try tables.deleteAppend()
             guard let append else { return }
-            let name = try SyncStatement(bytes: append.statement).recordName.text
-            try tables.append(.outbound, [name], payload: SyncOutboundPayload(append: append).encoded())
+            let statement = try SyncStatement(bytes: append.statement)
+            try tables.append(.outbound, [statement.recordName.text], payload: SyncOutboundPayload(append: append).encoded())
+            if statement.body.recoveryKeysSet != nil { try tables.noteUnsavedRecoveryKey(statement.digest) }
         }
     }
 
@@ -191,6 +193,9 @@ extension Vault {
             for sequence in update.processed { try tables.delete(.inbound, where: ["sequence": sequence]) }
             for record in update.setAside { try tables.mergeSetAside(record) }
             try tables.noteMemberRecords(update.records)
+            // The recovery envelope that it issued is this Mac's to keep, and is stored nowhere else.
+            if let appended = update.appended, let envelope = try tables.pendingAppend()?.recoveryEnvelope,
+               try SyncEnvelope(bytes: envelope).digest == appended.recoveryEnvelope { try tables.setState(.recoveryEnvelope, envelope) }
             if update.appended != nil || update.dropsAppend { try tables.deleteAppend() }
             // This Mac's head is due after an Add, and a Rotate or a choice may let the queue go on.
             if update.appended != nil || update.chosen != nil { tables.noteChange() }

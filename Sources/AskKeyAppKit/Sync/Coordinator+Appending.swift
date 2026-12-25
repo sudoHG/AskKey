@@ -117,13 +117,19 @@ extension SyncCoordinator {
         grants = []
     }
 
-    /// Lets go of a stored Rotate that did not get through while another statement took its place, once the server has
-    /// `answered` that it is not there: it never fits the chain again. No flow comes back for a Rotate, because another one
-    /// is derived when one is due, so it would stay and be asked for by name with every fetch. Any other append is its own
-    /// flow's to end, with its grant (`finishAppend`).
-    func dropOvertakenRotate(_ turn: borrowing Turn, answered: [SyncRecordName: SyncFetchedRecord]) throws {
-        guard let pass, pass.update.ended == nil, let own = pass.unsettledAppend, own.kind == .rotate,
-              own.predecessor != pass.chain.tip.digest, answered[own.recordName] == nil else { return }
+    /// Lets go of a stored append that did not get through while another statement took its place, once the server has
+    /// `answered` that it is not there: it never fits the chain again. This is for those that no flow comes back for, and that
+    /// would stay and be asked for by name with every fetch: a Rotate, because another one is derived when one is due, and a
+    /// statement that sets or removes the recovery key, once the flow that had its key has ended with its grant. Any other
+    /// append is its own flow's to end, with its grant (`finishAppend`).
+    func dropOvertakenAppend(_ turn: borrowing Turn, answered: [SyncRecordName: SyncFetchedRecord]) throws {
+        guard let pass, pass.update.ended == nil, let own = pass.unsettledAppend, own.predecessor != pass.chain.tip.digest,
+              answered[own.recordName] == nil else { return }
+        switch own.body {
+        case .rotate: break
+        case .recovery, .remove(_, _, _, _, .replace): guard !grants.contains(where: { $0.covers(own) }) else { return }
+        case .found, .add, .leave, .remove: return
+        }
         try drop(turn)
     }
 

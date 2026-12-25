@@ -168,7 +168,7 @@ struct SyncChainPass: Sendable {
             }
         }
 
-        // This Mac needs no copy of the recovery envelope that it keeps. Any other stays staged (T14a).
+        // This Mac needs no copy of the recovery envelope that it keeps. `readRecoveryEnvelopes` reads any other, after this.
         if isLast, let own = rows.recoveryEnvelope.flatMap({ try? SyncEnvelope(bytes: $0) }) {
             for row in rows.staged where row.name == own.recoveryRecordName.text {
                 let staged = try Self.readable(row, load), record = staged?.record

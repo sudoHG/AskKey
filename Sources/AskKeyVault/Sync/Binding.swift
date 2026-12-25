@@ -235,10 +235,11 @@ extension SyncTables {
         try setState(.binding, binding.encoded())
     }
 
-    /// What the chain, the transport and the inbound queue hold for one binding, and the merge planned under it.
+    /// What the chain, the transport, the inbound queue and the recovery key hold for one binding, and the merge planned under it.
     fileprivate func deleteLibraryState() throws {
         for table in [SyncTable.chain, .envelopes, .heads, .inbound] { try delete(table) }
-        for key in [SyncStateKey.transport, .failing, .lastSync, .repairs, .pendingPlan] { try deleteState(key) }
+        for key in [SyncStateKey.transport, .failing, .lastSync, .repairs, .pendingPlan, .recoveryEnvelope,
+                    .goneRecoveryEnvelopes, .pendingRecoveryKey] { try deleteState(key) }
         try deleteAppend()
     }
 
@@ -287,8 +288,8 @@ extension Vault {
 
     /// Starts a binding for founding or joining a library, while no other stands, and in the same transaction the
     /// `enrollment` that it belongs to, if there is one: a joining Mac's own, or that of the first Mac a founder adds. What
-    /// the chain, the transport, the inbound queue and an enrollment held for an earlier one goes, and so does a merge plan
-    /// made under it. The item mapping stays, and so do the earlier library's versions, decisions, unsent changes and
+    /// the chain, the transport, the inbound queue, the recovery key and an enrollment held for an earlier one goes, and so does
+    /// a merge plan made under it. The item mapping stays, and so do the earlier library's versions, decisions, unsent changes and
     /// intents: until this Mac is a member (`storeSyncBinding`) it can still give up, and a merge reads the mapping.
     package func beginSyncBinding(libraryID: SyncID, userRecordName: String, founder: SyncStatement.Member? = nil,
                                   enrollment: SyncEnrollment? = nil) throws -> SyncBindingPayload {
