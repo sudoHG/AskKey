@@ -320,7 +320,7 @@ final class SyncEnrollmentPairingTests: SyncEnrollmentTestCase {
     }
 }
 
-/// Holds whoever passes until it is open.
+/// Holds whoever passes until it is open. A task that is cancelled while it waits opens it, so that a test which fails still ends.
 actor SyncGate {
     private var isOpen = false
     private var hasArrived = false
@@ -332,7 +332,11 @@ actor SyncGate {
         for continuation in watching { continuation.resume() }
         watching = []
         guard !isOpen else { return }
-        await withCheckedContinuation { waiting.append($0) }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { waiting.append($0) }
+        } onCancel: {
+            Task { await open() }
+        }
     }
 
     func arrived() async {

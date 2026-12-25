@@ -487,7 +487,7 @@ final class DeviceCoordinatorDevicesTests: AskKeyAppTestCase {
         }
         _ = try await harness.startAndScan()
 
-        try harness.library.vault.eraseLocalLibrary(confirmation: LocalVaultEraseLanguage.english.confirmationText,
+        try await harness.library.vault.eraseLocalLibrary(confirmation: LocalVaultEraseLanguage.english.confirmationText,
                                                     language: .english, using: .allow)
 
         XCTAssertFalse(coordinator.hasIdentity)

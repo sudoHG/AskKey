@@ -305,6 +305,22 @@ final class SyncRewrapTests: SyncCoordinatorTestCase {
         try await assertWrapped([id: try XCTUnwrap(digest)], under: 2, macs)
     }
 
+    /// CloudKit refuses several of them together for their size, which says nothing about each: they go in halves, in the same
+    /// cycle.
+    func testRewrapsThatAreTooLargeTogetherGoInHalves() async throws {
+        let macs = try await library("A", "B"), a = macs[0]
+        for index in 1...4 { try a.create("SYNTHETIC-\(index)") }
+        try await assertSame(macs)
+        let log = try await a.logged(), before = try await records(for: a).mapValues(\.digest)
+        try await a.rotate()
+        a.transport.failNext(.send, with: .tooLarge)
+        try await a.send()
+        XCTAssertEqual(log.items.map(\.count), [4, 2, 2])
+        try await assertSame(macs)
+        try await assertWrapped(before, under: 2, macs)
+        XCTAssertEqual(log.items.count, 3)
+    }
+
     // MARK: Who saves it
 
     /// B has a version that A, which brought the epoch, never saw. B leaves it to A until A's head says what A lacks, and

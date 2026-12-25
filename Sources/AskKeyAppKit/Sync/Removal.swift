@@ -14,6 +14,8 @@ enum SyncRemovalObstacle: Error, Equatable, Sendable {
     case unavailable(SyncServicesState)
     /// The library could not be read, or the statement not sent.
     case failed(SyncTransportError)
+    /// It was to replace the recovery key, and the App quit before that was done. The new key is lost.
+    case interrupted
 
     init(_ error: any Error) {
         self = switch error {
@@ -23,6 +25,14 @@ enum SyncRemovalObstacle: Error, Equatable, Sendable {
         case SyncCoordinatorError.needsNewerVersion: .needsNewerVersion
         case let error as SyncTransportError: .failed(error)
         default: .failed(.other)
+        }
+    }
+
+    init(_ failure: SyncRemovalOrder.Failure) {
+        self = switch failure {
+        case .forkOpen: .forkOpen
+        case .needsNewerVersion: .needsNewerVersion
+        case .transport(let error): .failed(error)
         }
     }
 }
@@ -60,9 +70,8 @@ struct SyncRemovalReview: Equatable, Sendable {
 }
 
 /// Removing another Mac from this one (credential-sync spec → Removal, leaving, erase and reset). The person confirms once,
-/// in the management session and with one system authentication, and then it runs without its sheet, until the Mac is off the
-/// list or has not been removed for a reason that `states` keeps. What a quit interrupts, the first complete fetch of the next
-/// launch goes on with (`SyncCoordinator.resumeRemoval`).
+/// in the management session and with one system authentication. That is kept as an order (`SyncRemovalOrder`), which runs
+/// without its sheet, also after a quit, until the Mac is off the list or has not been removed for a reason that `states` says.
 @Observable
 @MainActor
 final class SyncRemoval {
@@ -71,12 +80,13 @@ final class SyncRemoval {
 
     @ObservationIgnored private let sync: SyncServices
     @ObservationIgnored private let environment: DeviceCoordinatorEnvironment
-    /// Those that a closed gate interrupted, until the coordinator that follows has fetched.
-    @ObservationIgnored private var interrupted: [SyncRemovalOrder] = []
+    /// The one whose flow replaces the recovery key now, and says itself how it goes.
+    @ObservationIgnored private var replacing: SyncDigest?
 
     init(_ sync: SyncServices, _ environment: DeviceCoordinatorEnvironment) {
         (self.sync, self.environment) = (sync, environment)
-        sync.onNews.append { [weak self] in await self?.review() }
+        // A fetch may have gone on with one, or another Mac may have removed it.
+        sync.onNews.append { [weak self] in self?.read() }
     }
 
     /// By what this Mac knows, without asking CloudKit, so that it also works without a connection, and before the first fetch
@@ -99,85 +109,79 @@ final class SyncRemoval {
             recoveryKey: recoveryKey, lastMember: pass.lastMember(after: target))
     }
 
-    /// The person has confirmed. Returns once the system has authenticated them, and `states` says the rest. `key`: they chose
-    /// to clear the one that they saw (`SyncRemovalReview.RecoveryKey.stays`).
+    /// The person has confirmed. Returns once the system has authenticated them and that is kept, and `states` says the rest.
+    /// `key`: they chose to clear the one that they saw (`SyncRemovalReview.RecoveryKey.stays`).
     func remove(_ target: SyncDigest, exposure: SyncStatement.Exposure, clearing key: SyncDigest? = nil) async throws {
         guard states[target] != .running else { return }
+        let binding = sync.running?.binding
         _ = try await review(target)
         try await SyncSignatureAuthorization(vault: sync.vault, authenticate: environment.authenticate)
             .consent(reason: ManagementAuthenticationAction.removeSyncMac.reasonKey)
         // Two sheets may have asked.
-        guard states[target] != .running else { return }
-        run(SyncRemovalOrder(target: target, exposure: exposure, recoveryKey: key.map { .clear($0) } ?? .keep))
+        guard let binding, states[target] != .running else { return }
+        do {
+            try sync.vault.orderSyncRemoval(SyncRemovalOrder(target: target, exposure: exposure, clears: key), binding: binding)
+        } catch { throw SyncRemovalObstacle(error) }
+        run(target)
     }
 
     /// The person chose to replace the key that they saw. `DeviceCoordinator.syncRecoveryKeys` carries it out, with one
-    /// authentication for both, and it ends with that flow. If the key can no longer be replaced once they have consented, the Mac is removed
-    /// without the new one, as `states` then says.
+    /// authentication for both, and it ends with that flow: a quit loses the new key, so nothing goes on with it, and `states`
+    /// says so. If the key can no longer be replaced once they have consented, the Mac is removed without the new one, as
+    /// `states` then says.
     func replacing(_ key: SyncDigest, removing target: SyncDigest, exposure: SyncStatement.Exposure) -> SyncRecoveryKeyChange {
-        .replace(key, removing: target, exposure: exposure, in: sync.vault) { [weak self] in
-            guard let self, states[target] != .running else { return }
-            run(SyncRemovalOrder(target: target, exposure: exposure, hasLostNewKey: true))
-        }
+        .replace(key, removing: target, exposure: exposure, in: sync.vault, onConsent: { [weak self] binding in
+            guard let self else { return }
+            try sync.vault.orderSyncRemoval(SyncRemovalOrder(target: target, exposure: exposure, phase: .replacingKey), binding: binding)
+            replacing = target
+        }, onEnd: { [weak self] noLongerApplies in
+            guard let self else { return }
+            replacing = nil
+            change { orders in
+                guard let index = orders.firstIndex(where: { $0.target == target && $0.phase == .replacingKey }) else { return }
+                guard noLongerApplies else {
+                    orders.remove(at: index)
+                    return
+                }
+                (orders[index].phase, orders[index].hasLostNewKey) = (.running, true)
+            }
+            if noLongerApplies { run(target) }
+        })
     }
 
     /// The person has read why it failed, or what became of the recovery key.
     func dismiss(_ target: SyncDigest) {
-        if states[target] != .running { states[target] = nil }
+        change { $0.removeAll { $0.target == target && $0.phase != .running } }
     }
 
-    /// `isAgain`: it was interrupted, so its statement may be stored, and it goes on also when sync does not run now.
-    private func run(_ order: SyncRemovalOrder, isAgain: Bool = false) {
-        states[order.target] = .running
+    private func change(_ change: (inout [SyncRemovalOrder]) -> Void) {
+        if let binding = try? sync.vault.syncBinding()?.id { try? sync.vault.changeSyncRemovals(binding: binding, change) }
+        read()
+    }
+
+    private func run(_ target: SyncDigest) {
+        read()
         Task {
-            do {
-                let isKeySet = try await sync.withCoordinator {
-                    try await $0.remove(order)
-                    return await $0.pass?.chain.state.recoveryKey != nil
-                }
-                states[order.target] = order.hasLostNewKey ? .removedWithoutNewKey(isKeySet: isKeySet) : nil
-            } catch where error is SyncRemovalInterrupted || isAgain && error is SyncUnavailable {
-                interrupted.append(order)
-            } catch {
-                states[order.target] = .failed(SyncRemovalObstacle(error))
-            }
+            // Its order says how it ended. Where there is no coordinator now, the next complete fetch goes on with it.
+            try? await sync.withCoordinator { try await $0.remove(target) }
+            // It may be the first to find that the library is gone, or that iCloud is full.
+            sync.readStatusAgain()
+            read()
         }
     }
 
-    /// Something may have changed: another call, or another Mac, may have removed one of them, or a fetch may have gone on
-    /// with one of the last launch.
-    private func review() async {
-        guard case .running(let status) = sync.state, let coordinator = sync.running?.coordinator else {
-            // No library, no list. Any other state may be over soon.
-            switch sync.state {
-            case .noLibrary, .ended, .unfinished: (states, interrupted) = ([:], [])
-            default: break
+    /// What is not dismissed yet, as the orders say it. Without a library there are none.
+    private func read() {
+        guard let orders = try? sync.vault.syncRemovalOrders() else { return }
+        let read = Dictionary(uniqueKeysWithValues: orders.compactMap { order -> (SyncDigest, SyncRemovalState)? in
+            switch order.phase {
+            case .running: (order.target, .running)
+            case .replacingKey: order.target == replacing ? nil : (order.target, .failed(.interrupted))
+            case .failed(let failure): (order.target, .failed(.init(failure)))
+            case .removedWithoutNewKey(let isKeySet): (order.target, .removedWithoutNewKey(isKeySet: isKeySet))
             }
-            return
-        }
-        let stored = try? await coordinator.interruptedRemoval()?.target, pass = await coordinator.pass
-        let failed = await coordinator.takeFailedRemoval(), isCurrent = sync.running?.coordinator === coordinator
-        if isCurrent, let stored, states[stored] == nil { states[stored] = .running }
-        // Nobody says it again, so it counts for what is listed even if another coordinator runs by now.
-        if let failed, isCurrent || states[failed.target] == .running {
-            states[failed.target] = .failed(SyncRemovalObstacle(failed.error))
-        }
-        // The one that runs has news of its own.
-        guard isCurrent else { return }
-        if let pass {
-            for (target, state) in states where !pass.chain.state.isMember(target) {
-                if case .removedWithoutNewKey = state { continue }
-                // It ends by itself, and may have something to say.
-                if interrupted.contains(where: { $0.target == target && $0.hasLostNewKey }) { continue }
-                states[target] = nil
-            }
-        }
-        interrupted.removeAll { states[$0.target] != .running }
-        guard status?.hasFetched == true else { return }
-        // With what is stored, each complete read goes on.
-        let orders = interrupted.filter { $0.target != stored }
-        interrupted.removeAll { orders.contains($0) }
-        for order in orders { run(order, isAgain: true) }
+        })
+        if read != states { states = read }
     }
 }
 

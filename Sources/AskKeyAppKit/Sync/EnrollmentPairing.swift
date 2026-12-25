@@ -6,13 +6,13 @@ import Foundation
 enum SyncEnrollmentRefusal: Error, Equatable, Sendable {
     /// The management session, this Mac's identity, its iCloud account or its inbox.
     case devices(PairingStartFailure)
-    /// Another one is open, or waits for its end (`Vault.syncEnrollment`).
+    /// Another one or a restore is open, or one waits for its end (`Vault.syncEnrollment`).
     case enrollmentOpen
     /// A founding or a join has begun and not finished (`SyncServicesState.unfinished`).
     case unfinished
     /// What is stored about the library or the enrollment does not open.
     case unreadable
-    /// This Mac is a member of a library, so it joins no other one.
+    /// This Mac is a member of a library, so it joins no other one as long as that is in iCloud.
     case inLibrary
 
     /// Reads what is stored about the library or the enrollment, and refuses if that does not open.
@@ -173,10 +173,11 @@ extension DeviceCoordinator {
     /// library is its own to check.
     func beginSyncPairing() throws -> SyncEnrollmentPairing {
         guard managementSessionIsOpen() else { throw SyncEnrollmentRefusal.devices(.managementRequired) }
-        guard syncPairing == nil else { throw SyncEnrollmentRefusal.enrollmentOpen }
+        guard syncPairing == nil, syncRestore == nil else { throw SyncEnrollmentRefusal.enrollmentOpen }
         try SyncEnrollmentRefusal.reading {
             if try vault.requireReadableSyncBinding()?.state == .joining { throw SyncEnrollmentRefusal.unfinished }
-            if try vault.syncEnrollment() != nil { throw SyncEnrollmentRefusal.enrollmentOpen }
+            // One in a library that is gone ends with its binding.
+            if try vault.syncEnrollment() != nil, sync?.goneBinding == nil { throw SyncEnrollmentRefusal.enrollmentOpen }
         }
         let pairing = SyncEnrollmentPairing(self)
         syncPairing = pairing
@@ -184,21 +185,29 @@ extension DeviceCoordinator {
     }
 
     fileprivate func openServices(for pairing: SyncEnrollmentPairing) async throws -> (DeviceMessenger, DeviceSendPermit) {
-        var failure: PairingStartFailure?
-        do {
-            if let failure = await storedServicesFailure() { throw SyncEnrollmentRefusal.devices(failure) }
-            guard try await openServicesCreatingIdentity(while: { pairing.isOpen }, orFail: { failure = $0 }), let services else {
-                throw SyncEnrollmentRefusal.devices(failure ?? .accountUnavailable(account))
-            }
-            if account != .available { await refreshAccount() }
-            guard pairing.isOpen else { throw DeviceMessengerError.sessionEnded }
-            guard account == .available else { throw SyncEnrollmentRefusal.devices(.accountUnavailable(account)) }
+        try await withOpenServices(while: { pairing.isOpen }) { services in
             let permit = try vault.deviceAccess.permit()
             do { _ = try await services.inbox.prepareInbox(permit: permit) } catch {
                 throw SyncEnrollmentRefusal.devices(.iCloudUnavailable)
             }
             return (services.messenger, permit)
-        } catch where !pairing.isOpen {
+        }
+    }
+
+    /// Runs `body` with this Mac's services, whose identity is created if there is none, and a verified account, for a flow
+    /// that is still open. Otherwise it throws why, or `sessionEnded`.
+    func withOpenServices<T>(while isOpen: () -> Bool, _ body: (DeviceServices) async throws -> T) async throws -> T {
+        var failure: PairingStartFailure?
+        do {
+            if let failure = await storedServicesFailure() { throw SyncEnrollmentRefusal.devices(failure) }
+            guard try await openServicesCreatingIdentity(while: isOpen, orFail: { failure = $0 }), let services else {
+                throw SyncEnrollmentRefusal.devices(failure ?? .accountUnavailable(account))
+            }
+            if account != .available { await refreshAccount() }
+            guard isOpen() else { throw DeviceMessengerError.sessionEnded }
+            guard account == .available else { throw SyncEnrollmentRefusal.devices(.accountUnavailable(account)) }
+            return try await body(services)
+        } catch where !isOpen() {
             // Closed meanwhile, whatever that made of the step.
             throw DeviceMessengerError.sessionEnded
         } catch let refusal as SyncEnrollmentRefusal {

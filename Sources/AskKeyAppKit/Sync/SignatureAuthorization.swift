@@ -113,14 +113,22 @@ struct SyncSignatureAuthorization {
     }
 
     /// The consent to cancel a join. Its enrollment keeps it (`SyncEnrollment.State.cancelled`), because the one Leave that it
-    /// is good for may have to wait for the Add, for a connection and for a relaunch.
-    func consent(reason: String, arguments: [String] = []) async throws { _ = try await authenticatedSession(reason, arguments) }
+    /// is good for may have to wait for the Add, for a connection and for a relaunch. What needs no signature, and has to wait
+    /// for its turn, asks then whether the management session is still the returned one.
+    @discardableResult
+    func consent(reason: String, arguments: [String] = []) async throws -> UInt64 { try await authenticatedSession(reason, arguments) }
 
     /// The grant of that Leave, made again each time from what is stored. It outlives the management session, and ends with
     /// the consent. Nil unless the join is cancelled.
     static func cancellationGrant(for join: SyncUnfinishedJoin, clock: any DeviceClock) -> SyncSignatureGrant? {
         guard let consentEnds = join.consentEnds else { return nil }
         return SyncSignatureGrant([.leave(.joinCancelled)], in: join.enrollment.libraryID) { clock.now() < consentEnds }
+    }
+
+    /// The grant of the one Leave that a local erase tries. The erase's own authentication covers it, so it outlives the
+    /// management session. The erase ends it before its first step.
+    static func eraseGrant(_: LocalVaultEraseConfirmation, in libraryID: SyncID) -> SyncSignatureGrant {
+        SyncSignatureGrant([.leave(.localErase)], in: libraryID) { true }
     }
 
     /// The consent to a merge, which the Vault asks for itself (`authorizeSyncMerge`). Returns the session that its commit

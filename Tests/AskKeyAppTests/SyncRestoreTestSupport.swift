@@ -9,9 +9,7 @@ import XCTest
 /// Macs that share a library with a recovery key, and one more, R, in no library, that reads it with that key. Synthetic
 /// values only.
 @MainActor
-class SyncRestoreTestCase: SyncCoordinatorTestCase {
-    typealias Mac = SyncTestMac
-
+class SyncRestoreTestCase: SyncServicesTestCase {
     /// The key that the person wrote down.
     private(set) var written = BackupRecoveryKey.generate()
     private(set) var r: Mac!
@@ -27,6 +25,7 @@ class SyncRestoreTestCase: SyncCoordinatorTestCase {
     }
 
     override func startOver() async throws {
+        try await closeServices()
         await reader?.stop()
         (reader, r, written) = (nil, nil, .generate())
         limits.withLock { $0 = [] }

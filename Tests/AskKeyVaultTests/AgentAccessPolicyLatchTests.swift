@@ -160,7 +160,7 @@ final class AgentAccessPolicyLatchTests: XCTestCase {
         try assertPaused(library, pending: false)
     }
 
-    func testSuccessfulAuthenticatedEraseResetsLatchesForNewLibrary() throws {
+    func testSuccessfulAuthenticatedEraseResetsLatchesForNewLibrary() async throws {
         let library = try makeLibrary()
         library.keys.policySaveFailure = SyntheticPolicyFailure()
         XCTAssertThrowsError(try library.vault.pauseAgentAccess(using: .allow))
@@ -168,7 +168,7 @@ final class AgentAccessPolicyLatchTests: XCTestCase {
         try library.reopen()
         try assertPaused(library, pending: true, recovery: true)
         try library.vault.beginManagementSession(using: .allow)
-        try library.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow)
+        try await library.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow)
         library.keys.policySaveFailure = nil
         try library.reopen()
         XCTAssertEqual(try library.vault.agentAccessPolicyState(), .init(policy: .defaults, needsRecovery: false))

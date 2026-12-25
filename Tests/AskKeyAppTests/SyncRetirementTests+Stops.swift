@@ -90,6 +90,33 @@ extension SyncRetirementTests {
         try await assertHolds([2], a)
     }
 
+    /// A removes C, which knows nothing of that and adds D. A meets the fork in the fetch that would retire the first epoch,
+    /// and keeps both until the person has chosen.
+    func testAMacAtAForkRetiresNothing() async throws {
+        let macs = try await library("A", "B", "C"), a = macs[0], c = macs[2], vault = a.vault, target = try c.admission
+        try a.create(Self.one)
+        try await settle(macs)
+        server.withhold(from: "C")
+        let removal = try await a.coordinator.append {
+            try $0.draft(for: .remove(target, exposure: .lostOrOutOfControl, recoveryKey: .keep), in: vault)
+        }
+        for mac in macs.dropLast() {
+            mac.clock.advance(by: 60)
+            try await mac.sync()
+        }
+        server.ignoresChangeTags = true
+        try await c.add(try mac("D"))
+        server.ignoresChangeTags = false
+        try await a.coordinator.refresh()
+        let isFrozen = await a.coordinator.isFrozen, held = try await held(by: a), forks = try await a.coordinator.openForks
+        XCTAssertTrue(isFrozen)
+        XCTAssertEqual(held, [1, 2])
+        let own = try XCTUnwrap(forks.flatMap(\.branches).first { $0.child == removal.digest })
+        try await a.coordinator.choose(own, using: .allow)
+        try await a.coordinator.refresh()
+        try await assertHolds([2], a)
+    }
+
     /// The person chooses a branch that starts before the statement of the re-seal. What the re-seal holds of the other
     /// branch's epoch is gone with it, and none of the statements that it stands for is missed. A new epoch follows, with
     /// the same number, and the record goes under that one.

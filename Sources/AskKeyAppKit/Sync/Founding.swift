@@ -40,11 +40,12 @@ extension SyncServices {
     }
 
     /// The first step alone, with the `enrollment` of the first other Mac if it is founded for one. `resumeFounding` goes on.
-    func begin(_ founding: SyncFounding, allowRemote: Bool, enrollment: SyncEnrollment? = nil) throws {
+    /// `gone`: the binding that it replaces (`goneBinding`).
+    func begin(_ founding: SyncFounding, allowRemote: Bool, enrollment: SyncEnrollment? = nil, replacing gone: Data? = nil) throws {
         if let problem = accountProblem(founding.userRecordName) { throw SyncUnavailable(state: .waiting(problem)) }
         try endUnfinishedElsewhere()
         _ = try vault.beginSyncFounding(libraryID: founding.libraryID, as: founding.founder, allowRemote: allowRemote,
-                                        userRecordName: founding.userRecordName, enrollment: enrollment)
+                                        userRecordName: founding.userRecordName, enrollment: enrollment, replacing: gone)
     }
 
     /// Goes on with the founding that stands, from the step at which it stopped, in the management session. `consent` is

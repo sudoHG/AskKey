@@ -5,6 +5,7 @@ extension DeviceCoordinator {
     func updateSync() {
         sync?.update(identity: services?.ownIdentity, account: account, accountName: services?.messengerAccount)
         syncJoin?.update()
+        syncRestore?.accountMayHaveChanged()
     }
 
     /// The management window was opened, which fetches the library of a member.

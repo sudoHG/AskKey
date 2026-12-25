@@ -39,6 +39,9 @@ public struct SyncPermit: Sendable {
         accountPermit = SyncAccountPermit(send, userRecordName: userRecordName)
     }
 
+    /// The same authority for another library of the account.
+    public init(_ accountPermit: SyncAccountPermit, libraryID: SyncID) { (self.accountPermit, self.libraryID) = (accountPermit, libraryID) }
+
     public func checked<T>(_ body: () throws -> T) throws -> T { try accountPermit.checked(body) }
 
     /// The permit for traffic in `zone`, refused unless it is this permit's library.

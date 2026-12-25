@@ -101,10 +101,12 @@ private extension SyncMembers {
 }
 
 extension SyncTables {
-    /// This database is an older copy. The person is told, until it is dismissed.
+    /// This database is an older copy. The person is told, until it is dismissed. A Remove that it still runs may have ended
+    /// since, so nothing goes on with it.
     func noteRestoredCopy(_ binding: SyncBindingPayload) throws {
         var binding = binding
         binding.restoredAt = try SyncID(rawValue: binding.libraryID).flatMap { try memberList().chains[$0]?.tip } ?? 0
         try setState(.binding, binding.encoded())
+        try deleteState(.removals)
     }
 }

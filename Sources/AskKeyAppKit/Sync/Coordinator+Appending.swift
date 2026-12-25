@@ -61,8 +61,6 @@ extension SyncCoordinator {
     @discardableResult
     func append(_ turn: borrowing Turn, approvedBy grant: SyncSignatureGrant? = nil,
                 _ draft: (SyncChainPass) throws -> SyncChainDraft?) async throws -> SyncStatement {
-        // A Remove that was interrupted is signed again if the chain has moved, and not lost to this one.
-        try await resumeRemoval(turn)
         try await send(turn, grant)
         return try await appendNext(turn, approvedBy: grant, draft)
     }
@@ -116,12 +114,9 @@ extension SyncCoordinator {
         return statement
     }
 
-    /// The statement stored and not settled, and whether the person was told that it failed.
-    var storedAppend: (statement: SyncStatement, isGivenUp: Bool)? {
-        get throws {
-            guard let append = try vault.syncChainRows(binding: bindingID).append else { return nil }
-            return (try SyncStatement(bytes: append.statement), append.isGivenUp == true)
-        }
+    /// The statement stored and not settled.
+    var storedAppend: SyncStatement? {
+        get throws { try vault.syncChainRows(binding: bindingID).append.map { try SyncStatement(bytes: $0.statement) } }
     }
 
     /// Signs the draft and stores the exact bytes, before anything is sent.
@@ -140,18 +135,16 @@ extension SyncCoordinator {
 
     /// Lets go of a stored append that did not get through while another statement took its place, once the server has
     /// `answered` that it is not there: it never fits the chain again. This is for those that no flow comes back for, and that
-    /// would stay and be asked for by name with every fetch: a Rotate, because another one is derived when one is due; a
-    /// Remove that has failed, or whose target is gone; and a Leave Sync, or a statement that sets or removes the recovery
+    /// would stay and be asked for by name with every fetch: a Rotate, because another one is derived when one is due, or a
+    /// Remove, which is derived again from its order; and a member's Leave, or a statement that sets or removes the recovery
     /// key, once its flow has ended with its grant. Any other append is its own flow's to end, with its grant (`finishAppend`).
     func dropOvertakenAppend(_ turn: borrowing Turn, answered: [SyncRecordName: SyncFetchedRecord]) throws {
         guard let pass, pass.update.ended == nil, let own = pass.unsettledAppend, own.predecessor != pass.chain.tip.digest,
               answered[own.recordName] == nil else { return }
         switch own.body {
-        case .rotate: break
-        case .recovery, .remove(_, _, _, _, .replace), .leave(.leaveSync, _):
+        case .recovery, .remove(_, _, _, _, .replace), .leave(.leaveSync, _), .leave(.localErase, _):
             guard !grants.contains(where: { $0.covers(own) }) else { return }
-        case .remove(let target, _, _, _, _):
-            guard try storedAppend?.isGivenUp == true || !pass.chain.state.isMember(target) else { return }
+        case .rotate, .remove: break
         case .found, .add, .leave: return
         }
         try drop(turn)
@@ -160,9 +153,8 @@ extension SyncCoordinator {
     /// Sends the stored append until the chain settles it. Each time it first asks where the tip is, because
     /// an earlier send may have succeeded without an answer. It signs nothing: a retry seals the same bytes
     /// anew under the tip's latest change tag. Nil if there is no append, if the chain moved and left it out,
-    /// or if no live grant covers it (`finishAppend`). A Remove without one is not sent once the person was told that it
-    /// failed, and until then the chain that moved leaves it stored, for the one that takes its place (`remove`). `isNew`: its
-    /// draft was judged on the chain that it follows. One that was stored before is judged again.
+    /// or if no live grant covers it (`finishAppend`). A Remove that needs none is sent only while its order runs
+    /// (`isOrdered`). `isNew`: its draft was judged on the chain that it follows. One that was stored before is judged again.
     @discardableResult
     func send(_ turn: borrowing Turn, _ grant: SyncSignatureGrant?, isNew: Bool = false) async throws -> SyncStatement? {
         let rows = try vault.syncChainRows(binding: bindingID)
@@ -181,8 +173,8 @@ extension SyncCoordinator {
         let key = try pass.map { SyncKeys.membershipRecordKey(membershipKey: $0.keyring.membershipKey, libraryID: libraryID) }
             ?? SyncEnvelope(bytes: own?.bytes ?? Data()).open(identity: signer(), purpose: .member, transcript: nil, libraryID: libraryID)
             .membershipRecordKey
-        let needsGrant = SyncApprovedOperation(statement.body) != nil
-        func maySend() -> Bool { append.isGivenUp != true && (!needsGrant || grants.contains { $0.covers(statement) }) }
+        let needsGrant = SyncApprovedOperation(statement.body) != nil, isOrdered = try isNew || needsGrant || isOrdered(statement)
+        func maySend() -> Bool { isOrdered && (!needsGrant || grants.contains { $0.covers(statement) }) }
         func settle(_ systemFields: Data) throws -> SyncStatement {
             let record = SyncFetchedRecord(type: .member, name: statement.recordName.text, formatVersion: Int64(SyncLabel.formatVersion),
                                            epoch: 0, body: try statement.sealed(membershipRecordKey: key), envelopes: append.envelopes,
@@ -219,7 +211,7 @@ extension SyncCoordinator {
                 }
                 if pass?.update.ended != nil { return nil }
                 guard maySend(), pass?.chain.tip.digest == statement.predecessor else {
-                    if statement.kind != .remove || needsGrant || !maySend() { try drop(turn) }
+                    try drop(turn)
                     return nil
                 }
             }

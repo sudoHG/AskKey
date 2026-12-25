@@ -22,8 +22,8 @@ extension SyncRemovalTests {
                 a.log.onSend { $0.hasStatement ? .init(error: .timedOut, isSaved: isSaved) : nil }
                 try await removal.remove(target, exposure: .lostOrOutOfControl)
                 try await until("it is told: \(name)") { removal.states[target] == .failed(.failed(.timedOut)) }
-                let failed = try SyncStatement(bytes: XCTUnwrap(try a.mac.stored)), isGivenUp = try isGivenUp(a)
-                XCTAssertEqual(isGivenUp, true, name)
+                let failed = try SyncStatement(bytes: XCTUnwrap(try a.mac.stored))
+                XCTAssertEqual(try phases(a), [.failed(.transport(.timedOut))], name)
                 XCTAssertEqual(statements.count, before.count + (isSaved ? 1 : 0), name)
                 a.log.onSend(nil)
                 switch next {
@@ -42,13 +42,15 @@ extension SyncRemovalTests {
                     XCTAssertFalse(statements.contains(failed.recordName.text), name)
                     let isMember = try await chain(a).state.isMember(target)
                     XCTAssertTrue(isMember, name)
-                    if next != .relaunch {
-                        XCTAssertEqual(removal.states, [target: .failed(.failed(.timedOut))], "until it was read: \(name)")
+                    let removal = try self.removal(a)
+                    XCTAssertEqual(removal.states, [target: .failed(.failed(.timedOut))], "until it was read: \(name)")
+                    // Another try is a new one, whether or not they have read it.
+                    if next != .statement {
                         removal.dismiss(target)
+                        XCTAssertEqual(removal.states, [:], name)
+                        XCTAssertEqual(try phases(a), [], name)
                     }
-                    XCTAssertEqual(try self.removal(a).states, [:], name)
-                    // Another try is a new one.
-                    try await self.removal(a).remove(target, exposure: .replacedOrReset)
+                    try await removal.remove(target, exposure: .replacedOrReset)
                     try await assertItIsRemoved(target, by: a, exposure: .replacedOrReset, name)
                 }
                 assertAuthenticated(a, isSaved ? 1 : 2, name)
@@ -60,7 +62,8 @@ extension SyncRemovalTests {
         XCTAssertEqual(a.script.authenticationReasons.count, count, message, line: line)
     }
 
-    private func isGivenUp(_ a: SyncServicesMac) throws -> Bool? { try a.mac.vault.store.readSyncTables { try $0.pendingAppend()?.isGivenUp } }
+    /// What is stored of the Removes that were confirmed.
+    private func phases(_ a: SyncServicesMac) throws -> [SyncRemovalOrder.Phase] { try a.mac.vault.syncRemovalOrders().map(\.phase) }
 
     /// Without a connection it fails at once, before or after it was signed, and nothing goes once there is one again.
     func testWithoutAConnection() async throws {
@@ -77,7 +80,8 @@ extension SyncRemovalTests {
             } else { a.log.fetchError = .networkUnavailable }
             try await removal.remove(target, exposure: .lostOrOutOfControl)
             try await until("it is told") { removal.states[target] == .failed(.failed(.networkUnavailable)) }
-            XCTAssertEqual(try isGivenUp(a), isSigned ? true : nil)
+            XCTAssertEqual(try phases(a), [.failed(.transport(.networkUnavailable))])
+            XCTAssertEqual(try a.mac.stored != nil, isSigned)
             a.log.fetchError = nil
             a.log.onSend(nil)
             a.mac.clock.advance(by: 60)
@@ -85,6 +89,12 @@ extension SyncRemovalTests {
             try await rest(a, "it has synced") { a.status?.fetchFailure == nil }
             XCTAssertEqual(statements, before)
             XCTAssertEqual(removal.states, [target: .failed(.failed(.networkUnavailable))])
+            // The next launch only says so.
+            try await launchAgain(a)
+            try await rest(a, "it has synced again", made: 2) { a.status?.hasFetched == true }
+            await settle(a)
+            XCTAssertEqual(try self.removal(a).states, [target: .failed(.failed(.networkUnavailable))])
+            XCTAssertEqual(statements, before)
         }
     }
 
@@ -107,7 +117,7 @@ extension SyncRemovalTests {
                 await hold.reached()
                 await a.quit()
                 XCTAssertNotNil(try a.mac.stored, name)
-                XCTAssertNil(try isGivenUp(a), name)
+                XCTAssertEqual(try phases(a), [.running], name)
                 if isOvertaken {
                     try await macs[1].coordinator.refresh()
                     try await macs[1].rotate()
@@ -120,6 +130,63 @@ extension SyncRemovalTests {
                 assertOnePrompt(a, name)
             }
         }
+    }
+
+    private enum Unsigned: CaseIterable { case firstRead, rotate, overtaken }
+
+    /// The App quits while no statement of the Remove can still get through: before the read that it is derived from has ended,
+    /// while the Rotate for a Leave goes first, or once another Mac's statement has taken its place. The next launch goes on
+    /// with what the person chose, and asks nobody.
+    func testAQuitBeforeItIsSigned() async throws {
+        for moment in Unsigned.allCases {
+            try await closeServices()
+            try await startOver()
+            let macs = try await synced(["A", "B", "C", "D"]), b = macs[1], d = macs[3], target = try macs[2].admission, name = "\(moment)"
+            try await b.changeKey(.set)
+            // It names a head that nobody has, so its Rotate would wait for ten minutes.
+            if moment == .rotate { try await d.leave(naming: d.signedHead(1_000)) }
+            let a = try await launch(on: macs[0])
+            var hold = a.hold(moment == .firstRead ? .fetch : .send, at: moment == .firstRead ? .reply : .request)
+            try await removal(a).remove(target, exposure: .lostOrOutOfControl, clearing: recoveryKey(a))
+            await hold.reached()
+            if moment == .overtaken {
+                try await b.rotate()
+                let first = hold
+                hold = a.hold(.fetch)
+                await first.release()
+                await hold.reached()
+            }
+            let expected: SyncStatement.Kind? = switch moment {
+            case .firstRead: nil
+            case .rotate: .rotate
+            case .overtaken: .remove
+            }
+            XCTAssertEqual(try a.mac.stored.map { try SyncStatement(bytes: $0).kind }, expected, name)
+            await a.quit()
+            XCTAssertEqual(try phases(a), [.running], name)
+            a.mac.vault.endManagementSession()
+            await a.launch()
+            try await assertItIsRemoved(target, by: a, name)
+            try await assertKeyChange(.clear, a, name)
+            assertOnePrompt(a, name)
+        }
+    }
+
+    /// What does not open orders nothing: neither this Mac's sync nor its next Remove waits for it, and nothing goes on by itself.
+    func testAnOrderThatDoesNotOpen() async throws {
+        let macs = try await synced(["A", "B", "C"]), a = try await launch(on: macs[0]), target = try macs[2].admission
+        let hold = a.hold(.send, at: .request), before = statements
+        try await removal(a).remove(target, exposure: .lostOrOutOfControl)
+        await hold.reached()
+        await a.quit()
+        try a.mac.write(#"UPDATE "sync_state" SET "sealed" = x'00' WHERE "key" = 'removals'"#)
+        try await launchAgain(a)
+        try await rest(a, "it has synced", made: 2) { a.status?.hasFetched == true }
+        await settle(a)
+        XCTAssertEqual(statements, before)
+        XCTAssertEqual(try removal(a).states, [:])
+        try await removal(a).remove(target, exposure: .replacedOrReset)
+        try await assertItIsRemoved(target, by: a, exposure: .replacedOrReset)
     }
 
     /// Until the first fetch has ended, the list says that it runs. A failure after that is told, and is the end.
@@ -149,10 +216,21 @@ extension SyncRemovalTests {
         XCTAssertFalse(statements.contains(stored.recordName.text))
     }
 
-    /// The App goes on with it after a relaunch, and there is no connection yet, or CloudKit asks for a wait. Nobody is there to
-    /// try again, so it goes on waiting, and no other statement takes its place. The next complete fetch goes on with it.
+    /// The Remove is the first to find the library gone. The person can start over at once, without another fetch.
+    func testTheLibraryThatARemoveFindsGone() async throws {
+        let macs = try await synced(["A", "B", "C"]), a = try await launch(on: macs[0]), target = try macs[2].admission
+        await settle(a)
+        server.deleteZone(Mac.libraryID)
+        try await removal(a).remove(target, exposure: .lostOrOutOfControl)
+        try await until("it is told") { if case .failed? = try self.removal(a).states[target] { true } else { false } }
+        try await until("so is everything else") { a.sync.goneBinding != nil }
+    }
+
+    /// The App goes on with it after a relaunch, and there is no connection yet, iCloud is full, or CloudKit asks for a wait.
+    /// Nobody is there to try again, so it goes on waiting, and no other statement takes its place. The next complete fetch goes
+    /// on with it.
     func testARelaunchWithoutAConnection() async throws {
-        for error in [SyncTransportError.networkUnavailable, .timedOut, .rateLimited(retryAfter: 120)] {
+        for error in [SyncTransportError.networkUnavailable, .timedOut, .rateLimited(retryAfter: 120), .quotaExceeded] {
             try await closeServices()
             try await startOver()
             let macs = try await synced(["A", "B", "C"]), a = try await launch(on: macs[0]), target = try macs[2].admission
@@ -175,7 +253,7 @@ extension SyncRemovalTests {
                 XCTFail("another one took its place: \(name)")
             } catch let other as SyncTransportError { XCTAssertEqual(other, error, name) }
             XCTAssertEqual(try a.mac.stored, stored, name)
-            XCTAssertNil(try isGivenUp(a), name)
+            XCTAssertEqual(try phases(a), [.running], name)
             a.log.onSend(nil)
             a.mac.clock.advance(by: 180)
             a.devices.screenDidUnlockOrWake()
@@ -231,24 +309,31 @@ extension SyncRemovalTests {
         try await assertKeyChange(.clear, a, "as chosen")
     }
 
-    /// Whatever else is appended first, one that was interrupted is not lost to it.
-    func testAnotherStatementFinishesItFirst() async throws {
-        for isRemove in [false, true] {
-            try await startOver()
-            let macs = try await synced(["A", "B", "C", "D"]), a = macs[0], target = try macs[2].admission, coordinator = a.coordinator!
-            let hold = a.transport.holdNext(.send, at: .request)
-            let removing = Task { try await coordinator.remove(SyncRemovalOrder(target: target, exposure: .lostOrOutOfControl)) }
-            await hold.reached()
-            try await a.relaunch()
-            await assertThrows(SyncRemovalInterrupted()) { try await removing.value }
-            try await macs[1].rotate()
-            let other = try macs[3].admission
-            if isRemove {
-                try await a.coordinator.remove(SyncRemovalOrder(target: other, exposure: .replacedOrReset))
-            } else { try await a.rotate() }
-            let tail = try await a.pass.chain.path.suffix(3).map(\.kind), state = try await a.pass.chain.state
-            XCTAssertEqual(tail, [.rotate, .remove, isRemove ? .remove : .rotate])
-            XCTAssertEqual([state.isMember(target), state.isMember(other)], [false, !isRemove])
+    /// Another statement of this Mac's comes first. It sends the one that was interrupted if that still fits, and the Remove
+    /// goes on after the next complete fetch if it does not.
+    func testAnotherStatementLosesNoRemove() async throws {
+        for isOvertaken in [false, true] {
+            for isRemove in [false, true] {
+                try await startOver()
+                let macs = try await synced(["A", "B", "C", "D"]), a = macs[0], target = try macs[2].admission, other = try macs[3].admission
+                let hold = a.transport.holdNext(.send, at: .request), name = "overtaken: \(isOvertaken), a Remove: \(isRemove)"
+                let removing = Task { try await a.remove(SyncRemovalOrder(target: target, exposure: .lostOrOutOfControl)) }
+                await hold.reached()
+                try await a.relaunch()
+                await assertThrows(SyncTransportError.stalePermit) { try await removing.value }
+                if isOvertaken { try await macs[1].rotate() }
+                if isRemove {
+                    try await a.remove(SyncRemovalOrder(target: other, exposure: .replacedOrReset))
+                } else { try await a.rotate() }
+                var state = try await a.pass.chain.state
+                XCTAssertEqual([state.isMember(target), state.isMember(other)], [isOvertaken, !isRemove], name)
+                try await a.coordinator.refresh()
+                state = try await a.pass.chain.state
+                XCTAssertEqual([state.isMember(target), state.isMember(other)], [false, !isRemove], name)
+                let removes = try await a.pass.chain.path.filter { $0.kind == .remove }
+                XCTAssertEqual(removes.count, isRemove ? 2 : 1, name)
+                XCTAssertEqual(try a.vault.syncRemovalOrders(), [], name)
+            }
         }
     }
 }

@@ -257,7 +257,7 @@ public enum SyncSendOutcome: Equatable, Sendable {
     case failed(SyncTransportError)
 }
 
-public enum SyncTransportError: Error, Equatable, Sendable {
+public enum SyncTransportError: Error, Codable, Equatable, Sendable {
     case networkUnavailable
     /// The transport's own deadline passed.
     case timedOut

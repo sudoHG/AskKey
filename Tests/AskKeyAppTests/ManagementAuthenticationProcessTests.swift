@@ -111,6 +111,7 @@ final class ManagementAuthenticationProcessTests: AskKeyAppTestCase {
             (.cancelSyncJoin, "cancel joining a synced library", "取消加入同步凭证库"),
             (.removeSyncMac, "remove a Mac from sync", "将一台 Mac 移出同步"),
             (.leaveSync, "leave sync", "退出同步"),
+            (.restoreSyncedLibrary, "replace this Mac's credentials with the synced library", "用同步凭证库替换本机凭证"),
             (.deleteSyncedLibrary, "delete the synced library from iCloud", "从 iCloud 删除同步凭证库"),
             (.startSyncedLibrary, "start a new synced library", "新建同步凭证库"),
         ]

@@ -117,27 +117,55 @@ final class SyncLeavingStorageTests: SyncOutboundTestCase {
         }
     }
 
-    // MARK: A statement that failed
+    // MARK: The Removes that were confirmed
 
-    /// The note is on the stored statement, whose bytes stay as they were, and the next one has none. A row from before there
-    /// was such a note reads as one without it.
-    func testAStatementThatIsGivenUp() throws {
-        let (library, _, binding) = try member(), vault = library.vault
-        XCTAssertNil(try pending(library)?.isGivenUp)
-        try vault.giveUpSyncAppend(binding: binding)
-        var expected = appends[0]
-        expected.isGivenUp = true
-        XCTAssertEqual(try pending(library), expected)
-        XCTAssertEqual(try vault.syncChainRows(binding: binding).append, expected)
-        try vault.storeSyncAppend(appends[1], binding: binding)
-        XCTAssertEqual(try pending(library), appends[1])
-        try vault.storeSyncAppend(nil, binding: binding)
-        try vault.giveUpSyncAppend(binding: binding)
-        XCTAssertNil(try pending(library))
-        XCTAssertThrowsError(try vault.giveUpSyncAppend(binding: Data([1]))) { XCTAssertEqual($0 as? SyncStorageError, .bindingEnded) }
+    private func digest(_ byte: UInt8) throws -> SyncDigest { try XCTUnwrap(SyncDigest(rawValue: Data(repeating: byte, count: 32))) }
 
-        let earlier = try PropertyListSerialization.data(fromPropertyList: ["statement": Data([1])], format: .binary, options: 0)
-        XCTAssertNil(try PropertyListDecoder().decode(SyncPendingAppend.self, from: earlier).isGivenUp)
+    /// They are kept until they are dropped, one for each target. A new one takes the place of one that has failed, and not of
+    /// one that runs. Nobody orders one without the management session, or for a binding that is not the one that stands.
+    func testTheOrders() throws {
+        let (library, _, binding) = try member(), vault = library.vault, one = try digest(1), other = try digest(2)
+        XCTAssertEqual(try vault.syncRemovalOrders(), [])
+        let first = SyncRemovalOrder(target: one, exposure: .lostOrOutOfControl, clears: try digest(3))
+        try vault.orderSyncRemoval(first, binding: binding)
+        try vault.orderSyncRemoval(SyncRemovalOrder(target: one, exposure: .replacedOrReset), binding: binding)
+        try vault.orderSyncRemoval(SyncRemovalOrder(target: other, exposure: .replacedOrReset, phase: .replacingKey), binding: binding)
+        XCTAssertEqual(try vault.syncRemovalOrders(),
+                       [first, SyncRemovalOrder(target: other, exposure: .replacedOrReset, phase: .replacingKey)])
+
+        for phase in [SyncRemovalOrder.Phase.failed(.forkOpen), .failed(.transport(.rateLimited(retryAfter: 9))), .removedWithoutNewKey(isKeySet: true)] {
+            try vault.changeSyncRemovals(binding: binding) { ($0[0].phase, $0[0].hasLostNewKey) = (phase, true) }
+            XCTAssertEqual(try vault.syncRemovalOrders().first?.phase, phase)
+            XCTAssertEqual(try vault.syncRemovalOrders().first?.hasLostNewKey, true)
+        }
+        let again = SyncRemovalOrder(target: one, exposure: .replacedOrReset)
+        try vault.orderSyncRemoval(again, binding: binding)
+        XCTAssertEqual(try vault.syncRemovalOrders().last, again)
+
+        XCTAssertThrowsError(try vault.orderSyncRemoval(first, binding: Data([1]))) { XCTAssertEqual($0 as? SyncStorageError, .bindingEnded) }
+        vault.endManagementSession()
+        XCTAssertThrowsError(try vault.orderSyncRemoval(SyncRemovalOrder(target: try digest(4), exposure: .replacedOrReset), binding: binding))
+        XCTAssertEqual(try vault.syncRemovalOrders().count, 2)
+        try vault.changeSyncRemovals(binding: binding) { $0 = [] }
+        XCTAssertNil(try library.store.readSyncTables { try $0.state(.removals) })
+    }
+
+    /// They end with the binding, however that ends, and none of an older copy of this Mac's database goes on.
+    func testTheOrdersEndWithTheBinding() throws {
+        enum End: CaseIterable { case onThisMac, unreadable, reset, restoredCopy }
+        for end in End.allCases {
+            let (library, _, binding) = try member(), vault = library.vault, store = try library.store
+            try vault.orderSyncRemoval(SyncRemovalOrder(target: digest(1), exposure: .replacedOrReset), binding: binding)
+            switch end {
+            case .onThisMac: try vault.endSyncOnThisMac()
+            case .unreadable:
+                try store.writeSyncTables { try $0.setState(.binding, Data([0])) }
+                try vault.endSyncOnThisMac()
+            case .reset: try vault.resetDeviceIdentity()
+            case .restoredCopy: try store.writeSyncTables { try $0.noteRestoredCopy(XCTUnwrap($0.binding())) }
+            }
+            XCTAssertNil(try store.readSyncTables { try $0.state(.removals) }, "\(end)")
+        }
     }
 
     // MARK: The session

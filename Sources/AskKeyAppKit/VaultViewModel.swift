@@ -218,9 +218,12 @@ package final class VaultViewModel {
     let clipboard = ClipboardController()
     let accessRecords: CredentialAccessRecordMutations
     let authenticateCredentialAccessRecordClear: (@MainActor (String) async -> ManagementAuthenticator)?
-    let eraseLocalLibraryImpl: (
+    let eraseLocalLibraryImpl: @MainActor (
         String, LocalVaultEraseLanguage, ManagementAuthenticator
-    ) throws -> Void
+    ) async throws -> Void
+    /// The owner has confirmed a local erase, and nothing stops it any more.
+    /// It may wait some seconds before it deletes anything.
+    var isErasingLocalLibrary = false
     let authenticateLocalErase: (@MainActor (String) async -> ManagementAuthenticator)?
     let unlockVaultImpl: () throws -> Void
     let beginManagementSessionImpl: (ManagementAuthenticator) throws -> Void
@@ -237,10 +240,10 @@ package final class VaultViewModel {
         runtimeFileCleanupFailures: () -> Bool = { Vault.shared.hasRuntimeFileCleanupFailures },
         accessRecords: CredentialAccessRecordMutations? = nil,
         authenticateCredentialAccessRecordClear: (@MainActor (String) async -> ManagementAuthenticator)? = nil,
-        eraseLocalLibrary: @escaping (
+        eraseLocalLibrary: @escaping @MainActor (
             String, LocalVaultEraseLanguage, ManagementAuthenticator
-        ) throws -> Void = {
-            try Vault.shared.eraseLocalLibrary(confirmation: $0, language: $1, using: $2)
+        ) async throws -> Void = {
+            try await Vault.shared.eraseLocalLibrary(confirmation: $0, language: $1, using: $2)
         },
         authenticateLocalErase: (@MainActor (String) async -> ManagementAuthenticator)? = nil,
         unlockVault: @escaping () throws -> Void = { try Vault.shared.unlock() },

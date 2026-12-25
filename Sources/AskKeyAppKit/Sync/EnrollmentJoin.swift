@@ -90,6 +90,8 @@ final class SyncEnrollmentJoin {
     @ObservationIgnored private(set) weak var devices: DeviceCoordinator?
     @ObservationIgnored let sync: SyncServices
     @ObservationIgnored let clock: any DeviceClock
+    /// The binding whose library was gone when the join began (`SyncServices.goneBinding`). It ends with the confirmation.
+    @ObservationIgnored private var gone: Data?
     var vault: Vault { sync.vault }
 
     /// The session with the member after this Mac's part of it, until its time is over: the member can still cancel. Its
@@ -130,7 +132,10 @@ final class SyncEnrollmentJoin {
         let pairing = try devices.beginSyncPairing()
         self.pairing = pairing
         do {
-            if try vault.requireReadableSyncBinding()?.hasEnded == false { throw SyncEnrollmentRefusal.inLibrary }
+            gone = sync.goneBinding
+            if let binding = try vault.requireReadableSyncBinding(), !binding.hasEnded, gone == nil || binding.id != gone {
+                throw SyncEnrollmentRefusal.inLibrary
+            }
         } catch {
             await pairing.cancel()
             throw error
@@ -183,7 +188,7 @@ final class SyncEnrollmentJoin {
             guard vault.deviceAccess.isVerified(account: accountName) == true else { throw DeviceMessengerError.sessionEnded }
             let waiting = SyncEnrollment.AwaitingAdd(confirmation: sealed, since: clock.now())
             _ = try vault.beginSyncBinding(libraryID: result.libraryID, userRecordName: accountName,
-                                           enrollment: SyncEnrollment(result, state: .awaitingAdd(waiting)))
+                                           enrollment: SyncEnrollment(result, state: .awaitingAdd(waiting)), replacing: gone)
         }
     }
 

@@ -100,6 +100,20 @@ extension SyncLeaveTests {
         }
     }
 
+    /// Where sync cannot go on, a local erase has nobody to tell. It asks nothing of CloudKit and does not wait, or this would
+    /// not end: the clock here stands still.
+    func testAnEraseInEachStateTriesNoLeave() async throws {
+        for stop in cases {
+            let (c, _) = try await stopped(stop), before = statements, name = "\(stop.cause)"
+            let calls = c.log.events.filter { ![.cancel, .returned].contains($0) }
+            c.leavesBeforeErase()
+            try await c.erase()
+            XCTAssertNil(c.mac.library.keys.appKey, name)
+            XCTAssertEqual(statements, before, name)
+            XCTAssertEqual(c.log.events.filter { ![.cancel, .returned].contains($0) }, calls, name)
+        }
+    }
+
     /// The only member leaves no entry anywhere, also where no coordinator runs that could say so.
     func testTheOnlyMemberLeavesNoEntry() async throws {
         for account in [CloudKitAccountState.noAccount, .available(userRecordName: Self.other)] {
@@ -211,7 +225,7 @@ extension SyncLeaveTests {
             await c.quit()
             var refusal = try await a.coordinator.refusalToAdd(c.mac.card, reads: true)
             XCTAssertEqual(refusal, .alreadyMember, name)
-            try await a.coordinator.remove(SyncRemovalOrder(target: admission, exposure: .replacedOrReset))
+            try await a.remove(SyncRemovalOrder(target: admission, exposure: .replacedOrReset))
             refusal = try await a.coordinator.refusalToAdd(c.mac.card, reads: true)
             XCTAssertNil(refusal, name)
             c.mac.openGate()

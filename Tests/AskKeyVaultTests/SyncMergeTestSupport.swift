@@ -74,25 +74,35 @@ class SyncMergeTestCase: SyncConflictTestCase {
               newerRecords: Int = 0, finalHeads: [SyncHead] = []) throws -> SyncMergeInventory {
         let vault = library.vault, binding = try XCTUnwrap(vault.syncBinding()?.id)
         try vault.clearSyncStage(binding: binding)
-        // A stand-in for the sealed body: which of `items` it is.
-        try vault.stageSyncPage(.init(records: items.enumerated().map { index, item in
-            SyncFetchedRecord(type: .item, name: SyncRecordName.item(item.version.itemID).text, formatVersion: 1,
-                              epoch: Int64(item.wrapEpoch), body: Data([UInt8(index >> 8), UInt8(index & 0xff)]),
-                              systemFields: Data("fields".utf8))
-        }), binding: binding)
-        let open: @Sendable (SyncStagedRecord) throws -> SyncInboundItem = { staged in
-            let index = [UInt8](try XCTUnwrap(staged.record?.body)), item = items[Int(index[0]) << 8 | Int(index[1])]
-            return SyncInboundItem(version: item.version, wrapEpoch: item.wrapEpoch, systemFields: staged.record?.systemFields)
-        }
+        try vault.stageSyncPage(.init(records: Self.records(items)), binding: binding)
+        let open: @Sendable (SyncStagedRecord) throws -> SyncInboundItem = { try Self.item($0.record, of: items) }
         let eligibility = SyncEligibility(state: try macs.state, finalHeads: finalHeads)
         let records = try vault.syncStagedRows(binding: binding).map { row in
-            let item = try open(vault.syncStagedRecord(row, binding: binding)), version = item.version
-            return SyncMergeRecord(row: row, itemID: version.itemID, kind: version.kind, digest: version.digest,
-                                   verdict: eligibility.verdict(for: version, wrapEpoch: item.wrapEpoch))
+            try Self.judged(row, open(vault.syncStagedRecord(row, binding: binding)), by: eligibility)
         }
         return SyncMergeInventory(binding: binding, libraryID: macs.libraryID, tip: try XCTUnwrap(macs.statements.last).digest,
                                   ownDevice: try here(macs), ownName: ownName, eligibility: eligibility, records: records,
                                   newerRecords: newerRecords, open: open)
+    }
+
+    /// One record of each of `items`. A stand-in for the sealed body says which of them it is.
+    static func records(_ items: [SyncInboundItem]) -> [SyncFetchedRecord] {
+        items.enumerated().map { index, item in
+            SyncFetchedRecord(type: .item, name: SyncRecordName.item(item.version.itemID).text, formatVersion: 1,
+                              epoch: Int64(item.wrapEpoch), body: Data([UInt8(index >> 8), UInt8(index & 0xff)]),
+                              systemFields: Data("fields".utf8))
+        }
+    }
+
+    static func item(_ record: SyncFetchedRecord?, of items: [SyncInboundItem]) throws -> SyncInboundItem {
+        let index = [UInt8](try XCTUnwrap(record?.body)), item = items[Int(index[0]) << 8 | Int(index[1])]
+        return SyncInboundItem(version: item.version, wrapEpoch: item.wrapEpoch, systemFields: record?.systemFields)
+    }
+
+    static func judged(_ row: SyncStagedRow, _ item: SyncInboundItem, by eligibility: SyncEligibility) -> SyncMergeRecord {
+        let version = item.version
+        return SyncMergeRecord(row: row, itemID: version.itemID, kind: version.kind, digest: version.digest,
+                               verdict: eligibility.verdict(for: version, wrapEpoch: item.wrapEpoch))
     }
 
     func plan(_ library: SyncPermissionLibrary, _ macs: Macs, _ items: [SyncInboundItem],

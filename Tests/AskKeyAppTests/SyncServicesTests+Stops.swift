@@ -44,7 +44,7 @@ extension SyncServicesTests {
         case .gate:
             b.mac.vault.deviceAccess.invalidateAccount()
         case .erase:
-            try b.erase()
+            try await b.erase()
             expected = .undetermined
         case .reset:
             b.devices.identityBecameUnusable()
@@ -199,7 +199,7 @@ extension SyncServicesTests {
         b.mac.backend.signalAccountChange()
         try await until("the check is out") { b.mac.backend.accountChecks > checks }
         b.devices.screenDidUnlockOrWake()
-        try b.erase()
+        try await b.erase()
         try await until("the library is gone") { b.state == .undetermined }
         b.devices.screenDidUnlockOrWake()
         gate.continuation.finish()
@@ -217,7 +217,7 @@ extension SyncServicesTests {
         await b.launch()
         try await until("nobody is signed in") { b.state == .waiting(.noAccount) }
         await settle(b)
-        try b.erase()
+        try await b.erase()
         try await until("the library is gone") { b.state == .undetermined }
         XCTAssertEqual(b.log.events, [])
     }
@@ -320,7 +320,7 @@ extension SyncServicesTests {
         b.devices.identityBecameUnusable()
         let resets = [Task { await b.devices.resetIdentity() }, Task { await b.devices.resetIdentity() }]
         for _ in 0..<50 { await Task.yield() }
-        try b.erase()
+        try await b.erase()
         let issue = b.devices.lastIssue
         await hold.release()
         for reset in resets {

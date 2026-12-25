@@ -156,11 +156,16 @@ package final class DeviceCoordinator {
     /// Removing another Mac, and leaving the library. Nil like `sync`.
     @ObservationIgnored private(set) var syncRemoval: SyncRemoval?
     @ObservationIgnored private(set) var syncLeaving: SyncLeaving?
+    /// Deleting the library from iCloud, and founding a new one once it is gone. Nil like `sync`.
+    @ObservationIgnored private(set) var syncDeletion: SyncLibraryDeletion?
+    @ObservationIgnored private(set) var syncStartOver: SyncStartOver?
     /// Creating, replacing and removing the recovery key, also with the Remove of a Mac (`SyncRemoval.replacing`). Nil like
     /// `sync`, and without a management window.
     @ObservationIgnored private(set) var syncRecoveryKeys: SyncRecoveryKeyFlows?
     /// The one open pairing session with another Mac, of either side (`EnrollmentPairing.swift`).
     var syncPairing: SyncEnrollmentPairing?
+    /// The one open restore from iCloud (`RestoreFlow.swift`).
+    var syncRestore: SyncRestoreFlow?
 
     @ObservationIgnored let environment: DeviceCoordinatorEnvironment
     @ObservationIgnored var services: DeviceServices?
@@ -240,6 +245,8 @@ package final class DeviceCoordinator {
         enrollment = sync.map { SyncEnrollmentMember(self, sync: $0) }
         syncRemoval = sync.map { SyncRemoval($0, environment) }
         syncLeaving = sync.map { SyncLeaving($0, environment) }
+        syncDeletion = sync.map { SyncLibraryDeletion($0, environment) }
+        syncStartOver = sync.map { SyncStartOver($0, environment) }
         if let sync, let window = environment.recoveryKeyWindow { syncRecoveryKeys = SyncRecoveryKeyFlows(sync, window: window) }
         let log = environment.log
         vault.deviceAccess.onGateChange { [weak self] change in
@@ -339,6 +346,7 @@ package final class DeviceCoordinator {
         releaseExpiryHold()
         vault.endDevicePairingAuthorization()
         syncPairing?.abandon()
+        syncRestore?.close()
         if !remoteApprovalSuspended { stopRemoteApproval() }
         stopAccountRecheck()
         vault.deviceAccess.invalidateAccount(.servicesStopped)

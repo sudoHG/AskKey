@@ -1,4 +1,5 @@
 import AskKeyDevices
+import AskKeyDevicesTestSupport
 import XCTest
 @testable import AskKeyVault
 
@@ -77,6 +78,70 @@ final class SyncBindingTests: SyncOutboundTestCase {
             XCTAssertEqual(try vault.syncBinding(), binding)
             XCTAssertEqual(try vault.syncApplyFailures(), ["synthetic": 3])
         }
+    }
+
+    private func founder() throws -> SyncStatement.Member {
+        let card = try DeviceCard.make(identity: SoftwareDeviceIdentity(), platform: .macOS, createdAt: Date(timeIntervalSince1970: 1_800_000_000))
+        return .init(card: card, headID: .random(), displayName: "Studio Mac")
+    }
+
+    /// The library is gone from iCloud. A founding or a join takes the place of its binding, if that is the one that the caller
+    /// means, and in one transaction with it. The counter mark goes only if it does not open.
+    func testTheNextBindingTakesThePlaceOfOneWhoseLibraryIsGone() throws {
+        let library = try makeLibrary(), vault = library.vault, store = try library.store, account = "synthetic"
+        let next = SyncID.random(), founder = try founder()
+        let begins: [(Data?) throws -> SyncBindingPayload] = [
+            { try vault.beginSyncBinding(libraryID: next, userRecordName: account, replacing: $0) },
+            { try vault.beginSyncFounding(libraryID: next, as: founder, allowRemote: true, userRecordName: account, replacing: $0) },
+        ]
+        let mark = SyncWriterMark(deviceID: try XCTUnwrap(DeviceID(rawValue: Data(count: 16))), mark: 7)
+        try vault.saveSyncWriterMark(mark)
+        for (isFounding, begin) in zip([false, true], begins) {
+            let old = try vault.beginSyncBinding(libraryID: library.libraryID, userRecordName: account)
+            XCTAssertThrowsError(try begin(old.id), "a join is ended by its own flow")
+            try library.bind([])
+            try vault.saveSyncAllowRemote(false, libraryID: library.libraryID)
+            var settlement = SyncStageSettlement()
+            settlement.failures = ["synthetic": 3]
+            try vault.settleSyncStage(settlement, binding: XCTUnwrap(old.id))
+            try store.writeSyncTables { try $0.saveFreeze(.differs, capsRows: true) }
+            let stands = try vault.syncBinding()
+            for other in [nil, Data(count: 16)] { XCTAssertThrowsError(try begin(other)) }
+            XCTAssertEqual(try vault.syncBinding(), stands)
+            XCTAssertEqual(try vault.syncAllowRemote(libraryID: library.libraryID), .off, "its answer stays too")
+            let binding = try begin(old.id)
+            XCTAssertEqual(binding.libraryID, next.rawValue)
+            XCTAssertEqual(binding.state, .joining)
+            XCTAssertNotEqual(binding.id, old.id)
+            XCTAssertNil(binding.freeze)
+            XCTAssertEqual(binding.founder != nil, isFounding)
+            XCTAssertEqual(try vault.syncBinding(), binding)
+            XCTAssertEqual(try vault.syncApplyFailures(), [:], "what was read of the old library is gone")
+            XCTAssertThrowsError(try vault.stageSyncPage(.init(records: [], deletions: ["tip"]), binding: XCTUnwrap(old.id)))
+            XCTAssertEqual(try vault.syncWriterMark(), mark)
+            try store.writeSyncTables { try $0.endBinding(.left) }
+        }
+        _ = try vault.beginSyncBinding(libraryID: library.libraryID, userRecordName: account)
+        try library.bind([])
+        library.library.keys.deviceItems[.syncWriterMark] = Data([0])
+        XCTAssertThrowsError(try vault.syncWriterMark())
+        _ = try begins[0](vault.syncBinding()?.id)
+        XCTAssertNil(try vault.syncWriterMark())
+    }
+
+    /// This Mac has deleted its library, so nobody is asked again. Only that library's binding ends.
+    func testTheBindingOfADeletedLibrary() throws {
+        let library = try makeLibrary(), vault = library.vault
+        let id = try XCTUnwrap(vault.beginSyncBinding(libraryID: library.libraryID, userRecordName: "synthetic").id)
+        try library.bind([])
+        vault.endManagementSession()
+        try vault.endDeletedSyncLibrary(Data(count: 16))
+        XCTAssertEqual(try vault.syncBinding()?.isMember, true)
+        try vault.endDeletedSyncLibrary(id)
+        XCTAssertEqual(try vault.syncBinding()?.state, .left)
+        try library.store.writeSyncTables { try $0.setState(.binding, Data("synthetic".utf8)) }
+        try vault.endDeletedSyncLibrary(id)
+        XCTAssertNotNil(try library.store.readSyncTables { try $0.state(.binding) }, "another one, by all that is known")
     }
 
     /// Under any other names, an update would find a founding that nobody can carry on or give up.

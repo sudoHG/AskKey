@@ -169,7 +169,13 @@ final class SyncServicesMac {
         body?(mac.transport)
     }
 
-    func erase() throws { try mac.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .accepted) }
+    /// It tries no Leave unless `leavesBeforeErase` was called after the launch.
+    func erase(word: String = "ERASE") async throws {
+        try await mac.vault.eraseLocalLibrary(confirmation: word, language: .english, using: .accepted)
+    }
+
+    /// As the App does it at its launch.
+    func leavesBeforeErase() { mac.vault.setLocalEraseFarewell { [weak devices] in await devices?.leaveBeforeErase($0) } }
 }
 
 extension SyncSchedule {

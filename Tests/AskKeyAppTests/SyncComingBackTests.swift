@@ -63,7 +63,7 @@ final class SyncComingBackTests: SyncServicesTestCase {
             admissions = [try b.admission]
 
             if let signed = first.signed {
-                try await a.coordinator.remove(SyncRemovalOrder(target: admissions[0], exposure: signed))
+                try await a.remove(SyncRemovalOrder(target: admissions[0], exposure: signed))
                 try? await b.coordinator.refresh()
             } else {
                 try await leave(b)
