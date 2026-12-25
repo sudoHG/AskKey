@@ -148,7 +148,7 @@ class SyncEnrollmentMemberTestCase: SyncEnrollmentTestCase {
         let vault = b.mac.vault
         if try vault.syncBinding() == nil { _ = try vault.beginSyncBinding(libraryID: result.libraryID, userRecordName: Mac.account) }
         let joined = try await b.sync.withCoordinator { try await $0.join(transcript: result.transcript, addedBy: result.memberCard) }
-        XCTAssertTrue(joined, message, line: line)
+        XCTAssertEqual(joined, .joined, message, line: line)
     }
 
     /// Neither the enrollment nor anything signed for it is left, and B is in no library.
