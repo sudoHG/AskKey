@@ -8,8 +8,8 @@ import XCTest
 
 /// **Export Backup…** over the preview, and the restore in the page's own view, never shown.
 extension SyncSettingsRestoreTests {
-    private static var preview: SyncRestoreValues { SyncRestoreValues(stage: .preview(counts, isChanged: false)) }
-    private static var failed: SyncRestoreValues { SyncRestoreValues(stage: .preview(counts, isChanged: false), failure: .other) }
+    private static var preview: SyncRestoreValues { SyncRestoreValues(stage: .preview(counts)) }
+    private static var failed: SyncRestoreValues { SyncRestoreValues(stage: .preview(counts), failure: .other) }
 
     /// The backup is there, with its own recovery key, in a sheet over the preview.
     private func openExport(_ page: SyncTestPage, line: UInt = #line) async throws -> BackupExportFlow {
@@ -22,8 +22,12 @@ extension SyncSettingsRestoreTests {
         try await library()
         let page = try await open(), app = app!
         try await openPreview(page)
+        let flow = try XCTUnwrap(app.devices.syncRestore)
+        for _ in 1..<SyncRestoreFlow.idleLimit { flow.intervalPassed() }
         page.duringPrompt = {
-            XCTAssertEqual(page.restore, SyncRestoreValues(stage: .preview(Self.counts, isChanged: false), isAuthenticating: true))
+            flow.intervalPassed()
+            XCTAssertTrue(SessionPolicy.isIdleExpiryHeld, "asking for a backup counts as activity")
+            XCTAssertEqual(page.restore, SyncRestoreValues(stage: .preview(Self.counts), isAuthenticating: true))
             page.restoring.exportBackup()
             page.restoring.restore()
         }
@@ -38,8 +42,10 @@ extension SyncSettingsRestoreTests {
         XCTAssertEqual(app.prompts, 0, "nothing is replaced yet")
         let export = try XCTUnwrap(page.model.restoreSheet?.export)
         page.restoring.exportBackup()
+        shown.restore()
         await settle(app)
         XCTAssertTrue(page.model.restoreSheet?.export === export, "its sheet is open")
+        XCTAssertEqual(app.prompts, 0)
         XCTAssertEqual(exports, 1)
 
         export.confirmation = try XCTUnwrap(export.recoveryKeyGroups.last)
@@ -55,10 +61,34 @@ extension SyncSettingsRestoreTests {
         page.model.closeExport()
         XCTAssertNil(other.recoveryKey)
         XCTAssertEqual(page.restore, Self.preview)
-        page.restoring.restore()
+        shown.restore()
+        shown.restore()
+        shown.exportBackup()
         try await until("a new key is offered") { page.restore == Self.offer }
+        XCTAssertEqual(app.prompts, 1)
+        XCTAssertEqual(page.reasons.count, 2, "no backup starts after Restore was pressed")
         XCTAssertEqual(try app.mac.credentials, [Self.one])
         XCTAssertEqual(disk.files.count, 1)
+    }
+
+    func testAnotherAccountDuringTheBackupPrompt() async throws {
+        try await library()
+        let page = try await open()
+        try await openPreview(page)
+        var cancelled = false
+        page.duringPrompt = {
+            do {
+                try await self.interrupt(.account)
+                try await self.until("the sheet closes") { page.isWithoutSheet }
+            } catch { XCTFail("\(error)") }
+            cancelled = Task.isCancelled
+        }
+        page.restoring.exportBackup()
+        try await until("the prompt was cancelled") { cancelled }
+        await settle(app)
+        XCTAssertEqual(page.window.errorMessage, SyncFailure.stopped(.otherAccount).notice.text)
+        XCTAssertEqual(exports, 0)
+        try assertNothingIsReplaced()
     }
 
     /// The sheet says so itself, because the window's alert would wait below it. Whatever is pressed next takes that back.

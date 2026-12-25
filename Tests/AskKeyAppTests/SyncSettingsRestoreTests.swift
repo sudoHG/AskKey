@@ -42,7 +42,7 @@ final class SyncSettingsRestoreTests: SyncSettingsRestoreTestCase {
         let library = page.restoring
         library.review()
         library.review()
-        XCTAssertEqual(page.restore, SyncRestoreValues(stage: .preview(Self.counts, isChanged: false)))
+        XCTAssertEqual(page.restore, SyncRestoreValues(stage: .preview(Self.counts)))
         XCTAssertEqual(app.prompts, 0, "looking takes no authentication")
         app.script.duringAuthentication = {
             XCTAssertEqual(page.restore, SyncRestoreValues(stage: .reading), "one screen for the prompt and the read")
@@ -248,6 +248,23 @@ final class SyncSettingsRestoreTests: SyncSettingsRestoreTestCase {
 
     // MARK: Something changes
 
+    func testAnotherMacWithTheSameCounts() async throws {
+        let a = try await library(), page = try await open()
+        try await openLibrary(page)
+        XCTAssertEqual(page.library?.macs, ["A"])
+        page.restoring.review()
+        XCTAssertEqual(page.restore?.stage, .preview(Self.counts))
+        a.clock.advance(by: 100)
+        try await a.add(mac("B"))
+        try await a.sync()
+        page.restoring.restore()
+        let library = SyncRestoreLibrary(macs: ["A", "B"], lastActive: a.clock.now())
+        try await until("the same counts, with the new member") {
+            page.restore?.stage == .preview(Self.counts, changedLibrary: library)
+        }
+        try assertNothingIsReplaced()
+    }
+
     /// Between the preview and **Restore**: there is a new preview, and only what was drawn with that one restores it.
     func testAChangeThereAndOneHere() async throws {
         for isHere in [false, true] {
@@ -265,7 +282,8 @@ final class SyncSettingsRestoreTests: SyncSettingsRestoreTestCase {
             }
             old.restore()
             let counts = SyncRestoreCounts(replaced: isHere ? 2 : 1, added: isHere ? 1 : 2)
-            try await until("there is another preview") { page.restore == SyncRestoreValues(stage: .preview(counts, isChanged: true)) }
+            let library = SyncRestoreLibrary(macs: ["A"], lastActive: a.clock.now())
+            try await until("there is another preview") { page.restore == SyncRestoreValues(stage: .preview(counts, changedLibrary: library)) }
             app.script.duringAuthentication = nil
             old.restore()
             await settle(app)
@@ -283,13 +301,13 @@ final class SyncSettingsRestoreTests: SyncSettingsRestoreTestCase {
         try await library()
         let page = try await open()
         try await openPreview(page)
-        let preview = SyncRestoreValues(stage: .preview(Self.counts, isChanged: false))
+        let preview = SyncRestoreValues(stage: .preview(Self.counts))
         app.script.authenticationResults = [.cancelled, .failed]
         page.restoring.restore()
         try await until("it is back") { app.prompts == 1 && page.restore == preview }
         page.restoring.restore()
         try await until("it says why") {
-            page.restore == SyncRestoreValues(stage: .preview(Self.counts, isChanged: false), failure: .authenticationFailed)
+            page.restore == SyncRestoreValues(stage: .preview(Self.counts), failure: .authenticationFailed)
         }
         try assertNothingIsReplaced()
         page.restoring.restore()

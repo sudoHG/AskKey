@@ -109,8 +109,8 @@ struct SyncRestoreValues: Equatable {
         /// Until the replacing begins, also when it is read once more after **Restore**.
         case reading
         case library(SyncRestoreLibrary)
-        /// `isChanged`: the preview is another one than the person confirmed.
-        case preview(SyncRestoreCounts, isChanged: Bool)
+        /// Only a changed preview shows the library again.
+        case preview(SyncRestoreCounts, changedLibrary: SyncRestoreLibrary? = nil)
         case replacing
         /// The credentials are here, and the founding of their new library has stopped. The group carries it on.
         case foundingStopped

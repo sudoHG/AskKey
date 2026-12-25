@@ -11,8 +11,8 @@ struct SyncRecoverySheetPresentation: Equatable {
         case newKey(SyncShownRecoveryKey)
         case removal(Removal)
         case keyEntry
-        case library([BackupNameList], lastActive: String)
-        case preview(Preview, isChanged: Bool)
+        case library(Library)
+        case preview(Preview, changedLibrary: Library?)
     }
 
     struct Removal: Equatable {
@@ -29,6 +29,11 @@ struct SyncRecoverySheetPresentation: Equatable {
     /// Whether the last Mac stays without a recovery key. Where the choice decides it, the sentence has its place either way.
     enum WithoutKey {
         case never, notChosen, stands
+    }
+
+    struct Library: Equatable {
+        let macs: [BackupNameList]
+        let lastActive: String
     }
 
     struct Preview: Equatable {
@@ -126,9 +131,11 @@ struct SyncRecoverySheetPresentation: Equatable {
         self = switch values.stage {
         case .key(let problem): Self(keyEntry: problem, values.failure)
         case .reading: screen(appLocalized("Getting the library…"), .working, [.cancel])
-        case .library(let library): Self.library(library, screen)
-        case .preview(let preview, let isChanged):
-            screen(Self.replacing(preview), .preview(Self.preview(preview), isChanged: isChanged),
+        case .library(let library):
+            screen(library.macs.isEmpty ? nil : appLocalized("If one of these Macs is still yours, add this Mac from it instead."),
+                   .library(Self.library(library)), [.cancel, .review])
+        case .preview(let preview, let library):
+            screen(Self.replacing(preview), .preview(Self.preview(preview), changedLibrary: library.map(Self.library)),
                    (preview.replaced > 0 ? [.exportBackup] : [])
                        + [.cancel, .restore(isEnabled: preview.added > 0, replaces: preview.replaced > 0)])
         case .replacing: screen(nil, .working, [.close])
@@ -154,14 +161,11 @@ struct SyncRecoverySheetPresentation: Equatable {
     }
 
     /// Without a Mac in it, nobody can add this one, and only the day is left to tell the library by.
-    private static func library(_ library: SyncRestoreLibrary, _ screen: (String?, Content, [Button]) -> Self) -> Self {
+    private static func library(_ library: SyncRestoreLibrary) -> Library {
         let count = AppLanguage.localizedCount("%lld Macs", oneKey: "%lld Mac", count: library.macs.count,
                                                language: AppLanguage.current)
-        let hasMacs = !library.macs.isEmpty
-        return screen(hasMacs ? appLocalized("If one of these Macs is still yours, add this Mac from it instead.") : nil,
-                      .library(hasMacs ? [BackupNameList(id: "library", title: count, names: library.macs)] : [],
-                               lastActive: appLocalizedFormat("Last active %@", DevicesPresentation.date(library.lastActive, time: true))),
-                      [.cancel, .review])
+        return Library(macs: library.macs.isEmpty ? [] : [BackupNameList(id: "library", title: count, names: library.macs)],
+                       lastActive: appLocalizedFormat("Last active %@", DevicesPresentation.date(library.lastActive, time: true)))
     }
 
     private static func replacing(_ preview: SyncRestoreCounts) -> String? {

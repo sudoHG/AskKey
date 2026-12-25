@@ -21,12 +21,12 @@ class SyncRestoreSwapTestCase: SyncRestoreTestCase {
         app = nil
     }
 
-    /// R with the App, in no library, and a credential of its own.
+    /// R with the App, in no library, usually with a credential of its own.
     @discardableResult
-    func openApp() async throws -> SyncServicesMac {
+    func openApp(empty: Bool = false) async throws -> SyncServicesMac {
         let mac = try mac("R")
         try mac.storeIdentity()
-        try create("SYNTHETIC-MINE", "synthetic-mine", on: mac)
+        if !empty { try create("SYNTHETIC-MINE", "synthetic-mine", on: mac) }
         app = services(on: mac)
         await app.launch()
         return app

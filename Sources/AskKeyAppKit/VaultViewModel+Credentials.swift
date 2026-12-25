@@ -481,6 +481,7 @@ extension VaultViewModel {
 
     func confirmDeviceOwner(reason: String) async -> ManagementAuthenticator? {
         let result = await deviceOwnerAuthentication(reason: reason)
+        guard !Task.isCancelled else { return nil }
         errorMessage = result.messageKey.map { appLocalized($0) }
         if case .authenticated(let authenticator) = result { return authenticator }
         return nil

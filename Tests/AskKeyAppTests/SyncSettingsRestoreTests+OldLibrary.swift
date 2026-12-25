@@ -83,8 +83,11 @@ extension SyncSettingsRestoreTests {
             XCTAssertEqual(server.libraries.count, 2, "\(error)")
             app.mac.clock.advance(by: 3_600)
         }
+        // The deletion got through, but its reply did not.
+        app.mac.transport.failNext(.deleteZone, with: .timedOut, after: 1)
         page.model.perform(.deleteOldLibrary)
         try await assertItIsDeleted(page)
+        XCTAssertEqual(app.log.count(.deleteZone), 3)
     }
 
     /// Any other question or sheet takes the place of what the group says about it.
@@ -201,7 +204,7 @@ extension SyncSettingsRestoreTests {
         let page = try await open()
         try await openLibrary(page)
         page.restoring.review()
-        XCTAssertEqual(page.restore?.stage, .preview(SyncRestoreCounts(replaced: 1, added: 1, missing: 1), isChanged: false))
+        XCTAssertEqual(page.restore?.stage, .preview(SyncRestoreCounts(replaced: 1, added: 1, missing: 1)))
         page.restoring.restore()
         try await until("a new key is offered") { page.restore == Self.offer }
         page.restoring.recoveryKey.later()

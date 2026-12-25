@@ -31,16 +31,13 @@ struct SyncRestoreSheet: View {
         switch sheet.content {
         case .keyEntry: RecoveryKeyField(entry: entry, submit: open)
         case .working: SyncWait(mac: nil)
-        case .library(let macs, let lastActive):
+        case .library(let library): libraryDetails(library)
+        case .preview(let preview, let library):
             VStack(alignment: .leading, spacing: Theme.Spacing.md) {
-                BackupNameLists(lists: macs, hugsContent: true)
-                line(lastActive)
-            }
-        case .preview(let preview, let isChanged):
-            VStack(alignment: .leading, spacing: Theme.Spacing.md) {
-                if isChanged {
+                if let library {
                     BackupNotice(text: SyncRecoverySheetPresentation.changedText, isWarning: false)
                         .accessibilityIdentifier("sync-restore-changed")
+                    libraryDetails(library)
                 }
                 GroupedList {
                     BackupCountRow(title: appLocalized("Will be added"), value: preview.added, isEmpty: preview.addsNothing)
@@ -52,6 +49,13 @@ struct SyncRestoreSheet: View {
                 }
             }
         case .none, .newKey, .removal: EmptyView()
+        }
+    }
+
+    private func libraryDetails(_ library: SyncRecoverySheetPresentation.Library) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.md) {
+            BackupNameLists(lists: library.macs, hugsContent: true)
+            line(library.lastActive)
         }
     }
 

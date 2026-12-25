@@ -85,7 +85,7 @@ class SyncSettingsRestoreTestCase: SyncRestoreSwapTestCase {
     func openPreview(_ page: SyncTestPage, line: UInt = #line) async throws {
         try await openLibrary(page, line: line)
         page.restoring.review()
-        XCTAssertEqual(page.restore, SyncRestoreValues(stage: .preview(Self.counts, isChanged: false)), line: line)
+        XCTAssertEqual(page.restore, SyncRestoreValues(stage: .preview(Self.counts)), line: line)
     }
 
     /// The same, and the person has restored it. The sheet offers a new recovery key.

@@ -11,6 +11,8 @@ extension SyncSettingsViewModel {
     @MainActor
     final class RestoreSheet {
         let flow: SyncRestoreFlow
+        /// From the press, before the flow starts checking.
+        fileprivate var isRestoring = false
         /// The backup that is saved before anything is replaced, once the system has answered.
         fileprivate(set) var export: BackupExportFlow?
         /// Awaits that answer. Its cancellation closes the prompt.
@@ -51,8 +53,10 @@ extension SyncSettingsViewModel {
         switch sheet.flow.phase {
         case .key: return .key(sheet.flow.failure.flatMap(SyncRestoreKeyProblem.init))
         case .reading, .checking: return .reading
-        case .library(let preview): return .library(.init(macs: preview.members, lastActive: preview.lastActivity))
-        case .preview(let preview, let hasChanged): return .preview(SyncRestoreCounts(preview), isChanged: hasChanged)
+        case .library(let preview): return .library(SyncRestoreLibrary(preview))
+        case .preview where sheet.isRestoring: return .reading
+        case .preview(let preview, let hasChanged):
+            return .preview(SyncRestoreCounts(preview), changedLibrary: hasChanged ? SyncRestoreLibrary(preview) : nil)
         case .replacing, .founding: return .replacing
         case .foundingStopped: return .foundingStopped
         case .restored: return sheet.isOffering ? recoveryKeyStage.map(SyncRestoreValues.Stage.recoveryKey) : .replacing
@@ -111,6 +115,7 @@ extension SyncSettingsViewModel {
     func closeRestoreSheet() {
         guard let sheet = restoreSheet else { return }
         restoreSheet = nil
+        if sheet.isOffering { closeRecoveryKey() }
         sheet.exporting?.cancel()
         sheet.export?.cancel()
         sheet.flow.close()
@@ -165,10 +170,13 @@ extension SyncSettingsViewModel {
     }
 
     private func restore(_ shown: SyncRestorePreview?) {
-        guard let sheet = restoreSheet, sheet.exporting == nil, let shown, shown == restorePreview, hasSession() else { return }
+        guard let sheet = restoreSheet, !sheet.isRestoring, sheet.exporting == nil, sheet.export == nil,
+              let shown, shown == restorePreview, hasSession() else { return }
+        sheet.isRestoring = true
         sheet.exportFailure = nil
         Task {
             await sheet.flow.restore()
+            sheet.isRestoring = false
             // Also without the sheet: as long as the last count says that nothing is here, the first-run page comes back. A window
             // that outlives the vault's session would say why it can't read the rest, so it locks first.
             _ = hasSession()
@@ -186,15 +194,14 @@ extension SyncSettingsViewModel {
     // MARK: A backup first
 
     private func exportBackup() {
-        guard let sheet = restoreSheet, restorePreview != nil, sheet.exporting == nil, sheet.export == nil, let window, hasSession() else {
-            return
-        }
+        guard let sheet = restoreSheet, !sheet.isRestoring, sheet.exporting == nil, sheet.export == nil,
+              let preview = restorePreview, let window, hasSession(), sheet.flow.noteActivity() else { return }
         let export = BackupExportFlow(vault: window, operations: backup)
         sheet.exportFailure = nil
         sheet.exporting = Task {
             let hasStarted = await export.start()
             sheet.exporting = nil
-            guard restoreSheet === sheet else { return export.cancel() }
+            guard restoreSheet === sheet, restorePreview == preview else { return export.cancel() }
             if hasStarted {
                 sheet.export = export
             } else if window.errorMessage != nil {
@@ -266,6 +273,10 @@ private extension SyncRestoreKeyProblem {
         case .needsNewerVersion, .nothingToRestore, .refused, .unavailable, .joining, .notAuthenticated, .failed, .other: return nil
         }
     }
+}
+
+private extension SyncRestoreLibrary {
+    init(_ preview: SyncRestorePreview) { self.init(macs: preview.members, lastActive: preview.lastActivity) }
 }
 
 private extension SyncRestoreCounts {

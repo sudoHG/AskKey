@@ -158,20 +158,23 @@ extension SyncRecoveryPresentationTests {
         let hint = "If one of these Macs is still yours, add this Mac from it instead."
         for (macs, count) in [([Base.studio], "1 Mac"), ([Base.studio, Base.air], "2 Macs")] {
             check(Sheet(States.restore(.library(.init(macs: macs, lastActive: Base.synced)))), title, hint,
-                  .library([BackupNameList(id: "library", title: count, names: macs)], lastActive: lastActive), [.cancel, .review])
+                  .library(.init(macs: [BackupNameList(id: "library", title: count, names: macs)], lastActive: lastActive)), [.cancel, .review])
         }
         // Every Mac has left it.
         check(Sheet(States.restore(.library(.init(macs: [], lastActive: Base.synced)))), title, nil,
-              .library([], lastActive: lastActive), [.cancel, .review])
+              .library(.init(macs: [], lastActive: lastActive)), [.cancel, .review])
     }
 
     func testAPreviewSaysOnlyWhatThereIs() {
         func check(_ preview: SyncRestoreCounts, message: String?, added: String, _ lines: [String], _ buttons: [Sheet.Button],
                    line: UInt = #line) {
+            let library = SyncRestoreLibrary(macs: [Base.air], lastActive: Base.synced)
+            let shown = Sheet.Library(macs: [BackupNameList(id: "library", title: "1 Mac", names: [Base.air])],
+                                      lastActive: "Last active \(DevicesPresentation.date(Base.synced, time: true))")
             for isChanged in [false, true] {
                 let content = Sheet.Preview(added: added, addsNothing: preview.added == 0, lines: lines)
-                self.check(Sheet(States.restore(.preview(preview, isChanged: isChanged))), "Restore from iCloud", message,
-                           .preview(content, isChanged: isChanged), buttons, line: line)
+                self.check(Sheet(States.restore(.preview(preview, changedLibrary: isChanged ? library : nil))), "Restore from iCloud",
+                           message, .preview(content, changedLibrary: isChanged ? shown : nil), buttons, line: line)
             }
         }
         check(.init(added: 14), message: nil, added: "14 credentials", [], [.cancel, .restore(isEnabled: true, replaces: false)])
@@ -201,8 +204,8 @@ extension SyncRecoveryPresentationTests {
     func testTheAuthenticationIsSaidWhereItWasAskedFor() {
         for (busy, failed) in [
             (Sheet(States.remove { $0.isAuthenticating = true }), Sheet(States.remove { $0.failure = .authenticationFailed })),
-            (Sheet(States.restore(.preview(States.preview, isChanged: false), isAuthenticating: true)),
-             Sheet(States.restore(.preview(States.preview, isChanged: false), .authenticationFailed))),
+            (Sheet(States.restore(.preview(States.preview), isAuthenticating: true)),
+             Sheet(States.restore(.preview(States.preview), .authenticationFailed))),
         ] {
             XCTAssertTrue(busy.isBusy)
             XCTAssertEqual(busy.feedback, Line(text: "Waiting for system authentication…", isWarning: false))
@@ -289,7 +292,7 @@ extension SyncRecoveryPresentationTests {
             var texts: [String] = switch sheet.content {
             case .none, .working, .newKey, .keyEntry: []
             case .removal(let removal): removal.added.compactMap(\.title) + (removal.clearedKey.map { [$0] } ?? [])
-            case .library(let lists, let lastActive): lists.compactMap(\.title) + [lastActive]
+            case .library(let library): library.macs.compactMap(\.title) + [library.lastActive]
             case .preview(let preview, _): [preview.added] + preview.lines
             }
             texts += [sheet.title, sheet.message, sheet.feedback?.text].compactMap { $0 }

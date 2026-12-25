@@ -128,6 +128,24 @@ final class SyncSettingsFirstRunTests: SyncSettingsJoinTestCase {
         }
     }
 
+    func testAFirstRunWishEndsWhenThisMacIsAMember() async throws {
+        for wish in Wish.allCases {
+            try await startAsMembers()
+            if wish == .restore {
+                b.mac.vault.deviceAccess.invalidateAccount()
+                b.devices.updateSync()
+                try await until("the account is being checked") { if case .waiting = self.b.state { true } else { false } }
+            }
+            let (page, navigation) = try firstRun()
+            try await click(wish, page, navigation)
+            try await until("the wish ends") { !page.model.wantsToJoin && !page.model.wantsToRestore }
+            try b.mac.vault.endSyncOnThisMac()
+            b.sync.compare()
+            try await until("this Mac has left") { page.values.state == .ended(.left) }
+            XCTAssertTrue(hasNoSheet(page))
+        }
+    }
+
     /// The person comes back to the first-run page while the button is off, and clicks the other link.
     func testTheLastClickCounts() async throws {
         for (first, last) in [(Wish.join, Wish.restore), (.restore, .join)] {

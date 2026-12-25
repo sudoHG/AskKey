@@ -779,6 +779,8 @@ The sentence on undecided changes is left out without any. An open Join sheet go
 | restored | Restored | 已恢复 |
 | after | Restored. Delete the old library from iCloud? | 已恢复。要从 iCloud 删除旧凭证库吗？ |
 
+When a preview has changed, the sheet shows the library's Macs and their last activity again, between *Something changed* and the counts.
+
 **What ends a flow**
 
 | Flow | Its sheet, its question or the page closes | The management session ends | A relaunch |

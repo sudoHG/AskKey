@@ -44,11 +44,15 @@ extension SyncSettingsViewModel {
         if !window.hasCompletedOnboarding { window.completeOnboarding(enableLaunchAtLogin: window.onboardingLaunchAtLoginEnabled) }
     }
 
-    /// For a wish to join or to restore: whether the group's buttons are on, or something stands there that has begun. Nil
-    /// without a wish, and as long as neither is so.
+    /// A wish waits for the group's buttons, unless something has begun or this Mac is already a member.
     var canStartNow: Bool? {
         guard wantsToJoin || wantsToRestore, let window else { return nil }
-        for row in SyncSettingsPresentation(values(in: window)).rows {
+        let values = values(in: window)
+        switch values.state {
+        case .running, .waiting: return false
+        default: break
+        }
+        for row in SyncSettingsPresentation(values).rows {
             switch row {
             case .start(isEnabled: true, beside: _): return true
             case .begun: return false

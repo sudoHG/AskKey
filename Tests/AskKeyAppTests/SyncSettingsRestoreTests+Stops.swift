@@ -111,7 +111,6 @@ extension SyncSettingsRestoreTests {
                 if step == .offer, ending == .account {
                     XCTAssertEqual(page.restore, Self.offer, "it is still this Mac's to make")
                     page.model.closeRestoreSheet()
-                    page.model.closeRecoveryKey()
                 }
                 try await until("the sheet closes: \(name)") { page.isWithoutSheet }
                 XCTAssertNil(page.stage, name)
@@ -152,7 +151,7 @@ extension SyncSettingsRestoreTests {
             switch step {
             case .key, .reading: stage = .key(nil)
             case .library: stage = .library(try XCTUnwrap(page.library, name))
-            case .preview, .prompt, .readingAgain: stage = .preview(Self.counts, isChanged: false)
+            case .preview, .prompt, .readingAgain: stage = .preview(Self.counts)
             case .founding, .stopped, .offer: stage = .foundingStopped
             }
             let values = SyncRestoreValues(stage: stage, failure: step.isTried ? Self.offline : nil)
@@ -196,7 +195,7 @@ extension SyncSettingsRestoreTests {
         page.restoring.open(written.groupedText)
         try await until("the library is there") { page.library != nil }
         page.restoring.review()
-        let preview = SyncRestoreValues(stage: .preview(Self.counts, isChanged: false))
+        let preview = SyncRestoreValues(stage: .preview(Self.counts))
         app.script.duringAuthentication = {
             page.restoring.cancel()
             for _ in 0..<200 where !Task.isCancelled { await Task.yield() }
@@ -226,20 +225,21 @@ extension SyncSettingsRestoreTests {
     /// What is being replaced is replaced, also without the sheet. Until then no other restore begins, and then the window knows
     /// how many credentials there are, on whichever page it is.
     func testTheSheetClosesWhileItReplaces() async throws {
-        for endsSession in [false, true] {
-            let name = "the session ends: \(endsSession)"
+        for (endsSession, committed) in [(false, false), (true, false), (true, true)] {
+            let name = "the session ends: \(endsSession), committed: \(committed)"
             try await startOver()
             let a = try await library()
             try a.create("SYNTHETIC-TWO")
             try await a.sync()
-            let page = try await open(), app = app!, keys = app.mac.library.keys
+            let app = try await openApp(empty: endsSession), page = try await open(), keys = app.mac.library.keys
             page.window.refreshCredentialSummary()
-            XCTAssertEqual(page.window.onboardingCredentialCount, 1, name)
+            XCTAssertEqual(page.window.onboardingCredentialCount, endsSession ? 0 : 1, name)
             try await openLibrary(page)
             page.restoring.review()
-            keys.afterDeviceSave = {
-                guard $0 == .syncAllowRemote else { return }
-                keys.afterDeviceSave = nil
+            nonisolated(unsafe) let vault = app.mac.vault
+            @Sendable func close() {
+                // The key store still holds the vault's recursive lock on this thread.
+                if endsSession { vault.endManagementSession() }
                 DispatchQueue.main.sync { MainActor.assumeIsolated {
                     XCTAssertEqual(page.restore, SyncRestoreValues(stage: .replacing), name)
                     if endsSession { page.window.hasManagementSession = false } else { page.restoring.close() }
@@ -247,12 +247,31 @@ extension SyncSettingsRestoreTests {
                     XCTAssertEqual(page.canStart, false, name)
                 } }
             }
+            if !committed {
+                keys.afterDeviceSave = {
+                    guard $0 == .syncAllowRemote else { return }
+                    keys.afterDeviceSave = nil
+                    close()
+                }
+            }
+            let observer = NotificationCenter.default.addObserver(forName: .askKeyCredentialSnapshotDidChange, object: nil, queue: nil) { _ in
+                if committed, (try? vault.syncBinding())??.founder != nil { close() }
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
             page.restoring.restore()
-            try await until("it has ended: \(name)") { app.devices.syncRestore == nil && page.window.onboardingCredentialCount == 2 }
+            let replaced = !endsSession || committed
+            try await until("it has ended: \(name)") {
+                app.devices.syncRestore == nil && page.window.onboardingCredentialCount == (replaced ? 2 : 0)
+            }
             XCTAssertTrue(page.isWithoutSheet, name)
-            XCTAssertEqual(try app.mac.credentials.count, 2, name)
+            if endsSession { try vault.beginManagementSession(using: .allow) }
+            XCTAssertEqual(try app.mac.credentials.count, replaced ? 2 : 0, name)
             XCTAssertEqual(server.libraries, [Mac.libraryID], name)
             page.window.hasManagementSession = true
+            guard replaced else {
+                XCTAssertNil(try vault.syncBinding(), name)
+                continue
+            }
             try await until("the group has it: \(name)") { page.values.begun == Self.founding() }
             XCTAssertNil(page.window.errorMessage, name)
         }
