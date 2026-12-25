@@ -109,6 +109,9 @@ extension SyncPipelineTests {
             try await a.coordinator.refresh()
             XCTAssertEqual(try a.vault.syncCredentialsToChange().count, 0)
             if loses {
+                // The App stops before it has heard of it, so the order still runs.
+                try a.vault.orderSyncRemoval(.init(target: b.admission, exposure: .replacedOrReset),
+                                             binding: XCTUnwrap(a.vault.syncBinding()?.id))
                 a.transport.failNext(.send, with: .timedOut, after: 1)
                 await assertThrows(SyncTransportError.timedOut) { try await a.remove(b.admission) }
                 XCTAssertEqual(try a.vault.syncHolds(), [])
