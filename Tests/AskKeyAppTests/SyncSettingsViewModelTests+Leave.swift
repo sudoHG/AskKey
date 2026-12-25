@@ -52,7 +52,7 @@ extension SyncSettingsViewModelTests {
     func assertItHasLeft(_ a: SyncServicesMac, _ page: SyncTestPage, _ c: Mac, says: Bool = true, prompts: Int = 1, _ name: String = "",
                          line: UInt = #line) async throws {
         try await until("it has left: \(name)", line: line) { page.values.state == .ended(.left) && page.question == nil && page.leaving == .idle }
-        XCTAssertEqual(page.rows.last, .start(isEnabled: true), name, line: line)
+        XCTAssertEqual(page.canStart, true, name, line: line)
         XCTAssertEqual(a.script.authenticationReasons, .init(repeating: "leave sync", count: prompts), name, line: line)
         try await c.coordinator.refresh()
         let chain = try await c.pass.chain

@@ -77,6 +77,8 @@ class SyncSettingsJoinTestCase: SyncMergeFlowTestCase {
 }
 
 extension SyncTestPage {
+    /// Whether the buttons are on that begin something. Nil unless their row is the last one.
+    var canStart: Bool? { if case .start(let isEnabled, _)? = rows.last { isEnabled } else { nil } }
     var join: SyncJoinValues? { model.joinValues }
     var plan: SyncMergePlanValues? { if case .plan(let plan, _)? = join?.stage { plan } else { nil } }
     /// **Merge**, until it has returned.

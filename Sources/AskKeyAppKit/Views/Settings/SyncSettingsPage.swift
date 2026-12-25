@@ -31,8 +31,9 @@ struct SyncSettingsVisit: ViewModifier {
 
     private func visited(_ content: Content) -> some View {
         let model = VaultViewModel.syncSettingsModel, isJoining = model?.joinValues != nil
-        // One sheet for them, so that an Add or a Remove goes on to the recovery key without closing.
+        // One sheet for them, so that an Add, a Remove or a restore goes on to the recovery key without closing.
         let isAdding = model?.addValues != nil || model?.removeValues != nil || model?.recoveryKeyStage != nil
+            || model?.restoreValues != nil || model?.restoreFork != nil
         return content
             .onAppear { model?.pageOpened(in: vault) }
             .onDisappear { model?.pageClosed() }
@@ -46,11 +47,13 @@ struct SyncSettingsVisit: ViewModifier {
     }
 }
 
-/// An Add, a Remove, and the recovery key.
+/// An Add, a Remove, a restore, and the recovery key.
 struct SyncSheetContent: View {
     private enum Screen: Equatable {
         case add(SyncAddValues)
         case remove(SyncRemoveValues)
+        case restore(SyncRestoreValues)
+        case restoreFork(SyncChooserSheet.Content)
         case recoveryKey(SyncRecoveryKeyStage)
 
         /// Nothing keeps a new key.
@@ -58,7 +61,8 @@ struct SyncSheetContent: View {
             switch self {
             case .recoveryKey(.key): nil
             case .remove(let values): if case .recoveryKey(.key) = values.stage { nil } else { self }
-            case .add, .recoveryKey: self
+            case .restore(let values): if case .recoveryKey(.key) = values.stage { nil } else { self }
+            case .add, .restoreFork, .recoveryKey: self
             }
         }
     }
@@ -70,18 +74,31 @@ struct SyncSheetContent: View {
     @State private var size = CGSize.zero
 
     var body: some View {
-        let open = model.addValues.map(Screen.add) ?? model.removeValues.map(Screen.remove) ?? model.recoveryKeyStage.map(Screen.recoveryKey)
-        let last = open == nil ? shown : open?.withoutKey
+        let open = open, last = open == nil ? shown : open?.withoutKey
         Group {
             switch open ?? shown {
             case .add(let values): SyncAddSheet(values: values, actions: model.addActions)
             case .remove(let values): SyncRemoveSheet(values: values, actions: model.removeActions)
+            case .restore(let values):
+                SyncRestoreSheet(values: values, actions: model.restoreActions)
+                    .sheet(item: Binding(get: { model.restoreSheet?.export }, set: { if $0 == nil { model.closeExport() } })) { export in
+                        BackupExportSheet(flow: export) { model.closeExport() }
+                    }
+            case .restoreFork(let content):
+                SyncChooserSheet(content: content, isChoosing: false, isInRestore: true, choose: { model.chooseRestoreList($0) },
+                                 close: { model.closeRestoreSheet() })
             case .recoveryKey(let stage): SyncRecoveryKeySheet(stage: stage, actions: model.recoveryKeyActions)
             case nil: Color.clear.frame(width: size.width, height: size.height)
             }
         }
         .onChange(of: last, initial: true) { shown = last }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+    }
+
+    /// The restore has the recovery key in its own sheet.
+    private var open: Screen? {
+        model.addValues.map(Screen.add) ?? model.removeValues.map(Screen.remove) ?? model.restoreValues.map(Screen.restore)
+            ?? model.restoreFork.map(Screen.restoreFork) ?? model.recoveryKeyStage.map(Screen.recoveryKey)
     }
 }
 

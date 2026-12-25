@@ -178,7 +178,7 @@ extension SyncSettingsViewModelTests {
         page.model.actions.cancelBegun()
         page.model.actions.cancelBegun()
         try await until("it is gone") { page.values.state == .noLibrary && page.values.begun == nil }
-        XCTAssertEqual(page.rows.last, .start(isEnabled: true))
+        XCTAssertEqual(page.canStart, true)
         XCTAssertEqual(a.prompts, 0)
         XCTAssertNil(page.window.errorMessage)
     }

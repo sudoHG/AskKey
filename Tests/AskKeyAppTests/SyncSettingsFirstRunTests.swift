@@ -5,8 +5,37 @@ import SwiftUI
 import XCTest
 @testable import AskKeyAppKit
 
-/// **Join a Synced Library…** on the first-run page of B: Settings opens at the sync group, and the sheet by itself, once.
+/// **Join a Synced Library…** and **Restore from iCloud…** on the first-run page of B: Settings opens at the sync group, and the
+/// sheet by itself, once.
 final class SyncSettingsFirstRunTests: SyncSettingsJoinTestCase {
+    /// What the person has clicked.
+    @MainActor
+    private enum Wish: CaseIterable {
+        case join, restore
+
+        var link: String {
+            switch self {
+            case .join: "welcome-join-library"
+            case .restore: "welcome-restore-icloud"
+            }
+        }
+
+        func click(_ page: SyncTestPage, _ navigation: ManagementNavigation) async {
+            switch self {
+            case .join: await page.model.joinFromFirstRun(in: page.window, navigation)
+            case .restore: await page.model.restoreFromFirstRun(in: page.window, navigation)
+            }
+        }
+
+        /// Its sheet is open, and no other.
+        func isOpen(_ page: SyncTestPage) -> Bool {
+            page.join == (self == .join ? SyncJoinValues(stage: .link(nil)) : nil)
+                && page.restore == (self == .restore ? SyncRestoreValues(stage: .key(nil)) : nil)
+        }
+
+        func cancel(_ page: SyncTestPage) { if self == .join { page.model.joinActions.cancel() } else { page.restoring.cancel() } }
+    }
+
     /// B's window as it is on the first-run page, or on the one of an empty library.
     private func firstRun(isFirst: Bool = true) throws -> (SyncTestPage, ManagementNavigation) {
         let page = try SyncTestPage(b)
@@ -17,72 +46,101 @@ final class SyncSettingsFirstRunTests: SyncSettingsJoinTestCase {
     }
 
     /// The click, and Settings opens.
-    private func click(_ page: SyncTestPage, _ navigation: ManagementNavigation, line: UInt = #line) async throws {
-        await page.model.joinFromFirstRun(in: page.window, navigation)
+    private func click(_ wish: Wish = .join, _ page: SyncTestPage, _ navigation: ManagementNavigation, line: UInt = #line) async throws {
+        await wish.click(page, navigation)
         XCTAssertEqual(navigation.route, .settings, line: line)
         page.model.pageOpened(in: page.window)
         try await until("the page has read", line: line) { page.values.state != .undetermined }
     }
 
-    /// Another pairing, which keeps the group's button off until it is over.
+    private func hasNoSheet(_ page: SyncTestPage) -> Bool { page.join == nil && page.isWithoutSheet }
+
+    /// Another pairing, which keeps the group's buttons off until it is over.
     private func startOther() throws -> SyncEnrollmentPairing {
         try manage()
         return try b.devices.beginSyncPairing()
     }
 
-    func testWhereItIsOffered() {
-        for state in [SyncServicesState.undetermined, .noLibrary, .unfinished, .ended(.left), .ended(.removed), .ended(.reset), .ended(.notAdded)] {
+    func testWhereTheyAreOffered() {
+        let ended = [SyncBindingPayload.State.left, .removed, .reset, .notAdded].map(SyncServicesState.ended)
+        for state in [.undetermined, .noLibrary] + ended {
             XCTAssertTrue(SyncSettingsViewModel.isOfferedAtFirstRun(in: state), "\(state)")
+            XCTAssertTrue(SyncSettingsViewModel.offersRestoreAtFirstRun(in: state), "\(state)")
         }
         for state in [SyncServicesState.running(nil), .waiting(.noAccount), .waiting(.accountChanged), .storageUnavailable, .unreadable] {
             XCTAssertFalse(SyncSettingsViewModel.isOfferedAtFirstRun(in: state), "\(state)")
+            XCTAssertFalse(SyncSettingsViewModel.offersRestoreAtFirstRun(in: state), "\(state)")
         }
+        // The join, or the founding, that has begun is there to go on with.
+        XCTAssertTrue(SyncSettingsViewModel.isOfferedAtFirstRun(in: .unfinished))
+        XCTAssertFalse(SyncSettingsViewModel.offersRestoreAtFirstRun(in: .unfinished))
     }
 
     func testTheSheetOpensOnce() async throws {
-        for isFirst in [true, false] {
-            let name = "onboarding: \(isFirst)"
-            try await start()
-            let (page, navigation) = try firstRun(isFirst: isFirst)
-            page.answers = [.cancelled]
-            await page.model.joinFromFirstRun(in: page.window, navigation)
-            XCTAssertEqual(navigation.route, .library, "a cancelled authentication changes nothing: \(name)")
-            XCTAssertEqual(page.window.hasCompletedOnboarding, !isFirst, name)
-            XCTAssertFalse(page.window.hasManagementSession, name)
-            XCTAssertNil(page.window.errorMessage, name)
+        for wish in Wish.allCases {
+            for isFirst in [true, false] {
+                let name = "\(wish), onboarding: \(isFirst)"
+                try await start()
+                let (page, navigation) = try firstRun(isFirst: isFirst)
+                page.answers = [.cancelled]
+                await wish.click(page, navigation)
+                XCTAssertEqual(navigation.route, .library, "a cancelled authentication changes nothing: \(name)")
+                XCTAssertEqual(page.window.hasCompletedOnboarding, !isFirst, name)
+                XCTAssertFalse(page.window.hasManagementSession, name)
+                XCTAssertNil(page.window.errorMessage, name)
 
-            try await click(page, navigation)
-            XCTAssertEqual(page.reasons.count, 2, name)
-            XCTAssertEqual(page.window.settingsEntryState, .management, name)
-            XCTAssertEqual(page.launches, isFirst ? [false] : [], "the page of an empty library has no switch: \(name)")
-            try await until("the sheet is open: \(name)") { page.join == SyncJoinValues(stage: .link(nil)) }
-            page.model.joinActions.cancel()
-            await settle(b)
-            XCTAssertNil(page.join, name)
-            page.model.pageClosed()
-            page.model.pageOpened(in: page.window)
-            await settle(b)
-            XCTAssertNil(page.join, "not at a later visit: \(name)")
+                try await click(wish, page, navigation)
+                XCTAssertEqual(page.reasons.count, 2, name)
+                XCTAssertEqual(page.window.settingsEntryState, .management, name)
+                XCTAssertEqual(page.launches, isFirst ? [false] : [], "the page of an empty library has no switch: \(name)")
+                try await until("the sheet is open: \(name)") { wish.isOpen(page) }
+                wish.cancel(page)
+                await settle(b)
+                XCTAssertTrue(hasNoSheet(page), name)
+                page.model.pageClosed()
+                page.model.pageOpened(in: page.window)
+                await settle(b)
+                XCTAssertTrue(hasNoSheet(page), "not at a later visit: \(name)")
+            }
         }
     }
 
     /// It waits for the button, as long as the page and the management session last.
     func testTheSheetWaitsForTheButton() async throws {
         let ends: [((SyncTestPage) -> Void)?] = [nil, { $0.model.pageClosed() }, { $0.window.hasManagementSession = false }]
-        for (index, end) in ends.enumerated() {
+        for wish in Wish.allCases {
+            for (index, end) in ends.enumerated() {
+                let name = "\(wish), \(index)"
+                try await start()
+                let other = try startOther(), (page, navigation) = try firstRun()
+                try await click(wish, page, navigation)
+                try await until("the button is off: \(name)") { page.canStart == false }
+                XCTAssertTrue(hasNoSheet(page), name)
+                end?(page)
+                await settle(b)
+                page.window.hasManagementSession = true
+                if end != nil { page.model.pageOpened(in: page.window) }
+                other.finish()
+                try await until("the button is on: \(name)") { page.canStart == true }
+                await settle(b)
+                XCTAssertTrue(end == nil ? wish.isOpen(page) : hasNoSheet(page), name)
+            }
+        }
+    }
+
+    /// The person comes back to the first-run page while the button is off, and clicks the other link.
+    func testTheLastClickCounts() async throws {
+        for (first, last) in [(Wish.join, Wish.restore), (.restore, .join)] {
             try await start()
             let other = try startOther(), (page, navigation) = try firstRun()
-            try await click(page, navigation)
-            try await until("the button is off: \(index)") { page.rows.last == .start(isEnabled: false) }
-            XCTAssertNil(page.join, "\(index)")
-            end?(page)
-            await settle(b)
-            page.window.hasManagementSession = true
-            if end != nil { page.model.pageOpened(in: page.window) }
+            try await click(first, page, navigation)
+            try await until("the button is off: \(last)") { page.canStart == false }
+            try await click(last, page, navigation)
             other.finish()
-            try await until("the button is on: \(index)") { page.rows.last == .start(isEnabled: true) }
+            try await until("its sheet is open: \(last)") { last.isOpen(page) }
+            last.cancel(page)
             await settle(b)
-            XCTAssertEqual(page.join, end == nil ? SyncJoinValues(stage: .link(nil)) : nil, "\(index)")
+            XCTAssertTrue(hasNoSheet(page), "\(last)")
         }
     }
 
@@ -136,7 +194,11 @@ final class SyncSettingsFirstRunTests: SyncSettingsJoinTestCase {
     /// A new Mac: nobody has opened its library, and the window is there before the device services. The click brings the
     /// group all the same.
     func testTheFirstLaunch() async throws {
-        let c = services(on: try mac("C"))
+        for (wish, name) in zip(Wish.allCases, ["C", "D"]) { try await launchAndClick(wish, on: name) }
+    }
+
+    private func launchAndClick(_ wish: Wish, on name: String) async throws {
+        let c = services(on: try mac(name))
         c.mac.vault.lock()
         await c.launch()
         // Another pairing keeps the button off, so no sheet opens over a window that nobody sees.
@@ -158,20 +220,22 @@ final class SyncSettingsFirstRunTests: SyncSettingsJoinTestCase {
             }
         }
         XCTAssertNotNil(element("welcome-restore-backup"))
-        XCTAssertNil(element("welcome-join-library"), "there are no device services")
+        for wish in Wish.allCases { XCTAssertNil(element(wish.link), "there are no device services") }
         DeviceServicesHost.install(c.devices)
         defer { DeviceServicesHost.install(nil) }
-        try await until("the services are there") { element("welcome-join-library") != nil }
+        try await until("the services are there") { Wish.allCases.allSatisfy { element($0.link) != nil } }
         XCTAssertEqual(c.state, .undetermined)
 
-        try XCTUnwrap(element("welcome-join-library")).perform(NSSelectorFromString("accessibilityPerformPress"))
+        try XCTUnwrap(element(wish.link)).perform(NSSelectorFromString("accessibilityPerformPress"))
         try await until("Settings has the group") { element("settings-sync-intro") != nil }
         XCTAssertEqual(c.state, .noLibrary)
         try await until("the page is at the group") { Self.offset(of: content) > 300 }
         XCTAssertNil(window.errorMessage)
         let model = try XCTUnwrap(VaultViewModel.syncSettingsModel)
-        XCTAssertTrue(model.wantsToJoin)
+        XCTAssertEqual(model.wantsToJoin, wish == .join)
+        XCTAssertEqual(model.wantsToRestore, wish == .restore)
         XCTAssertNil(model.joinValues)
+        XCTAssertNil(model.restoreSheet)
         model.pageClosed()
     }
 
@@ -203,13 +267,17 @@ final class SyncSettingsFirstRunTests: SyncSettingsJoinTestCase {
         try await beginWaiting()
         let (page, navigation) = try firstRun()
         XCTAssertTrue(page.model.isOfferedAtFirstRun)
-        try await click(page, navigation)
-        try await until("the group has it") { page.join(.waiting(.add)) }
-        await settle(b)
-        XCTAssertNil(page.join)
+        XCTAssertFalse(page.model.offersRestoreAtFirstRun)
+        for wish in Wish.allCases {
+            // Before the services have started, both links are there.
+            try await click(wish, page, navigation)
+            try await until("the group has it") { page.join(.waiting(.add)) }
+            await settle(b)
+            XCTAssertTrue(hasNoSheet(page), "\(wish)")
+        }
         await page.model.cancelBegun()
-        try await until("another one can begin") { page.rows.last == .start(isEnabled: true) }
+        try await until("another one can begin") { page.canStart == true }
         await settle(b)
-        XCTAssertNil(page.join)
+        XCTAssertTrue(hasNoSheet(page))
     }
 }

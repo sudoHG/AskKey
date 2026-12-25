@@ -54,10 +54,10 @@ extension SyncSettingsViewModel {
 
     /// What the group shows beside the members. Whatever has no flow yet is not among the flows, and no button is drawn for it.
     var libraryValues: SyncLibraryValues {
-        let connected: Set<SyncGroupFlow> = [.eraseLocalData, .remove, .leave, .startOver, .deleteLibrary]
+        let connected: Set<SyncGroupFlow> = [.restore, .eraseLocalData, .remove, .leave, .startOver, .deleteLibrary]
         return SyncLibraryValues(flows: flows == nil ? connected : connected.union([.recoveryKey]), recoveryKey: currentRecoveryKey,
                                  offersRecoveryKey: offersRecoveryKey, removals: removals, departures: departures,
-                                 undecidedCount: undecidedCount, question: question)
+                                 undecidedCount: undecidedCount, oldLibrary: oldLibrary, question: question ?? oldLibraryQuestion)
     }
 
     /// The one that the last status has. After a statement that is a moment old.
@@ -126,10 +126,11 @@ extension SyncSettingsViewModel {
     /// Whatever opens a sheet or a question asks this first. A question that is still open closes as with **Cancel**.
     func mayOpen() -> Bool {
         guard sheet == nil, joinSheet == nil, removeSheet == nil, recoveryKeyStage == nil, question?.isActing != true else { return false }
+        guard restoreSheet == nil, oldLibraryQuestion?.isActing != true else { return false }
         closeRecoveryKey()
         cancelLeave()
         closeLibraryQuestion()
-        departureAnswer = nil
+        (departureAnswer, oldLibraryAnswer) = (nil, nil)
         return true
     }
 
@@ -158,6 +159,9 @@ extension SyncSettingsViewModel {
 
     /// In the sheet of the Remove, which goes on to this one.
     func offerRecoveryKeyAfterRemoving() { recoveryKeyStep = RecoveryKeyStep(.offerAfterRemoving(lastKey?.statement)) }
+
+    /// In the sheet of the restore, which goes on with this one.
+    func offerRecoveryKeyAfterRestoring() { if offersRecoveryKey { recoveryKeyStep = RecoveryKeyStep(.offer) } }
 
     /// `statement` had set the key that the person saw.
     func replaceRecoveryKey(_ statement: SyncDigest, removing mac: SyncDigest, exposure: SyncStatement.Exposure) {
@@ -218,7 +222,10 @@ extension SyncSettingsViewModel {
         case .leaveAnyway: leaveWithoutUnsent()
         case .leaveHereOnly: endSyncHere()
         case .answerDeparture(let mac, let exposure): answerDeparture(mac, exposure)
-        case .restore, .eraseLocalData, .keepOldLibrary, .deleteOldLibrary: break
+        case .restore: restoreFromICloud()
+        case .keepOldLibrary: Task { await keepOldLibrary() }
+        case .deleteOldLibrary: deleteOldLibrary()
+        case .eraseLocalData: break
         }
     }
 
@@ -263,7 +270,11 @@ extension SyncSettingsViewModel {
     /// **Later**, in the sheet and in the group. The person can still create one.
     func declineRecoveryKey() async {
         if recoveryKeyStage == .offer { closeRecoveryKey() }
-        await act(.declineRecoveryKey) { [vault = sync.vault] in try await Self.offMain { try vault.endSyncRecoveryKeyOffer() } }
+        await act(.declineRecoveryKey) { [vault = sync.vault] in
+            try await Self.offMain { try vault.endSyncRecoveryKeyOffer() }
+            // The old library may have waited for this answer.
+            sync.readStatusAgain()
+        }
     }
 
     /// Typing keeps the session open.

@@ -149,6 +149,8 @@ struct SyncRestoreCounts: Equatable {
 }
 
 struct SyncRestoreActions {
+    /// The key as far as it is typed, which no value holds.
+    let type: (String) -> Void
     let open: (String) -> Void
     /// **Continue** with the library that the key opens.
     let review: () -> Void

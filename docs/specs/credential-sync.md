@@ -590,7 +590,7 @@ Per fetch:
   3. Find the chain. A Mac that left still knows the recovery public keys and the membership key. So it can save an envelope to this key with any membership key, and a copy of a statement with other envelopes, which the anchor does not cover, and without a valid signature. Therefore:
      - The membership key of every envelope that opens is tried on the statements.
      - A statement that sets this key is *anchored* only if the anchor verifies with the Found of its own ancestry, and the chain rule admits it there. Without one, the key doesn't open the library.
-     - What the ancestries of all anchored statements share is followed as if it were chosen, so nobody is asked about a fork before the anchor. The path stops at every fork after it, two anchored siblings included, and the person picks a side as in [Freeze and branch choice](#7-freeze-and-branch-choice).
+     - What the ancestries of all anchored statements share is followed as if it were chosen, so nobody is asked about a fork before the anchor. The path stops at every fork after it, two anchored siblings included, and the person picks a side of the same lists as in [Freeze and branch choice](#7-freeze-and-branch-choice), but in the restore's own sheet and without an authentication, because it changes nothing.
      - At the end of the path the library's recovery key must be the one that an anchored statement set. Otherwise it was replaced or removed, and the restore says on what day the statement that did so was signed. Without an envelope to an old key it just doesn't open.
      - A statement in a newer format ends the restore and asks for an update: it may have taken the key away.
      - Epoch keys come only from the recovery envelopes that a statement on the path issued.
@@ -608,6 +608,8 @@ Per fetch:
   Nothing is ever written to the old library, and this Mac never joins it, so its other Macs go on with it. The preview offers **Export Backup…** first. If nothing was missing or needed an update, the binding keeps the old library's ID and the names of its Macs, and this Mac offers to delete it from iCloud once nothing needs it any more: this Mac is a member of the new library, its last fetch was applied, everything here is sent, no record there is missing or needs a repair, and the new recovery key is saved, or the person has declined one. The offer names those Macs, because one that still uses that library loses its sync. Deleting takes a confirmation and system authentication, and the same is checked again right before, with the management session of that authentication; if the answer is lost, the list of the account's libraries says whether it is gone. Deleting it, keeping it or the end of the binding ends the offer.
 
   There is one restore or sync pairing at a time. It ends with its sheet, the management session or the account. A closed gate ends only the call that runs, and the key and the choices stay. A restore keeps the management session open while something runs, and for ten minutes after the person did something last.
+
+  The first-run page offers it where it offers **Join a Synced Library…** ([Joining and the merge plan](#2-joining-and-the-merge-plan)), but not while a founding or a join is unfinished. A click goes the same way, and the sheet that opens by itself is the restore's. So the system asks twice: for the management session, and before every credential here is replaced.
 
 #### 9. Where the gates apply
 
@@ -790,6 +792,14 @@ The sentence on undecided changes is left out without any. An open Join sheet go
 | Delete | It goes on once the system has authenticated the person. | The same, unless it still waits for its turn: then nothing is deleted. | The next fetch says what became of it. |
 
 While the system still asks, the end of the page is **Cancel** in every row.
+
+| Restore | Its sheet or the page closes | The management session ends | A relaunch |
+|---|---|---|---|
+| before the replacing | It ends, and nothing was replaced. | the same | Nothing is left of it. |
+| while it replaces | The credentials are replaced, and the founding waits, with **Continue**. | The same, unless the swap has not reached its transaction yet: then nothing was replaced. | Before the commit nothing was replaced; after it the founding waits. |
+| while it founds | The founding waits, with **Continue**. | the same | the same |
+
+The Delete of the old library goes on without the page once the system has authenticated the person; what became of it, the next status says.
 
 The recovery-key entry, typo and "doesn't open" strings reuse the backup import strings, and a stale editor the existing `credentialChanged` copy. What an old recovery key still opens goes in `SECURITY.md` (T17), not on screen. The glossary gains Synced library, Member, Recovery key (sync), Use Allow from other Macs and Credentials to Change.
 

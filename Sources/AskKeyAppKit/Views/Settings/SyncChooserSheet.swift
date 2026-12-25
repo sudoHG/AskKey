@@ -110,6 +110,8 @@ struct SyncChooserSheet: View {
 
     let content: Content
     let isChoosing: Bool
+    /// It stands in the sheet of a restore, which ends with it.
+    var isInRestore = false
     let choose: (SyncListChoice) -> Void
     let close: () -> Void
 
@@ -132,7 +134,7 @@ struct SyncChooserSheet: View {
         } actions: {
             Spacer(minLength: 0)
             if isChoosing { ProgressView().controlSize(.small) }
-            SyncSheetButton(title: "Close", identifier: "close", role: .cancel, action: close)
+            SyncSheetButton(title: isInRestore ? "Cancel" : "Close", identifier: isInRestore ? "cancel" : "close", role: .cancel, action: close)
         }
         .controlSize(.large)
         .interactiveDismissDisabled()

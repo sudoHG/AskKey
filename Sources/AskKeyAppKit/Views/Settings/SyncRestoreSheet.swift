@@ -29,7 +29,7 @@ struct SyncRestoreSheet: View {
     @ViewBuilder
     private func content(_ sheet: SyncRecoverySheetPresentation) -> some View {
         switch sheet.content {
-        case .keyEntry: RecoveryKeyField(entry: $key, submit: open)
+        case .keyEntry: RecoveryKeyField(entry: entry, submit: open)
         case .working: SyncWait(mac: nil)
         case .library(let macs, let lastActive):
             VStack(alignment: .leading, spacing: Theme.Spacing.md) {
@@ -60,6 +60,15 @@ struct SyncRestoreSheet: View {
             .font(Theme.Fonts.body)
             .foregroundStyle(Theme.text)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The actions get what the person types, and not that the field is cleared.
+    private var entry: Binding<String> {
+        Binding(get: { key }, set: { text in
+            guard text != key else { return }
+            key = text
+            actions.type(text)
+        })
     }
 
     private var typedKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }

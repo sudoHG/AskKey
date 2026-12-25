@@ -67,7 +67,7 @@ enum SyncRecoveryScreenStates {
 
     /// The group with only the buttons that the model has connected.
     private static func connected() -> [(name: String, values: SyncSettingsValues)] {
-        let flows: Set<SyncGroupFlow> = [.eraseLocalData, .remove, .recoveryKey, .leave, .startOver, .deleteLibrary]
+        let flows: Set<SyncGroupFlow> = [.restore, .eraseLocalData, .remove, .recoveryKey, .leave, .startOver, .deleteLibrary]
         func only(_ values: SyncSettingsValues) -> SyncSettingsValues {
             var values = values
             values.library?.flows = flows

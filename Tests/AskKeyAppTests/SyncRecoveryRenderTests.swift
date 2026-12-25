@@ -303,6 +303,8 @@ final class SyncRecoveryRenderTests: AppLanguageExperienceTestSupport {
             let sheet = SyncRestoreSheet(values: state.values, actions: .recording { performed.append($0) }, key: state.key)
             XCTAssertEqual(try press(identifiers, in: sheet), actions, "restore: \(name)")
         }
+        let chooser = Self.chooser(Self.choosers()[0].content) { performed.append($0) }
+        XCTAssertEqual(try press(["sync-use-list", "sync-cancel"], in: chooser), ["choose", "cancel"])
     }
 
     /// What the first screen of a Remove says and offers is not only in its values.
@@ -412,6 +414,20 @@ final class SyncRecoveryRenderTests: AppLanguageExperienceTestSupport {
 
     // MARK: Parts
 
+    /// A fork in the sheet of a restore. This Mac is on none of its lists.
+    private static func choosers() -> [(name: String, content: SyncChooserSheet.Content)] {
+        let lists = Base.lists(.init(branches: Base.fork.branches, ownAdmission: Base.digest(9)))
+        let failure = SyncFailure.refused(.device(.iCloudUnavailable)).notice
+        return [("two lists", nil), ("no connection", failure), ("a list changed", SyncConflictViewModel.changed)]
+            .map { ($0, .init(lists: lists, feedback: $1)) }
+    }
+
+    private static func chooser(_ content: SyncChooserSheet.Content,
+                                _ record: @escaping (String) -> Void = { _ in }) -> SyncChooserSheet {
+        SyncChooserSheet(content: content, isChoosing: false, isInRestore: true, choose: { _ in record("choose") },
+                         close: { record("cancel") })
+    }
+
     private func parts() -> [Renders.Part] {
         [
             ("ways-out", States.group().map { state in
@@ -427,6 +443,9 @@ final class SyncRecoveryRenderTests: AppLanguageExperienceTestSupport {
             }, true),
             ("restore", States.restoreScreens().map { state in
                 Screen(name: state.name, view: AnyView(SyncRestoreSheet(values: state.values, actions: .none, key: state.key)))
+            }, true),
+            ("restore-chooser", Self.choosers().map { name, content in
+                Screen(name: name, view: AnyView(Self.chooser(content)))
             }, true),
         ]
     }
@@ -454,7 +473,7 @@ extension SyncRestoreActions {
     static var none: Self { recording { _ in } }
 
     static func recording(_ record: @escaping (String) -> Void) -> Self {
-        Self(open: { record("open \($0)") }, review: { record("review") }, exportBackup: { record("export") },
+        Self(type: { _ in record("type") }, open: { record("open \($0)") }, review: { record("review") }, exportBackup: { record("export") },
              restore: { record("restore") }, cancel: { record("cancel") }, close: { record("close") }, recoveryKey: .recording(record))
     }
 }

@@ -1,6 +1,7 @@
 import Foundation
 
-/// **Join a Synced Library…** on the first-run page (credential-sync spec → Joining and the merge plan).
+/// **Join a Synced Library…** and **Restore from iCloud…** on the first-run page (credential-sync spec → Joining and the merge
+/// plan, Recovery key, rotation and restore).
 extension SyncSettingsViewModel {
     var isOfferedAtFirstRun: Bool { Self.isOfferedAtFirstRun(in: state) }
 
@@ -13,20 +14,40 @@ extension SyncSettingsViewModel {
         }
     }
 
-    /// A join needs the management session, which the first-run page has not opened. Without it nothing changes.
+    var offersRestoreAtFirstRun: Bool { Self.offersRestoreAtFirstRun(in: state) }
+
+    /// Nothing can be restored while something is unfinished.
+    static func offersRestoreAtFirstRun(in state: SyncServicesState) -> Bool { state != .unfinished && isOfferedAtFirstRun(in: state) }
+
     func joinFromFirstRun(in window: VaultViewModel, _ navigation: ManagementNavigation) async {
+        guard await unlock(window) else { return }
+        (wantsToJoin, wantsToRestore) = (true, false)
+        openGroup(in: window, navigation)
+    }
+
+    func restoreFromFirstRun(in window: VaultViewModel, _ navigation: ManagementNavigation) async {
+        guard await unlock(window) else { return }
+        (wantsToJoin, wantsToRestore) = (false, true)
+        openGroup(in: window, navigation)
+    }
+
+    /// Both need the management session, which the first-run page has not opened. Without it nothing changes.
+    private func unlock(_ window: VaultViewModel) async -> Bool {
         await window.unlockForManagement()
-        guard window.hasManagementSession else { return }
-        (wantsToJoin, opensAtGroup) = (true, true)
+        return window.hasManagementSession
+    }
+
+    private func openGroup(in window: VaultViewModel, _ navigation: ManagementNavigation) {
+        opensAtGroup = true
         navigation.route = .settings
         // The page of an empty library has no switch for it.
         if !window.hasCompletedOnboarding { window.completeOnboarding(enableLaunchAtLogin: window.onboardingLaunchAtLoginEnabled) }
     }
 
-    /// For a wish to join: whether the group's button is on, or something stands there that has begun. Nil without a wish, and
-    /// as long as neither is so.
-    var canJoinNow: Bool? {
-        guard wantsToJoin, let window else { return nil }
+    /// For a wish to join or to restore: whether the group's buttons are on, or something stands there that has begun. Nil
+    /// without a wish, and as long as neither is so.
+    var canStartNow: Bool? {
+        guard wantsToJoin || wantsToRestore, let window else { return nil }
         for row in SyncSettingsPresentation(values(in: window)).rows {
             switch row {
             case .start(isEnabled: true, beside: _): return true
@@ -37,11 +58,11 @@ extension SyncSettingsViewModel {
         return nil
     }
 
-    func settleWish(_ canJoin: Bool?, isManaging: Bool) {
-        if isManaging, canJoin == true {
-            joinLibrary()
-        } else if wantsToJoin, !isManaging || canJoin == false {
-            wantsToJoin = false
+    func settleWish(_ canStart: Bool?, isManaging: Bool) {
+        if isManaging, canStart == true {
+            if wantsToRestore { restoreFromICloud() } else { joinLibrary() }
+        } else if !isManaging || canStart == false, wantsToJoin || wantsToRestore {
+            (wantsToJoin, wantsToRestore) = (false, false)
         }
     }
 }

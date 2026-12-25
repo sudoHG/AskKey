@@ -12,7 +12,7 @@ import Foundation
 final class SyncSettingsViewModel {
     /// What runs, so that a second press of its button does nothing.
     enum Action: Hashable {
-        case cancelBegun, setAllowRemote, declineRecoveryKey, continueFounding
+        case cancelBegun, setAllowRemote, declineRecoveryKey, continueFounding, keepOldLibrary
         case dismiss(SyncSettingsActions.Dismissal)
     }
 
@@ -27,12 +27,14 @@ final class SyncSettingsViewModel {
         /// Where the flow for the recovery key stands. Neither its key nor what is typed of it.
         let recoveryKey: SyncRecoveryKeyFlow.Phase?
         let offersRecoveryKey: Bool
+        /// Where the restore stands. The key is not part of it.
+        let restore: SyncRestoreFlow.Phase?
         /// Where each Remove and a Leave stand.
         let removals: [SyncDigest: SyncRemovalState]
         let leaving: SyncLeavingState
         let deletion: SyncLibraryDeletionState
         let isManaging: Bool
-        let canJoin: Bool?
+        let canStart: Bool?
     }
 
     /// What one read of the vault brings.
@@ -53,6 +55,8 @@ final class SyncSettingsViewModel {
     @ObservationIgnored let enrollment: SyncEnrollmentMember
     @ObservationIgnored let join: SyncEnrollmentJoin
     @ObservationIgnored let clipboard: ClipboardController
+    /// For the backup before a restore.
+    @ObservationIgnored let backup: BackupOperations
     /// Whose page this is on: its credentials, its system prompt and its alert.
     @ObservationIgnored private(set) weak var window: VaultViewModel?
 
@@ -67,6 +71,8 @@ final class SyncSettingsViewModel {
     var usesAllowRemote = true
     /// The person comes from the first-run page to join. The sheet opens by itself, once (`SyncSettingsViewModel+FirstRun.swift`).
     var wantsToJoin = false
+    /// The same to restore.
+    var wantsToRestore = false
     /// For the same person the page has yet to scroll to the group. Only the page takes that back, also when it closes.
     @ObservationIgnored var opensAtGroup = false
     /// The sheet or the question for the recovery key, while it is open (`SyncSettingsViewModel+RecoveryKey.swift`). An Add goes
@@ -79,6 +85,10 @@ final class SyncSettingsViewModel {
     var departureAnswer: DepartureAnswer?
     /// What the person has pressed for a Start Over or a deletion of the library (`SyncSettingsViewModel+Library.swift`).
     var libraryStep: LibraryStep?
+    /// **Restore from iCloud…**, while its sheet is open, and the last answer about the library that it came from
+    /// (`SyncSettingsViewModel+Restore.swift`).
+    var restoreSheet: RestoreSheet?
+    var oldLibraryAnswer: OldLibraryAnswer?
     /// The state in which the person has confirmed a new recovery key. It still calls that one unsaved.
     var confirmedIn: SyncServicesState?
 
@@ -99,11 +109,11 @@ final class SyncSettingsViewModel {
     @ObservationIgnored private var mayAskAgain = false
 
     /// Nil in a build without CloudKit.
-    init?(_ devices: DevicesSettingsModel, clipboard: ClipboardController? = nil) {
+    init?(_ devices: DevicesSettingsModel, clipboard: ClipboardController? = nil, backup: BackupOperations = .live) {
         let coordinator = devices.coordinator
         guard let sync = coordinator.sync, let enrollment = coordinator.enrollment, let join = coordinator.syncJoin else { return nil }
         (self.devices, self.sync, self.enrollment, self.join) = (devices, sync, enrollment, join)
-        self.clipboard = clipboard ?? ClipboardController()
+        (self.clipboard, self.backup) = (clipboard ?? ClipboardController(), backup)
     }
 
     // MARK: Values
@@ -128,6 +138,7 @@ final class SyncSettingsViewModel {
         var values = SyncSettingsValues(state: reading == nil ? .undetermined : state, availability: devices.availability,
                                         account: devices.coordinator.account)
         values.isPairing = devices.coordinator.pairing != nil || devices.coordinator.syncPairing != nil
+            || devices.coordinator.syncRestore != nil
         if let reading {
             let members = reading.members
             (values.admissions, values.ownAdmission, values.behind) = (members.entries, members.ownAdmission, members.notUpdated)
@@ -179,6 +190,7 @@ final class SyncSettingsViewModel {
         (self.window, isOpen, followed, mayAskAgain) = (window, true, nil, true)
         // One that has ended since asks nothing.
         if leavingState == .idle { leaveStep = nil }
+        leaveOldLibrary()
         visits += 1
         follow(visits)
     }
@@ -187,10 +199,12 @@ final class SyncSettingsViewModel {
     /// does a join that this one has. What the system still asks is cancelled.
     func pageClosed() {
         // The last phase may hold a code.
-        (isOpen, followed, wantsToJoin, opensAtGroup) = (false, nil, false, false)
+        (isOpen, followed, wantsToJoin, wantsToRestore, opensAtGroup) = (false, nil, false, false, false)
         if sheet != nil { leaveSheet() }
         leaveJoinSheet()
         closeRemoveSheet()
+        closeRestoreSheet()
+        leaveOldLibrary()
         leaveTheLeave()
         closeLibraryQuestion()
         // The founding that the group shows asks too.
@@ -205,8 +219,8 @@ final class SyncSettingsViewModel {
         let now = withObservationTracking {
             Sources(state: state, enrollment: enrollment.state, phase: enrollment.pairing?.phase, join: join.state,
                     joinStage: joinValues?.stage, recoveryKey: recoveryKeyStep?.flow?.phase, offersRecoveryKey: offersRecoveryKey,
-                    removals: devices.coordinator.syncRemoval?.states ?? [:], leaving: leavingState,
-                    deletion: deletionState, isManaging: window?.hasManagementSession == true, canJoin: canJoinNow)
+                    restore: restoreSheet?.flow.phase, removals: devices.coordinator.syncRemoval?.states ?? [:], leaving: leavingState,
+                    deletion: deletionState, isManaging: window?.hasManagementSession == true, canStart: canStartNow)
         } onChange: { [weak self] in
             Task { @MainActor in self?.follow(visit) }
         }
@@ -215,8 +229,9 @@ final class SyncSettingsViewModel {
         sheet?.follow(now.phase)
         if now.isManaging { settleSheet() } else if sheet != nil { leaveSheet() }
         if now.isManaging { settleJoinSheet(at: now.joinStage, now.join) } else { leaveJoinSheet() }
-        settleWish(now.canJoin, isManaging: now.isManaging)
+        settleWish(now.canStart, isManaging: now.isManaging)
         if now.isManaging { settleRecoveryKey() } else { closeRemoveSheet() }
+        if now.isManaging { settleRestoreSheet() } else { closeRestoreSheet(); leaveOldLibrary() }
         if now.isManaging { settleLeave(after: before?.leaving) } else {
             cancelLeave()
             startOver?.cancelPrompt()

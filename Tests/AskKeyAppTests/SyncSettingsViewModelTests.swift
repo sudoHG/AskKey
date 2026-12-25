@@ -22,12 +22,12 @@ final class SyncTestPage {
     private(set) var launches: [Bool] = []
     var duringPrompt: (() async -> Void)?
 
-    init(_ mac: SyncServicesMac, decisions: SyncDecisionCalls = .none, idleLimit: TimeInterval = Vault.managementSessionIdleLimit) throws {
-        self.mac = mac
+    init(_ mac: SyncServicesMac, decisions: SyncDecisionCalls = .none, idleLimit: TimeInterval = Vault.managementSessionIdleLimit,
+         backup: BackupOperations = .live) throws {
         let vault = mac.mac.vault, defaults = try XCTUnwrap(UserDefaults(suiteName: "AskKeyTests.\(UUID().uuidString)"))
         var prompt: (String) async -> ManagementAuthenticationResult = { _ in .cancelled }, launch: (Bool) -> Void = { _ in }
         var mutations = CredentialWorkspaceMutations.readOnly { (try vault.listTextCredentials(), try vault.listRecycledTextCredentials(), [], false) }
-        mutations.syncDecisions = decisions
+        (mutations.syncDecisions, mutations.storedCredentialCount) = (decisions, { try vault.storedCredentialCount() })
         window = VaultViewModel(
             runtimeFileCleanupFailures: { false }, accessRecords: .empty, eraseLocalLibrary: { _, _, _ in }, unlockVault: { try vault.unlock() },
             beginManagementSession: { try vault.beginManagementSession(using: $0) },
@@ -35,9 +35,9 @@ final class SyncTestPage {
             loginItem: LoginItemController(isEnabled: { true }, setEnabled: { launch($0) }), managementSessionIdleLimit: idleLimit,
             agentAccessPolicyOperations: AgentAccessPolicyTestState().operations,
             credentialMutations: mutations)
-        (window.isLocked, window.hasManagementSession) = (false, true)
+        (self.mac, window.isLocked, window.hasManagementSession) = (mac, false, true)
         model = try XCTUnwrap(SyncSettingsViewModel(DevicesSettingsModel(coordinator: mac.devices),
-                                                    clipboard: ClipboardController(pasteboard: pasteboard)))
+                                                    clipboard: ClipboardController(pasteboard: pasteboard), backup: backup))
         prompt = { [weak self] in await self?.answer($0) ?? .cancelled }
         launch = { [weak self] in self?.launches.append($0) }
         window.reloadCredentials()
@@ -276,7 +276,7 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
                 await hold.release()
             }
             try await until("it is over: \(name)") { a.enrollment.state == .idle && later.values.begun == nil && later.values.state == .noLibrary }
-            XCTAssertEqual(later.rows.last, .start(isEnabled: true), name)
+            XCTAssertEqual(later.canStart, true, name)
             XCTAssertEqual(later.values.notices, [], "nothing is said: \(name)")
             XCTAssertEqual(a.prompts, 1, name)
             XCTAssertEqual(adds(in: result.libraryID), [], name)
@@ -348,7 +348,7 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
         await page.model.dismiss(.notice(joined))
         await page.model.dismiss(.end)
         try await until("nothing is left to say") { page.values.notices.isEmpty && page.values.isEndDismissed }
-        XCTAssertEqual(page.rows.last, .start(isEnabled: true))
+        XCTAssertEqual(page.canStart, true)
         XCTAssertEqual(page.rows.count, 2)
     }
 

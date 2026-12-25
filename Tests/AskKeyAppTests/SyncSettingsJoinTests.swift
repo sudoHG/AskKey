@@ -8,18 +8,16 @@ import XCTest
 /// **Join a Synced Library** and the group on the joining Mac, B (credential-sync spec → Mac App and copy). A's part is the
 /// test's. Synthetic values only.
 final class SyncSettingsJoinTests: SyncSettingsJoinTestCase {
-    private let startRow = SyncSettingsPresentation.Row.start(isEnabled: true)
-
     // MARK: The whole way
 
     func testAJoinFromTheLinkToTheLibrary() async throws {
         try await start()
         let page = try await open()
         page.pasteboard.setString("synthetic", forType: .string)
-        XCTAssertEqual(page.rows.last, startRow)
+        XCTAssertEqual(page.canStart, true)
         let code = try await exchange(page), codes = page.join?.stage
         XCTAssertTrue(page.values.isPairing)
-        XCTAssertEqual(page.rows.last, .start(isEnabled: false))
+        XCTAssertEqual(page.canStart, false)
         await page.model.enterMemberCode("12")
         XCTAssertEqual(page.join, SyncJoinValues(stage: try XCTUnwrap(codes), feedback: .pairing(.invalidCodeFormat)))
         await page.model.enterMemberCode(code == "000 000" ? "000001" : "000000")
@@ -304,7 +302,7 @@ final class SyncSettingsJoinTests: SyncSettingsJoinTestCase {
         try await beginCancelled()
         let page = try await open()
         XCTAssertTrue(page.join(.cancelled))
-        XCTAssertEqual(page.rows.last, startRow)
+        XCTAssertEqual(page.canStart, true)
         XCTAssertFalse(join.isWatched)
         page.model.actions.joinLibrary?()
         let hold = b.hold(.scanZone, ignoringCancel: true), earlier = join.pairing
@@ -357,7 +355,7 @@ final class SyncSettingsJoinTests: SyncSettingsJoinTestCase {
             }
             XCTAssertEqual(b.script.authenticationReasons.count, 4, "one press, one prompt: \(name)")
             XCTAssertEqual(page.rows.count, 2, name)
-            XCTAssertEqual(page.rows.last, startRow, name)
+            XCTAssertEqual(page.canStart, true, name)
             XCTAssertNil(page.window.errorMessage, name)
         }
     }
@@ -378,7 +376,7 @@ final class SyncSettingsJoinTests: SyncSettingsJoinTestCase {
             await hold.reached()
             await page.model.cancelBegun()
             XCTAssertTrue(page.join(step), "added: \(isAdded)")
-            XCTAssertEqual(page.rows.last, isAdded ? row("Cancelling…", .none) : startRow)
+            if isAdded { XCTAssertEqual(page.rows.last, row("Cancelling…", .none)) } else { XCTAssertEqual(page.canStart, true) }
             XCTAssertEqual(b.script.authenticationReasons.last, "cancel joining a synced library")
             await hold.release()
             if isAdded { try await until("B has left") { page.values.state == .ended(.left) } }
@@ -429,7 +427,7 @@ final class SyncSettingsJoinTests: SyncSettingsJoinTestCase {
         try await passUntil(page, .waiting(.library), stop: .libraryGone)
         XCTAssertEqual(page.rows.last, row("Getting the library…", stop: .libraryGone, .cancel))
         page.model.actions.cancelBegun()
-        try await until("nothing is left") { page.values.state == .noLibrary && page.rows.last == self.startRow }
+        try await until("nothing is left") { page.values.state == .noLibrary && page.canStart == true }
     }
 
     // MARK: Another account
@@ -485,7 +483,7 @@ final class SyncSettingsJoinTests: SyncSettingsJoinTestCase {
             let page = try await open()
             try await passToDeadline(5 * 60)
             try await until("the group says so") { page.rows.first == self.declined }
-            XCTAssertEqual(page.rows.last, startRow)
+            XCTAssertEqual(page.canStart, true)
             XCTAssertNil(page.join)
             page.model.pageClosed()
             try await relaunch()
@@ -500,7 +498,7 @@ final class SyncSettingsJoinTests: SyncSettingsJoinTestCase {
             later.window.errorMessage = nil
             try manage()
             later.model.actions.dismiss(.declined)
-            try await until("it is gone") { later.rows.count == 2 && later.rows.last == self.startRow }
+            try await until("it is gone") { later.rows.count == 2 && later.canStart == true }
             XCTAssertNil(later.window.errorMessage)
             later.model.pageClosed()
             try await relaunch()
@@ -573,7 +571,7 @@ final class SyncSettingsJoinTests: SyncSettingsJoinTestCase {
         try await until("nothing is left") { page.values.state == .noLibrary }
         await settle(b)
         XCTAssertEqual(page.rows.count, 2)
-        XCTAssertEqual(page.rows.last, startRow)
+        XCTAssertEqual(page.canStart, true)
         XCTAssertNil(page.values.declinedBy)
         XCTAssertNil(try b.mac.vault.syncBinding())
     }

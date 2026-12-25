@@ -9,7 +9,7 @@ import XCTest
 extension SyncSettingsViewModelTests {
     /// The sheet as the page has it, in a window as large as it wants to be.
     @MainActor
-    private final class Sheet {
+    final class Sheet {
         private let view: NSHostingView<SyncSheetContent>
         private let window: NSWindow
 
@@ -27,6 +27,18 @@ extension SyncSettingsViewModelTests {
             window.setContentSize(view.fittingSize)
             view.layoutSubtreeIfNeeded()
             return view.fittingSize
+        }
+
+        /// Types into the only field.
+        func type(_ text: String) throws {
+            _ = size
+            func fields(in view: NSView) -> [NSTextField] {
+                view.subviews.flatMap { [$0 as? NSTextField].compactMap { $0 } + fields(in: $0) }.filter(\.isEditable)
+            }
+            let field = try XCTUnwrap(fields(in: view).first)
+            XCTAssertTrue(window.makeFirstResponder(field))
+            try XCTUnwrap(field.currentEditor() as? NSTextView).insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            _ = size
         }
 
         var texts: [String] {
