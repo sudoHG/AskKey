@@ -118,6 +118,21 @@ final class ManagementAuthenticationProcessTests: AskKeyAppTestCase {
         }
     }
 
+    func testPackagedSubprocessAcceptsAndDescribesTheRecoveryKeyReasons() throws {
+        let reasons: [(ManagementAuthenticationAction, String, String)] = [
+            (.createRecoveryKey, "create a recovery key", "创建恢复密钥"),
+            (.replaceRecoveryKey, "replace the recovery key", "更换恢复密钥"),
+            (.removeRecoveryKey, "remove the recovery key", "移除恢复密钥"),
+        ]
+        for (action, english, chinese) in reasons {
+            XCTAssertTrue(ManagementAuthenticationSubprocess.accepts(reasonKey: action.reasonKey, argumentCount: 0))
+            for (language, reason) in [("en", english), ("zh-Hans", chinese)] {
+                let presentation = ManagementAuthenticationPresentation(reasonKey: action.reasonKey, language: language)
+                XCTAssertEqual(try describePackagedAuthentication(presentation: presentation).reason, reason)
+            }
+        }
+    }
+
     func testAuthenticationArgumentsRejectUnknownDuplicateAndMixedModes() {
         let presentation = ManagementAuthenticationPresentation(
             reasonKey: CredentialManagementCopy.manageReason,

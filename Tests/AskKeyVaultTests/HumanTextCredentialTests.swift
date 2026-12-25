@@ -292,6 +292,21 @@ final class HumanTextCredentialTests: XCTestCase {
         XCTAssertThrowsError(try vault.listTextCredentials())
     }
 
+    /// A person who reads and types a recovery key opens nothing else. That one has ended is final.
+    func testAKeyOnScreenKeepsTheManagementSessionOpen() throws {
+        let clock = TestClock(now: Date(timeIntervalSince1970: 1_000_000))
+        let vault = try makeHarness(now: clock.tick).vault
+        try vault.beginManagementSession(using: .allow)
+        for _ in 0..<3 {
+            clock.now.addTimeInterval(Vault.managementSessionIdleLimit - 30)
+            try vault.renewManagementSession()
+        }
+        XCTAssertTrue(vault.hasActiveManagementSession)
+        clock.now.addTimeInterval(Vault.managementSessionIdleLimit + 1)
+        XCTAssertThrowsError(try vault.renewManagementSession())
+        XCTAssertFalse(vault.hasActiveManagementSession)
+    }
+
     func testManagementSessionExpiresAfterFiveIdleMinutes() throws {
         let clock = TestClock(now: Date(timeIntervalSince1970: 1_000_000))
         let vault = try makeHarness(now: clock.tick).vault

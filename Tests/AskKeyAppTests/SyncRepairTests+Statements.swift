@@ -254,7 +254,7 @@ extension SyncRepairTests {
         for mac in macs { let count = try await mac.status.repairCount; XCTAssertEqual(count, 0) }
     }
 
-    /// The Mac that keeps the recovery envelope saves it again; the others have none to save.
+    /// Every member keeps the current recovery envelope, and the first one to miss it saves it again.
     func testTheRecoveryEnvelopeIsSavedAgain() async throws {
         let (macs, logs, _) = try await chain(), a = macs[0]
         let key = try SyncRecoveryKey(secret: Data(repeating: 5, count: 16), libraryID: Mac.libraryID)
@@ -263,7 +263,6 @@ extension SyncRepairTests {
             SyncChainDraft(body: .recovery(.set(key.publicKeys)), epochKeys: pass.keyring.epochKeys, recoveryKey: key)
         }
         let whole = try XCTUnwrap(server.records(in: Mac.libraryID).first { $0.name.hasPrefix("r_") }), name = whole.name
-        try a.vault.store.writeSyncTables { try $0.setState(.recoveryEnvelope, try XCTUnwrap(whole.body)) }
         try await assertSame(macs)
         for log in logs { log.clear() }
 
@@ -271,7 +270,7 @@ extension SyncRepairTests {
             server.deleteRecord(named: name, in: Mac.libraryID)
             if expires { server.expireChangeTokens(in: Mac.libraryID) }
             for mac in macs.reversed() + macs { try await mac.sync() }
-            XCTAssertEqual(logs.map { saves($0).flatMap { $0 }.map(\.text) }, [[name], []], "expires: \(expires)")
+            XCTAssertEqual(logs.map { saves($0).flatMap { $0 }.map(\.text) }, [[], [name]], "expires: \(expires)")
             XCTAssertEqual(server.records(in: Mac.libraryID).first { $0.name == name }?.body, whole.body)
             for log in logs { log.clear() }
             advance(macs, by: 3_600)
@@ -284,7 +283,7 @@ extension SyncRepairTests {
         try a.vault.ignoreSyncSetAsideRecords(using: .allow)
         try await a.sync()
         XCTAssertEqual(saves(logs[0]).flatMap { $0 }.map(\.text), [name])
-        // Without a key there is none to keep.
+        // Without a key there is none to keep, and the last one is deleted.
         let removal = try await a.grant(.removeRecoveryKey)
         try await a.coordinator.append(approvedBy: removal) { pass in
             let epoch = pass.chain.state.newestEpoch + 1
@@ -292,8 +291,8 @@ extension SyncRepairTests {
                                   epochKeys: pass.keyring.epochKeys.merging([epoch: SymmetricKey(size: .bits256)]) { $1 })
         }
         try await a.sync()
+        XCTAssertFalse(server.records(in: Mac.libraryID).contains { $0.name == name })
         for log in logs { log.clear() }
-        server.deleteRecord(named: name, in: Mac.libraryID)
         advance(macs, by: 3_600)
         try await a.sync()
         XCTAssertEqual(saves(logs[0]), [])
@@ -309,7 +308,6 @@ extension SyncRepairTests {
             SyncChainDraft(body: .recovery(.set(key.publicKeys)), epochKeys: pass.keyring.epochKeys, recoveryKey: key)
         }
         let whole = try XCTUnwrap(server.records(in: Mac.libraryID).first { $0.name.hasPrefix("r_") })
-        try a.vault.store.writeSyncTables { try $0.setState(.recoveryEnvelope, try XCTUnwrap(whole.body)) }
         try await assertSame(macs)
         try stage([whole], on: a)
         try a.write(#"UPDATE "sync_inbound" SET "sealed" = x'00'"#)
