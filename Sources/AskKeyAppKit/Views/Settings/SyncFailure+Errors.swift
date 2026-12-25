@@ -39,6 +39,8 @@ extension SyncFailure {
         switch obstacle {
         case .forkOpen, .notMember: return nil
         case .needsNewerVersion: self = .stopped(.needsNewerVersion)
+        // A quit has cut off a Remove with a new key. **Remove…** begins it anew.
+        case .interrupted: self = .other
         case .unavailable(let state): self.init(state)
         case .failed(let error): self.init(error)
         }
