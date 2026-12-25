@@ -69,7 +69,7 @@ jobs:
           # AccessRecordRenderTests in its access-records folder (#329).
           REMOTE_APPROVAL_RENDER_DIRECTORY: ${{ runner.temp }}/remote-approval-renders
         run: |
-          bash scripts/test-halves.sh
+          bash scripts/test-parts.sh
           python3 scripts/check_sdk_markers.py --test-products "$(swift build --show-bin-path)"
 
       - name: Upload the remote approval renders
