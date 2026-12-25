@@ -83,8 +83,8 @@ extension SyncRetirementTests {
     }
 
     /// The person chooses a branch that starts before the statement of the re-seal. What the re-seal holds of the other
-    /// branch's epoch is gone with it, and none of the statements that it stands for is missed. Both branches have a third
-    /// epoch, so the records under that of the one left are saved again after the next.
+    /// branch's epoch is gone with it, and none of the statements that it stands for is missed. A new epoch follows, with
+    /// the same number, and the record goes under that one.
     func testAChoiceBelowTheReseal() async throws {
         let (macs, id) = try await retired("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2], server = server, vault = a.vault
         let known = Set(server.records(in: Mac.libraryID).map(\.name)), target = try b.admission
@@ -108,11 +108,9 @@ extension SyncRetirementTests {
         XCTAssertNotEqual(pass.keyring.epochKeys[3], left)
         XCTAssertEqual(pass.retired, [1, 2])
         try await assertHolds([3], c)
-        try await rotate(by: c)
-        try await settle([c], Self.shown)
-        let saved = try record(.item(id)), there = try await onServer(id, for: c)
-        XCTAssertEqual(saved.epoch, 4)
+        let there = try await onServer(id, for: c)
         XCTAssertNotNil(there)
+        XCTAssertEqual(try record(.item(id)).epoch, 3)
     }
 
     /// The last head of a member that follows the branch not chosen shows an epoch of that one, which says nothing about

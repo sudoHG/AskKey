@@ -127,6 +127,9 @@ package struct SyncChainUpdate: Sendable {
     package var dropsAppend = false
     /// The child of a fork that the person has just chosen.
     package var chosen: SyncDigest?
+    /// With that choice, the newest epoch at the last statement that the path has in common with the one followed until now.
+    /// Those above it that this Mac has used are of a branch that it leaves.
+    package var leavesEpochsAbove: UInt32?
     /// This Mac's own departure.
     package var ended: SyncBindingPayload.State?
 
@@ -220,6 +223,7 @@ extension Vault {
             if update.appended != nil || update.dropsAppend { try tables.deleteAppend() }
             // This Mac's head is due after an Add, and a Rotate or a choice may let the queue go on.
             if update.appended != nil || update.chosen != nil { tables.noteChange() }
+            if let epoch = update.leavesEpochsAbove { try tables.leaveEpochs(above: epoch) }
             var binding = binding
             (binding.admission, binding.following) = (update.admission.rawValue, update.following.rawValue)
             if let chosen = update.chosen { binding.chosen = (binding.chosen ?? []) + [chosen.rawValue] }

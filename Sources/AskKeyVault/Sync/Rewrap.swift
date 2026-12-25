@@ -25,19 +25,40 @@ package enum SyncRewraps: Sendable {
 
 extension Vault {
     /// The items of the bound library whose record was last seen in CloudKit under another epoch than `epoch`, the newest one,
-    /// whoever wrapped it. One above it is of a branch of the chain that this Mac has left, and counts as older.
+    /// whoever wrapped it. One above it is of a branch of the chain that this Mac has left, and counts as older, as does every
+    /// one that a choice has marked.
     package func syncItemsNotWrapped(under epoch: UInt32) throws -> Set<SyncID> {
         try store.readSyncTables { tables in
             let library = try tables.boundLibraryID()?.rawValue
-            var items = try tables.ifReadable { try tables.unrecordedEpochs() } ?? [:]
+            var items = Set((try tables.ifReadable { try tables.unrecordedEpochs() } ?? [:]).filter { $0.value != epoch }.keys)
             for id in try tables.recordedItems() {
                 try autoreleasepool {
                     guard let server = try tables.ifReadable({ try tables.itemRecord(id)?.payload.server }) ?? nil,
                           server.library == library else { return }
-                    items[id] = server.wrapEpoch
+                    if server.isUnder(epoch) { items.remove(id) } else { items.insert(id) }
                 }
             }
-            return Set(items.filter { $0.value != epoch }.keys)
+            return items
+        }
+    }
+}
+
+extension SyncTables {
+    /// A choice at a fork leaves a branch, whose epochs are those above `epoch` that this Mac has used: marks the records last
+    /// seen under one of them, in the transaction that stores the choice. The Macs that never followed that branch have no key
+    /// that opens them, and the chain counts its own epochs from the same number, so only this Mac and others that were there
+    /// can tell. Each saves the versions that it has of them again, whatever the head of the Mac that brought the newest epoch
+    /// lists. The mark goes with the record, once another one is seen in its place.
+    func leaveEpochs(above epoch: UInt32) throws {
+        let library = try boundLibraryID()?.rawValue
+        for id in try recordedItems() {
+            try autoreleasepool {
+                guard var record = try ifReadable({ try itemRecord(id) }) ?? nil, var server = record.payload.server,
+                      server.library == library, server.wrapEpoch > epoch else { return }
+                server.isOfLeftBranch = true
+                record.payload.server = server
+                try save(record)
+            }
         }
     }
 }

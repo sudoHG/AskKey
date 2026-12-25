@@ -90,7 +90,7 @@ extension Vault {
                         return (try tables.resave(of: record, under: epoch), record.payload.repair?.time)
                     }) ?? nil else { return }
                     // Of another member's version only the repair is its own: a rewrap brings nothing back.
-                    if let save, save.send.isRewrap, rewraps.include(save.version) { repairs.due.append(save.send) }
+                    if let save, save.send.isRewrap, save.isOfLeftBranch || rewraps.include(save.version) { repairs.due.append(save.send) }
                     guard !missing.contains(id) else { return }
                     let needsRepair = save?.send.isRewrap == false
                     if let save, needsRepair {
@@ -147,7 +147,7 @@ extension Vault {
 }
 
 extension SyncTables {
-    fileprivate typealias Resave = (send: SyncQueuedSend, version: SyncItemVersion)
+    fileprivate typealias Resave = (send: SyncQueuedSend, version: SyncItemVersion, isOfLeftBranch: Bool)
 
     /// The save that repairs or rewraps the item's record, whether or not a repair's hour is over; nil when it needs none, or
     /// must have none: what this Mac has not taken in is never overwritten, and a version that waits for its confirmation goes
@@ -170,14 +170,14 @@ extension SyncTables {
             let isThere = version.digest.rawValue == server.version.digest
             let isDamaged = try isThere ? server.wrapEpoch < min(wrapEpoch, epoch)
                 : version.vector.compare(server.version.vector()) == .dominates
-            isRewrap = isThere && !isDamaged && server.wrapEpoch != epoch
+            isRewrap = isThere && !isDamaged && !server.isUnder(epoch)
             guard isDamaged || isRewrap else { return nil }
         }
         let fields = marker.map(\.systemFields) ?? server?.systemFields
         let send = SyncQueuedSend(itemID: itemID, digest: version.digest, byteCount: SyncWriterCap.sealedCount(innerCount: version.bytes.count),
                                   restricts: version.contentFormat == SyncItemVersion.tombstoneFormat, restrictionOnly: false,
                                   target: fields.map { .replacing(systemFields: $0) } ?? .new, isRepair: true, isRewrap: isRewrap)
-        return (send, version)
+        return (send, version, server?.isOfLeftBranch == true)
     }
 
     /// One whose row does not open is not decided.
