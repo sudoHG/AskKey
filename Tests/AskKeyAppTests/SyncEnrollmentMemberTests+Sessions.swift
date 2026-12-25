@@ -120,9 +120,9 @@ extension SyncEnrollmentMemberTests {
         await a.enrollment.start()
         let pairing = try await SyncTestEnrollment(a, b, memberSide: XCTUnwrap(a.enrollment.pairing)), other = pairing.joinerSide
         try await pairing.memberSide.enterCode(try await pairing.exchangeToCodes().formatted)
-        let messenger = try XCTUnwrap(a.devices.services?.messenger), identity = pairing.joiner.mac.identity
+        let messenger = try XCTUnwrap(a.devices.services?.messenger), identity = pairing.joiner.mac.identity, isLooking = Flag()
         let confirming = Task {
-            try await messenger.onceCode2IsShown { code, store in
+            try await messenger.onceCode2IsShown(isLooking) { code, store in
                 try await other.enterCode(code.formatted)
                 let result = try await other.perform { messenger, _, attempt in
                     try await messenger.confirmSyncEnrollment(approvalReason: "synthetic", attempt: attempt) { _ in identity }
@@ -132,6 +132,7 @@ extension SyncEnrollmentMemberTests {
                 return result
             }
         }
+        try await until("it looks for code 2") { isLooking.isRaised }
         try await a.enrollment.consent(allowRemote: true)
         XCTAssertNil(a.enrollment.pairing, "it has ended before that returned")
         let result = try await confirming.value
@@ -144,14 +145,21 @@ private extension DeviceMessenger {
     typealias Store = @Sendable (SyncEnrollmentResult) async throws -> Void
 
     /// Runs `body` as soon as code 2 is there, with what the member does with a confirmation. Nobody else gets into this actor
-    /// until it has returned.
-    func onceCode2IsShown<T: Sendable>(_ body: @escaping @Sendable (PairingCode, Store) async throws -> T) async throws -> T {
-        while true {
-            if case .showingMemberCode(let code, _)? = syncEnrollmentPhase, let store = syncEnrollment?.onConfirmation {
-                return try Self.wait { try await body(code, store) }
-            }
-            await Task.yield()
+    /// before that, or until it has returned: while another call is at work here, the next look is in the queue already.
+    func onceCode2IsShown<T: Sendable>(_ isLooking: Flag, _ body: @escaping @Sendable (PairingCode, Store) async throws -> T) async throws -> T {
+        let end = ContinuousClock.now + .seconds(20)
+        return try await withCheckedThrowingContinuation { look(until: end, isLooking, body, $0) }
+    }
+
+    private func look<T: Sendable>(until end: ContinuousClock.Instant, _ isLooking: Flag,
+                                   _ body: @escaping @Sendable (PairingCode, Store) async throws -> T, _ answer: CheckedContinuation<T, any Error>) {
+        if case .showingMemberCode(let code, _)? = syncEnrollmentPhase, let store = syncEnrollment?.onConfirmation {
+            return answer.resume(with: Result { try Self.wait { try await body(code, store) } })
         }
+        guard ContinuousClock.now < end else { return answer.resume(throwing: CancellationError()) }
+        // It is queued here before this returns. `Task.yield` would leave the queue for a moment, and this is about that one.
+        Task { look(until: end, isLooking, body, answer) }
+        _ = isLooking.raise()
     }
 
     private static func wait<T: Sendable>(for body: @escaping @Sendable () async throws -> T) throws -> T {
