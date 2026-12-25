@@ -263,6 +263,23 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         XCTAssertLessThan(height(8, hugsContent: true), BackupSheetMetrics.listMaxHeight)
         XCTAssertEqual(height(40, hugsContent: true), BackupSheetMetrics.listMaxHeight)
         XCTAssertEqual(height(8, hugsContent: false), BackupSheetMetrics.listMaxHeight, "a backup's sheet stays as it was")
+        // And so does the group around them.
+        func group(_ count: Int) -> CGFloat {
+            let values = SyncScreenStates.member(SyncScreenStates.refused(count)) { $0.credentials = SyncScreenStates.names(count) }
+            return Self.host(SyncSettingsSection(values: values, actions: .none).frame(width: Self.groupWidth)).bounds.height
+        }
+        XCTAssertEqual(group(8), group(6) + 2 * row, accuracy: 1)
+    }
+
+    /// However long a group's name is, one credential takes two lines of the merge plan.
+    func testALongSummaryEndsAfterTwoLines() {
+        func height(_ name: String) -> CGFloat {
+            let plan = SyncMergePlanValues(added: 1, changed: [.init(name: "NAS", settings: [.group(name)])])
+            return Self.host(SyncJoinSheet(values: SyncScreenStates.join(.plan(plan, isChanged: false)), actions: .none, camera: QRScanTestCamera())).bounds.height
+        }
+        let two = height(String(repeating: "Synthetic Servers ", count: 5))
+        XCTAssertGreaterThan(two, height("Servers"))
+        XCTAssertEqual(height(String(repeating: "Synthetic Servers ", count: 30)), two)
     }
 
     /// Return and the button may both arrive for one entry, which counts once: the entry is gone when it has been sent.
@@ -287,7 +304,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         var chosen: [Bool] = []
         for (isOn, permission) in [(true, "Allow"), (false, "Ask every time")] {
             let values = SyncScreenStates.join(.plan(SyncScreenStates.plan, isChanged: false), usesAllowRemote: isOn)
-            let view = Self.host(SyncJoinSheet(values: values, actions: .choosing { chosen.append($0) }, camera: QRScanTestCamera()))
+            let view = Self.host(SyncJoinSheet(values: values, actions: .choosing({ chosen.append($0) }), camera: QRScanTestCamera()))
             XCTAssertTrue(Self.accessibilityTexts(in: view).contains(permission))
             try Self.withAccessibilityElements(of: view) { elements in
                 let toggle = try XCTUnwrap(elements.first { Self.accessibility($0, "Identifier") as? String == "sync-allow-remote" })
@@ -296,6 +313,20 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
             }
         }
         XCTAssertEqual(chosen, [false, true])
+    }
+
+    func testMergeCannotBePressedWhileSomethingStopsTheJoin() throws {
+        let cases: [(stop: SyncStop?, merges: Int)] = [(nil, 1), (.iCloud, 0)]
+        for (stop, expected) in cases {
+            var merges = 0
+            let values = SyncScreenStates.join(.plan(SyncScreenStates.plan, isChanged: false), stop: stop)
+            let view = Self.host(SyncJoinSheet(values: values, actions: .choosing({ _ in }, merge: { merges += 1 }), camera: QRScanTestCamera()))
+            try Self.withAccessibilityElements(of: view) { elements in
+                let merge = try XCTUnwrap(elements.first { Self.accessibility($0, "Identifier") as? String == "sync-merge" })
+                merge.perform(NSSelectorFromString("accessibilityPerformPress"))
+            }
+            XCTAssertEqual(merges, expected)
+        }
     }
 
     /// What VoiceOver can read of a view: every label, value, title, help, placeholder and identifier.
@@ -449,7 +480,7 @@ extension SyncJoinActions {
         Self(open: { _ in }, enter: enter, confirm: {}, setAllowRemote: { _ in }, merge: {}, cancel: {}, close: {})
     }
 
-    static func choosing(_ setAllowRemote: @escaping (Bool) -> Void) -> Self {
-        Self(open: { _ in }, enter: { _ in }, confirm: {}, setAllowRemote: setAllowRemote, merge: {}, cancel: {}, close: {})
+    static func choosing(_ setAllowRemote: @escaping (Bool) -> Void, merge: @escaping () -> Void = {}) -> Self {
+        Self(open: { _ in }, enter: { _ in }, confirm: {}, setAllowRemote: setAllowRemote, merge: merge, cancel: {}, close: {})
     }
 }
