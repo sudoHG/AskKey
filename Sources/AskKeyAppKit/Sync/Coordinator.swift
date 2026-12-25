@@ -27,10 +27,13 @@ enum SyncCoordinatorError: Error, Equatable {
 /// created only once `Vault.beginSyncBinding` has started a binding, and works for that binding alone.
 ///
 /// Its operations run one at a time, each in a `Turn` of its own and under one permit, which checks the gate, the
-/// iCloud account and the binding. Every storage write happens inside `Turn.checked`, so once any of the three ends,
-/// or the coordinator stops, what an operation still learns is dropped and it throws `stalePermit` or `cancelled`.
+/// iCloud account and the binding. A sync row is written only inside `Turn.checked`, or by what checks `Turn.permit`
+/// itself, so once any of the three ends, or the coordinator stops, what an operation still learns is dropped and it throws
+/// `stalePermit` or `cancelled`. The counters are the exception, on purpose: what `SyncCounterSource` reserves, first in the
+/// Keychain and then in its row, asks for no permit, because it outlives the binding.
 actor SyncCoordinator {
-    /// Anything may read it. A sync row is written only inside `Turn.checked`, or by what checks `Turn.permit` itself.
+    /// Anything may read it. A sync row is written only inside `Turn.checked`, or by what checks `Turn.permit` itself, but
+    /// for the counters'.
     let vault: Vault
     let clock: any DeviceClock
     private let identity: any DeviceIdentity
@@ -442,7 +445,8 @@ actor SyncCoordinator {
         try await call { try await transport.createZone(libraryID, permit: turn.permit) }
     }
 
-    /// Reads by name, and ends no completeness when that fails (`fetch`).
+    /// Reads by name. A failure ends completeness only where `note` says so for every call, as when the zone is missing;
+    /// with `fetch`, any does.
     func fetchRecords(named names: [SyncRecordName], _ turn: borrowing Turn) async throws -> [SyncRecordName: SyncFetchedRecord] {
         try await call { try await transport.fetchRecords(named: names, zone: libraryID, permit: turn.permit) }
     }
@@ -472,15 +476,17 @@ actor SyncCoordinator {
     /// one runs within an operation, and nothing else runs meanwhile that takes one.
     ///
     /// These need none, on purpose: what only reads (`status`, `openForks`, `foundingMember`); `makeHead`, which writes
-    /// nothing but its counter, and whose head goes nowhere without a turn; what ends the call that has the turn instead of
-    /// waiting for it (`makeRoom`, `noteChange`); and what `choose` and `finishAppend` do before they ask for theirs. `stop`
-    /// waits in the queue like every operation, but under no permit, because it has to work whatever has ended.
+    /// nothing but its counter, and whose head goes nowhere without a turn; `signer`, which signs and stores nothing itself;
+    /// what ends the call that has the turn instead of waiting for it (`makeRoom`, `noteChange`); and what `choose` and
+    /// `finishAppend` do before they ask for theirs. Nor does what only keeps the state in memory, as `note`, `call` around a
+    /// call that has its permit already, and `headDue`: the compiler watches over the steps that take a turn, not over that
+    /// state. `stop` waits in the queue like every operation, but under no permit, because it has to work whatever has ended.
     struct Turn: ~Copyable {
-        /// The one part that can be copied, so the compiler does not keep it here: it goes only into what checks it itself,
-        /// and never outlives the turn, but for `completed`. What takes the exclusive change, as `buildSyncVersions`,
-        /// `confirmSyncVersion` and the purge do, checks it within that change. Never call these inside `checked`, which
-        /// holds the gate lock: a local change can hold the exclusive change while it waits for that lock, and neither would
-        /// ever go on.
+        /// The one part that can be copied, so the compiler does not keep it here: it goes only into what checks it itself.
+        /// Two keep it: `completed`, also after the turn, and the transport, which holds one derived from it until its own
+        /// call has ended. What takes the exclusive change, as `buildSyncVersions`, `confirmSyncVersion` and the purge do,
+        /// checks it within that change. Never call these inside `checked`, which holds the gate lock: a local change can
+        /// hold the exclusive change while it waits for that lock, and neither would ever go on.
         let permit: SyncPermit
 
         fileprivate init(_ permit: SyncPermit) { self.permit = permit }

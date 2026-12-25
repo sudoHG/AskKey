@@ -127,8 +127,11 @@ struct SyncSignatureAuthorization {
 /// This Mac's identity as credential sync uses it: its approval key signs only what the grant covers,
 /// and nothing without one.
 struct SyncSigningIdentity: DeviceIdentity {
-    let base: any DeviceIdentity
-    let grant: SyncSignatureGrant?
+    // Private, because the base would sign without asking the grant.
+    private let base: any DeviceIdentity
+    private let grant: SyncSignatureGrant?
+
+    init(base: any DeviceIdentity, grant: SyncSignatureGrant?) { (self.base, self.grant) = (base, grant) }
 
     var messagePublicKey: P256.Signing.PublicKey { base.messagePublicKey }
     var agreementPublicKey: P256.KeyAgreement.PublicKey { base.agreementPublicKey }

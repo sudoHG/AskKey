@@ -50,7 +50,8 @@ extension SyncServicesTests {
             try await rest(b, "it syncs")
             XCTAssertEqual(b.log.count(.made), 1)
             // Not the one wrapped for phone pairing, whose approval key signs for that alone.
-            let coordinator = try XCTUnwrap(b.sync.running?.coordinator), identity = await coordinator.signer().base
+            let coordinator = try XCTUnwrap(b.sync.running?.coordinator)
+            let identity = Mirror(reflecting: await coordinator.signer()).descendant("base")
             XCTAssertTrue(identity as? SoftwareDeviceIdentity === b.mac.backend.restoredIdentities.last)
         }
     }

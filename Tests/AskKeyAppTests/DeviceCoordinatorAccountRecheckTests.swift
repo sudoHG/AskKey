@@ -269,7 +269,8 @@ final class DeviceCoordinatorAccountRecheckTests: AskKeyAppTestCase {
 
         let retryTask = try XCTUnwrap(recheck.retryTask)
         let networkTask = try XCTUnwrap(recheck.networkTask)
-        harness.coordinator.stopForLocalErase()
+        // Not `stopForLocalErase`, whose removal of the inbox checks the account once more, whenever its task runs.
+        harness.coordinator.stop()
         await retryTask.value
         await networkTask.value
         XCTAssertFalse(retry.isWaiting, "the wait is cancelled")
