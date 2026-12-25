@@ -84,6 +84,8 @@ final class SyncServices {
     @ObservationIgnored private var steps = 0
     /// The consents to the founding of this run, until it ends (`Founding.swift`).
     @ObservationIgnored var foundingGrants: [SyncSignatureGrant] = []
+    /// How often a founding was given up. A consent that was still being given by then counts for nothing.
+    @ObservationIgnored var foundingEnds = 0
     /// What was stopped last, until it has ended.
     @ObservationIgnored private var ending: Task<Void, Never>?
     /// Compares what runs with what may run, one time after another while `isAsked`.
@@ -141,9 +143,12 @@ final class SyncServices {
             steps -= 1
             compare()
         }
-        while let ending { await ending.value }
-        compare()
-        await comparison?.value
+        // The comparison itself may stop what runs, for another binding say, and what follows starts only after its end.
+        repeat {
+            while let ending { await ending.value }
+            compare()
+            await comparison?.value
+        } while ending != nil
         guard let running else { throw SyncUnavailable(state: state) }
         return try await step(running.coordinator)
     }
@@ -210,10 +215,16 @@ final class SyncServices {
         if let state = binding.state, binding.hasEnded { return .no(.ended(state)) }
         guard binding.isMember || steps > 0 || running != nil else { return .no(.unfinished) }
         guard let id = binding.id, let bound = binding.userRecordName else { return .no(.unreadable) }
-        switch vault.deviceAccess.isVerified(account: bound) {
-        case true?: return identity == nil ? .no(.waiting(.unknown)) : .binding(id, isMember: binding.isMember)
-        case false?: return .no(.waiting(.accountChanged))
-        case nil: return .no(.waiting(account == .available ? .unknown : account))
+        if let problem = accountProblem(bound) { return .no(.waiting(problem)) }
+        return identity == nil ? .no(.waiting(.unknown)) : .binding(id, isMember: binding.isMember)
+    }
+
+    /// What a library in the account `bound` waits for; nil while the gate has verified exactly that one.
+    func accountProblem(_ bound: String?) -> DeviceAccountStatus? {
+        switch bound.flatMap({ vault.deviceAccess.isVerified(account: $0) }) {
+        case true?: nil
+        case false?: .accountChanged
+        case nil: account == .available ? .unknown : account
         }
     }
 

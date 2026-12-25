@@ -382,7 +382,7 @@ CREATE INDEX "sync_outbound_record_name" ON "sync_outbound"("record_name");
 
 Before kind 3, cancel, expiry, the third wrong code, management lock, an account change or the gate closing ends the session, appends nothing and sends a cancellation (ADR 0013 step 6); an open sheet keeps the management session alive. After kind 3, Cancel or the deadline ends the appending state ([Enrollment](#enrollment-pairing)), and no Add follows. A founder that cancels after Found keeps a one-member library. Once the Add is saved, ending the session undoes nothing: the joiner leaves, or a member removes it.
 
-**Founding** is an operation of its own, which the first Add, Start Over and a restore share. The `binding` row keeps the founder's card, head ID and display name until this Mac is a member, and `sync-allow-remote` is written before it, so a founding goes on after a stop at any point with the same library and the same answer. Once a Found is stored, CloudKit may have it: it is sent again with the same bytes and never signed anew. The tip and the statement are read by name first, because an answer may have been lost. When the Found is on the chain, one transaction lists every credential, recycled ones included, binds each, and makes this Mac a member, so a credential created meanwhile is either on that list or records its intent. From then on the upload needs nobody.
+**Founding** is an operation of its own, which the first Add, Start Over and a restore share. The `binding` row keeps the founder's card, head ID and display name until this Mac is a member, and `sync-allow-remote` is written before it, so a founding goes on after a stop at any point with the same library and the same answer. The library goes into the iCloud account that was verified before the person was asked, or nowhere. Once a Found is stored, CloudKit may have it: it is sent again with the same bytes and never signed anew. The tip and the statement are read by name first, because an answer may have been lost. When the Found is on the chain, one transaction lists every credential, recycled ones included, binds each, and makes this Mac a member, so a credential created meanwhile is either on that list or records its intent. From then on the upload needs nobody.
 
 The person can give a founding up. Before a Found was stored, the binding goes with its rows. Afterwards it goes only once CloudKit has answered that the zone does not exist, or a complete read has shown that the Found is not there; while it cannot answer, the founding stays. With the Found in CloudKit the library stays, with this Mac alone, and the founding is offered again.
 
@@ -517,7 +517,7 @@ Per fetch:
 
 | Action | Management session | Fresh system authentication | Signature |
 |---|---|---|---|
-| Add a Mac (member) | yes | after code 1, and to resume after a relaunch | approval: Found, Add |
+| Add a Mac (member) | yes | after code 1, and to resume after a relaunch while the Found or the Add is not on the chain | approval: Found, Add |
 | Join (joining Mac) | yes | after code 2 | approval: kind 3 |
 | Merge commit; resolve, keep, discard or ignore | yes | yes | message: versions |
 | Cancel a join after kind 3 | yes | yes | approval: one Leave; a grant recorded before the Add is found signs until the deadline |

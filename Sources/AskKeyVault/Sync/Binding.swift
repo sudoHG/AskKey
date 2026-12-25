@@ -234,6 +234,8 @@ package struct SyncUnfinishedFounding: Equatable, Sendable {
     package let binding: Data
     package let libraryID: SyncID
     package let founder: SyncStatement.Member
+    /// The iCloud account that it is founded in.
+    package let userRecordName: String
     /// The signed Found while it is not on the chain here. CloudKit may have it, so no other one may take its place.
     package let found: Data?
     /// The Found is on the chain: the library exists, and only its credentials are not bound yet.
@@ -244,9 +246,9 @@ extension Vault {
     package func unfinishedSyncFounding() throws -> SyncUnfinishedFounding? {
         try store.readSyncTables { tables in
             guard let binding = try tables.binding(), binding.state == .joining, let founder = try binding.founder?.member(),
-                  let id = binding.id, let libraryID = SyncID(rawValue: binding.libraryID) else { return nil }
-            return SyncUnfinishedFounding(binding: id, libraryID: libraryID, founder: founder, found: try tables.pendingAppend()?.statement,
-                                          isFounded: binding.admission != nil)
+                  let id = binding.id, let libraryID = SyncID(rawValue: binding.libraryID), let account = binding.userRecordName else { return nil }
+            return SyncUnfinishedFounding(binding: id, libraryID: libraryID, founder: founder, userRecordName: account,
+                                          found: try tables.pendingAppend()?.statement, isFounded: binding.admission != nil)
         }
     }
 

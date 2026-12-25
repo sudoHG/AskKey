@@ -26,7 +26,7 @@ final class SyncFoundingTests: SyncServicesTestCase {
             .init(name: name, value: "synthetic-value", groupName: group, permission: permission), using: .allow)
     }
 
-    func founding(_ b: SyncServicesMac) -> SyncFounding { SyncFounding(libraryID: Mac.libraryID, founder: b.mac.member) }
+    func founding(_ b: SyncServicesMac) -> SyncFounding { SyncFounding(libraryID: Mac.libraryID, founder: b.mac.member, userRecordName: Mac.account) }
 
     func found(_ b: SyncServicesMac, allowRemote: Bool = true) async throws {
         let founding = founding(b), grant = try await b.mac.grant(founding.operation)
@@ -79,6 +79,11 @@ final class SyncFoundingTests: SyncServicesTestCase {
         XCTAssertEqual([b.status?.confirmedCount, b.status?.itemCount], [items, items], name, line: line)
         XCTAssertEqual(records("i_").count, items, name, line: line)
         XCTAssertEqual(records("s_"), [SyncRecordName.statement(try b.mac.admission).text], name, line: line)
+    }
+
+    /// The Found on the chain, as it was signed.
+    func foundBytes(_ b: SyncServicesMac) async throws -> Data? {
+        try await b.sync.withCoordinator { await $0.pass?.chain.path.first?.bytes }
     }
 
     /// The names of the items (`i_`) or the statements (`s_`) in CloudKit.
@@ -142,7 +147,26 @@ final class SyncFoundingTests: SyncServicesTestCase {
         XCTAssertEqual(try b.mac.vault.syncBinding()?.libraryID, first.libraryID.rawValue)
         XCTAssertEqual(records("s_", in: first.libraryID).count, 1)
         await b.quit()
-        XCTAssertThrowsError(try b.sync.newFounding(named: "Synthetic Mac")) { XCTAssertEqual($0 as? DeviceIdentityError, .unusable) }
+        XCTAssertThrowsError(try b.sync.newFounding(named: "Synthetic Mac")) {
+            XCTAssertEqual($0 as? SyncUnavailable, SyncUnavailable(state: .waiting(.unknown)))
+        }
+    }
+
+    /// The person has consented to it with one account signed in, and then there is another.
+    func testAnAccountChangeBeforeAFoundingBegins() async throws {
+        let b = try await founder(), founding = try b.sync.newFounding(named: "Synthetic Mac")
+        XCTAssertEqual(founding.userRecordName, Mac.account)
+        let grant = try await b.mac.authorization.grant([founding.operation], in: founding.libraryID, reason: "synthetic")
+        b.mac.backend.accountState = .available(userRecordName: "synthetic-other")
+        await b.devices.accountMayHaveChanged()
+        try await until("the other one is verified") { b.sync.accountName == "synthetic-other" }
+        XCTAssertEqual(try b.sync.newFounding(named: "Synthetic Mac").userRecordName, "synthetic-other")
+        await assertThrows(SyncUnavailable(state: .waiting(.accountChanged))) {
+            try await b.sync.found(founding, allowRemote: true, approvedBy: grant)
+        }
+        XCTAssertNil(try b.mac.vault.syncBinding())
+        XCTAssertEqual(b.mac.syncKeychainItems, [:])
+        XCTAssertEqual(b.log.events, [])
     }
 
     // MARK: Stops
@@ -194,13 +218,18 @@ final class SyncFoundingTests: SyncServicesTestCase {
         for stop in stops {
             for pause in Pause.allCases {
                 let name = "\(stop.name), \(pause.rawValue)", b = try await stopped(stop), stored = try b.mac.stored
+                let signed = b.mac.identity.approvals
                 try await self.pause(b, pause)
                 try await assertItWaits(b, name)
                 XCTAssertEqual(try b.mac.stored, stored, name)
                 let consents = try await resume(b)
                 XCTAssertEqual(consents, stop.isSaved || stop.isStored && pause != .relaunch ? 0 : 1, name)
                 try await assertItIsFounded(b, name)
-                if let stored { XCTAssertEqual(try b.mac.admission, try SyncStatement(bytes: stored).digest, name) }
+                if let stored {
+                    let bytes = try await foundBytes(b)
+                    XCTAssertEqual(bytes, stored, "the same signature too: \(name)")
+                    XCTAssertEqual(b.mac.identity.approvals, signed, name)
+                }
                 XCTAssertEqual(b.log.count(.scan), 0, name)
                 let again = try await resume(b)
                 XCTAssertEqual(again, 0, "there is none to go on with: \(name)")
@@ -344,7 +373,7 @@ final class SyncFoundingTests: SyncServicesTestCase {
         b.mac.backend.accountState = .noAccount
         await b.devices.accountMayHaveChanged()
         try await until("nobody is signed in") { b.devices.account == .noAccount }
-        await assertThrows(SyncUnavailable(state: .noLibrary)) { try await self.found(b) }
+        await assertThrows(SyncUnavailable(state: .waiting(.noAccount))) { try await self.found(b) }
         XCTAssertNil(try b.mac.vault.syncBinding())
         XCTAssertEqual(b.mac.syncKeychainItems, [:])
 
@@ -406,6 +435,33 @@ final class SyncFoundingTests: SyncServicesTestCase {
         for call in calls { _ = try await call.value }
         try await assertItIsFounded(b)
         XCTAssertEqual(b.log.count(.made), made)
+    }
+
+    /// Another library is founded while a call for the one that was given up has not returned. It waits for that call's end.
+    func testAFoundingRightAfterAnotherWasGivenUp() async throws {
+        let b = try await founder()
+        var hold: InMemorySyncTransport.Hold?
+        b.prepare { _ in hold = b.hold(.createZone, ignoringCancel: true) }
+        let first = Task { try await self.found(b) }
+        try await until("the zone is created") { hold != nil }
+        await hold?.reached()
+        let other = try b.sync.newFounding(named: "Synthetic Mac")
+        let grant = try await b.mac.authorization.grant([other.operation], in: other.libraryID, reason: "synthetic")
+        let isGone = try await b.sync.endFounding()
+        XCTAssertTrue(isGone)
+        let second = Task { try await b.sync.found(other, allowRemote: true, approvedBy: grant) }
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertEqual(b.log.count(.made), 1)
+        await hold?.release()
+        try await second.value
+        do {
+            try await first.value
+            XCTFail("it was given up")
+        } catch {}
+        XCTAssertEqual(try b.mac.vault.syncBinding()?.libraryID, other.libraryID.rawValue)
+        XCTAssertEqual(records("s_").count, 0)
+        XCTAssertEqual(records("s_", in: other.libraryID).count, 1)
+        try await rest(b, "everything is uploaded", made: 2)
     }
 
     /// A step of any flow gets the coordinator that syncs. Without one it throws, and the state says why.

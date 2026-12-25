@@ -6,6 +6,8 @@ import Foundation
 struct SyncFounding: Equatable, Sendable {
     let libraryID: SyncID
     let founder: SyncStatement.Member
+    /// The iCloud account that was verified when it was prepared. The library is founded there or nowhere.
+    let userRecordName: String
 
     /// What the consent has to cover, alone or with the Add of the first other Mac.
     var operation: SyncApprovedOperation { .found(founder) }
@@ -24,29 +26,40 @@ struct SyncFounding: Equatable, Sendable {
 extension SyncServices {
     /// A library that nobody has, with this Mac's card. It is stored nowhere before the person has consented to it.
     func newFounding(named displayName: String) throws -> SyncFounding {
-        guard let card else { throw DeviceIdentityError.unusable }
-        return SyncFounding(libraryID: .random(), founder: .init(card: card, headID: .random(), displayName: displayName))
+        if let problem = accountProblem(accountName) { throw SyncUnavailable(state: .waiting(problem)) }
+        guard let card, let accountName else { throw DeviceIdentityError.unusable }
+        return SyncFounding(libraryID: .random(), founder: .init(card: card, headID: .random(), displayName: displayName),
+                            userRecordName: accountName)
     }
 
     /// Founds it, while this Mac is in no library and no other founding or join stands. `grant` covers its `operation`.
     /// What stops it leaves the founding for `resumeFounding`.
     func found(_ founding: SyncFounding, allowRemote: Bool, approvedBy grant: SyncSignatureGrant) async throws {
-        guard let accountName, vault.deviceAccess.isVerified(account: accountName) == true else { throw SyncUnavailable(state: state) }
+        if let problem = accountProblem(founding.userRecordName) { throw SyncUnavailable(state: .waiting(problem)) }
         _ = try vault.beginSyncFounding(libraryID: founding.libraryID, as: founding.founder, allowRemote: allowRemote,
-                                        userRecordName: accountName)
+                                        userRecordName: founding.userRecordName)
         try await resumeFounding { _ in grant }
     }
 
     /// Goes on with the founding that stands, from the step at which it stopped, in the management session. `consent` is
     /// asked only when the Found has to be sent, for exactly the founder that was stored. Returns once this Mac is a member.
     func resumeFounding(_ consent: @MainActor (SyncFounding) async throws -> SyncSignatureGrant) async throws {
+        let ends = foundingEnds
+        // Nobody who has given it up meanwhile finds this Mac a member. The founding stays for them, as `endFounding` says.
+        func requireStanding() throws { if ends != foundingEnds { throw DeviceIdentityError.authenticationCancelled } }
         try await withCoordinator { coordinator in
             guard let stored = try vault.unfinishedSyncFounding() else { return }
             if try await !isFounded(stored, coordinator) {
-                let founding = SyncFounding(libraryID: stored.libraryID, founder: stored.founder), grant = try await consent(founding)
+                let founding = SyncFounding(libraryID: stored.libraryID, founder: stored.founder, userRecordName: stored.userRecordName)
+                let grant = try await consent(founding)
+                do { try requireStanding() } catch {
+                    grant.end()
+                    throw error
+                }
                 foundingGrants.append(grant)
                 try await coordinator.found(founding.founder, approvedBy: grant)
             }
+            try requireStanding()
             do { try await Self.finish(stored.binding, in: vault) } catch SyncStorageError.bindingEnded {
                 // Unless another call has finished it.
                 guard try vault.syncBinding()?.isMember == true else { throw SyncStorageError.bindingEnded }
@@ -59,15 +72,17 @@ extension SyncServices {
     /// is offered again. Once a Found is stored, CloudKit may have it, so only a complete read lets go of it. Without one
     /// this throws, and the founding stays as it is.
     func endFounding() async throws -> Bool {
+        foundingEnds += 1
         for grant in foundingGrants { grant.end() }
         foundingGrants = []
         defer { compare() }
-        guard let founding = try vault.unfinishedSyncFounding() else { return try vault.syncBinding()?.hasEnded ?? true }
+        func isGone() throws -> Bool { try vault.syncBinding()?.hasEnded ?? true }
+        guard let founding = try vault.unfinishedSyncFounding() else { return try isGone() }
         if try vault.endSyncFounding(founding.binding) { return true }
         return try await withCoordinator { coordinator in
             // Read again, because the call that ran may have stored one since.
-            guard let founding = try vault.unfinishedSyncFounding(), try await !isFounded(founding, coordinator),
-                  let found = founding.found else { return false }
+            guard let founding = try vault.unfinishedSyncFounding() else { return try isGone() }
+            guard try await !isFounded(founding, coordinator), let found = founding.found else { return false }
             let name = try SyncStatement(bytes: found).recordName.text
             do {
                 try await coordinator.refresh()

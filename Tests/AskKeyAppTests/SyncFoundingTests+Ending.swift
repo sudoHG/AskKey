@@ -29,6 +29,50 @@ extension SyncFoundingTests {
         }
     }
 
+    /// The person gives it up while the system asks, and CloudKit does not answer. The founding stays, and the consent that
+    /// comes after that sends nothing.
+    func testAConsentThatComesTooLate() async throws {
+        let b = try await stopped(stops[3]), stored = try b.mac.stored
+        try await relaunch(b)
+        await assertThrows(DeviceIdentityError.authenticationCancelled) {
+            try await b.sync.resumeFounding { founding in
+                b.mac.transport.failNext(.scanZone, with: .timedOut)
+                await self.assertThrows(SyncTransportError.timedOut) { try await b.sync.endFounding() }
+                return try await b.mac.grant(founding.operation)
+            }
+        }
+        try await assertItWaits(b, "given up without an answer")
+        XCTAssertEqual(try b.mac.stored, stored)
+        XCTAssertEqual(records("s_"), [])
+        let consents = try await resume(b)
+        XCTAssertEqual(consents, 1)
+        try await assertItIsFounded(b)
+    }
+
+    /// The person gives it up while CloudKit is asked, and it has the Found. The library stays an offer, and this Mac uploads
+    /// nothing until somebody takes it.
+    func testGivingUpKeepsThisMacFromBecomingAMember() async throws {
+        let b = try await stopped(stops[4])
+        try await relaunch(b)
+        var hold: InMemorySyncTransport.Hold?
+        b.prepare { _ in hold = b.hold(.fetchRecords) }
+        let resuming = Task { try await self.resume(b) }
+        try await until("CloudKit is asked") { hold != nil }
+        await hold?.reached()
+        let ending = Task { try await b.sync.endFounding() }
+        for _ in 0..<200 { await Task.yield() }
+        await hold?.release()
+        await assertThrows(DeviceIdentityError.authenticationCancelled) { _ = try await resuming.value }
+        let isGone = try await ending.value
+        XCTAssertFalse(isGone)
+        XCTAssertEqual(try b.mac.vault.unfinishedSyncFounding()?.isFounded, true)
+        try await assertItWaits(b, "given up with the Found in CloudKit")
+        XCTAssertEqual(records("i_"), [])
+        let consents = try await resume(b)
+        XCTAssertEqual(consents, 0)
+        try await assertItIsFounded(b)
+    }
+
     /// Before the Found was stored it goes at once, and after that once CloudKit has said that it is not there. With the
     /// Found in CloudKit the library stays, and is offered again.
     func testGivingAFoundingUp() async throws {
@@ -94,7 +138,8 @@ extension SyncFoundingTests {
         let consents = try await resume(b)
         XCTAssertEqual(consents, 1)
         try await assertItIsFounded(b)
-        XCTAssertEqual(try b.mac.admission, try SyncStatement(bytes: stored).digest)
+        let bytes = try await foundBytes(b)
+        XCTAssertEqual(bytes, stored)
     }
 
     /// While a call is out. The consent ends at once, so a Found that the server has not heard of is not sent any more, and
