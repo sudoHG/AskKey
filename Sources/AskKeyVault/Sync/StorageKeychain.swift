@@ -89,6 +89,14 @@ extension Vault {
         }
     }
 
+    /// Deletes a mark that does not open, which nothing else ever replaces, and leaves any other.
+    func deleteRefusedSyncWriterMark() throws {
+        try withSyncKeychain { keys, key in
+            guard let item = try keys.loadDeviceItem(.syncWriterMark), (try? SyncWriterMark(item: item, key: key)) == nil else { return }
+            try keys.deleteDeviceItem(.syncWriterMark)
+        }
+    }
+
     /// Under the device lock, refused while an erase or an identity reset is
     /// pending: both delete these values, and nothing may write them back.
     /// A journaled device write left by an interruption is finished first.

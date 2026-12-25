@@ -29,7 +29,8 @@ extension VaultStore {
     ///   permission choice of Hidden, is taken; every other change throws `refusal`.
     ///   During a local-only conflict, edits to this Mac's revision and a Hide are taken
     ///   and keep the reason; another permission choice, a recycle or a restore throws.
-    /// - Once the binding has ended, no thaw comes any more, so a permission choice also ends the freeze on its row.
+    /// - Once the binding has ended, or its row is gone, no thaw comes any more, so a permission choice also ends the freeze
+    ///   on its row.
     /// - The proposed row gets the effective permission, so it never holds a base that a
     ///   stricter reason caps.
     /// - On a member, the change updates the item's intent (`captureSyncChange`), with Use
@@ -55,7 +56,7 @@ extension VaultStore {
         let choice = isChoice || proposed.permission != current.permission ? chosen : nil
         if choice != nil {
             state.choose(chosen)
-            if try tables.binding()?.hasEnded == true { state.removeAll(.freeze) }
+            if try !tables.isBound() { state.removeAll(.freeze) }
         }
         proposed.permission = state.effective.rawValue
         record.payload.permission = state

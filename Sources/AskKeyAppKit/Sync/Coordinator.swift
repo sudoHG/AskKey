@@ -78,6 +78,8 @@ actor SyncCoordinator {
     private(set) var missing: [SyncDigest: [SyncID: Date]] = [:]
     /// Since when each pending Leave waits for its final head, or for a version that one names (`Rotation.swift`).
     var leaveWaits: [SyncDigest: Date] = [:]
+    /// Why the Remove that a fetch went on with has failed, until its flow has taken it (`Removal+Chain.swift`).
+    var failedRemoval: (target: SyncDigest, error: any Error)?
     /// How many pages had been committed when a pass last processed all that was staged.
     private var processedPages = 0
 
@@ -128,7 +130,8 @@ actor SyncCoordinator {
             let isWaiting = processedPages != vault.deviceAccess.serialized { sink.pages }
             let repairs = try repairCounts
             return SyncStatus(
-                account: isBound.map { $0 ? .bound : .other } ?? .unverified, fetchFailure: fetchFailure, isOverQuota: sending.isOverQuota,
+                account: isBound.map { $0 ? .bound : .other } ?? .unverified, fetchFailure: fetchFailure, hasFetched: hasFetched,
+                isOverQuota: sending.isOverQuota,
                 isSlow: fetchLimit > SyncTransportDeadline.standard, lastSync: stored.lastSync,
                 freeze: stored.freeze, needsNewerVersion: pass?.needsNewerVersion ?? false,
                 newerFormatCount: (report?.newerFormats ?? 0) + stored.newerContentCount, setAsideCount: stored.setAsideCount,
@@ -186,8 +189,9 @@ actor SyncCoordinator {
                 try await self.read(turn)
             }
             self.sending.offerAgain(after: number, at: self.clock.now(), isScheduled: !beforeSend)
-            // The Rotate reads once more, which forgets them.
+            // What follows reads once more, which forgets them.
             let items = self.items
+            await self.resumeRemoval(turn)
             do { try await self.rotateIfDue(turn) } catch {
                 _ = try items.get()
                 throw error

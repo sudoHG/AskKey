@@ -319,7 +319,6 @@ final class SyncFoundingTests: SyncServicesTestCase {
         try await assertItWaits(b, "with another account")
         XCTAssertEqual(try b.mac.rows(), rows)
         await assertThrows(SyncUnavailable(state: .waiting(.accountChanged))) { try await self.resume(b) }
-        await assertThrows(SyncUnavailable(state: .waiting(.accountChanged))) { try await b.sync.endFounding() }
         XCTAssertEqual(try b.mac.rows(), rows)
 
         b.mac.backend.accountState = .available(userRecordName: Mac.account)

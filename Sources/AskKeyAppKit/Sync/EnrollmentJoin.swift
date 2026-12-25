@@ -225,9 +225,11 @@ final class SyncEnrollmentJoin {
 
     /// Makes room for another library, before this Mac founds or joins one: both are offered while a cancelled join has not
     /// found its Add. CloudKit has to say that the Add is not there, by a scan that begins now, or the Leave goes first.
-    /// Returns at once if no cancelled join is left, and throws why it cannot be settled now.
+    /// Returns at once if no cancelled join is left, and throws why it cannot be settled now. What another account's CloudKit
+    /// would have to say is not waited for.
     func settleCancelledJoin() async throws {
         defer { goOn() }
+        try sync.endUnfinishedElsewhere()
         while let join = try await unfinished(), join.consentEnds != nil {
             do { try await advance(join, endsWithoutAdd: true) } catch {
                 // Another call may have found the Add meanwhile, or have ended it.

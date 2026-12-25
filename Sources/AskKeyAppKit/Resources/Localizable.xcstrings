@@ -8030,6 +8030,38 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!cancel joining a synced library!!]" } }
       }
     },
+    "remove a Mac from sync": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "remove a Mac from sync" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "将一台 Mac 移出同步" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!remove a Mac from sync!!]" } }
+      }
+    },
+    "leave sync": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "leave sync" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "退出同步" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!leave sync!!]" } }
+      }
+    },
+    "delete the synced library from iCloud": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "delete the synced library from iCloud" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "从 iCloud 删除同步凭证库" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!delete the synced library from iCloud!!]" } }
+      }
+    },
+    "start a new synced library": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "start a new synced library" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "新建同步凭证库" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!start a new synced library!!]" } }
+      }
+    },
     "Dismiss error": {
       "extractionState": "extracted_with_value",
       "localizations": {

@@ -115,6 +115,12 @@ extension Vault {
         try authorizeSyncSession(using: authenticator, reason: SyncChoiceCopy.reason)
     }
 
+    /// Keeps the management session `id` open while a flow that the person began in it still runs. False once that one has
+    /// ended, and nothing opens it again.
+    package func renewManagementSession(_ id: UInt64) -> Bool {
+        managementSessionID == id && (try? requireManagementSession()) != nil
+    }
+
     func authorizeSyncSession(using authenticator: ManagementAuthenticator, reason: String) throws -> UInt64 {
         try requireManagementSession()
         try authorizeManagement(authenticator, reason: reason)
@@ -293,6 +299,28 @@ extension Vault {
         try store.readSyncTables { try $0.decisionsEnding(joining: library) }
     }
 
+    /// Ends sync on this Mac alone, where it cannot go on (credential-sync spec → Removal, leaving, erase and reset): the
+    /// binding ends as after a Leave, but no statement says so. Nothing is read of a row that does not open: it goes. The
+    /// credentials keep what a freeze lowered them to, until the person chooses a permission.
+    ///
+    /// A counter mark that does not open goes too, or this Mac could send nothing in a later library either. That is last:
+    /// until the binding has ended, only the refused mark keeps this Mac from giving out a counter again. If it stays, the
+    /// next library says so, and can be ended in the same way.
+    package func endSyncOnThisMac() throws {
+        try requireManagementSession()
+        try writeSyncTables { tables in
+            if let binding = try tables.ifReadable({ try tables.binding() }) ?? nil {
+                guard !binding.hasEnded else { return }
+                if binding.state == .joining { return try tables.endJoin(binding, as: nil) }
+                try tables.endBinding(.left)
+            } else {
+                try tables.deleteState(.binding)
+            }
+            try tables.deleteAppend()
+        }
+        try? deleteRefusedSyncWriterMark()
+    }
+
     /// Starts a binding for founding or joining a library, while no other stands, and in the same transaction the
     /// `enrollment` that it belongs to, if there is one: a joining Mac's own, or that of the first Mac a founder adds. What
     /// the chain, the transport, the inbound queue, the recovery key and an enrollment held for an earlier one goes, and so does
@@ -357,12 +385,13 @@ extension Vault {
 
     /// Lets go of the founding that began the binding `id`, with everything stored for it. False, and nothing goes, once
     /// its Found is on the chain, or while one is stored that is not `absent`: the Found that CloudKit has just said it
-    /// does not have.
-    package func endSyncFounding(_ id: Data, absent: Data? = nil) throws -> Bool {
+    /// does not have. `isElsewhere` says that nobody can ask CloudKit, because another account than the founding's is signed
+    /// in, and then it goes whatever is there.
+    package func endSyncFounding(_ id: Data, absent: Data? = nil, isElsewhere: Bool = false) throws -> Bool {
         try writeSyncTables { tables in
             guard let binding = try tables.binding(), binding.id == id else { return true }
-            guard binding.state == .joining, binding.founder != nil, binding.admission == nil,
-                  try tables.pendingAppend()?.statement == absent else { return false }
+            guard binding.state == .joining, binding.founder != nil else { return false }
+            guard try isElsewhere || binding.admission == nil && tables.pendingAppend()?.statement == absent else { return false }
             try tables.deleteLibraryState()
             for key in [SyncStateKey.enrollment, .binding] { try tables.deleteState(key) }
             return true

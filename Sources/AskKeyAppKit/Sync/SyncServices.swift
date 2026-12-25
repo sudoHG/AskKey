@@ -91,6 +91,9 @@ final class SyncServices {
     /// The same, when a fetch or a send may have changed what is known. It comes from the schedule only, never from a step of
     /// `withCoordinator`: the enrollment answers it with such steps, and would go round in a circle.
     @ObservationIgnored var onStatusChange: (() -> Void)?
+    /// For the flows that remove a Mac or leave: after each comparison, so also when a fetch, a send or the account may have
+    /// changed what is known.
+    @ObservationIgnored var onNews: [() async -> Void] = []
     /// What was stopped last, until it has ended.
     @ObservationIgnored private var ending: Task<Void, Never>?
     /// Compares what runs with what may run, one time after another while `isAsked`.
@@ -166,6 +169,7 @@ final class SyncServices {
                 isAsked = false
                 await compareOnce()
                 await onCompare?()
+                for tell in onNews { await tell() }
             }
             comparison = nil
         }

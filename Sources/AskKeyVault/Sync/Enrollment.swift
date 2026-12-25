@@ -269,7 +269,8 @@ extension Vault {
     }
 
     /// This side has nothing more to wait for, so the row goes, and a join goes with all that belongs to it: its binding says
-    /// `notAdded`, or goes too once the person has cancelled. `libraryIsGone` says that CloudKit no longer has the zone.
+    /// `notAdded`, or goes too once the person has cancelled. `libraryIsGone` says that CloudKit no longer has the zone, or
+    /// that another account than the join's is signed in, which has no such library.
     package func endSyncEnrollment(_ transcript: SyncDigest, from state: SyncEnrollment.State, libraryIsGone: Bool = false) throws {
         try writeSyncTables { try $0.changeEnrollment(transcript, from: state, to: nil, libraryIsGone: libraryIsGone) }
     }

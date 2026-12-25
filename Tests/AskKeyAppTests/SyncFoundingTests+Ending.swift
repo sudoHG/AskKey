@@ -101,6 +101,29 @@ extension SyncFoundingTests {
         }
     }
 
+    /// Another account is signed in, so nobody can say whether the Found is there. The founding goes when the person gives it
+    /// up, and when they begin another one, wherever it stopped.
+    func testAFoundingOfAnotherAccount() async throws {
+        for stop in stops {
+            for begins in [false, true] {
+                let name = "\(stop.name), begins: \(begins)", b = try await stopped(stop)
+                b.mac.backend.accountState = .available(userRecordName: "synthetic-other")
+                await b.devices.accountMayHaveChanged()
+                XCTAssertEqual(b.sync.accountProblem(Mac.account), .accountChanged, name)
+                if !begins {
+                    let isGone = try await b.sync.endFounding()
+                    XCTAssertTrue(isGone, name)
+                    try await assertItIsGone(b, name)
+                }
+                let founding = try b.sync.newFounding(named: "Synthetic Mac")
+                let grant = try await b.mac.authorization.grant([founding.operation], in: founding.libraryID, reason: "synthetic")
+                try await b.sync.found(founding, allowRemote: true, approvedBy: grant)
+                XCTAssertEqual(try b.mac.vault.syncBinding()?.libraryID, founding.libraryID.rawValue, name)
+                XCTAssertEqual(records("s_").count, stop.isSaved ? 1 : 0, "the old one stays as it is: \(name)")
+            }
+        }
+    }
+
     /// No answer is no reason to let go of it: only a complete read says that the Found is not there.
     func testAFoundingStaysWhileCloudKitDoesNotAnswer() async throws {
         for call in [InMemorySyncTransport.Call.fetchRecords, .scanZone] {

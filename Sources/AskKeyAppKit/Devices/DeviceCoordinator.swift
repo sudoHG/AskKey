@@ -151,6 +151,9 @@ package final class DeviceCoordinator {
     @ObservationIgnored private(set) var enrollment: SyncEnrollmentMember?
     /// This Mac's join of a library, if there is one; nil like `sync`.
     @ObservationIgnored private(set) lazy var syncJoin = sync.map { SyncEnrollmentJoin(self, sync: $0, clock: environment.backend!.clock) }
+    /// Removing another Mac, and leaving the library. Nil like `sync`.
+    @ObservationIgnored private(set) var syncRemoval: SyncRemoval?
+    @ObservationIgnored private(set) var syncLeaving: SyncLeaving?
     /// The one open pairing session with another Mac, of either side (`EnrollmentPairing.swift`).
     var syncPairing: SyncEnrollmentPairing?
 
@@ -230,6 +233,8 @@ package final class DeviceCoordinator {
         launchTime = environment.launchTime ?? environment.backend?.clock.now() ?? Date()
         sync = environment.backend.map { SyncServices(vault: environment.vault, backend: $0, log: environment.log) }
         enrollment = sync.map { SyncEnrollmentMember(self, sync: $0) }
+        syncRemoval = sync.map { SyncRemoval($0, environment) }
+        syncLeaving = sync.map { SyncLeaving($0, environment) }
         let log = environment.log
         vault.deviceAccess.onGateChange { [weak self] change in
             switch change {
