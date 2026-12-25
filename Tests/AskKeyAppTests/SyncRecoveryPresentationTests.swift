@@ -342,10 +342,26 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
             XCTAssertEqual(shown(.asked).map(\.identifier), ["leave", "cancel-question", "confirm-question"])
             XCTAssertEqual(shown(.unsent(["NAS"], count: 1)).filter(\.isEnabled).map(\.identifier), ["cancel-question", "leave-anyway"])
             XCTAssertEqual(shown(.failed).filter(\.isEnabled).map(\.identifier), ["cancel-question", "leave-here-only"])
-            XCTAssertEqual(buttons(States.asking(.deleteLibrary, others: { $0.state = state })), [], "only a Leave goes on there")
         }
         for state in [SyncServicesState.noLibrary, .ended(.left), .undetermined] {
             XCTAssertTrue(questions(States.asking(.leave(.asked), others: { $0.state = state })).isEmpty, "it is no member")
+        }
+    }
+
+    func testOnlyATemporaryWaitKeepsTheDeletionQuestion() {
+        let waits: [SyncServicesState] = [.running(nil), .waiting(.unknown), .waiting(.temporarilyUnavailable), .waiting(.available)]
+        for state in waits {
+            for running in [true, false] {
+                let failure: SyncFailure? = running ? nil : .other
+                let values = States.asking(.deleteLibrary, isRunning: running, failure: failure, others: { $0.state = state })
+                XCTAssertEqual(questions(values).map(\.text), questions(States.asking(.deleteLibrary, failure: failure)).map(\.text))
+                XCTAssertEqual(buttons(values).filter(\.isEnabled).map(\.action), running ? [] : [.cancel])
+                XCTAssertEqual(buttons(values).filter(\.hasSpinner).map(\.action), running ? [.confirm] : [])
+            }
+        }
+        for state in [SyncServicesState.waiting(.accountChanged), .waiting(.noAccount), .waiting(.restricted), .unreadable,
+                      .ended(.left), .noLibrary] {
+            XCTAssertTrue(questions(States.asking(.deleteLibrary, failure: .other, others: { $0.state = state })).isEmpty)
         }
     }
 

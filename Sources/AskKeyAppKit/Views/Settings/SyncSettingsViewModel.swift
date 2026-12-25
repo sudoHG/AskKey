@@ -33,6 +33,8 @@ final class SyncSettingsViewModel {
         let removals: [SyncDigest: SyncRemovalState]
         let leaving: SyncLeavingState
         let deletion: SyncLibraryDeletionState
+        /// The rows beside an open Start Over can still be decided.
+        let decisions: SyncDecisions?
         let isManaging: Bool
         let canStart: Bool?
     }
@@ -220,7 +222,8 @@ final class SyncSettingsViewModel {
             Sources(state: state, enrollment: enrollment.state, phase: enrollment.pairing?.phase, join: join.state,
                     joinStage: joinValues?.stage, recoveryKey: recoveryKeyStep?.flow?.phase, offersRecoveryKey: offersRecoveryKey,
                     restore: restoreSheet?.flow.phase, removals: devices.coordinator.syncRemoval?.states ?? [:], leaving: leavingState,
-                    deletion: deletionState, isManaging: window?.hasManagementSession == true, canStart: canStartNow)
+                    deletion: deletionState, decisions: libraryStep?.subject == .startOver ? window?.syncDecisions.decisions : nil,
+                    isManaging: window?.hasManagementSession == true, canStart: canStartNow)
         } onChange: { [weak self] in
             Task { @MainActor in self?.follow(visit) }
         }
@@ -237,7 +240,10 @@ final class SyncSettingsViewModel {
             startOver?.cancelPrompt()
         }
         // A deletion goes on without the session, and what it came to after its end is still to be read.
-        if now.isManaging { settleLibraryQuestion() } else if before?.isManaging == true { closeLibraryQuestion() }
+        if now.isManaging {
+            settleLibraryQuestion()
+            if let previous = before?.decisions, let decisions = now.decisions, decisions != previous { refreshUndecided() }
+        } else if before?.isManaging == true { closeLibraryQuestion() }
         // It asks more often while the person sees it wait, and reads an old plan anew when they open it.
         let isWatched = switch joining {
         case .waiting?: true

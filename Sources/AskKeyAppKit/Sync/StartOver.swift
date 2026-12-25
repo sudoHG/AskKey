@@ -38,6 +38,8 @@ final class SyncStartOver {
     @ObservationIgnored private var grant: SyncSignatureGrant?
     /// The system's prompt, while it is open.
     @ObservationIgnored private var prompt: Task<SyncSignatureGrant, any Error>?
+    /// The page may close while CloudKit still decides whether a prompt is needed.
+    @ObservationIgnored private var promptCancellations = 0
     /// Counts the runs, because one that the person gave up says nothing any more.
     @ObservationIgnored private var runs = 0
 
@@ -65,17 +67,20 @@ final class SyncStartOver {
             endConsent()
             throw SyncLibraryObstacle(error)
         }
-        await found()
+        await found(since: promptCancellations)
     }
 
     /// Goes on with a founding that has stopped, also one of an earlier run of the App. The system asks again only if the Found
     /// is still to be sent and the consent has ended.
-    func proceed() async {
+    func proceed(givingUpIfPossible: Bool = false) async {
+        let cancellations = promptCancellations
+        // Without an answer it stays, and the row says why.
+        if givingUpIfPossible, (try? await giveUp()) != false { return }
         // One for the first Add goes on with that.
         guard state != .founding, !isGivingUp, (try? vault.unfinishedSyncFounding() != nil && vault.syncEnrollment() == nil) == true else {
             return
         }
-        await found()
+        await found(since: cancellations)
     }
 
     /// The person gives it up, and this Mac is in no library. False if the new one stays, because it is in iCloud already: then
@@ -96,8 +101,11 @@ final class SyncStartOver {
         }
     }
 
-    /// Closes the system's prompt, as its own **Cancel** does. Whatever comes after the prompt goes on.
-    func cancelPrompt() { prompt?.cancel() }
+    /// Calls off the prompt. Whatever needs no new consent goes on.
+    func cancelPrompt() {
+        promptCancellations += 1
+        prompt?.cancel()
+    }
 
     /// The person has read how it ended, or closes this while it waits.
     func dismiss() {
@@ -106,7 +114,7 @@ final class SyncStartOver {
         if state == .founded { state = .idle }
     }
 
-    private func found() async {
+    private func found(since cancellations: Int) async {
         runs += 1
         let run = runs, hold = SessionPolicy.holdIdleExpiry()
         defer { hold.release() }
@@ -115,6 +123,7 @@ final class SyncStartOver {
         do {
             try await sync.resumeFounding { founding in
                 if let grant = self.grant, grant.isLive { return grant }
+                guard self.promptCancellations == cancellations else { throw DeviceIdentityError.authenticationCancelled }
                 return try await self.authorize(founding)
             }
             next = try vault.syncBinding()?.isMember == true ? .founded : .idle

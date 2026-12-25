@@ -665,6 +665,8 @@ The Devices section gains a Sync group, and the first-run page gains **Join a Sy
 | not synced | Not synced: change the mapping %@. · Not synced: too large. · Not synced yet: the connection is too slow. | 未同步：请修改映射 %@。· 未同步：内容太大。· 尚未同步：网速太慢。 |
 | no recovery key | Without a recovery key, a backup file is the only way back if every Mac is lost. | 没有恢复密钥时，所有 Mac 都丢失后只能用备份文件恢复。 |
 
+The question of **Start Over…** says how many undecided changes will be lost, and leaves the sentence out without any. The person can still decide them beside it, and the number follows. On **Start Over** it is read again, before the authentication. If it differs or cannot be read, the question shows the new number or the failure and waits for another answer.
+
 *Not updated yet* stands on each current member but this Mac whose last head read here names an earlier position than the end of the chain or a branch rejected since, or was never seen, and on one whose `sync_heads` row does not open. A head that comes after the choice and names the rejected branch is [not read](#3-receiving), so it changes nothing. One under an epoch that this Mac does not have yet is none of these: its Mac is ahead.
 
 **Add a Mac (member) and Join (joining Mac)**
@@ -757,6 +759,8 @@ The sentence on undecided changes is left out without any. An open Join sheet go
 | delete library | Delete the synced library from iCloud? Every Mac keeps its own credentials. · Delete | 从 iCloud 删除同步凭证库？每台 Mac 都会保留自己的凭证。· 删除 |
 | auth: delete | delete the synced library from iCloud | 从 iCloud 删除同步凭证库 |
 | auth: start over | start a new synced library | 新建同步凭证库 |
+
+While the account is checked or the status is still to come, the question of **Delete Synced Library from iCloud…** stays, with the progress of the deletion or its failure. A failure while the page is closed waits for the next visit. **Cancel** then closes the question, and **Delete** waits until the library can be reached again.
 
 **Recovery key and restore**
 

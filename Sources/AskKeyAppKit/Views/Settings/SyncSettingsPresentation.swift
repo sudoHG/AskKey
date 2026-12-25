@@ -76,10 +76,10 @@ struct SyncSettingsPresentation: Equatable {
         case .undetermined: []
         case .storageUnavailable: [.status([Self.warning("Sync is unavailable: the library couldn't be updated.")], add: nil)]
         case .unreadable:
-            [.status([Self.warning("This Mac's sync data couldn't be read.")], add: nil)] + Self.leave(values)
+            [.status([Self.warning("This Mac's sync data couldn't be read.")], add: nil)] + Self.whileStopped(values)
         case .noLibrary, .unfinished, .ended: Self.outsideLibrary(values)
         case .waiting(let account): Self.waiting(account, values)
-        case .running(nil): Self.membership(values, isStopped: false, isReasonSaid: false) + Self.leave(values)
+        case .running(nil): Self.membership(values, isStopped: false, isReasonSaid: false) + Self.whileStopped(values)
         case .running(let status?): Self.running(status, values)
         }
     }
@@ -136,11 +136,11 @@ struct SyncSettingsPresentation: Equatable {
     private static func waiting(_ account: DeviceAccountStatus, _ values: SyncSettingsValues) -> [Row] {
         let line = line(account, values.availability)
         return (line.map { [.status([$0], add: nil)] } ?? []) + membership(values, isStopped: true, isReasonSaid: line != nil)
-            + leave(values)
+            + whileStopped(values)
     }
 
     /// While this Mac is a member and nothing syncs.
-    private static func leave(_ values: SyncSettingsValues) -> [Row] { SyncLibraryPresentation(values)?.leave() ?? [] }
+    private static func whileStopped(_ values: SyncSettingsValues) -> [Row] { SyncLibraryPresentation(values)?.whileStopped() ?? [] }
 
     private static func line(_ account: DeviceAccountStatus, _ availability: DeviceServicesAvailability) -> Line? {
         switch account {

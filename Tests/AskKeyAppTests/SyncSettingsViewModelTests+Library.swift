@@ -120,6 +120,46 @@ extension SyncSettingsViewModelTests {
         }
     }
 
+    private func openWithDecisions(_ a: SyncServicesMac, line: UInt = #line) async throws -> SyncTestPage {
+        let page = try SyncTestPage(a, decisions: .vault(a.mac.vault))
+        page.model.pageOpened(in: page.window)
+        await page.window.syncDecisions.refreshed()
+        try await until("the page has read", line: line) { page.values.state != .undetermined }
+        XCTAssertEqual(page.values.decisions.conflicts.count, 1, line: line)
+        return page
+    }
+
+    /// The person decides the conflict beside the question, or the answer gets there before the window hears of it.
+    func testAConflictIsDecidedUnderStartOver() async throws {
+        for inWindow in [true, false] {
+            let (a, first) = try await openGone(undecided: true)
+            first.model.pageClosed()
+            let page = try await openWithDecisions(a), decisions = page.window.syncDecisions
+            defer { page.model.pageClosed() }
+            try await ask(page)
+            XCTAssertEqual(page.questionRow?.text, "\(Self.startOverSentence)\n1 undecided change will be lost.")
+            if inWindow {
+                page.model.actions.decide(try XCTUnwrap(page.values.decisions.rows().first))
+                try await until("Choose has read both sides") { decisions.sheet != nil && decisions.sheet?.work == nil }
+                decisions.resolve(.keepThisMacs)
+                try await until("the conflict is decided") { decisions.sheet == nil && decisions.decisions.conflicts.isEmpty }
+            } else {
+                let conflict = try XCTUnwrap(decisions.decisions.conflicts.first)
+                try SyncDecisionCalls.vault(a.mac.vault).resolve(conflict, .keepThisMacs, .allow)
+                page.model.perform(.confirm)
+            }
+            try await until("the question has the new number") {
+                page.question == Self.asksToStartOver && page.questionRow?.text == Self.startOverSentence
+            }
+            XCTAssertEqual(try a.mac.vault.syncBinding()?.libraryID, Mac.libraryID.rawValue)
+            XCTAssertEqual(a.prompts, 0)
+            XCTAssertTrue(server.libraries.isEmpty)
+            let own = try a.mac.credentials
+            page.model.perform(.confirm)
+            try await assertItHasStartedOver(a, page, own)
+        }
+    }
+
     /// The consent has to name what is lost, so nothing is founded before the person has seen it.
     func testANumberThatCannotBeRead() async throws {
         let (a, page) = try await openGone(undecided: true), own = try a.mac.credentials, unread = SyncQuestion(subject: .startOver, failure: .other)
@@ -128,17 +168,56 @@ extension SyncSettingsViewModelTests {
         XCTAssertEqual(page.questionRow?.text, "\(Self.startOverSentence)\nThat didn't work. Try again.")
         page.model.perform(.confirm)
         XCTAssertEqual(page.question?.isRunning, true)
+        XCTAssertNil(page.question?.failure)
         page.model.perform(.confirm)
         try await until("it says so again") { page.question == unread }
         try a.mac.execute("ALTER TABLE synthetic RENAME TO sync_held")
         page.model.perform(.confirm)
         try await until("the number is there") { page.question == Self.asksToStartOver }
         XCTAssertEqual(page.questionRow?.text, "\(Self.startOverSentence)\n1 undecided change will be lost.")
+        // This time the read fails only once the person has answered.
+        try a.mac.execute("ALTER TABLE sync_held RENAME TO synthetic")
+        page.model.perform(.confirm)
+        try await until("nothing begins without the number") { page.question == unread }
+        XCTAssertEqual(a.prompts, 0)
+        try a.mac.execute("ALTER TABLE synthetic RENAME TO sync_held")
+        page.model.perform(.confirm)
+        try await until("it asks again") { page.question == Self.asksToStartOver }
         await settle(a)
         XCTAssertEqual(page.question, Self.asksToStartOver, "the person has yet to answer")
         XCTAssertEqual(a.prompts, 0)
         page.model.perform(.confirm)
         try await assertItHasStartedOver(a, page, own)
+    }
+
+    func testStartOverRemainsOfferedAfterAnOfflineFetchOfAGoneLibrary() async throws {
+        let (a, page) = try await openGone()
+        a.mac.transport.failNext(.fetch, with: .networkUnavailable)
+        await assertThrows(SyncTransportError.networkUnavailable) {
+            try await a.sync.withCoordinator { try await $0.refresh() }
+        }
+        a.sync.readStatusAgain()
+        try await quiet(a, "the status has been read")
+        XCTAssertEqual(a.status?.fetchFailure, .zoneMissing)
+        XCTAssertEqual(page.groupButton("Start Over…")?.isEnabled, true)
+    }
+
+    func testStoppedStartOverAsksAgainAfterTheManagementSessionReopens() async throws {
+        let (a, page) = try await openGone(), own = try a.mac.credentials
+        a.prepare { $0.failNext(.createZone, with: .networkUnavailable) }
+        try await ask(page)
+        page.model.perform(.confirm)
+        try await until("the founding waits") { page.values.begun == Self.founding(.iCloud) }
+        XCTAssertEqual(a.script.authenticationReasons, [Self.startOverReason])
+
+        a.mac.vault.endManagementSession()
+        page.window.hasManagementSession = false
+        await settle(a)
+        try a.mac.vault.beginManagementSession(using: .accepted)
+        page.window.hasManagementSession = true
+        a.mac.clock.advance(by: SyncTransportWait.standard)
+        await page.model.continueBegun()
+        try await assertItHasStartedOver(a, page, own, prompts: 2)
     }
 
     // MARK: Ways out
@@ -197,7 +276,10 @@ extension SyncSettingsViewModelTests {
         let (a, page) = try await openGone()
         for isRead in [false, true] {
             if isRead { try await ask(page) } else { page.model.perform(.startOver) }
+            let earlier = try XCTUnwrap(page.model.libraryStep)
             page.model.perform(.leave)
+            await earlier.call?.value
+            XCTAssertEqual(earlier.isAsked, isRead, "a late read no longer asks")
             await settle(a)
             XCTAssertEqual(page.question, SyncQuestion(subject: .leave(.asked)), "read: \(isRead)")
             page.model.perform(.cancel)
@@ -284,12 +366,11 @@ extension SyncSettingsViewModelTests {
                     try await until("the founding stands: \(name)") { page.values.begun == Self.founding(stop) }
                     XCTAssertNil(page.question, name)
                     page.model.pageClosed()
-                    if relaunches {
-                        try await relaunch(a)
-                        page = try await open(a)
-                    } else {
-                        page.model.pageOpened(in: page.window)
-                    }
+                    if relaunches { try await relaunch(a) }
+                    if givesUp && !isSaved { page = try await openWithDecisions(a) }
+                    else if relaunches { page = try await open(a) }
+                    else { page.model.pageOpened(in: page.window) }
+                    defer { page.model.pageClosed() }
                     try await until("it still stands: \(name)") { page.values.begun == Self.founding(relaunches ? nil : stop) }
                     a.mac.clock.advance(by: SyncTransportWait.standard)
                     if givesUp {
@@ -304,7 +385,12 @@ extension SyncSettingsViewModelTests {
                         continue
                     }
                     try await until("it is in no library: \(name)") { page.values.state == .noLibrary && page.values.begun == nil }
-                    guard case .start(isEnabled: true, _)? = page.rows.last else { return XCTFail(name) }
+                    await page.window.syncDecisions.refreshed()
+                    XCTAssertTrue(page.rows.contains { if case .start(isEnabled: true, _) = $0 { true } else { false } }, name)
+                    XCTAssertEqual(try a.mac.vault.syncDecisionsEnding(), 1, name)
+                    XCTAssertEqual(page.values.decisions.conflicts.count, 1, name)
+                    guard case .decisions(let rows)? = page.rows.last else { return XCTFail(name) }
+                    XCTAssertEqual(rows.map(\.buttonTitle), ["Choose…"], name)
                     XCTAssertNil(try a.mac.vault.syncBinding(), name)
                     XCTAssertEqual(try a.mac.credentials, own, name)
                     XCTAssertEqual(a.prompts, 1, name)

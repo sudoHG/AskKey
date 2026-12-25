@@ -41,6 +41,12 @@ extension SyncSettingsPresentation {
             if case .question(_, let buttons) = row { buttons.contains { $0.action == .cancel } } else { false }
         }
     }
+
+    var canConfirmQuestion: Bool {
+        rows.contains { row in
+            if case .question(_, let buttons) = row { buttons.contains { $0.action == .confirm && $0.isEnabled } } else { false }
+        }
+    }
 }
 
 /// The rows that the recovery key and the ways out of a library add to the group, and which of their buttons are on.
@@ -72,7 +78,7 @@ struct SyncLibraryPresentation {
     private var canReachLibrary: Bool { !values.isActing && !isGone && status?.fetchFailure != .notResponding }
 
     /// An Add that has begun may still arrive, so nothing that would cut it off begins.
-    private var canDelete: Bool { canReachLibrary && values.begun == nil }
+    private var canDelete: Bool { status != nil && canReachLibrary && values.begun == nil }
 
     private var canRemove: Bool { canReachLibrary && status?.needsNewerVersion != true && status?.freeze != .fork }
 
@@ -219,8 +225,9 @@ struct SyncLibraryPresentation {
             + question(.deleteLibrary, [sentence], title: "Delete", isEnabled: canDelete) + leaveQuestion()
     }
 
-    /// **Leave Sync…** alone, where nothing syncs: if that lasts, and while its question is open.
-    func leave() -> [Row] {
+    /// While the account or the status is being read, either question stays. Only Leave applies at a lasting stop.
+    func whileStopped() -> [Row] {
+        if !leavesHereOnly, library.question?.subject == .deleteLibrary { return deleteAndLeave() }
         let question = leaveQuestion()
         guard leavesHereOnly || !question.isEmpty else { return [] }
         return [.library([leaveButton])] + question

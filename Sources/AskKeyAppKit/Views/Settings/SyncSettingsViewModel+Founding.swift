@@ -27,10 +27,7 @@ extension SyncSettingsViewModel {
     /// **Cancel**. If CloudKit has the library already, the founding goes on.
     func cancelFounding() async {
         guard mayOpen(), hasSession(), let startOver else { return }
-        await act(.continueFounding) {
-            // Without an answer it stays, and the row says why.
-            if (try? await startOver.giveUp()) == false { await startOver.proceed() }
-        }
+        await act(.continueFounding) { await startOver.proceed(givingUpIfPossible: true) }
     }
 }
 

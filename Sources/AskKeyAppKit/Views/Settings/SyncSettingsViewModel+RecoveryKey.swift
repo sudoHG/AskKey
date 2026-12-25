@@ -214,8 +214,13 @@ extension SyncSettingsViewModel {
         case .declineRecoveryKey: Task { await declineRecoveryKey() }
         case .startOver: askToStartOver()
         case .deleteLibrary: askToDeleteLibrary()
-        case .cancel: if keyQuestion != nil { closeRecoveryKey() } else if libraryQuestion != nil { closeLibraryQuestion() } else { cancelLeave() }
-        case .confirm: if keyQuestion != nil { proceed() } else if libraryQuestion != nil { confirmLibraryQuestion() } else { confirmLeave() }
+        case .cancel, .confirm:
+            switch question?.subject {
+            case .removeRecoveryKey: if action == .cancel { closeRecoveryKey() } else { proceed() }
+            case .leave: if action == .cancel { cancelLeave() } else { confirmLeave() }
+            case .startOver, .deleteLibrary: if action == .cancel { closeLibraryQuestion() } else { confirmLibraryQuestion() }
+            case .departure, .oldLibrary, nil: break
+            }
         case .remove(let mac): removeMac(mac)
         case .leave: leaveSync()
         case .leaveAnyway: leaveWithoutUnsent()

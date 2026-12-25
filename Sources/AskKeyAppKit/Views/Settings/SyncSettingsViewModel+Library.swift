@@ -79,7 +79,7 @@ extension SyncSettingsViewModel {
         switch deletionState {
         case .running: break
         case .deleted: closeLibraryQuestion()
-        case .failed: if !hasOpenQuestion { closeLibraryQuestion() }
+        case .failed: if members != nil, state != .undetermined, !hasOpenQuestion { closeLibraryQuestion() }
         case .idle: if let step = libraryStep, step.call == nil, !hasOpenQuestion { closeLibraryQuestion() }
         }
     }
@@ -91,11 +91,10 @@ extension SyncSettingsViewModel {
         guard let question = libraryQuestion, !question.isRunning else { return }
         guard hasSession() else { return closeLibraryQuestion() }
         if question.subject == .startOver {
-            guard let step = libraryStep, let startOver else { return }
-            // They answer once they have seen the number.
-            guard step.undecidedCount != nil else { return readUndecided(step) }
-            run(step) { try await startOver.begin() }
+            guard let step = libraryStep else { return }
+            readUndecided(step, confirming: true)
         } else if let deletion {
+            guard let window, SyncSettingsPresentation(values(in: window)).canConfirmQuestion else { return }
             let step = libraryStep ?? LibraryStep(.deleteLibrary)
             libraryStep = step
             // What the last one came to is no news any more.
@@ -104,10 +103,22 @@ extension SyncSettingsViewModel {
         }
     }
 
-    private func readUndecided(_ step: LibraryStep) {
+    func refreshUndecided() {
+        guard let step = libraryStep, step.subject == .startOver, step.isAsked, step.call == nil else { return }
+        readUndecided(step)
+    }
+
+    private func readUndecided(_ step: LibraryStep, confirming: Bool = false) {
         guard let startOver else { return }
+        let shown = step.undecidedCount
+        step.failure = nil
         step.call = Task {
             let count = try? await startOver.decisionsEnding()
+            guard libraryStep === step else { return }
+            // Nobody has consented to losing a different number of changes.
+            if confirming, let count, count == shown, window?.hasManagementSession == true, hasSession() {
+                return run(step) { try await startOver.begin() }
+            }
             (step.undecidedCount, step.failure) = (count, count == nil ? .other : nil)
             (step.isAsked, step.call) = (true, nil)
             settleLibraryQuestion()

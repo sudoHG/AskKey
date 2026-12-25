@@ -27,10 +27,10 @@ extension SyncSettingsViewModelTests {
         return (a, page, a.prompts)
     }
 
-    /// A has begun a founding whose Found CloudKit does not have, and the App was opened again since.
-    private func leftByARelaunch(line: UInt = #line) async throws -> (a: SyncServicesMac, page: SyncTestPage) {
+    /// A has begun a founding without an answer, and the App was opened again since.
+    private func leftByARelaunch(saved: Bool = false, line: UInt = #line) async throws -> (a: SyncServicesMac, page: SyncTestPage) {
         let (a, _) = try await pair(.founder), founding = try a.sync.newFounding(named: "Synthetic Mac")
-        a.stop(at: { $0.isFound }, saved: false)
+        a.stop(at: { $0.isFound }, saved: saved)
         let grant = try await a.mac.authorization.grant([founding.operation], in: founding.libraryID, reason: "synthetic")
         await assertThrows(SyncTransportError.other) { try await a.sync.found(founding, allowRemote: true, approvedBy: grant) }
         a.letGo()
@@ -120,6 +120,42 @@ extension SyncSettingsViewModelTests {
         XCTAssertEqual(a.prompts, 3)
         page.model.pageOpened(in: page.window)
         try await until("the row is gone") { page.values.begun == nil && page.members == ["Synthetic Mac"] }
+    }
+
+    /// The page closes while CloudKit is still being asked whether the Found got through.
+    func testThePageClosesBeforeAFoundingAsks() async throws {
+        for (cancel, needsConsent, endsSession) in [(false, true, false), (true, true, false), (false, true, true),
+                                                    (false, false, false), (true, false, false)] {
+            let (a, page) = try await leftByARelaunch(saved: cancel || !needsConsent)
+            // With the Found but without its tip, Cancel has to go on and ask to write the tip.
+            if cancel && needsConsent { server.deleteRecord(named: SyncRecordName.tip.text, in: try XCTUnwrap(server.libraries.first)) }
+            var hold: InMemorySyncTransport.Hold?
+            a.prepare { hold = $0.holdNext(.fetchRecords, at: .request) }
+            let action = Task {
+                if cancel { await page.model.cancelBegun() } else { await page.model.continueBegun() }
+            }
+            try await until("it asks for the Found") { hold != nil }
+            await hold?.reached()
+            if endsSession {
+                a.mac.vault.endManagementSession()
+                page.window.hasManagementSession = false
+                await settle(a)
+                // A new session does not revive the earlier press.
+                try a.mac.vault.beginManagementSession(using: .accepted)
+                page.window.hasManagementSession = true
+            } else { page.model.pageClosed() }
+            await hold?.release()
+            await action.value
+            XCTAssertEqual(a.prompts, 0)
+            if needsConsent {
+                XCTAssertEqual(page.model.startOverState, .stopped(nil))
+                if !endsSession { page.model.pageOpened(in: page.window) }
+                try await until("the founding waits") { page.values.begun == Self.founding() }
+                await page.model.continueBegun()
+                XCTAssertEqual(a.prompts, 1)
+            }
+            try await until("this Mac is a member") { a.isRunning }
+        }
     }
 
     /// Another visit begins with every change of an Add that ends, just before the change is there.

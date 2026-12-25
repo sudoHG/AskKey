@@ -101,6 +101,8 @@ enum SyncRecoveryScreenStates {
             ("restricted", waiting(.restricted)),
             ("Leave, iCloud not available", waiting(.temporarilyUnavailable, .init(subject: .leave(.unsent(["Deploy Key"], count: 1))))),
             ("Leave failed, no status", asking(.leave(.failed), failure: .stopped(.iCloud), others: { $0.state = .running(nil) })),
+            ("deleting, no status", asking(.deleteLibrary, isRunning: true, others: { $0.state = .running(nil) })),
+            ("deletion failed, checking the account", waiting(.unknown, .init(subject: .deleteLibrary, failure: .other))),
             ("unreadable", values(.unreadable)),
             ("unreadable, Leave", values(.unreadable) { $0.library?.question = .init(subject: .leave(.asked)) }),
         ]

@@ -144,6 +144,75 @@ extension SyncSettingsViewModelTests {
         try await assertItIsDeleted(a, page, own, prompts: 5)
     }
 
+    func testTheGateClosesDuringADeletion() async throws {
+        let (a, page, _) = try await openLibrary(["C"]), hold = a.hold(.deleteZone, at: .request, ignoringCancel: true)
+        delete(page)
+        await hold.reached()
+        a.mac.vault.deviceAccess.invalidateAccount()
+        a.devices.updateSync()
+        try await until("the gate is closed") { a.state == .waiting(.unknown) }
+        XCTAssertEqual(page.question, Self.deletes)
+        XCTAssertEqual(page.questionRow?.buttons, [])
+        await hold.release()
+        try await until("the deletion has stopped") { page.model.deletionState != .running }
+        XCTAssertNotNil(page.question?.failure)
+        XCTAssertEqual(page.questionRow?.buttons, ["Cancel"])
+        page.model.perform(.confirm)
+        await settle(a)
+        XCTAssertEqual(a.prompts, 1)
+        XCTAssertNotNil(page.question?.failure)
+        page.model.perform(.cancel)
+        XCTAssertNil(page.question)
+        XCTAssertEqual(page.model.deletionState, .idle)
+    }
+
+    func testADeletionFailsBeforeThePageReadsTheAccount() async throws {
+        let (a, first, _) = try await openLibrary(["C"])
+        a.mac.transport.failNext(.deleteZone, with: .networkUnavailable)
+        let hold = a.hold(.libraryZones, at: .request)
+        delete(first)
+        await hold.reached()
+        first.model.pageClosed()
+        await hold.release()
+        try await until("it failed without the page") { first.model.deletionState == .failed(.failed(.networkUnavailable)) }
+
+        a.mac.vault.deviceAccess.invalidateAccount()
+        a.devices.updateSync()
+        try await until("the account is being checked") { a.state == .waiting(.unknown) }
+        let page = try SyncTestPage(a)
+        defer { page.model.pageClosed() }
+        page.model.pageOpened(in: page.window)
+        XCTAssertEqual(page.values.state, .undetermined)
+        XCTAssertEqual(page.question, Self.didNotDelete)
+        try await until("the page has read") { page.values.state == .waiting(.unknown) }
+        XCTAssertEqual(page.questionRow?.buttons, ["Cancel"])
+        XCTAssertTrue(page.questionRow?.text.hasSuffix(Self.offline.notice.text) == true)
+        a.mac.openGate()
+        a.devices.updateSync()
+        try await until("the library is back") { a.status != nil }
+        XCTAssertEqual(page.question, Self.didNotDelete)
+        XCTAssertEqual(page.questionRow?.buttons, ["Cancel", "Delete"])
+        XCTAssertEqual(a.prompts, 1)
+    }
+
+    /// The flow belongs to the services. Its failure can reach a page with a question of its own.
+    func testTheAnswersGoToTheVisibleLeaveBeforeADeletionFailure() async throws {
+        let (a, page, _) = try await openLibrary(["C"]), other = try await open(a)
+        page.model.perform(.leave)
+        a.mac.transport.failNext(.deleteZone, with: .networkUnavailable)
+        delete(other)
+        try await until("the failure is there too") { page.model.libraryQuestion == Self.didNotDelete }
+        XCTAssertEqual(page.question, Self.asked)
+        a.script.authenticationResults = [.cancelled]
+        page.model.perform(.confirm)
+        try await until("the Leave asked") { page.question?.failure == .authenticationCancelled }
+        XCTAssertEqual(a.script.authenticationReasons.last, "leave sync")
+        page.model.perform(.cancel)
+        XCTAssertEqual(page.question, Self.didNotDelete)
+        page.model.perform(.cancel)
+        XCTAssertNil(page.question)
+    }
+
     /// Another account is signed in while the system asks. The question has lost its row by then, and the group says why.
     func testAnotherAccountUnderThePromptOfADeletion() async throws {
         let (a, page, _) = try await openLibrary(["C"])
@@ -289,6 +358,22 @@ extension SyncSettingsViewModelTests {
             XCTAssertNotEqual(page.question, Self.asksToDelete, name)
             try await assertItIsDeleted(a, page, own, prompts: isDeleted ? 1 : 2, name)
         }
+    }
+
+    func testTheVaultsSessionEndsAfterTheDeletionWasSent() async throws {
+        let (a, page, _) = try await openLibrary(["C"]), own = try a.mac.credentials
+        let hold = a.hold(.deleteZone, at: .reply)
+        delete(page)
+        await hold.reached()
+        XCTAssertFalse(server.libraries.contains(Mac.libraryID))
+        a.mac.vault.endManagementSession()
+        page.window.hasManagementSession = false
+        await settle(a)
+        await hold.release()
+        try await until("it ends without the session") { page.model.deletionState == .deleted && a.state == .ended(.left) }
+        try a.mac.vault.beginManagementSession(using: .accepted)
+        page.window.hasManagementSession = true
+        try await assertItIsDeleted(a, page, own)
     }
 
     /// The session ends before the deletion has had its turn, so nothing is deleted, and there is nothing to say.
