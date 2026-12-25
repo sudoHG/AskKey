@@ -42,7 +42,7 @@ enum SyncScreenStates {
     // MARK: The group
 
     static func status(_ change: (inout SyncStatus) -> Void = { _ in }) -> SyncStatus {
-        var status = SyncStatus(account: .bound, isOverQuota: false, isSlow: false, lastSync: synced, needsNewerVersion: false,
+        var status = SyncStatus(account: .bound, hasFetched: true, isOverQuota: false, isSlow: false, lastSync: synced, needsNewerVersion: false,
                                 newerFormatCount: 0, setAsideCount: 0, undecidedCount: 0, failing: [], failedOfferCount: 0,
                                 unreadableItems: [], unreadableHeads: [], unreadableHolds: [], unreadableDepartureCount: 0,
                                 isCounterMarkRefused: false, isStorageFailing: false, waitingCount: 0, repairCount: 0,
