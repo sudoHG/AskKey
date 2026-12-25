@@ -209,9 +209,14 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
                 let switched = open(), chinese = try drawn(switched)
                 AppLanguage.apply(mode: "en")
                 XCTAssertNotEqual(chinese, try drawn(switched), "\(part.name) \(screen.name) kept the language")
-                // A caret or a spinner can differ between two drawings, but a text that kept its language does each time.
-                XCTAssertTrue(try (0..<5).contains { _ in try drawn(switched) == drawn(open()) },
-                              "a part of \(part.name) \(screen.name) kept the language")
+                // A caret blinks, so the two can differ for a while. A text that kept its language differs each time.
+                let end = Date(timeIntervalSinceNow: 3)
+                var isSame = try drawn(switched) == drawn(open())
+                while !isSame, Date() < end {
+                    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+                    isSame = try drawn(switched) == drawn(open())
+                }
+                XCTAssertTrue(isSame, "a part of \(part.name) \(screen.name) kept the language")
                 compared.insert(screen.name)
             }
         }
