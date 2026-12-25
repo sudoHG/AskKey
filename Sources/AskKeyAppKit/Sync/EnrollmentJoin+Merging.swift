@@ -134,7 +134,7 @@ extension SyncEnrollmentJoin {
         // Until it has ended nothing else is read. A step that runs ends, and what it still learns counts for nothing.
         steps?.cancel()
         goOn()
-        let run = Task { try await run(merge, plan, after: known, with: shown.memberName, allowRemote: allowRemote) }
+        let run = Task { try await self.run(merge, plan, after: known, with: shown.memberName, allowRemote: allowRemote) }
         merge.run = run
         try await run.value
     }
