@@ -30,7 +30,7 @@ python3 scripts/check_module_deps.py
 | Check | Coverage and limits |
 | --- | --- |
 | `swift build` | Compiles the SwiftPM package with the default Debug configuration. Compilation is not behavioral acceptance. |
-| [Swift tests in two halves](../scripts/test-halves.sh) | Builds the Swift unit and integration targets listed below once and runs them in two processes at the same time: the suites whose class name starts with `Sync`, and all others. It fails when a half fails, crashes, runs nothing, or executes fewer tests than the built bundles list. It does not run the independent XCUITest desktop suite. |
+| [Swift tests in two halves](../scripts/test-halves.sh) | Builds the Swift unit and integration targets listed below once and runs them in two processes at the same time: the suites whose class name starts with `Sync`, and all others. It fails when a half fails, crashes, has no tests, or does not execute exactly the tests that the built bundles list. Skipped tests count as executed. A bundle that runs for 30 minutes is ended. Swift Testing tests do not run, and their half fails. It does not run the independent XCUITest desktop suite. |
 | [Release-symbol check](../scripts/check_release_symbols.sh) | Builds the release `AskKeyApp` product with one job and inspects both `nm` and `strings` output. Missing binaries, inspection failures, or forbidden E2E symbols/strings fail the check, as do the device test support's module `AskKeyDevicesTestSupport`, its software keys `SoftwareDeviceIdentity` and its in-memory transport `InMemoryDeviceTransport` (ADR 0013: no software-key fallback). This is a production/test boundary check, not release signing or publication. |
 | [Cancellation runtime check](../scripts/test-cancellation-runtime.sh) | Compiles the real process-cancellation implementation and a synthetic probe at `-Onone` and `-O`, then checks isolation and cleanup. |
 | [Automation tests](../Tests/Automation) | Test desktop evidence rejection, request-evidence reading, synthetic Hook probes, and the hygiene, move-only, dependency, and release-symbol checkers. These tests do not create a genuine desktop pass or call a real model. Some compile Swift probes. |
@@ -52,6 +52,7 @@ python3 scripts/check_move_only.py origin/main
 | --- | --- |
 | [AskKeyBrokerTests](../Tests/AskKeyBrokerTests) | Bounded protocol/transport, approval state and consumption, execution/replay, cancellation, file-write staging, and helper behavior. |
 | [AskKeyVaultTests](../Tests/AskKeyVaultTests) | Credential storage/authentication, current-library adoption and durability, management and Agent access, frozen writes, file delivery, and local lifecycle. |
+| [AskKeyDevicesTests](../Tests/AskKeyDevicesTests) | Device identity, pairing and approval protocol, sync records and chain, and their transports over a fake CloudKit. |
 | [AskKeySystemTests](../Tests/AskKeySystemTests) | Restricted process execution, bounded transport/output, and cancellation. |
 | [AskKeyIntegrationsTests](../Tests/AskKeyIntegrationsTests) | Safe client configuration, preserving writes and rollback, helper trust and protocol, discovery Hooks, and isolated process contracts. |
 | [AskKeyAppTests](../Tests/AskKeyAppTests) | App lifecycle, management sessions, approval privacy/presentation, onboarding state/cancellation, localization, and view wiring. |
