@@ -15,6 +15,8 @@ struct SyncSettingsPresentation: Equatable {
         case status([Line], add: AddButton?)
         case member(Member)
         case begun(Line, stop: Line?, BegunButtons)
+        /// What this Mac has to decide, with a button for each.
+        case decisions([SyncDecisionRow])
         case notice(String, SyncSettingsActions.Dismissal, beside: [SyncGroupButton] = [])
         case text(String)
         case notSynced([BackupNameList])
@@ -83,7 +85,7 @@ struct SyncSettingsPresentation: Equatable {
         let intro = Row.intro(appLocalized("Keep the same credentials on your Macs. Each needs macOS 26 or later and the same Apple Account."))
         if let begun = values.begun, begun.step != .joining(.cancelled) {
             // Nothing here tries again by itself, so **Continue** is on whatever stops it.
-            return [intro, row(begun, isMember: false, isStopped: false)]
+            return [intro, row(begun, isMember: false, isStopped: false)] + decisions(values)
         }
         // What has begun is still being read, so nothing says yet that this Mac may begin something else.
         if values.state == .unfinished, values.begun == nil { return [] }
@@ -100,7 +102,12 @@ struct SyncSettingsPresentation: Equatable {
         // The limit of paired devices is the phones' own.
         let canStart = DevicesPresentation.canPair(availability: values.availability, account: values.account,
                                                    deviceCount: 0, isPairing: values.isPairing)
-        return rows + [intro, .start(isEnabled: canStart, beside: library?.restore(isEnabled: canStart) ?? [])]
+        return rows + [intro, .start(isEnabled: canStart, beside: library?.restore(isEnabled: canStart) ?? [])] + decisions(values)
+    }
+
+    private static func decisions(_ values: SyncSettingsValues) -> [Row] {
+        let rows = values.decisions.rows()
+        return rows.isEmpty ? [] : [.decisions(rows)]
     }
 
     private static func endNotice(_ values: SyncSettingsValues) -> String? {
@@ -208,8 +215,8 @@ struct SyncSettingsPresentation: Equatable {
         return lines
     }
 
-    /// The members, then what this Mac has begun and what it is told until it dismisses it. Without the members none of it
-    /// shows: a row with a button would be the group's only one (#299).
+    /// The members, then what this Mac has begun, what it has to decide and what it is told until it dismisses it. Without
+    /// the members none of it shows: a row with a button would be the group's only one (#299).
     private static func membership(_ values: SyncSettingsValues, _ status: SyncStatus? = nil, isStopped: Bool,
                                    isReasonSaid: Bool) -> [Row] {
         // A member gains its buttons and questions only while it syncs.
@@ -217,7 +224,7 @@ struct SyncSettingsPresentation: Equatable {
         let members = members(values, library, notUpdated: values.behind.union(status?.unreadableHeads ?? []))
         guard !members.isEmpty else { return [] }
         return members + (library.map { $0.departures() + $0.oldLibrary() } ?? [])
-            + unfinishedAdd(values, isStopped: isStopped, isReasonSaid: isReasonSaid)
+            + unfinishedAdd(values, isStopped: isStopped, isReasonSaid: isReasonSaid) + decisions(values)
             + notices(values, hasCaughtUp: status.map(hasCaughtUp) == true)
     }
 

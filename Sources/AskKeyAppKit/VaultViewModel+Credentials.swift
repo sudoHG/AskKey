@@ -67,6 +67,7 @@ extension VaultViewModel {
 
     @discardableResult
     func reloadCredentials() -> Bool {
+        credentialReloads += 1
         refreshAgentAccessPauseState()
         guard !isLocked, hasManagementSession else {
             credentials = []
@@ -77,16 +78,8 @@ extension VaultViewModel {
         }
         do {
             let snapshot = try loadCredentialWorkspaceImpl()
-            credentials = snapshot.credentials
-            recycledCredentials = snapshot.recycled
-            // A cached reveal stays only while the row it was read from is current.
-            if let revealed = revealedCredential, !(snapshot.credentials + snapshot.recycled).contains(where: {
-                $0.id == revealed.id && $0.rowTag == revealed.rowTag
-            }) {
-                revealedCredential = nil
-            }
+            show(snapshot.credentials, recycled: snapshot.recycled, groups: snapshot.groups)
             onboardingCredentialCount = try storedCredentialCountImpl()
-            storedCredentialGroups = snapshot.groups
             if snapshot.accessRecordWriteFailure {
                 errorMessage = "Ask Key could not save an access record. Credential operations continue, and this warning will remain until recording succeeds."
             }
@@ -100,6 +93,44 @@ extension VaultViewModel {
             presentError(error)
             return false
         }
+    }
+
+    /// Shows what another Mac or an agent has changed, unless `isWelcome` says no by the time it is read. Off the main thread,
+    /// because a pass of sync may hold the database. If it fails, the lists stay as they are, and nothing is said.
+    func reloadChangedCredentials(ifStill isWelcome: () -> Bool) async {
+        guard !isLocked, hasManagementSession else { return }
+        let (generation, reloads) = (managementAuthorizationGeneration, credentialReloads)
+        let (load, count) = (loadCredentialWorkspaceImpl, storedCredentialCountImpl)
+        let result = await Task.detached { Result { (try load(), try count()) } }.value
+        guard case .success(let (snapshot, stored)) = result, isWelcome(), generation == managementAuthorizationGeneration,
+              reloads == credentialReloads else { return }
+        show(snapshot.credentials, recycled: snapshot.recycled, groups: snapshot.groups)
+        onboardingCredentialCount = stored
+    }
+
+    private func show(_ credentials: [ManagedTextCredential], recycled: [ManagedTextCredential], groups: [String]) {
+        self.credentials = credentials
+        recycledCredentials = recycled
+        storedCredentialGroups = groups
+        // A cached reveal stays only while the row it was read from is current.
+        if let revealed = revealedCredential, !(credentials + recycled).contains(where: {
+            $0.id == revealed.id && $0.rowTag == revealed.rowTag
+        }) {
+            revealedCredential = nil
+        }
+    }
+
+    func makeSyncDecisions() -> SyncConflictViewModel {
+        SyncConflictViewModel(
+            calls: credentialMutations.syncDecisions,
+            hasSession: { [weak self] in self.map { $0.hasManagementSession && !$0.isLocked } ?? false },
+            authenticate: { [weak self] reason in
+                guard let self else { return .cancelled }
+                renewSession()
+                renewManagementSession()
+                return await deviceOwnerAuthentication(reason: reason)
+            }
+        )
     }
 
     func createCredentialGroup(_ name: String) {

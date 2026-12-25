@@ -708,19 +708,20 @@ The sentence on undecided changes is left out without any. An open Join sheet go
 
 | Key | English | 简体中文 |
 |---|---|---|
-| list | Conflicts | 冲突 |
-| edit/edit | Changed here and on %@ · Keep This Mac's · Keep the Other's · Keep Both | 本机和 %@ 都改过 · 保留本机的 · 保留对方的 · 都保留 |
-| both name | %1$@ (from %2$@) | %1$@（来自 %2$@） |
-| delete/edit | Deleted on %@, changed here · Keep the Edit · Accept the Deletion | %@ 已删除，本机改过 · 保留修改 · 接受删除 |
+| edit/edit | Changed here and on “%@” · Keep This Mac's · Keep the Other's · Keep Both | 本机和“%@”都改过 · 保留本机的 · 保留对方的 · 都保留 |
+| both name | the credential's name and (from %@) · (from %1$@ %2$lld) | 凭证名加（来自 %@） · （来自 %1$@ %2$lld） |
+| delete/edit | Deleted on “%@”, changed here · Deleted here, changed on “%@” · Keep the Edit · Accept the Deletion | “%@”已删除，本机改过 · 本机已删除，“%@”改过 · 保留修改 · 接受删除 |
 | collision | Two credentials are named “%@” · Rename… | 有两份凭证都叫“%@” · 重命名… |
-| held | Changes from removed Mac %@ · Keep · Discard | 已移除的 %@ 所做的更改 · 保留 · 丢弃 |
-| held first | Keep or discard the changes from %@ first. | 请先保留或丢弃 %@ 的更改。 |
+| held | Changes from removed Mac “%@” · Changes from “%@” (it was not removed) · Keep · Discard | 已移除的“%@”所做的更改 · “%@”所做的更改 · 保留 · 丢弃 |
+| held, discard | Discard deletes it on every Mac. · Discard moves it to the Recycle Bin. (in no library) | 丢弃后，每台 Mac 都会删除它。 · 丢弃后，它会移到回收站。 |
+| held first | Keep or discard the changes from “%@” first. | 请先保留或丢弃“%@”的更改。 |
+| choose | Choose… | 选择… |
 | auth: resolve | resolve a sync conflict | 处理同步冲突 |
 | decide first | Resolve this credential's sync conflict or held changes first. | 请先处理此凭证的同步冲突或待定更改。 |
 | changes title | Credentials to Change | 需要更换的凭证 |
 | changes line | %@ could read these. Change them at their services. | %@ 能读取这些凭证，请到对应服务更换。 |
 | changes row | Replacement saved · Mark as Revoked · %1$lld credentials %2$@ could read | 已保存新值 · 标记为已作废 · %2$@ 能读取的 %1$lld 份凭证 |
-| recycle note | Deleted on %@ | 已在 %@ 上删除 |
+| recycle note | Deleted on “%@” | 已在“%@”上删除 |
 
 **Freeze, removal, leave**
 

@@ -193,6 +193,166 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Finishing the update automatically.!!]" } }
       }
     },
+    "Choose…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Choose…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择…" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Choose…!!]" } }
+      }
+    },
+    "Rename…": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Rename…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重命名…" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Rename…!!]" } }
+      }
+    },
+    "Discard": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Discard" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "丢弃" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Discard!!]" } }
+      }
+    },
+    "Keep This Mac's": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep This Mac's" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "保留本机的" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Keep This Mac's!!]" } }
+      }
+    },
+    "Keep the Other's": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep the Other's" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "保留对方的" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Keep the Other's!!]" } }
+      }
+    },
+    "Keep Both": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep Both" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "都保留" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Keep Both!!]" } }
+      }
+    },
+    "Keep the Edit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep the Edit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "保留修改" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Keep the Edit!!]" } }
+      }
+    },
+    "Accept the Deletion": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Accept the Deletion" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "接受删除" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Accept the Deletion!!]" } }
+      }
+    },
+    "Changes from removed Mac “%@”": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Changes from removed Mac “%@”" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已移除的“%@”所做的更改" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Changes from removed Mac “%@”!!]" } }
+      }
+    },
+    "Changes from “%@”": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Changes from “%@”" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%@”所做的更改" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Changes from “%@”!!]" } }
+      }
+    },
+    "Two credentials are named “%@”": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Two credentials are named “%@”" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有两份凭证都叫“%@”" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Two credentials are named “%@”!!]" } }
+      }
+    },
+    "Changed here and on “%@”": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Changed here and on “%@”" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机和“%@”都改过" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Changed here and on “%@”!!]" } }
+      }
+    },
+    "Deleted on “%@”, changed here": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Deleted on “%@”, changed here" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%@”已删除，本机改过" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Deleted on “%@”, changed here!!]" } }
+      }
+    },
+    "Deleted here, changed on “%@”": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Deleted here, changed on “%@”" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机已删除，“%@”改过" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Deleted here, changed on “%@”!!]" } }
+      }
+    },
+    "Deleted on “%@”": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Deleted on “%@”" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已在“%@”上删除" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Deleted on “%@”!!]" } }
+      }
+    },
+    "Discard deletes it on every Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Discard deletes it on every Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "丢弃后，每台 Mac 都会删除它。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Discard deletes it on every Mac.!!]" } }
+      }
+    },
+    "Discard moves it to the Recycle Bin.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Discard moves it to the Recycle Bin." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "丢弃后，它会移到回收站。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Discard moves it to the Recycle Bin.!!]" } }
+      }
+    },
+    "Keep or discard the changes from “%@” first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep or discard the changes from “%@” first." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请先保留或丢弃“%@”的更改。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Keep or discard the changes from “%@” first.!!]" } }
+      }
+    },
+    "(from %@)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "(from %@)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "（来自 %@）" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!(from %@)!!]" } }
+      }
+    },
+    "(from %1$@ %2$lld)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "(from %1$@ %2$lld)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "（来自 %1$@ %2$lld）" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!(from %1$@ %2$lld)!!]" } }
+      }
+    },
     "Sync": {
       "extractionState": "manual",
       "localizations": {

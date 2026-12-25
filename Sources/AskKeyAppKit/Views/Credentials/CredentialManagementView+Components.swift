@@ -14,11 +14,19 @@ extension CredentialManagementView {
     }
 
     func inlineWarning(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text("⚠︎").foregroundStyle(Theme.warning)
-            Text(message)
-                .font(Theme.Fonts.secondary)
-                .foregroundStyle(Theme.textSecondary)
+        inlineWarning(message) { EmptyView() }
+    }
+
+    func inlineWarning(_ message: String, @ViewBuilder control: () -> some View) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Text("⚠︎").foregroundStyle(Theme.warning)
+                Text(message)
+                    .font(Theme.Fonts.secondary)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            control()
         }
         .padding(Theme.Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)

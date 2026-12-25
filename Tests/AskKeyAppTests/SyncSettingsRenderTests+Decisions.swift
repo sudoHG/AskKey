@@ -1,0 +1,205 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import AskKeyAppKit
+@testable import AskKeyDevices
+@testable import AskKeyVault
+
+/// The sheets for a decision, a credential's page and the Recycle Bin, drawn as #499's (#511).
+extension SyncSettingsRenderTests {
+    /// Its actions do nothing.
+    private static let idle = SyncConflictViewModel(calls: .none, hasSession: { false }, authenticate: { _ in .cancelled })
+
+    static func decisionParts() -> [(name: String, screens: [Screen], isSheet: Bool)] {
+        func sheets(_ states: [(name: String, sheet: SyncDecisionSheet)]) -> [Screen] {
+            states.map { Screen(name: $0.name, view: AnyView(SyncDecisionSheetContent(sheet: $0.sheet, model: idle))) }
+        }
+        return [
+            ("conflict", sheets(SyncScreenStates.conflictSheets()), true),
+            ("collision", sheets(SyncScreenStates.collisionSheets()), true),
+            ("held", sheets(SyncScreenStates.heldSheets()), true),
+            ("page", SyncScreenStates.pages().map { page($0.name, .credentialDetail("a"), [SyncScreenStates.listed("a", name: "Deploy Key")], [], $0.decisions) }, false),
+            ("recycle-bin", [{
+                let (credentials, decisions) = SyncScreenStates.recycled()
+                return page("recycled", .recycleBin, [], credentials, decisions)
+            }()], false),
+        ]
+    }
+
+    /// A page of the management window, which has read what is open.
+    private static func page(_ name: String, _ route: CredentialWorkspaceRoute, _ credentials: [ManagedTextCredential],
+                             _ recycled: [ManagedTextCredential], _ decisions: SyncDecisions) -> Screen {
+        var calls = SyncDecisionCalls.none
+        calls.list = { decisions }
+        let model = SyncScreenStates.windowModel(decisions: calls) { (credentials, recycled) }
+        model.reloadCredentials()
+        model.syncDecisions.refresh()
+        turn { model.syncDecisions.decisions == decisions }
+        return Screen(name: name, view: AnyView(CredentialManagementView(initialRoute: route, previewMode: true)
+            .environment(model).frame(width: WorkspaceVisualContract.windowWidth, height: WorkspaceVisualContract.windowHeight)))
+    }
+
+    /// Lets what was started on this thread go on, until `condition` holds.
+    private static func turn(until condition: () -> Bool) {
+        let end = Date().addingTimeInterval(5)
+        while !condition(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+    }
+
+    // MARK: Heights
+
+    /// A long table or list scrolls, and a sheet stays as tall as it is while a choice is made or has failed.
+    func testASheetForADecisionKeepsItsHeight() throws {
+        defer { AppLanguage.apply(mode: "en") }
+        for language in ["en", "zh-Hans"] {
+            AppLanguage.apply(mode: language)
+            let states = SyncScreenStates.conflictSheets() + SyncScreenStates.heldSheets().map { ("held: " + $0.name, $0.sheet) }
+            let sheets = Dictionary(uniqueKeysWithValues: states.map { ($0.name, $0.sheet) })
+            func height(_ name: String) throws -> CGFloat {
+                Self.host(SyncDecisionSheetContent(sheet: try XCTUnwrap(sheets[name], name), model: Self.idle)).bounds.height
+            }
+            let value = try height("a value")
+            for name in ["a value, revealed", "authenticating", "choice cancelled", "changed meanwhile"] {
+                XCTAssertEqual(try height(name), value, "\(language) \(name)")
+            }
+            XCTAssertEqual(try height("20 components"), try height("long instructions"), "\(language): both scroll")
+            XCTAssertEqual(try height("held: 40"), try height("held: 20 components"), "\(language): both scroll")
+            XCTAssertLessThan(try height("held: one"), try height("held: of each kind"))
+        }
+    }
+
+    /// The rows of the group grow up to the sixth, and scroll from the seventh on.
+    func testTheRowsOfTheGroupScrollFromTheSeventhOn() {
+        func height(_ count: Int) -> CGFloat {
+            let rows = SyncDecisions(conflicts: (1...count).map { SyncScreenStates.conflict($0) }).rows()
+            return Self.host(SyncDecisionRows(rows: rows, open: { _ in }).frame(width: Self.groupWidth)).bounds.height
+        }
+        let row = height(2) - height(1)
+        XCTAssertEqual(height(6), height(1) + 5 * row, accuracy: 1)
+        for count in [7, 40] { XCTAssertEqual(height(count), min(BackupSheetMetrics.listMaxHeight, height(1) + CGFloat(count - 1) * row), accuracy: 1) }
+    }
+
+    // MARK: Secrets
+
+    /// Before the reveal no value, file name or note is in anything that VoiceOver reads, or in an identifier.
+    func testNoSecretReachesTheAccessibilityTreeBeforeTheReveal() {
+        var revealed = 0
+        for state in SyncScreenStates.conflictSheets() + SyncScreenStates.collisionSheets() + SyncScreenStates.heldSheets() {
+            let texts = Self.accessibilityTexts(in: Self.host(SyncDecisionSheetContent(sheet: state.sheet, model: Self.idle)))
+            let found = SyncScreenStates.secrets.filter { secret in texts.contains { $0.contains(secret) } }
+            if state.sheet.revealed != nil {
+                revealed += 1
+                XCTAssertFalse(found.isEmpty, "\(state.name): the tree was read")
+            } else {
+                XCTAssertEqual(found, [], state.name)
+                XCTAssertFalse(texts.isEmpty)
+            }
+        }
+        XCTAssertEqual(revealed, 4)
+    }
+
+    /// A line of the table says which field and which Mac it is about.
+    func testVoiceOverHearsTheFieldAndTheMacOfEachValue() throws {
+        let sheet = try XCTUnwrap(SyncScreenStates.conflictSheets().first { $0.name == "every field" }).sheet
+        let values = Self.withAccessibilityElements(of: Self.host(SyncDecisionSheetContent(sheet: sheet, model: Self.idle))) { elements in
+            ["Name, This Mac", "Name, MacBook Air", "Group, MacBook Air"].map { label in
+                elements.first { Self.accessibility($0, "Label") as? String == label }.flatMap { element in
+                    ["Value", "ValueDescription"].lazy.compactMap { Self.accessibility(element, $0) as? String }.first
+                }
+            }
+        }
+        XCTAssertEqual(values, ["Deploy Key", "Deploy Key 2", "—"])
+    }
+
+    // MARK: The buttons
+
+    private func press(_ identifier: String, _ index: Int = 0, in view: NSView, line: UInt = #line) throws {
+        try Self.withAccessibilityElements(of: view) { elements in
+            let found = elements.filter { Self.accessibility($0, "Identifier") as? String == identifier }
+            let button = try XCTUnwrap(found.indices.contains(index) ? found[index] : nil, "no \(identifier)", line: line)
+            button.perform(NSSelectorFromString("accessibilityPerformPress"))
+        }
+    }
+
+    private func isEnabled(_ identifier: String, in view: NSView) -> Bool? {
+        Self.withAccessibilityElements(of: view) { elements in
+            elements.first { Self.accessibility($0, "Identifier") as? String == identifier }
+                .flatMap { $0.value(forKey: "accessibilityEnabled") as? Bool }
+        }
+    }
+
+    func testEveryButtonOfASheetDoesWhatItSays() throws {
+        let library = SyncConflictViewModelTests.Library()
+        library.sides = [SyncScreenStates.token(1): SyncScreenStates.allowed, SyncScreenStates.token(2): SyncScreenStates.values]
+        let model = SyncConflictViewModel(calls: library.asCalls, hasSession: { true }, authenticate: { _ in .authenticated(.allow) })
+        func open(_ decisions: SyncDecisions) -> NSView {
+            library.decisions = decisions
+            model.refresh()
+            Self.turn { model.decisions == decisions }
+            // As the group opens it.
+            model.open(decisions.rows()[0])
+            Self.turn { model.sheet?.work == nil }
+            return Self.host(SyncDecisionSheetView(model: model).frame(width: 600, height: 700))
+        }
+        let conflict = SyncDecisions(conflicts: [SyncScreenStates.conflict(1)])
+        for (choice, call) in [("keepThisMacs", "keepThisMacs 1"), ("keepTheOthers", "keepTheOthers 1"), ("keepBoth", "keepBoth 1")] {
+            try press("sync-choice-\(choice)", in: open(conflict))
+            Self.turn { model.sheet == nil }
+            XCTAssertEqual(library.calls.filter { $0 != "list" && $0 != "sides" }.last, call)
+        }
+        var view = open(conflict)
+        try press("sync-reveal", in: view)
+        Self.turn { model.sheet?.revealed != nil }
+        XCTAssertNotNil(model.sheet?.revealed)
+        try press("sync-reveal", in: view)
+        XCTAssertNil(model.sheet?.revealed)
+        try press("sync-cancel", in: view)
+        XCTAssertNil(model.sheet)
+
+        view = open(SyncDecisions(collisions: [SyncScreenStates.collision(1)]))
+        try press("sync-rename", in: view)
+        Self.turn { model.sheet == nil }
+        XCTAssertEqual(library.count("rename NAS (from MacBook Air)"), 1)
+
+        let held = SyncDecisions(holds: [SyncScreenStates.hold(1, name: "A"), SyncScreenStates.hold(2, name: "B")])
+        view = open(held)
+        try press("sync-held-details", 1, in: view)
+        XCTAssertNotNil(model.sheet?.opened)
+        model.close()
+        for choice in ["discard", "keep"] {
+            view = open(held)
+            try press("sync-\(choice)", in: view)
+            Self.turn { model.sheet == nil }
+            XCTAssertEqual([1, 2].map { library.count("\(choice) \($0)") }, [1, 1])
+        }
+    }
+
+    func testTheButtonsOfAPageFollowWhatIsOpen() throws {
+        let expected: [String: (edit: Bool, delete: Bool)] = [
+            "page: nothing to decide": (true, true), "page: conflict": (false, false), "page: conflict only on this Mac": (true, false),
+            "page: held changes": (false, false), "page: collision": (false, false), "page: only the next send is missing": (false, false),
+            "page: name of 64 characters": (false, false),
+        ]
+        let pages = try XCTUnwrap(Self.decisionParts().first { $0.name == "page" }).screens
+        XCTAssertEqual(Set(pages.map(\.name)), Set(expected.keys))
+        for page in pages {
+            let view = Self.host(page.view), buttons = try XCTUnwrap(expected[page.name])
+            XCTAssertEqual(isEnabled("credential-edit-a", in: view), buttons.edit, page.name)
+            XCTAssertEqual(isEnabled("credential-delete-a", in: view), buttons.delete, page.name)
+            let hasButton = ["held", "collision", "conflict"].contains { isEnabled("sync-decide-\($0)", in: view) == true }
+            XCTAssertEqual(hasButton, page.name != "page: nothing to decide" && page.name != "page: only the next send is missing", page.name)
+        }
+    }
+
+    func testARecycledCredentialWithAnOpenDecisionCannotBeRestored() throws {
+        let view = Self.host(try XCTUnwrap(Self.decisionParts().first { $0.name == "recycle-bin" }).screens[0].view)
+        for (id, canRestore) in [("0", true), ("1", false), ("2", false), ("3", false), ("4", true)] {
+            XCTAssertEqual(isEnabled("credential-restore-\(id)", in: view) != nil, canRestore, id)
+            XCTAssertEqual(isEnabled("credential-permanent-delete-\(id)", in: view) != nil, canRestore, id)
+        }
+        let texts = Self.accessibilityTexts(in: view)
+        XCTAssertTrue(texts.contains("Deleted on “MacBook Air”"))
+        // Its 30 days began when this Mac learnt of the deletion, not when the other Mac deleted it.
+        XCTAssertEqual(["10 days remaining", "26 days remaining"].filter(texts.contains), ["10 days remaining", "26 days remaining"])
+        XCTAssertEqual(texts.filter { $0 == "Choose…" }.isEmpty, false)
+    }
+}

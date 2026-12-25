@@ -19,16 +19,22 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
     static let groupWidth = WorkspaceVisualContract.windowWidth - WorkspaceVisualContract.sidebarWidth
         - 2 * Theme.Spacing.xxl
 
+    override func setUp() {
+        super.setUp()
+        AppLanguage.apply(mode: "en")
+    }
+
     func testEveryStateIsDrawnInBothLanguagesAndAppearances() throws { try Self.draw(Self.parts()) }
 
-    /// For the parts of `SyncRecoveryRenderTests` too.
-    static func draw(_ parts: [Part], setLanguage: @MainActor (String) -> Void = { AppLanguage.apply(mode: $0) }) throws {
+    /// For the parts of `SyncRecoveryRenderTests` too. Some states hold a sentence, so `parts` is made for each language.
+    static func draw(_ parts: @autoclosure () -> [Part],
+                     setLanguage: @MainActor (String) -> Void = { AppLanguage.apply(mode: $0) }) throws {
         let previous = AppLanguage.current
         defer { AppLanguage.apply(mode: previous) }
         let directory = try outputDirectory()
-        for (part, screens, isSheet) in parts {
-            for (language, tag) in [("en", "en"), ("zh-Hans", "zh")] {
-                setLanguage(language)
+        for (language, tag) in [("en", "en"), ("zh-Hans", "zh")] {
+            setLanguage(language)
+            for (part, screens, isSheet) in parts() {
                 try keep(part, screens.map(\.name), light: draw(screens, .aqua, isSheet: isSheet),
                          dark: draw(screens, .darkAqua, isSheet: isSheet), tag, in: directory)
             }
@@ -180,12 +186,13 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
     }
 
     /// Each view that is drawn on its own subscribes to the language, so a switch reaches all of it (#266).
-    func testALanguageSwitchReachesTheGroupAndBothSheets() throws {
+    func testALanguageSwitchReachesTheGroupAndEverySheet() throws {
         defer { AppLanguage.apply(mode: "en") }
         // The countdown of a link runs on between two drawings.
         let names: Set<String> = ["no library", "every notice at once", "joining, plan ready", "Allow setting unreadable",
                                   "link expired", "code 1, wrong", "consent, founder", "uploading", "link, not a sync link",
-                                  "both codes", "authentication cancelled", "plan, changed", "joined"]
+                                  "both codes", "authentication cancelled", "plan, changed", "joined",
+                                  "every kind to decide", "every field", "rename", "of each kind"]
         var compared = Set<String>()
         for part in Self.parts() {
             for screen in part.screens where names.contains(screen.name) {
@@ -345,7 +352,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
 
     private static func parts() -> [Part] {
         [
-            ("group", SyncScreenStates.group().map { state in
+            ("group", (SyncScreenStates.group() + SyncScreenStates.decisionGroups()).map { state in
                 Screen(name: state.name, view: AnyView(SyncSettingsSection(values: state.values, actions: .none)
                     .frame(width: groupWidth).padding(Theme.Spacing.lg).background(Theme.windowBackground)))
             }, false),
@@ -358,7 +365,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
                        view: AnyView(SyncJoinSheet(values: state.values, actions: .none, camera: QRScanTestCamera(),
                                                  link: state.link, entry: state.entry)))
             }, true),
-        ]
+        ] + decisionParts()
     }
 
     private static func fileName(_ name: String) -> String {

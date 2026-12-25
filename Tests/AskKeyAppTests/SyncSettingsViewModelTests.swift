@@ -22,17 +22,19 @@ final class SyncTestPage {
     private(set) var launches: [Bool] = []
     var duringPrompt: (() async -> Void)?
 
-    init(_ mac: SyncServicesMac, idleLimit: TimeInterval = Vault.managementSessionIdleLimit) throws {
+    init(_ mac: SyncServicesMac, decisions: SyncDecisionCalls = .none, idleLimit: TimeInterval = Vault.managementSessionIdleLimit) throws {
         self.mac = mac
         let vault = mac.mac.vault, defaults = try XCTUnwrap(UserDefaults(suiteName: "AskKeyTests.\(UUID().uuidString)"))
         var prompt: (String) async -> ManagementAuthenticationResult = { _ in .cancelled }, launch: (Bool) -> Void = { _ in }
+        var mutations = CredentialWorkspaceMutations.readOnly { (try vault.listTextCredentials(), try vault.listRecycledTextCredentials(), [], false) }
+        mutations.syncDecisions = decisions
         window = VaultViewModel(
             runtimeFileCleanupFailures: { false }, accessRecords: .empty, eraseLocalLibrary: { _, _, _ in }, unlockVault: {},
             beginManagementSession: { try vault.beginManagementSession(using: $0) },
             authenticateDeviceOwner: { await prompt($0.reasonKey) }, preferences: AppPreferences(defaults: defaults),
             loginItem: LoginItemController(isEnabled: { true }, setEnabled: { launch($0) }), managementSessionIdleLimit: idleLimit,
             agentAccessPolicyOperations: AgentAccessPolicyTestState().operations,
-            credentialMutations: .readOnly { (try vault.listTextCredentials(), try vault.listRecycledTextCredentials(), [], false) })
+            credentialMutations: mutations)
         (window.isLocked, window.hasManagementSession) = (false, true)
         model = try XCTUnwrap(SyncSettingsViewModel(DevicesSettingsModel(coordinator: mac.devices),
                                                     clipboard: ClipboardController(pasteboard: pasteboard)))
@@ -492,6 +494,24 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
         page.model.pageOpened(in: page.window)
         XCTAssertEqual(page.names, ["A"], "what it knew stays until it has read")
         try await until("it has read") { page.values.notices == [.restoredFromOlderCopy] }
+    }
+
+    /// What is open for the person is read and decided by the model of the page's window (`SyncConflictViewModel`).
+    func testTheGroupHasTheDecisionsOfItsWindow() async throws {
+        let (a, _) = try await pair(.member), open = SyncDecisions(isInLibrary: true, conflicts: [SyncScreenStates.conflict(1)])
+        var calls = SyncDecisionCalls.none
+        calls.list = { open }
+        calls.conflictSides = { _ in SyncScreenStates.components.masked }
+        let page = try SyncTestPage(a, decisions: calls)
+        pages.append(page)
+        page.model.pageOpened(in: page.window)
+        try await until("the page has read") { page.values.state != .undetermined }
+        XCTAssertFalse(page.rows.contains { if case .decisions = $0 { true } else { false } }, "nothing is known to be open yet")
+        page.window.syncDecisions.refresh()
+        try await until("the row is there") { page.rows.contains(.decisions(open.rows())) }
+        page.model.actions.decide(open.rows()[0])
+        XCTAssertEqual(page.window.syncDecisions.sheet?.subject, open.rows()[0].subject)
+        page.window.syncDecisions.close()
     }
 
     /// The page itself opens and ends the visit, and shows the group below the paired devices.

@@ -292,7 +292,7 @@ extension SyncSettingsPresentation.Row {
     /// A row in which something can be clicked, so another row has to stand in the group (#299).
     var hasControl: Bool {
         switch self {
-        case .start, .notice, .setAside, .allowRemote, .libraryGone, .question, .recoveryKey, .library: true
+        case .start, .decisions, .notice, .setAside, .allowRemote, .libraryGone, .question, .recoveryKey, .library: true
         case .status(_, let add): add != nil
         case .begun(_, _, let buttons): buttons != .none && buttons != .working
         case .member(let member): if case .button? = member.removal { true } else { false }
@@ -307,7 +307,7 @@ extension SyncSettingsPresentation.Row {
         case .libraryGone(_, let button): [button]
         case .question(_, let buttons), .recoveryKey(_, _, let buttons), .library(let buttons): buttons
         case .member(let member): if case .button(let button)? = member.removal { [button] } else { [] }
-        case .intro, .status, .begun, .text, .notSynced, .setAside, .unreadable, .allowRemote: []
+        case .intro, .status, .begun, .decisions, .text, .notSynced, .setAside, .unreadable, .allowRemote: []
         }
     }
 }

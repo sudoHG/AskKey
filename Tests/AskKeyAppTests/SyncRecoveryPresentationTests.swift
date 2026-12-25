@@ -230,6 +230,7 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
             case .member: "member"
             case .question(let text, _): text.hasPrefix("“") ? "left" : text.hasPrefix("Restored") ? "after" : "leave"
             case .begun: "begun"
+            case .decisions: "decisions"
             case .notice: "notice"
             case .text, .notSynced, .setAside, .unreadable: "detail"
             case .allowRemote: "switch"

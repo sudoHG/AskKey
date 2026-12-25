@@ -488,7 +488,7 @@ final class SyncPresentationTests: AskKeyAppTestCase {
     /// On macOS 26 a button in a group with a single row got no clicks.
     func testAGroupWithAButtonOrASwitchHasMoreThanOneRow() {
         var withControls = 0
-        for (name, values) in States.group() {
+        for (name, values) in States.group() + States.decisionGroups() {
             let shown = rows(values)
             guard shown.contains(where: \.hasControl) else { continue }
             withControls += 1

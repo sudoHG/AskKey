@@ -101,6 +101,7 @@ final class SyncSettingsViewModel {
         values.begun = begun
         // Drawn again when it begins and when it ends, so that the switch goes back to the stored value.
         values.isSettingAllowRemote = acting.contains(.setAllowRemote)
+        values.decisions = window.syncDecisions.decisions
         return values
     }
 
@@ -117,7 +118,7 @@ final class SyncSettingsViewModel {
         }
     }
 
-    /// A closure without a flow yet is nil, and its button is not drawn: **Ignore…** comes with T16a.
+    /// A closure without a flow yet is nil, and its button is not drawn: **Ignore…** comes with the rest of T16a, part 2.
     var actions: SyncSettingsActions {
         SyncSettingsActions(
             addMac: { Task { await self.addMac() } },
@@ -127,7 +128,8 @@ final class SyncSettingsViewModel {
             cancelBegun: { Task { await self.cancelBegun() } },
             dismiss: { dismissal in Task { await self.dismiss(dismissal) } },
             ignoreSetAside: nil,
-            setAllowRemote: { isOn in Task { await self.setAllowRemote(isOn) } })
+            setAllowRemote: { isOn in Task { await self.setAllowRemote(isOn) } },
+            decide: { self.window?.syncDecisions.open($0) })
     }
 
     // MARK: A visit

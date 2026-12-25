@@ -93,6 +93,8 @@ struct SyncSettingsSection: View {
                 begun(buttons)
             }
             .modifier(SyncRow())
+        case .decisions(let rows):
+            SyncDecisionRows(rows: rows, open: actions.decide)
         case .notice(let text, let dismissal, let beside):
             line(text) {
                 HStack(spacing: Theme.Spacing.sm) {
@@ -209,7 +211,7 @@ struct SyncSettingsSection: View {
 }
 
 /// The insets of a row in Settings.
-private struct SyncRow: ViewModifier {
+struct SyncRow: ViewModifier {
     static let besideAButton: CGFloat = 72
     var minHeight: CGFloat = Theme.rowHeight
 
