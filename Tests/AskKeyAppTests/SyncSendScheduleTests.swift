@@ -211,8 +211,9 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
         await hold.reached()
         let coordinator = a.coordinator!, append = Task { try await a.rotate() }
         try await until("the append waits") { await !coordinator.waiting.isEmpty }
-        try a.set("SYNTHETIC-second", .hidden)
+        // The Hide ends the upload at once, so what is to go with it is there before.
         let small = try a.create("SYNTHETIC-SMALL")
+        try a.set("SYNTHETIC-second", .hidden)
         await hold.release()
         let statement = try await append.value
         try await until("all is sent") { try a.isIdle }
