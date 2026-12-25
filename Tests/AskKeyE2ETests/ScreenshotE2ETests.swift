@@ -373,7 +373,7 @@ final class ScreenshotE2ETests: E2EBaseCase {
         func fixture(_ command: String) throws { try deviceFixture(command) }
         let page = openDevicesSettings(language: language)
         XCTAssertTrue(app.staticTexts["settings-devices-empty"].firstMatch.waitForExistence(timeout: 8), "No empty list row")
-        page.scroll(byDeltaX: 0, deltaY: -900) // the whole Devices box in view
+        showWhole(app.staticTexts["settings-devices-empty"].firstMatch, page: page) // the whole Devices box in view
         attachScreenshot(of: app.windows["settings"].firstMatch, String(format: "%02d-%@-devices-empty", emptyNumber, tag))
         click("settings-pair-device")
         XCTAssertTrue(app.windows["settings"].sheets.firstMatch.waitForExistence(timeout: 8), "No pairing sheet")
@@ -393,13 +393,13 @@ final class ScreenshotE2ETests: E2EBaseCase {
         let rename = app.buttons["devices-rename"].firstMatch
         XCTAssertTrue(rename.waitForExistence(timeout: 8))
         for _ in 0..<6 where !rename.isHittable { page.scroll(byDeltaX: 0, deltaY: -300) }
-        page.scroll(byDeltaX: 0, deltaY: -900) // the whole row in view, whatever the language's line breaks
+        showWhole(app.staticTexts["devices-row-reachability"].firstMatch, page: page) // whatever the language's line breaks
         waitUntilShown("devices-row-reachability", language == "en" ? "Last reached" : "\u{4E0A}\u{6B21}\u{8054}\u{7CFB}")
         waitUntilShown("devices-row-approval", language == "en" ? "Can approve" : "\u{53EF}\u{4EE5}\u{5BA1}\u{6279}")
         attachScreenshot(of: app.windows["settings"].firstMatch, name(0, "devices-list"))
         clickInPage("devices-remove", page: page)
         XCTAssertTrue(app.buttons["devices-confirm-remove"].waitForExistence(timeout: 8), "No removal confirmation")
-        page.scroll(byDeltaX: 0, deltaY: -900) // the row and its confirmation in view
+        showWhole(app.buttons["devices-confirm-remove"].firstMatch, page: page) // the row and its confirmation in view
         attachScreenshot(of: app.windows["settings"].firstMatch, approvalName(1, "devices-remove-confirmation"))
         clickInPage("devices-cancel-remove", page: page)
         try fixture("account-signed-out")

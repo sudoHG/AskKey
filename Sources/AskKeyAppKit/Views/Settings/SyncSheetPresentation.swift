@@ -71,9 +71,9 @@ struct SyncSheetPresentation: Equatable {
         case .pairing(.enteringJoinerCode(let peer, _)):
             screen(Self.entryLabel(peer.displayName), .codeEntry(mac: peer.displayName), [.cancel, .enter])
         case .pairing(.consent(let peer)):
-            screen(appLocalizedFormat(
-                "“%@” will be able to read every credential. Removing it later can't take that back.", peer.displayName),
-                .consent(asksAllowRemote: values.founds), [.cancel, .add])
+            screen(([appLocalizedFormat("“%@” will be able to read every credential. Removing it later can't take that back.",
+                                        peer.displayName)] + Self.undecided(values.undecidedCount)).joined(separator: "\n"),
+                   .consent(asksAllowRemote: values.founds), [.cancel, .add])
         case .pairing(.showingMemberCode(let code, let peer)):
             screen(Self.codeLabel(peer.displayName), .code(code), [.cancel])
         case .pairing(.confirmed(let result)): Self.adding(result.joinerDisplayName, nil, screen)
@@ -84,6 +84,11 @@ struct SyncSheetPresentation: Equatable {
         case .pairing(.waitingForChallenge), .pairing(.showingJoinerCode), .pairing(.memberCodeAccepted):
             screen(Self.failure, .none, [.close])
         }
+    }
+
+    private static func undecided(_ count: Int) -> [String] {
+        count == 0 ? [] : [AppLanguage.localizedCount("%lld undecided changes will be lost.", oneKey: "%lld undecided change will be lost.",
+                                                      count: count, language: AppLanguage.current)]
     }
 
     /// The upload is said only while there is something left to send before the Add.
@@ -178,6 +183,7 @@ struct SyncSheetPresentation: Equatable {
         case .needsNewerVersion: SyncSettingsPresentation.text(of: .needsNewerVersion)
         case .full: appLocalized("Sync already has 8 Macs.")
         case .device(let failure): text(failure)
+        case .unreadable: appLocalized("This Mac's sync data couldn't be read.")
         case .other: failure
         }
     }

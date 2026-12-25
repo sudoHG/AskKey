@@ -214,7 +214,7 @@ final class SyncPresentationTests: AskKeyAppTestCase {
         XCTAssertEqual(Array(rows(everything).dropFirst(4)), [
             .begun(line("“iMac” isn't added yet."), stop: nil, .continueAdd(isEnabled: true)),
             .notice("“Mac mini” joined sync.", .notice(.joined(States.digest(2)))),
-            .notice("“MacBook Air” changed the recovery key.", .notice(.recoveryKeyChanged(by: States.digest(1)))),
+            .notice("“MacBook Air” changed the recovery key.", .notice(States.recoveryKeyChanged(by: 1))),
             .notice("This Mac was restored from an older copy and has caught up.", .notice(.restoredFromOlderCopy)),
             .text("Changes from “MacBook Air” haven't arrived."), .text("Changes from “Mac mini” haven't arrived."),
             .text("2 changes need a newer Ask Key."),
@@ -235,11 +235,11 @@ final class SyncPresentationTests: AskKeyAppTestCase {
     /// Whatever the state is, until the person dismisses them.
     func testANoticeStaysWhileNothingSyncs() {
         let notices: [Row] = [.notice("“Mac mini” joined sync.", .notice(.joined(States.digest(2)))),
-                              .notice("“MacBook Air” changed the recovery key.", .notice(.recoveryKeyChanged(by: States.digest(1))))]
+                              .notice("“MacBook Air” changed the recovery key.", .notice(States.recoveryKeyChanged(by: 1)))]
         for values in [States.waiting(.accountChanged), States.waiting(.unknown), States.member(nil), States.member(States.status())] {
             var values = values
             let without = rows(values)
-            values.notices = [.joined(States.digest(2)), .recoveryKeyChanged(by: States.digest(1))]
+            values.notices = [.joined(States.digest(2)), States.recoveryKeyChanged(by: 1)]
             XCTAssertEqual(rows(values).filter { !without.contains($0) }, notices)
             values.begun = SyncBegun(step: .adding(mac: "iMac"))
             let kinds = rows(values).compactMap { row in
@@ -255,6 +255,25 @@ final class SyncPresentationTests: AskKeyAppTestCase {
         // Without its members, a notice would be the group's only row (#299).
         let alone = States.member(nil) { ($0.admissions, $0.notices) = ([], [.restoredFromOlderCopy]) }
         XCTAssertEqual(rows(alone), [])
+    }
+
+    /// It says that this Mac has caught up, so it waits until the group says that it has synced.
+    func testAnOlderCopyIsSaidOnceThisMacHasSynced() {
+        let notice = Row.notice("This Mac was restored from an older copy and has caught up.", .notice(.restoredFromOlderCopy))
+        func isSaid(_ values: SyncSettingsValues) -> Bool {
+            var values = values
+            values.notices = [.restoredFromOlderCopy]
+            return rows(values).contains(notice)
+        }
+        XCTAssertTrue(isSaid(States.member(States.status { $0.waitingCount = 1 })))
+        let changes: [(String, (inout SyncStatus) -> Void)] = [
+            ("a failed fetch", { $0.fetchFailure = .networkUnavailable }), ("the first fetch", { $0.lastSync = nil }),
+            ("a slow one", { $0.isSlow = true }), ("a fork", { $0.freeze = .fork }), ("the library is gone", { $0.fetchFailure = .zoneMissing }),
+            ("the storage fails", { $0.isStorageFailing = true }), ("an update is needed", { $0.needsNewerVersion = true }),
+        ]
+        for (name, change) in changes { XCTAssertFalse(isSaid(States.member(States.status(change))), name) }
+        XCTAssertFalse(isSaid(States.member(nil)))
+        XCTAssertFalse(isSaid(States.waiting(.noAccount)))
     }
 
     func testAMacThatLeftIsStillNamed() {
@@ -299,6 +318,7 @@ final class SyncPresentationTests: AskKeyAppTestCase {
         let intro = rows(States.values(.noLibrary))[0]
         let steps: [(SyncBegun.Step, String, SyncSettingsPresentation.BegunButtons)] = [
             (.adding(mac: States.air), "“MacBook Air” isn't added yet.", .continueAdd(isEnabled: true)),
+            (.cancellingAdd, "Cancelling…", .cancelAgain(isEnabled: true)),
             (.joining(.waiting(.add)), "Waiting for the other Mac", .cancel),
             (.joining(.waiting(.library)), "Getting the library…", .cancel),
             (.joining(.waiting(.changes(from: States.studio))), "Changes from “Mac Studio” haven't arrived.", .cancel),
@@ -321,11 +341,15 @@ final class SyncPresentationTests: AskKeyAppTestCase {
     func testWhatStopsItIsSaidInTheWordsOfTheGroup() {
         for (stop, text) in [(SyncStop.otherAccount, "This Mac uses a different Apple Account, so sync stopped."),
                              (.iCloud, "Sync is waiting for iCloud."), (.needsNewerVersion, "This library needs a newer Ask Key."),
-                             (.notResponding, "Sync stopped responding. Quit and reopen Ask Key.")] {
+                             (.notResponding, "Sync stopped responding. Quit and reopen Ask Key."),
+                             (.identityUnusable, "This Mac's device keys no longer work; reset the device identity in Settings."),
+                             (.storageFull, "iCloud storage is full. Changes are waiting."),
+                             (.libraryGone, "The synced library is gone from iCloud."), (.full, "Sync already has 8 Macs.")] {
             let shown = rows(States.values(.unfinished) { $0.begun = SyncBegun(step: .adding(mac: States.air), stop: stop) })
             // Waiting for iCloud passes by itself, so it is no warning.
             let reason = line(text, isWarning: stop != .iCloud)
-            XCTAssertEqual(shown.last, .begun(line("“MacBook Air” isn't added yet."), stop: reason, .continueAdd(isEnabled: false)))
+            XCTAssertEqual(shown.last, .begun(line("“MacBook Air” isn't added yet."), stop: reason, .continueAdd(isEnabled: true)),
+                           "nothing else tries again before this Mac is a member")
             XCTAssertEqual(SyncSheetPresentation(States.join(.waiting(.library), stop: stop)).feedback, reason)
         }
     }
@@ -348,6 +372,46 @@ final class SyncPresentationTests: AskKeyAppTestCase {
             values.admissions = []
             XCTAssertFalse(rows(values).contains { if case .begun = $0 { true } else { false } })
         }
+    }
+
+    /// Before this Mac is a member nothing but another **Cancel** asks CloudKit again, once at a time.
+    func testAFoundingThatIsBeingCancelledCanBeAskedAgain() {
+        for isCancelling in [false, true] {
+            let shown = rows(States.values(.unfinished) { $0.begun = SyncBegun(step: .cancellingAdd, stop: .iCloud, isCancelling: isCancelling) })
+            XCTAssertEqual(shown.last, .begun(line("Cancelling…"), stop: line("Sync is waiting for iCloud."), .cancelAgain(isEnabled: !isCancelling)))
+        }
+    }
+
+    func testAnAddForWhichThereIsNoRoomSaysItOnce() {
+        let shown = rows(States.member(States.status()) {
+            $0.admissions = States.admissions((1...8).map { "Mac \($0)" })
+            $0.begun = SyncBegun(step: .adding(mac: "iMac"), stop: .full)
+        })
+        XCTAssertEqual(status(shown)?.lines.last, "Sync already has 8 Macs.")
+        XCTAssertTrue(shown.contains(.begun(line("“iMac” isn't added yet."), stop: nil, .continueAdd(isEnabled: false))))
+    }
+
+    /// Every fetch asks again whether it came in time, so there is nothing to press, and nothing else may begin.
+    func testAnAddOfAMemberThatIsBeingCancelled() {
+        let shown = rows(States.member(States.status()) { $0.begun = SyncBegun(step: .cancellingAdd, stop: .notResponding) })
+        XCTAssertEqual(status(shown)?.canAdd, false)
+        XCTAssertTrue(shown.contains(.begun(line("Cancelling…"), stop: line("Sync stopped responding. Quit and reopen Ask Key.", isWarning: true), .none)))
+    }
+
+    /// The sheet waits for what passes by itself, and for nothing that the group has a sentence for.
+    func testWhatKeepsSyncFromRunning() {
+        func isStopped(_ state: SyncServicesState, _ availability: DeviceServicesAvailability = .ready) -> Bool {
+            SyncSettingsPresentation.isStopped(state, availability: availability)
+        }
+        for state in [SyncServicesState.undetermined, .noLibrary, .unfinished, .running(nil), .running(States.status()),
+                      .waiting(.unknown), .waiting(.available), .running(States.status { $0.fetchFailure = .networkUnavailable })] {
+            XCTAssertFalse(isStopped(state), "\(state)")
+        }
+        for state in [SyncServicesState.storageUnavailable, .unreadable, .ended(.removed), .waiting(.noAccount), .waiting(.accountChanged),
+                      .running(States.status { $0.isOverQuota = true }), .running(States.status { $0.freeze = .fork })] {
+            XCTAssertTrue(isStopped(state), "\(state)")
+        }
+        XCTAssertTrue(isStopped(.waiting(.unknown), .identityUnusable), "the device services are closed")
     }
 
     // MARK: Both languages
@@ -384,7 +448,7 @@ final class SyncPresentationTests: AskKeyAppTestCase {
             "Different settings; after the merge:": "设置不同，合并后：", "This Mac's sync data couldn't be read.": "无法读取本机的同步数据。",
             "Sync is waiting for iCloud.": "同步正在等待 iCloud。", "Sync has stopped.": "同步已停止。",
             "Some items couldn't be read or saved, so they don't sync.": "有些内容无法读取或保存，未同步。",
-            "“%@” isn't added yet.": "尚未添加“%@”。", "Adding “%@”…": "正在添加“%@”…", "“%@” didn't add this Mac.": "“%@”没有添加本机。",
+            "%lld undecided changes will be lost.": "%lld 项未决定的更改将丢失。", "“%@” isn't added yet.": "尚未添加“%@”。", "Adding “%@”…": "正在添加“%@”…", "“%@” didn't add this Mac.": "“%@”没有添加本机。",
             "This link has expired.": "此链接已过期。", "Merging…": "正在合并…", "Cancelling…": "正在取消…",
             "Out of the Recycle Bin": "移出回收站", "“%@” added this Mac.": "“%@”已添加本机。",
             "This Mac joined sync.": "本机已加入同步。", "“%@” joined sync.": "“%@”已加入同步。",

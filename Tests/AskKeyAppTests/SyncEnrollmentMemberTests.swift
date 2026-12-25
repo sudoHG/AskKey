@@ -41,53 +41,7 @@ final class SyncEnrollmentMemberTests: SyncEnrollmentMemberTestCase {
         }
     }
 
-    // MARK: Stops
-
-    /// Where the way from the confirmation to the Add stops once.
-    struct Stop {
-        let name: String
-        var sides = Side.allCases
-        /// Whether something is signed by then, whether the library is there, and whether the Add is in CloudKit.
-        var isSigned = true, isFounded = false, isAdded = false
-        /// Whether A is a member by then, so that every fetch tries again while the consent stands.
-        var goesOnByItself = false
-        var stopsTheFounding: Bool { !goesOnByItself }
-        let prepare: (SyncServicesMac) -> Void
-    }
-
-    private static func losing(_ which: @escaping @Sendable (SyncOutboundBatch) -> Bool, saved: Bool) -> (SyncServicesMac) -> Void {
-        { $0.stop(at: which, saved: saved) }
-    }
-
-    var stops: [Stop] {
-        [
-            Stop(name: "before the zone", sides: [.founder], isSigned: false) { a in
-                a.prepare { $0.failNext(.createZone, with: .other) }
-            },
-            Stop(name: "the zone's answer is lost", sides: [.founder], isSigned: false) { a in
-                a.prepare { $0.failNext(.createZone, with: .other, after: 1) }
-            },
-            Stop(name: "the Found is not saved", sides: [.founder], prepare: Self.losing({ $0.isFound }, saved: false)),
-            Stop(name: "the Found's answer is lost", sides: [.founder], isFounded: true, prepare: Self.losing({ $0.isFound }, saved: true)),
-            Stop(name: "the Add is not saved", isFounded: true, goesOnByItself: true, prepare: Self.losing({ $0.isAdd }, saved: false)),
-            Stop(name: "the Add's answer is lost", isFounded: true, isAdded: true, goesOnByItself: true,
-                 prepare: Self.losing({ $0.isAdd }, saved: true)),
-        ]
-    }
-
-    /// A's enrollment waits at `stop`, with nothing running. Nothing goes on before `letGo`.
-    func stopped(_ stop: Stop, _ side: Side, others: [String] = []) async throws -> (a: SyncServicesMac, b: SyncServicesMac, SyncEnrollmentResult) {
-        let (a, b) = try await pair(side, others: others), result = try await confirm(a, b), name = "\(stop.name), \(side.rawValue)"
-        stop.prepare(a)
-        try await take(a)
-        try await quiet(a, "it stops: \(name)") { a.enrollment.state == .adding("B", waitingFor: .failed(.other)) }
-        XCTAssertEqual(try a.mac.vault.syncEnrollment()?.isClosed, false, name)
-        XCTAssertEqual(try a.mac.stored != nil, stop.isSigned, name)
-        XCTAssertEqual(try a.mac.vault.syncBinding()?.isMember, side == .member || stop.goesOnByItself, name)
-        XCTAssertEqual(adds(in: result.libraryID).count, others.count + (stop.isAdded ? 1 : 0), name)
-        XCTAssertEqual(a.prompts, 1, name)
-        return (a, b, result)
-    }
+    // MARK: Going on
 
     /// At once, with the consent that stands, and after a relaunch, with a new one only if something has still to be signed or
     /// sent.

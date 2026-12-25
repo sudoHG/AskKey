@@ -61,6 +61,11 @@ extension SyncPresentationTests {
             }
         }
         XCTAssertEqual(adding(.pairing(.consent(peer: peer)), founds: true).content, .consent(asksAllowRemote: true))
+        let consent = "“MacBook Air” will be able to read every credential. Removing it later can't take that back."
+        for (count, sentence) in [(1, "1 undecided change will be lost."), (3, "3 undecided changes will be lost.")] {
+            let values = States.add(.pairing(.consent(peer: peer)), founds: true, undecided: count)
+            XCTAssertEqual(SyncSheetPresentation(values, now: States.synced).message, "\(consent)\n\(sentence)")
+        }
     }
 
     func testEveryEndHasOneSentence() {
@@ -92,7 +97,7 @@ extension SyncPresentationTests {
              "iCloud is signed out. Sign in with the same Apple Account as your other Mac."),
             (.device(.identityUnusable), "This Mac's device keys no longer work; reset the device identity in Settings."),
             (.device(.accountUnavailable(.restricted)), DevicesPresentation.accountMessage(.restricted)!),
-            (.other, "That didn't work. Try again."),
+            (.unreadable, "This Mac's sync data couldn't be read."), (.other, "That didn't work. Try again."),
         ]
         for (refusal, sentence) in refusals {
             XCTAssertEqual(adding(.refused(refusal)).message, sentence)
@@ -103,8 +108,8 @@ extension SyncPresentationTests {
     /// **Cancel** ends a pairing, so it goes with the confirmation (kind 3), from which on the work continues.
     func testClosingIsNotCancelling() {
         let before: Set<String> = ["preparing", "link", "waiting", "code 1, empty", "code 1, typed", "code 1, wrong", "consent",
-                                   "consent, founder", "consent, authenticating", "consent, cancelled", "consent, failed", "code 2",
-                                   "link expired", "name of 64 characters", "consent, 64 characters", "link, empty", "link, pasted",
+                                   "consent, founder", "consent, undecided changes", "consent, authenticating", "consent, cancelled",
+                                   "consent, failed", "code 2", "link expired", "name of 64 characters", "consent, 64 characters", "link, empty", "link, pasted",
                                    "link, not a sync link", "link, expired", "waiting for code 1", "both codes", "code 2, typed",
                                    "code 2, wrong", "authenticating", "authentication cancelled", "both codes, 64 characters"]
         for (name, sheet) in screens() {

@@ -3,7 +3,7 @@ import Foundation
 
 /// What a member is told once, until the person dismisses it (credential-sync spec → Mac App and copy).
 package enum SyncMemberNotice: Hashable, Sendable {
-    /// Another member added the Mac with this admission.
+    /// Another member added the Mac with this admission, or this one did, and a **Cancel** came too late.
     case joined(SyncDigest)
     /// The member set, replaced or removed the recovery key, or cleared it with a Remove: that `statement`.
     case recoveryKeyChanged(by: SyncDigest, statement: SyncDigest)
@@ -56,6 +56,15 @@ extension Vault {
         }
     }
 
+    /// A **Cancel** came too late for this Mac's own Add with that admission.
+    package func noteLateSyncCancel(of admission: SyncDigest) throws {
+        try writeSyncTables { tables in
+            guard var binding = try tables.binding() else { return }
+            binding.lateCancels = (binding.lateCancels ?? []).filter { $0 != admission.rawValue } + [admission.rawValue]
+            try tables.setState(.binding, binding.encoded())
+        }
+    }
+
     /// **Dismiss** below a notice, also once the binding has ended. It lasts as long as the binding.
     package func dismissSyncNotice(_ notice: SyncMemberNotice) throws {
         try requireManagementSession()
@@ -77,12 +86,15 @@ extension Vault {
 }
 
 private extension SyncMembers {
-    /// Whatever another member did after this Mac was admitted, by where it stands on the chain.
+    /// Whatever another member did after this Mac was admitted, and what this Mac did in spite of a **Cancel**, by where it
+    /// stands on the chain.
     func notices(_ chain: SyncMemberList.Chain?, _ binding: SyncBindingPayload) -> [SyncMemberNotice] {
         guard let ownAdmission else { return [] }
         var notices: [(position: UInt32, notice: SyncMemberNotice)] = []
         if let own = entries.first(where: { $0.admission == ownAdmission }) {
-            notices = entries.filter { $0.position > own.position && $0.signer != ownAdmission }.map { ($0.position, .joined($0.admission)) }
+            let late = Set(binding.lateCancels ?? [])
+            notices = entries.filter { $0.position > own.position && ($0.signer != ownAdmission || late.contains($0.admission.rawValue)) }
+                .map { ($0.position, .joined($0.admission)) }
             if let change = chain?.recoveryKeyChange, change.position > own.position, change.signer != ownAdmission {
                 notices.append((change.position, .recoveryKeyChanged(by: change.signer, statement: change.statement)))
             }

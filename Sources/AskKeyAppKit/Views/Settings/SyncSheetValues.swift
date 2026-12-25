@@ -20,6 +20,8 @@ struct SyncAddValues: Equatable {
     var stage: Stage
     /// The consent founds a library, so it also asks for Use Allow from other Macs.
     var founds = false
+    /// How many undecided changes the founding ends.
+    var undecidedCount = 0
     var feedback: SyncSheetFeedback?
     var stop: SyncStop?
 }
@@ -56,6 +58,8 @@ enum SyncStartRefusal: Equatable {
     case full
     /// This Mac's keys, its account or iCloud, as for a phone.
     case device(PairingStartFailure)
+    /// What is stored about the library or an enrollment does not open.
+    case unreadable
     case other
 }
 

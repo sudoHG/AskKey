@@ -19,7 +19,7 @@ final class DevicesE2ETests: E2EBaseCase {
     func testPairedIPhoneApprovesAgentRequestsUntilRemoved() throws {
         let page = openDevicesSettings(language: "en")
         pairSyntheticIPhone(page: page)
-        page.scroll(byDeltaX: 0, deltaY: -900) // the whole row in view
+        showWhole(app.staticTexts["devices-row-reachability"].firstMatch, page: page)
         waitUntilShown("devices-row-approval", "Can approve agent requests.")
         clickInPage("devices-remove", page: page)
         clickInPage("devices-confirm-remove", page: page)
@@ -80,6 +80,13 @@ extension E2EBaseCase {
         let rename = app.buttons["devices-rename"].firstMatch
         XCTAssertTrue(rename.waitForExistence(timeout: 8))
         for _ in 0..<6 where !rename.isHittable { page.scroll(byDeltaX: 0, deltaY: -300) }
+    }
+
+    /// Scrolls down until the element and what little stands below it in its row are above the page's lower edge. The page goes
+    /// on below the Devices box, so its end may show nothing of the box.
+    func showWhole(_ element: XCUIElement, page: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.waitForExistence(timeout: 8), "Missing: \(element)", file: file, line: line)
+        for _ in 0..<20 where element.frame.maxY + 48 > page.frame.maxY { page.scroll(byDeltaX: 0, deltaY: -60) }
     }
 
     /// The runner's real click on a Devices button, scrolled into view first.

@@ -16,22 +16,27 @@ enum SyncScreenStates {
 
     static let card = try! DeviceCard.make(identity: SoftwareDeviceIdentity(), platform: .macOS, createdAt: synced)
 
+    static let library = SyncID(rawValue: Data(repeating: 3, count: 16))!
+
     static func digest(_ index: Int) -> SyncDigest { SyncDigest(rawValue: Data(repeating: UInt8(index + 1), count: 32))! }
 
     /// A chain in which the first name founds and adds the second, which adds the others.
-    static func admissions(_ names: [String]) -> [SyncAdmission] {
+    static func admissions(_ names: [String]) -> [SyncMemberList.Entry] {
         names.enumerated().map { index, name in
-            SyncAdmission(digest: digest(index), member: SyncStatement.Member(card: card, headID: .random(), displayName: name),
-                          addedBy: index == 0 ? nil : digest(index == 1 ? 0 : 1), position: UInt32(index),
-                          admittedAt: synced.addingTimeInterval(TimeInterval(index - 12) * 86_400), firstEpoch: 1)
+            SyncMemberList.Entry(library: library, admission: digest(index), device: card.deviceID, name: name,
+                                 admittedAt: synced.addingTimeInterval(TimeInterval(index - 12) * 86_400), position: UInt32(index),
+                                 signer: index == 0 ? nil : digest(index == 1 ? 0 : 1), departure: nil, isOnPath: true)
         }
     }
 
-    static func removed(_ admissions: [SyncAdmission], _ index: Int, by remover: Int) -> [SyncAdmission] {
+    static func removed(_ admissions: [SyncMemberList.Entry], _ index: Int, by remover: Int) -> [SyncMemberList.Entry] {
         var admissions = admissions
-        admissions[index].departure = .init(statement: digest(200 + index),
-                                            cause: .removed(by: digest(remover), exposure: .replacedOrReset), lastEpoch: 1)
+        admissions[index].departure = .removed(by: digest(remover))
         return admissions
+    }
+
+    static func recoveryKeyChanged(by index: Int) -> SyncMemberNotice {
+        .recoveryKeyChanged(by: digest(index), statement: digest(100 + index))
     }
 
     // MARK: The group
@@ -40,8 +45,9 @@ enum SyncScreenStates {
         var status = SyncStatus(account: .bound, isOverQuota: false, isSlow: false, lastSync: synced, needsNewerVersion: false,
                                 newerFormatCount: 0, setAsideCount: 0, undecidedCount: 0, failing: [], failedOfferCount: 0,
                                 unreadableItems: [], unreadableHeads: [], unreadableHolds: [], isCounterMarkRefused: false,
-                                isStorageFailing: false, waitingCount: 0, confirmedCount: 12, itemCount: 12, notSynced: [:],
-                                unreadableSendCount: 0, isBuildFailing: false, missingChanges: [])
+                                isStorageFailing: false, waitingCount: 0, repairCount: 0, repeatedRepairCount: 0, confirmedCount: 12,
+                                itemCount: 12, notSynced: [:], unreadableSendCount: 0, isBuildFailing: false,
+                                missingChanges: [])
         change(&status)
         return status
     }
@@ -89,6 +95,8 @@ enum SyncScreenStates {
         status { $0.notSynced = names(count).mapValues { _ in .refused } }
     }
 
+    static let eight = [studio, air, mini, "iMac", "Mac Pro", "Office Mac", "Travel Mac", "Test Mac"]
+
     static func group() -> [(name: String, values: SyncSettingsValues)] {
         [
             ("no library", values(.noLibrary)),
@@ -104,6 +112,10 @@ enum SyncScreenStates {
             ("unreadable", values(.unreadable)),
             ("founding, not added yet", values(.unfinished) { $0.begun = SyncBegun(step: .adding(mac: air)) }),
             ("founding, stopped by iCloud", values(.unfinished) { $0.begun = SyncBegun(step: .adding(mac: air), stop: .iCloud) }),
+            ("founding, storage full", values(.unfinished) { $0.begun = SyncBegun(step: .adding(mac: air), stop: .storageFull) }),
+            ("founding, library gone", values(.unfinished) { $0.begun = SyncBegun(step: .adding(mac: air), stop: .libraryGone) }),
+            ("founding, being cancelled", values(.unfinished) { $0.begun = SyncBegun(step: .cancellingAdd, stop: .iCloud) }),
+            ("founding, asked again", values(.unfinished) { $0.begun = SyncBegun(step: .cancellingAdd, isCancelling: true) }),
             ("joining, waiting for the Add", joining(.waiting(.add))),
             ("joining, getting the library", joining(.waiting(.library))),
             ("joining, changes missing", joining(.waiting(.changes(from: studio)))),
@@ -115,7 +127,7 @@ enum SyncScreenStates {
             ("join taken back, no Add", joining(.cancelled)),
             ("join taken back, leaving", joining(.leaving)),
             ("join taken back, can't leave", joining(.leaveFailed)),
-            ("waiting, another account", waiting(.accountChanged) { $0.notices = [.recoveryKeyChanged(by: digest(1))] }),
+            ("waiting, another account", waiting(.accountChanged) { $0.notices = [recoveryKeyChanged(by: 1)] }),
             ("waiting for iCloud", waiting(.noAccount)),
             ("waiting for a moment", waiting(.unknown)),
             ("stopped for good", waiting(.unknown) { $0.availability = .identityUnusable }),
@@ -132,22 +144,27 @@ enum SyncScreenStates {
             ("frozen", member(status { ($0.freeze, $0.waitingCount) = (.fork, 2) })),
             ("not updated yet", member(status { $0.unreadableHeads = [digest(2)] }) { $0.behind = [digest(1)] }),
             ("Add not ended", member(status()) { $0.begun = SyncBegun(step: .adding(mac: "iMac")) }),
+            ("Add stopped by the keys", member(status()) {
+                $0.begun = SyncBegun(step: .adding(mac: "iMac"), stop: .identityUnusable)
+            }),
+            ("Add stopped by 8 Macs", member(status()) {
+                ($0.admissions, $0.begun) = (admissions(eight), SyncBegun(step: .adding(mac: "New Mac"), stop: .full))
+            }),
+            ("Add being cancelled", member(status()) { $0.begun = SyncBegun(step: .cancellingAdd) }),
             ("every notice at once", member(status { status in
-                (status.waitingCount, status.isSlow, status.notSynced) = (9, true, notSynced)
+                (status.waitingCount, status.notSynced) = (9, notSynced)
                 (status.missingChanges, status.newerFormatCount, status.setAsideCount) = ([digest(1), digest(2)], 2, 1)
                 status.unreadableItems = [.init(itemID: nil, credentialID: "e"), .init(itemID: nil, credentialID: nil)]
             }) {
                 $0.credentials = labels
                 $0.begun = SyncBegun(step: .adding(mac: "iMac"))
-                $0.notices = [.joined(digest(2)), .recoveryKeyChanged(by: digest(1)), .restoredFromOlderCopy]
+                $0.notices = [.joined(digest(2)), recoveryKeyChanged(by: 1), .restoredFromOlderCopy]
             }),
             ("8 names not synced", member(refused(8)) { $0.credentials = names(8) }),
             ("40 names not synced", member(refused(40)) { $0.credentials = names(40) }),
             ("Allow turned off", member(status()) { $0.allowRemote = .off }),
             ("Allow setting unreadable", member(status()) { $0.allowRemote = .refused }),
-            ("eight members", member(status()) {
-                $0.admissions = admissions([studio, air, mini, "iMac", "Mac Pro", "Office Mac", "Travel Mac", "Test Mac"])
-            }),
+            ("eight members", member(status()) { $0.admissions = admissions(eight) }),
             ("names of 64 characters", member(status { ($0.unreadableHeads, $0.missingChanges) = ([digest(1)], [digest(1)]) }) {
                 $0.admissions = admissions([longName, longName, longName])
                 ($0.notices, $0.begun) = ([.joined(digest(2))], SyncBegun(step: .adding(mac: longName)))
@@ -165,18 +182,18 @@ enum SyncScreenStates {
         let pairing = try! PairingQRPayload(sessionID: PairingSessionID(rawValue: Data(repeating: 7, count: 16))!,
                                             secret: Data(repeating: 9, count: 32), qrExpiry: expiresAt,
                                             initiatorID: card.deviceID, cardCommitment: Data(repeating: 5, count: 32))
-        return SyncEnrollmentLink(pairing: pairing, libraryID: SyncID(rawValue: Data(repeating: 3, count: 16))!)
+        return SyncEnrollmentLink(pairing: pairing, libraryID: library)
     }
 
     static let result = SyncEnrollmentResult(
-        libraryID: SyncID(rawValue: Data(repeating: 3, count: 16))!, memberCard: card, memberDisplayName: studio,
+        libraryID: library, memberCard: card, memberDisplayName: studio,
         joinerCard: card, joinerDisplayName: air, transcript: digest(50), enrollmentTag: digest(51), deadline: synced,
         confirmation: SyncEnrollmentConfirmation(joinerID: card.deviceID, transcript: digest(50), signature: Data()),
         sealedConfirmation: nil)
 
-    static func add(_ stage: SyncAddValues.Stage, founds: Bool = false, _ feedback: SyncSheetFeedback? = nil,
+    static func add(_ stage: SyncAddValues.Stage, founds: Bool = false, undecided: Int = 0, _ feedback: SyncSheetFeedback? = nil,
                     stop: SyncStop? = nil) -> SyncAddValues {
-        SyncAddValues(stage: stage, founds: founds, feedback: feedback, stop: stop)
+        SyncAddValues(stage: stage, founds: founds, undecidedCount: undecided, feedback: feedback, stop: stop)
     }
 
     static let ends: [PairingEndReason] = [
@@ -197,6 +214,7 @@ enum SyncScreenStates {
                                   .pairing(.wrongCode(attemptsRemaining: 2))), ""),
             ("consent", add(.pairing(.consent(peer: peer(air)))), ""),
             ("consent, founder", add(.pairing(.consent(peer: peer(air))), founds: true), ""),
+            ("consent, undecided changes", add(.pairing(.consent(peer: peer(air))), founds: true, undecided: 3), ""),
             ("consent, authenticating", add(.pairing(.consent(peer: peer(air))), founds: true, .authenticating), ""),
             ("consent, cancelled", add(.pairing(.consent(peer: peer(air))), founds: true, .pairing(.authenticationCancelled)), ""),
             ("consent, failed", add(.pairing(.consent(peer: peer(air))), .pairing(.authenticationFailed)), ""),
@@ -207,7 +225,10 @@ enum SyncScreenStates {
             ("added", add(.added(mac: air)), ""),
             ("link expired", add(.linkExpired), ""),
             ("name of 64 characters", add(.pairing(.waitingForJoiner(peer: peer(longName)))), ""),
-            ("consent, 64 characters", add(.pairing(.consent(peer: peer(longName))), founds: true), ""),
+            ("consent, 64 characters", add(.pairing(.consent(peer: peer(longName))), founds: true, undecided: 12), ""),
+            ("can't start: sync data", add(.refused(.unreadable)), ""),
+            ("adding, stopped by the keys", add(.adding(mac: air, upload: nil), stop: .identityUnusable), ""),
+            ("adding, storage full", add(.adding(mac: air, upload: nil), stop: .storageFull), ""),
             ("can't start: iCloud", add(.refused(.device(.iCloudUnavailable))), ""),
             ("can't start: update", add(.refused(.needsNewerVersion)), ""),
             ("can't start: 8 Macs", add(.refused(.full)), ""),

@@ -38,6 +38,8 @@ struct SyncSettingsPresentation: Equatable {
     enum BegunButtons: Equatable {
         case none
         case cancel
+        /// Of what is being cancelled already.
+        case cancelAgain(isEnabled: Bool)
         case continueAdd(isEnabled: Bool)
         case reviewMerge
     }
@@ -68,7 +70,8 @@ struct SyncSettingsPresentation: Equatable {
     private static func outsideLibrary(_ values: SyncSettingsValues) -> [Row] {
         let intro = Row.intro(appLocalized("Keep the same credentials on your Macs. Each needs macOS 26 and the same Apple Account."))
         if let begun = values.begun, begun.step != .joining(.cancelled) {
-            return [intro, row(begun, isStopped: begun.stop != nil)]
+            // Nothing here tries again by itself, so **Continue** is on whatever stops it.
+            return [intro, row(begun, isMember: false, isStopped: false)]
         }
         // What has begun is still being read, so nothing says yet that this Mac may begin something else.
         if values.state == .unfinished, values.begun == nil { return [] }
@@ -87,8 +90,8 @@ struct SyncSettingsPresentation: Equatable {
         guard !values.isEndDismissed else { return nil }
         switch values.state {
         case .ended(.removed):
-            let own = values.admissions.first { $0.digest == values.ownAdmission }
-            guard case .removed(let remover, _)? = own?.departure?.cause, let name = values.name(remover) else {
+            let own = values.admissions.first { $0.admission == values.ownAdmission }
+            guard case .removed(let remover)? = own?.departure, let name = values.name(remover) else {
                 return appLocalized("Sync has stopped.")
             }
             return appLocalizedFormat("“%@” removed this Mac from sync.", name)
@@ -102,18 +105,31 @@ struct SyncSettingsPresentation: Equatable {
     // MARK: A member
 
     private static func waiting(_ account: DeviceAccountStatus, _ values: SyncSettingsValues) -> [Row] {
-        let line: Line? = switch account {
-        case .accountChanged: Self.line(of: .otherAccount)
-        case .noAccount, .restricted, .temporarilyUnavailable: Self.line(of: .iCloud)
-        // It lasts a moment, unless the device services are closed.
-        case .unknown, .available:
-            values.availability == .ready || values.availability == .loading ? nil : warning("Sync has stopped.")
-        }
+        let line = line(account, values.availability)
         return (line.map { [.status([$0], add: nil)] } ?? []) + membership(values, isStopped: true, isReasonSaid: line != nil)
     }
 
+    private static func line(_ account: DeviceAccountStatus, _ availability: DeviceServicesAvailability) -> Line? {
+        switch account {
+        case .accountChanged: line(of: .otherAccount)
+        case .noAccount, .restricted, .temporarilyUnavailable: line(of: .iCloud)
+        // It lasts a moment, unless the device services are closed.
+        case .unknown, .available: availability == .ready || availability == .loading ? nil : warning("Sync has stopped.")
+        }
+    }
+
+    /// Whether sync stands still for a reason that does not pass in a moment, so that nobody waits for it in a sheet.
+    static func isStopped(_ state: SyncServicesState, availability: DeviceServicesAvailability) -> Bool {
+        switch state {
+        case .running(let status?): attention(status) != nil
+        case .waiting(let account): line(account, availability) != nil
+        case .storageUnavailable, .unreadable, .ended: true
+        case .undetermined, .noLibrary, .unfinished, .running(nil): false
+        }
+    }
+
     private static func running(_ status: SyncStatus, _ values: SyncSettingsValues) -> [Row] {
-        let isFull = values.admissions.filter(\.isCurrent).count >= SyncChainState.memberLimit
+        let isFull = values.admissions.filter { $0.departure == nil }.count >= SyncChainState.memberLimit
         let attention = attention(status)
         let reason = attention.flatMap { text($0) }
         var lines = reason.map { [Line(text: $0, isWarning: true)] } ?? []
@@ -124,8 +140,9 @@ struct SyncSettingsPresentation: Equatable {
         // This Mac keeps one enrollment at a time.
         let canAdd = attention == nil && !isFull && values.begun == nil
         return [.status(lines, add: AddButton(isEnabled: canAdd))]
-            + membership(values, status, isStopped: attention != nil, isReasonSaid: reason != nil) + details(status, values)
-            + [.allowRemote(SyncAllowRemotePresentation(values.allowRemote))]
+            + membership(values, status, isStopped: attention != nil,
+                         isReasonSaid: reason != nil || isFull && values.begun?.stop == .full) + details(status, values)
+            + (values.allowRemote.map { [.allowRemote(SyncAllowRemotePresentation($0))] } ?? [])
     }
 
     static func attention(_ status: SyncStatus) -> Attention? {
@@ -174,29 +191,36 @@ struct SyncSettingsPresentation: Equatable {
                                    isReasonSaid: Bool) -> [Row] {
         let members = members(values, notUpdated: values.behind.union(status?.unreadableHeads ?? []))
         guard !members.isEmpty else { return [] }
+        let hasCaughtUp = status.map(hasCaughtUp) == true
+        let notices = values.notices.filter { $0 != .restoredFromOlderCopy || hasCaughtUp }
         return members + unfinishedAdd(values, isStopped: isStopped, isReasonSaid: isReasonSaid)
-            + values.notices.compactMap { notice in text(notice, values).map { .notice($0, .notice(notice)) } }
+            + notices.compactMap { notice in text(notice, values).map { .notice($0, .notice(notice)) } }
+    }
+
+    /// The last fetch was complete, and nothing holds back what it brought.
+    private static func hasCaughtUp(_ status: SyncStatus) -> Bool {
+        attention(status) == nil && status.fetchFailure == nil && status.lastSync != nil && !status.isSlow
     }
 
     /// The founder first, then in the order of their Adds, as on every Mac.
     private static func members(_ values: SyncSettingsValues, notUpdated: Set<SyncDigest>) -> [Row] {
-        values.admissions.filter(\.isCurrent).sorted { $0.position < $1.position }.map { admission in
+        values.admissions.filter { $0.departure == nil }.sorted { $0.position < $1.position }.map { entry in
             var details: [String] = []
-            if admission.digest == values.ownAdmission { details.append(appLocalized("This Mac")) }
-            if let adder = admission.addedBy.flatMap(values.name) {
+            if entry.admission == values.ownAdmission { details.append(appLocalized("This Mac")) }
+            if let adder = entry.signer.flatMap(values.name) {
                 details.append(appLocalizedFormat("Added by %1$@ on %2$@", adder,
-                                                  DevicesPresentation.date(admission.admittedAt, time: false)))
+                                                  DevicesPresentation.date(entry.admittedAt, time: false)))
             }
-            if notUpdated.contains(admission.digest) { details.append(appLocalized("Not updated yet")) }
-            return .member(Member(id: admission.digest, name: admission.member.displayName,
+            if notUpdated.contains(entry.admission) { details.append(appLocalized("Not updated yet")) }
+            return .member(Member(id: entry.admission, name: entry.name,
                                   detail: details.isEmpty ? nil : details.joined(separator: " · ")))
         }
     }
 
     /// What only a status says, in the order of the specification.
     private static func details(_ status: SyncStatus, _ values: SyncSettingsValues) -> [Row] {
-        var rows: [Row] = values.admissions.filter { status.missingChanges.contains($0.digest) }.sorted { $0.position < $1.position }
-            .map { .text(text(of: .changes(from: $0.member.displayName))) }
+        var rows: [Row] = values.admissions.filter { status.missingChanges.contains($0.admission) }
+            .sorted { $0.position < $1.position }.map { .text(text(of: .changes(from: $0.name))) }
         if status.newerFormatCount > 0 {
             rows.append(.text(AppLanguage.localizedCount("%lld changes need a newer Ask Key.",
                                                          oneKey: "%lld change needs a newer Ask Key.",
@@ -223,11 +247,13 @@ struct SyncSettingsPresentation: Equatable {
             || !status.unreadableHolds.isEmpty || status.unreadableSendCount > 0 || status.isBuildFailing
     }
 
-    private static func text(_ notice: SyncNotice, _ values: SyncSettingsValues) -> String? {
+    private static func text(_ notice: SyncMemberNotice, _ values: SyncSettingsValues) -> String? {
         switch notice {
         case .joined(let mac): values.name(mac).map { appLocalizedFormat("“%@” joined sync.", $0) }
-        case .recoveryKeyChanged(let mac): values.name(mac).map { appLocalizedFormat("“%@” changed the recovery key.", $0) }
+        case .recoveryKeyChanged(let mac, _): values.name(mac).map { appLocalizedFormat("“%@” changed the recovery key.", $0) }
         case .restoredFromOlderCopy: appLocalized("This Mac was restored from an older copy and has caught up.")
+        // The state says it (`endNotice`).
+        case .ended: nil
         }
     }
 
@@ -244,17 +270,19 @@ struct SyncSettingsPresentation: Equatable {
     /// A member has no join, so only an Add can stand below the members. It gives its own reason unless a line above the
     /// members has said why: that it is stopped is not enough.
     private static func unfinishedAdd(_ values: SyncSettingsValues, isStopped: Bool, isReasonSaid: Bool) -> [Row] {
-        guard var begun = values.begun, case .adding = begun.step else { return [] }
+        guard var begun = values.begun else { return [] }
+        if case .joining = begun.step { return [] }
         let stops = isStopped || begun.stop != nil
         if isReasonSaid { begun.stop = nil }
-        return [row(begun, isStopped: stops)]
+        return [row(begun, isMember: true, isStopped: stops)]
     }
 
-    private static func row(_ begun: SyncBegun, isStopped: Bool) -> Row {
+    private static func row(_ begun: SyncBegun, isMember: Bool, isStopped: Bool) -> Row {
         let (text, buttons): (String, BegunButtons) = switch begun.step {
         case .adding(let mac): (appLocalizedFormat("“%@” isn't added yet.", mac), .continueAdd(isEnabled: !isStopped))
         case .joining(.waiting(let wait)): (self.text(of: wait), .cancel)
         case .joining(.planReady(let mac)): (appLocalizedFormat("“%@” added this Mac.", mac), .reviewMerge)
+        case .cancellingAdd: (appLocalized("Cancelling…"), isMember ? .none : .cancelAgain(isEnabled: !begun.isCancelling))
         case .joining(.cancelled), .joining(.leaving): (appLocalized("Cancelling…"), .none)
         case .joining(.leaveFailed): (appLocalized("Couldn't leave. Remove this Mac from another Mac."), .none)
         }
@@ -279,6 +307,10 @@ struct SyncSettingsPresentation: Equatable {
         case .iCloud: appLocalized("Sync is waiting for iCloud.")
         case .needsNewerVersion: appLocalized("This library needs a newer Ask Key.")
         case .notResponding: appLocalized("Sync stopped responding. Quit and reopen Ask Key.")
+        case .identityUnusable: PairingSheetPresentation.endMessage(.identityUnusable)
+        case .storageFull: appLocalized("iCloud storage is full. Changes are waiting.")
+        case .libraryGone: appLocalized("The synced library is gone from iCloud.")
+        case .full: appLocalized("Sync already has 8 Macs.")
         }
     }
 

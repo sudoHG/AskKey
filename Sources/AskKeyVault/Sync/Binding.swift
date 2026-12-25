@@ -73,6 +73,8 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
     package internal(set) var chosen: [Data]?
     /// The statements whose notice the person dismissed (`MemberNotices.swift`).
     package internal(set) var dismissed: [Data]?
+    /// The Adds of this Mac for which a **Cancel** came too late, so that it says them like another member's.
+    package internal(set) var lateCancels: [Data]?
     /// The person dismissed that this binding has ended.
     package internal(set) var isEndDismissed: Bool?
     /// This Mac's database is an older copy: CloudKit had a head of this Mac's that nothing here knew of. The position of

@@ -33,7 +33,7 @@ struct SyncSettingsSection: View {
         case .start(let isEnabled):
             HStack(spacing: Theme.Spacing.sm) {
                 Spacer(minLength: 0)
-                button("Join a Synced Library…", "join", actions.joinLibrary).dimmedAndDisabled(!isEnabled)
+                if let join = actions.joinLibrary { button("Join a Synced Library…", "join", join).dimmedAndDisabled(!isEnabled) }
                 button("Add a Mac to Sync…", "add", actions.addMac).dimmedAndDisabled(!isEnabled)
             }
             .modifier(SyncRow())
@@ -76,7 +76,7 @@ struct SyncSettingsSection: View {
         case .notSynced(let lists):
             BackupNameLists(lists: lists, hugsContent: true).modifier(SyncRow())
         case .setAside(let text):
-            line(text, isWarning: true) { button("Ignore…", "ignore", actions.ignoreSetAside) }
+            line(text, isWarning: true) { if let ignore = actions.ignoreSetAside { button("Ignore…", "ignore", ignore) } }
         case .unreadable(let text, let names):
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                 primary(text)
@@ -87,6 +87,8 @@ struct SyncSettingsSection: View {
             .modifier(SyncRow())
         case .allowRemote(let presentation):
             SyncAllowRemoteControl(note: presentation.note, isOn: Binding(get: { presentation.isOn }, set: actions.setAllowRemote))
+                // Drawn anew when it begins and when it ends, so that the switch goes back to what is stored.
+                .disabled(values.isSettingAllowRemote)
                 .modifier(SyncRow())
         }
     }
@@ -112,11 +114,13 @@ struct SyncSettingsSection: View {
     /// **Cancel** stands left of the action, as in the App's other rows.
     @ViewBuilder
     private func begun(_ buttons: SyncSettingsPresentation.BegunButtons) -> some View {
-        if buttons != .none { button("Cancel", "cancel", actions.cancelBegun) }
+        if buttons != .none {
+            button("Cancel", "cancel", actions.cancelBegun).dimmedAndDisabled(buttons == .cancelAgain(isEnabled: false))
+        }
         switch buttons {
-        case .none, .cancel: EmptyView()
+        case .none, .cancel, .cancelAgain: EmptyView()
         case .continueAdd(let isEnabled): button("Continue", "continue", actions.continueAdd).dimmedAndDisabled(!isEnabled)
-        case .reviewMerge: button("Review the Merge…", "review-merge", actions.reviewMerge)
+        case .reviewMerge: if let review = actions.reviewMerge { button("Review the Merge…", "review-merge", review) }
         }
     }
 

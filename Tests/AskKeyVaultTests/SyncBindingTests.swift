@@ -95,8 +95,9 @@ final class SyncBindingTests: SyncOutboundTestCase {
     /// Under any other names, an update would say again what the person dismissed.
     func testWhatWasDismissedKeepsItsNames() throws {
         var binding = SyncBindingPayload(libraryID: .random())
-        (binding.dismissed, binding.isEndDismissed, binding.restoredAt) = ([Data([1])], true, 7)
-        let plist: [String: Any] = ["libraryID": binding.libraryID, "dismissed": [Data([1])], "isEndDismissed": true, "restoredAt": 7]
+        (binding.dismissed, binding.isEndDismissed, binding.restoredAt, binding.lateCancels) = ([Data([1])], true, 7, [Data([2])])
+        let plist: [String: Any] = ["libraryID": binding.libraryID, "dismissed": [Data([1])], "isEndDismissed": true, "restoredAt": 7,
+                                    "lateCancels": [Data([2])]]
         XCTAssertEqual(try PropertyListSerialization.propertyList(from: binding.encoded(), format: nil) as? NSDictionary, plist as NSDictionary)
         XCTAssertEqual(try SyncBindingPayload(encoded: PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)), binding)
     }

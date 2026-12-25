@@ -62,7 +62,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
                 // The spacing and the insets are those of the Settings page.
                 let page = Self.host(VStack(alignment: .leading, spacing: Theme.Spacing.xl) {
                     devices
-                    SyncSettingsSection(values: values, actions: .none)
+                    SyncSettingsSection(values: values, actions: .built)
                 }.padding(Theme.Spacing.xxl).frame(width: width).background(Theme.windowBackground))
                 let alone = Self.host(devices.padding(Theme.Spacing.xxl).frame(width: width))
                 XCTAssertGreaterThan(page.bounds.height, alone.bounds.height + 100, "\(name) \(tag)")
@@ -169,6 +169,23 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         }
     }
 
+    /// What the App has no flow for yet is not offered.
+    func testAButtonWithoutAFlowIsNotDrawn() throws {
+        let groups = Dictionary(uniqueKeysWithValues: SyncScreenStates.group().map { ($0.name, $0.values) })
+        for (state, missing, others) in [
+            ("no library", "settings-sync-join", ["settings-sync-add"]),
+            ("joining, plan ready", "settings-sync-review-merge", ["settings-sync-cancel"]),
+            ("every notice at once", "settings-sync-ignore", ["settings-sync-add", "settings-sync-continue", "settings-sync-dismiss"]),
+        ] {
+            let values = try XCTUnwrap(groups[state])
+            let all = Set(Self.accessibilityTexts(in: Self.host(SyncSettingsSection(values: values, actions: .none))))
+            let built = Set(Self.accessibilityTexts(in: Self.host(SyncSettingsSection(values: values, actions: .built))))
+            XCTAssertTrue(all.isSuperset(of: others + [missing]), state)
+            XCTAssertTrue(built.isSuperset(of: others), state)
+            XCTAssertFalse(built.contains(missing), state)
+        }
+    }
+
     /// The names that do not sync take their own height in the group, and scroll from the height of the backup's lists on.
     func testTheGroupGrowsWithItsNamesUpToALimit() {
         func height(_ count: Int, hugsContent: Bool) -> CGFloat {
@@ -217,7 +234,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
     }
 
     /// What VoiceOver can read of a view: every label, value, title, help, placeholder and identifier.
-    private static func accessibilityTexts(in view: NSView) -> [String] {
+    static func accessibilityTexts(in view: NSView) -> [String] {
         withAccessibilityElements(of: view) { elements in
             elements.flatMap { element in
                 ["Label", "Value", "ValueDescription", "Title", "Help", "PlaceholderValue", "Identifier"]
@@ -347,6 +364,12 @@ extension SyncSettingsActions {
     static var none: Self {
         Self(addMac: {}, joinLibrary: {}, continueAdd: {}, reviewMerge: {}, cancelBegun: {}, dismiss: { _ in },
              ignoreSetAside: {}, setAllowRemote: { _ in })
+    }
+
+    /// Those that the App has a flow for.
+    static var built: Self {
+        Self(addMac: {}, joinLibrary: nil, continueAdd: {}, reviewMerge: nil, cancelBegun: {}, dismiss: { _ in },
+             ignoreSetAside: nil, setAllowRemote: { _ in })
     }
 }
 

@@ -3,7 +3,7 @@ import AskKeyVault
 import Foundation
 
 /// Everything Settings → Devices → Sync is drawn from (credential-sync spec → Mac App and copy). The members, their names
-/// and the Mac that removed this one are read from the admissions, and the rest of what a status names from its own fields,
+/// and the Mac that removed this one are read from the list of members, and the rest of what a status names from its own fields,
 /// so nothing has to be said twice.
 struct SyncSettingsValues: Equatable {
     var state: SyncServicesState
@@ -12,13 +12,16 @@ struct SyncSettingsValues: Equatable {
     var account: DeviceAccountStatus
     /// A phone is being paired, or a founding, an Add or a join is starting.
     var isPairing = false
-    /// All admissions of the library's chain, also those of the Macs that left.
-    var admissions: [SyncAdmission] = []
+    /// All Macs that the library's chain admitted, also those that left.
+    var admissions: [SyncMemberList.Entry] = []
     /// This Mac's own admission, once it has one.
     var ownAdmission: SyncDigest?
-    /// The other members of which the last head stands at an earlier position than the end of this Mac's chain.
+    /// The other members whose last head does not say that they follow the chain to its end.
     var behind: Set<SyncDigest> = []
-    var allowRemote = SyncAllowRemoteValue.missing
+    /// Nil until it is read.
+    var allowRemote: SyncAllowRemoteValue?
+    /// The person is asked, or the answer is being stored.
+    var isSettingAllowRemote = false
     /// What the credentials are called that the status knows by their ID.
     var credentials: [String: SyncCredentialLabel] = [:]
     /// What this Mac has begun and not ended.
@@ -28,10 +31,10 @@ struct SyncSettingsValues: Equatable {
     /// The Mac whose Add never came for the last join, until the person dismisses it.
     var declinedBy: String?
     /// The oldest first, without those the person dismissed.
-    var notices: [SyncNotice] = []
+    var notices: [SyncMemberNotice] = []
 
     func name(_ admission: SyncDigest) -> String? {
-        admissions.first { $0.digest == admission }?.member.displayName
+        admissions.first { $0.admission == admission }?.name
     }
 }
 
@@ -41,24 +44,22 @@ struct SyncCredentialLabel: Equatable {
     var deniedMapping: String?
 }
 
-/// What a member is told once, until it dismisses it.
-enum SyncNotice: Hashable {
-    case joined(SyncDigest)
-    case recoveryKeyChanged(by: SyncDigest)
-    case restoredFromOlderCopy
-}
-
 /// A founding, an Add or a join that has begun and not ended.
 struct SyncBegun: Equatable {
     enum Step: Equatable {
         /// A founder's Add or a member's.
         case adding(mac: String)
+        /// The same, taken back. Nobody knows yet whether that came in time, and before this Mac is a member only another
+        /// **Cancel** asks again.
+        case cancellingAdd
         case joining(SyncJoinStep)
     }
 
     var step: Step
     /// Why nothing carries it on now. The line above a member's Macs may have said it already.
     var stop: SyncStop?
+    /// The last **Cancel** still runs.
+    var isCancelling = false
 }
 
 /// Where a join stands once this Mac has confirmed it (kind 3).
@@ -90,24 +91,28 @@ enum SyncStop: Equatable {
     case iCloud
     case needsNewerVersion
     case notResponding
+    case identityUnusable
+    case storageFull
+    case libraryGone
+    case full
 }
 
-/// What the views of the group call.
+/// What the views of the group call. What is nil has no flow yet, and its button is not drawn.
 struct SyncSettingsActions {
     enum Dismissal: Hashable {
         /// That this Mac was removed, or that its identity was reset.
         case end
         /// That the other Mac didn't add this one.
         case declined
-        case notice(SyncNotice)
+        case notice(SyncMemberNotice)
     }
 
     let addMac: () -> Void
-    let joinLibrary: () -> Void
+    let joinLibrary: (() -> Void)?
     let continueAdd: () -> Void
-    let reviewMerge: () -> Void
+    let reviewMerge: (() -> Void)?
     let cancelBegun: () -> Void
     let dismiss: (Dismissal) -> Void
-    let ignoreSetAside: () -> Void
+    let ignoreSetAside: (() -> Void)?
     let setAllowRemote: (Bool) -> Void
 }

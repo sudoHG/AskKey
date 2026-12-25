@@ -35,7 +35,10 @@ struct FrozenSettingsPage: View {
                 agentAccessSection
                 generalSection
                 BackupSettingsSection()
-                if #available(macOS 26, *) { DevicesSettingsSection() }
+                if #available(macOS 26, *) {
+                    DevicesSettingsSection()
+                    SyncSettingsGroup()
+                }
                 dataSection
             }
             .padding(Theme.Spacing.xxl)
@@ -46,6 +49,7 @@ struct FrozenSettingsPage: View {
         .onAppear {
             vault.reloadCredentialAccessRecords()
         }
+        .modifier(SyncSettingsVisit())
     }
 
     // MARK: Agent access

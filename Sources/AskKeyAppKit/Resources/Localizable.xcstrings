@@ -417,6 +417,22 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Dismiss!!]" } }
       }
     },
+    "%lld undecided changes will be lost.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld undecided changes will be lost." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 项未决定的更改将丢失。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%lld undecided changes will be lost.!!]" } }
+      }
+    },
+    "%lld undecided change will be lost.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld undecided change will be lost." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 项未决定的更改将丢失。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%lld undecided change will be lost.!!]" } }
+      }
+    },
     "%lld records couldn't be opened and may have been tampered with.": {
       "extractionState": "manual",
       "localizations": {
@@ -8591,7 +8607,7 @@
       }
     },
     "use Allow from other Macs": {
-      "extractionState": "manual",
+      "extractionState": "extracted_with_value",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "use Allow from other Macs" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "采用其他 Mac 上的“允许”" } },
@@ -8615,7 +8631,7 @@
       }
     },
     "add a Mac to sync": {
-      "extractionState": "manual",
+      "extractionState": "extracted_with_value",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "add a Mac to sync" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "将一台 Mac 添加到同步" } },

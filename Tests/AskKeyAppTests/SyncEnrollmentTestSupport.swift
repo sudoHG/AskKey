@@ -93,10 +93,14 @@ final class SyncTestEnrollment {
         }
     }
 
+    func confirm(_ consenting: (() async throws -> Void)? = nil) async throws -> SyncEnrollmentResult {
+        try await finish(with: consent(consenting))
+    }
+
     /// The person types code 2 on the joining Mac and confirms. Its kind 3 waits in the member's inbox. The consent is that
     /// Mac's flow to ask for (`SyncEnrollmentJoin`), so here its key signs without one.
-    func confirm(_ consenting: (() async throws -> Void)? = nil) async throws -> SyncEnrollmentResult {
-        try await joinerSide.enterCode(try await consent(consenting).formatted)
+    func finish(with code: PairingCode) async throws -> SyncEnrollmentResult {
+        try await joinerSide.enterCode(code.formatted)
         let identity = joiner.mac.identity
         let result = try await joinerSide.perform { messenger, _, attempt in
             try await messenger.confirmSyncEnrollment(approvalReason: "synthetic", attempt: attempt) { _ in identity }
