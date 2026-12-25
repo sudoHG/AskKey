@@ -48,6 +48,8 @@ final class E2ESyncScenario {
     private var watches: [E2ESyncWatch] = []
     /// What the command that runs waits for.
     private var step = ""
+    /// The change count of the pasteboard after the last copy of this scenario.
+    private var copied: Int?
 
     /// `backend` is the App's, and `note` takes what the transitions say.
     init(beside backend: FakeDeviceServicesBackend, on server: InMemorySyncServer, settings: Settings, note: @escaping (String) -> Void) {
@@ -57,6 +59,9 @@ final class E2ESyncScenario {
 
     func stop() {
         watches = []
+        // A link or a code. What somebody else has copied since stays.
+        if copied == settings.pasteboard.changeCount { settings.pasteboard.clearContents() }
+        copied = nil
         mac?.devices.stop()
         mac = nil
     }
@@ -68,6 +73,7 @@ final class E2ESyncScenario {
         do {
             step = "the App's device services"
             guard let app = DeviceServicesHost.coordinator else { throw E2EDeviceScenarioError.notInstalled }
+            guard app.sync != nil else { throw E2EDeviceScenarioError.noSync }
             step = "the second Mac's library"
             let mac = try secondMac(), limit = settings.limit
             try await withThrowingTaskGroup(of: Void.self) { group in
@@ -100,8 +106,8 @@ final class E2ESyncScenario {
             app.syncPairing?.phase?.link.flatMap { $0.text == self.settings.pasteboard.string(forType: .string) ? $0.text : nil }
         }
         try await ready(mac)
-        try await take("the second Mac's request to join") { try await mac.devices.syncJoin?.join(linkText: link) }
-        copy(try await find("the second Mac's code") { mac.devices.syncPairing?.phase?.code })
+        try await take("the second Mac's request to join") { try await mac.join.join(linkText: link) }
+        try copy(await find("the second Mac's code") { mac.devices.syncPairing?.phase?.code })
         try await wait("the App asks for the second Mac's code") { app.syncPairing?.phase?.asksForCode == true }
     }
 
@@ -110,12 +116,12 @@ final class E2ESyncScenario {
     private func confirm(_ app: DeviceCoordinator, _ mac: E2ESecondMac) async throws {
         let code = try await find("the App's code") { app.syncPairing?.phase?.code }
         try await take("the second Mac's confirmation") {
-            try await mac.devices.syncJoin?.enterCode(code)
-            try await mac.devices.syncJoin?.confirm()
+            try await mac.join.enterCode(code)
+            try await mac.join.confirm()
         }
         try await wait("the second Mac's merge plan", waking: mac.devices) { mac.devices.syncJoin?.state?.step.isPlan == true }
         // As the sheet has Use Allow from other Macs at first.
-        try await take("the second Mac's merge") { try await mac.devices.syncJoin?.merge(allowRemote: true) }
+        try await take("the second Mac's merge") { try await mac.join.merge(allowRemote: true) }
         try await wait("the second Mac has joined") { mac.devices.syncJoin?.state?.step == .joined }
         try await arrive(at: app, from: mac)
     }
@@ -123,9 +129,8 @@ final class E2ESyncScenario {
     /// The second Mac shows its link, and founds the library once somebody has joined with it.
     private func offer(_ app: DeviceCoordinator, _ mac: E2ESecondMac) async throws {
         try await ready(mac)
-        step = "the second Mac begins to add a Mac"
-        await mac.devices.enrollment?.start()
-        copy(try await find("the second Mac's link") { mac.devices.syncPairing?.phase?.link?.text })
+        try await take("the second Mac begins to add a Mac") { try await mac.enrollment.start() }
+        try copy(await find("the second Mac's link") { mac.devices.syncPairing?.phase?.link?.text })
     }
 
     /// The person has pasted that link in the App, which shows its code. The second Mac takes it and consents to add the App.
@@ -133,11 +138,11 @@ final class E2ESyncScenario {
         let code = try await find("the App's code") { app.syncPairing?.phase?.code }
         try await wait("the second Mac asks for the App's code") { mac.devices.syncPairing?.phase?.asksForCode == true }
         try await take("the second Mac's consent") {
-            try await mac.devices.syncPairing?.enterCode(code)
+            try await mac.pairing.enterCode(code)
             // As the sheet has Use Allow from other Macs at first.
-            try await mac.devices.enrollment?.consent(allowRemote: true)
+            try await mac.enrollment.consent(allowRemote: true)
         }
-        copy(try await find("the second Mac's code") { mac.devices.syncPairing?.phase?.code })
+        try copy(await find("the second Mac's code") { mac.devices.syncPairing?.phase?.code })
     }
 
     /// The person has typed that code in the App and confirmed. The second Mac founds its library and adds the App by itself.
@@ -150,6 +155,8 @@ final class E2ESyncScenario {
     /// Somebody edits a credential on the second Mac. Its library changes before it wakes, and by itself it fetches only five
     /// minutes after its last fetch, so an edit of the same credential in the App just before makes a conflict.
     private func edit(_ app: DeviceCoordinator, _ mac: E2ESecondMac) async throws {
+        // What the second Mac has before that is in the merge.
+        try await wait("the App syncs") { app.sync?.state.status != nil }
         try await take("\"Staging API\" on the second Mac") {
             let credential = try mac.vault.listTextCredentials().first { $0.name == "Staging API" }
             guard let credential else { throw VaultError.credentialNotFound("Staging API") }
@@ -167,14 +174,20 @@ final class E2ESyncScenario {
     }
 
     private func take(_ step: String, _ body: () async throws -> Void) async throws {
-        self.step = step
+        try begin(step)
         try await body()
+    }
+
+    /// Once the time is over, the step stays the one that took it.
+    func begin(_ step: String) throws {
+        try Task.checkCancellation()
+        self.step = step
     }
 
     /// Looks until it holds. By itself a Mac may read something only after minutes, and at once when it wakes, so whatever a
     /// Mac has to read for this is asked for that way.
     private func wait(_ step: String, waking macs: DeviceCoordinator..., until holds: () -> Bool) async throws {
-        self.step = step
+        try begin(step)
         while !holds() {
             for mac in macs { mac.screenDidUnlockOrWake() }
             try await Task.sleep(for: .seconds(settings.interval))
@@ -206,9 +219,13 @@ final class E2ESyncScenario {
         }
     }
 
-    private func copy(_ text: String) {
-        settings.pasteboard.clearContents()
-        settings.pasteboard.setString(text, forType: .string)
+    /// As the App copies: the second type tells clipboard managers not to keep it.
+    private func copy(_ text: String) throws {
+        try begin("the second Mac's copy")
+        let pasteboard = settings.pasteboard
+        copied = pasteboard.clearContents()
+        guard pasteboard.setString(text, forType: .string),
+              pasteboard.setString("", forType: .init("org.nspasteboard.ConcealedType")) else { throw E2EDeviceScenarioError.notCopied }
     }
 
     private func watch(_ devices: DeviceCoordinator, as name: String) {

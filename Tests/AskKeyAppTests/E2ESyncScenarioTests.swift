@@ -133,11 +133,22 @@ final class E2ESyncScenarioTests: XCTestCase {
         try await play("mac-offer")
         let devices = try mac.devices
         XCTAssertTrue(devices.hasIdentity)
+        XCTAssertEqual(pasteboard.types?.contains(.init("org.nspasteboard.ConcealedType")), true)
         E2EDeviceScenario.stop()
         XCTAssertFalse(devices.hasIdentity)
+        XCTAssertNil(pasteboard.string(forType: .string))
         await devices.sync?.ended()
         E2EDeviceScenario.start(control: control, sync: .init(folder: secondMacFolder, pasteboard: pasteboard))
         XCTAssertNil(E2EDeviceScenario.sync)
+    }
+
+    func testAStopLeavesWhatSomebodyElseHasCopied() async throws {
+        try await start()
+        try await play("mac-offer")
+        pasteboard.clearContents()
+        pasteboard.setString("somebody else's", forType: .string)
+        E2EDeviceScenario.stop()
+        XCTAssertEqual(pasteboard.string(forType: .string), "somebody else's")
     }
 
     // MARK: What may go wrong
@@ -146,10 +157,11 @@ final class E2ESyncScenarioTests: XCTestCase {
     func testACommandThatFailsNamesItsStepAndWorksLater() async throws {
         try await start()
         E2EDeviceScenario.sync?.settings.limit = 0.5
-        let link = try await showALink()
-        for left in [nil, SyncEnrollmentLink(pairing: link.pairing, libraryID: .random()).text] {
+        let link = try await showALink(), old = SyncEnrollmentLink(pairing: link.pairing, libraryID: .random())
+        links.insert(old, at: 0)
+        for left in [nil, old] {
             pasteboard.clearContents()
-            if let left { pasteboard.setString(left, forType: .string) }
+            if let left { pasteboard.setString(left.text, forType: .string) }
             let began = Date(), report = try await send("mac-join")
             XCTAssertEqual(report["ok"] as? Bool, false)
             XCTAssertEqual(report["error"] as? String, "timedOut")
@@ -173,6 +185,44 @@ final class E2ESyncScenarioTests: XCTestCase {
         try assertNothingIsTold()
     }
 
+    /// The time is over during a call that does not notice it. The step after it has not begun.
+    func testAFailureNamesTheStepThatTookTheTime() async throws {
+        try await start()
+        let scenario = try XCTUnwrap(E2EDeviceScenario.sync)
+        scenario.settings.limit = 0.2
+        do {
+            try await scenario.run { scenario, _, _ in
+                try scenario.begin("the long one")
+                try? await Task.sleep(for: .seconds(20))
+                try scenario.begin("the next one")
+            }
+            XCTFail("the command had the time")
+        } catch let failure as E2ESyncFailure {
+            XCTAssertEqual(failure.step, "the long one")
+            XCTAssertEqual(failure.description, "timedOut")
+        }
+    }
+
+    func testAnAppWithoutSyncIsNamedAtOnce() async throws {
+        try await start()
+        let vault = library.vault
+        installHost(DeviceCoordinator(environment: DeviceCoordinatorEnvironment(
+            vault: vault, backend: nil, inboxState: VaultDeviceInboxStateStore(vault: vault),
+            authenticate: { _, _ in .authenticated(.allow) }, isManagementSessionActive: { true })))
+        let began = Date(), report = try await send("mac-offer")
+        XCTAssertEqual(report["error"] as? String, "noSync")
+        XCTAssertLessThan(Date().timeIntervalSince(began), 5)
+    }
+
+    /// Before the App syncs, an edit would only be a part of the merge.
+    func testAnEditWaitsForTheApp() async throws {
+        try await start()
+        E2EDeviceScenario.sync?.settings.limit = 0.5
+        let report = try await send("mac-edit")
+        XCTAssertEqual(report["step"] as? String, "the App syncs")
+        XCTAssertNotNil(try credentials(of: mac.vault)["Staging API"])
+    }
+
     /// An error can hold a link, so a report says its name alone.
     func testAFailureTellsNothingThatItsErrorHolds() {
         enum Failure: Error { case refused(String, reason: PairingEndReason?), other }
@@ -185,6 +235,9 @@ final class E2ESyncScenarioTests: XCTestCase {
     }
 
     func testNoOtherScenarioSyncs() throws {
+        // It leaves the next one no server, also if nobody has stopped it.
+        let make = try XCTUnwrap(E2EDeviceScenario.makeBackend(for: "screenshots-devices-sync").syncTransport)
+        XCTAssertEqual((make(nil) as? InMemorySyncTransport)?.leavesOutOwnSaves, true)
         for scenario in ["screenshots-devices", "screenshots-devices-other", "connected"] {
             XCTAssertNil(E2EDeviceScenario.makeBackend(for: scenario).syncTransport, scenario)
             E2EDeviceScenario.start(control: control, sync: .init(folder: secondMacFolder, pasteboard: pasteboard))
@@ -192,8 +245,6 @@ final class E2ESyncScenarioTests: XCTestCase {
             E2EDeviceScenario.stop()
         }
         XCTAssertTrue(E2EDeviceScenario.isRequested("screenshots-devices-sync"))
-        let make = try XCTUnwrap(E2EDeviceScenario.makeBackend(for: "screenshots-devices-sync").syncTransport)
-        XCTAssertEqual((make(nil) as? InMemorySyncTransport)?.leavesOutOwnSaves, true)
     }
 
     // MARK: The person at the App
@@ -265,6 +316,8 @@ final class E2ESyncScenarioTests: XCTestCase {
         XCTAssertEqual(here.count, 6, "\(here.keys)", line: line)
         XCTAssertEqual(here["Office Printer"], "synthetic-office-printer-value", line: line)
         XCTAssertEqual(there["Analytics Key"], "synthetic-analytics-value", line: line)
+        // The stricter permission of the two.
+        XCTAssertEqual(try [library.vault, mac.vault].map { try permission(of: "Deploy Token", in: $0) }, [.hidden, .hidden], line: line)
     }
 
     /// The one of the second Mac is on the App when its command ends.
@@ -291,6 +344,10 @@ final class E2ESyncScenarioTests: XCTestCase {
             permission: credential.permission), using: .allow)
     }
 
+    private func permission(of name: String, in vault: Vault) throws -> CredentialPermission? {
+        try vault.listTextCredentials().first { $0.name == name }?.permission
+    }
+
     /// Each value by its name.
     private func credentials(of vault: Vault) throws -> [String: String] {
         var values: [String: String] = [:]
@@ -309,10 +366,12 @@ final class E2ESyncScenarioTests: XCTestCase {
     }
 
     private func send(_ command: String, line: UInt = #line) async throws -> [String: Any] {
-        let file = control.appendingPathComponent("device-\(command).json")
-        try? FileManager.default.removeItem(at: file)
-        try Data("requested\n".utf8).write(to: control.appendingPathComponent("command-\(command).txt"), options: .atomic)
-        try await until("\(command) has a report", line: line) { FileManager.default.fileExists(atPath: file.path) }
+        let file = control.appendingPathComponent("device-\(command).json"), request = control.appendingPathComponent("command-\(command).txt")
+        try Data("requested\n".utf8).write(to: request, options: .atomic)
+        try await until("\(command) has a report", line: line) {
+            // Once the command is taken up, a report is its own.
+            !FileManager.default.fileExists(atPath: request.path) && FileManager.default.fileExists(atPath: file.path)
+        }
         return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any], line: line)
     }
 

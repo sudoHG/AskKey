@@ -36,11 +36,8 @@ enum E2EDeviceScenario {
     static func makeBackend(for scenario: String) -> FakeDeviceServicesBackend {
         let backend = FakeDeviceServicesBackend(account: .available(userRecordName: "_synthetic-e2e-account"))
         self.backend = backend
-        if scenario == E2ESyncScenario.name {
-            let server = InMemorySyncServer()
-            self.server = server
-            backend.sync(with: server, as: E2ESecondMac.appDevice)
-        }
+        server = scenario == E2ESyncScenario.name ? InMemorySyncServer() : nil
+        if let server { backend.sync(with: server, as: E2ESecondMac.appDevice) }
         phone = try? SimulatedPairingPhone(transport: backend.transport, clock: backend.clock)
         return backend
     }
@@ -59,6 +56,9 @@ enum E2EDeviceScenario {
                 for command in commands {
                     let file = control.appendingPathComponent("command-\(command).txt")
                     guard FileManager.default.fileExists(atPath: file.path) else { continue }
+                    let answer = control.appendingPathComponent("device-\(command).json")
+                    // The one of an earlier run goes first, so that none is there for a command that has been taken up.
+                    try? FileManager.default.removeItem(at: answer)
                     try? FileManager.default.removeItem(at: file)
                     var report: [String: Any] = ["command": command]
                     do {
@@ -71,7 +71,7 @@ enum E2EDeviceScenario {
                     }
                     guard !Task.isCancelled else { return }
                     if let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]) {
-                        try? data.write(to: control.appendingPathComponent("device-\(command).json"), options: .atomic)
+                        try? data.write(to: answer, options: .atomic)
                     }
                 }
                 try? await Task.sleep(for: .milliseconds(100))
@@ -173,5 +173,5 @@ enum E2EDeviceScenario {
 }
 
 enum E2EDeviceScenarioError: Error {
-    case notInstalled, noQRCode, noCode, timedOut, unknownCommand
+    case notInstalled, noQRCode, noCode, timedOut, unknownCommand, noSync, noPairing, notCopied
 }

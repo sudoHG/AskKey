@@ -59,6 +59,8 @@ extension E2EBaseCase {
     /// Runs a fixture command of the device scenario and checks that it succeeded. The `timeout` is longer than what the
     /// command itself may take, which is 30 seconds for one of the second Mac's.
     func deviceFixture(_ command: String, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line) throws {
+        // Or a command that is sent again reads the report of the first time.
+        try? FileManager.default.removeItem(at: runDirectory.appendingPathComponent("device-\(command).json"))
         try sendFixtureCommand(command)
         XCTAssertEqual(try waitForEvidence("device-\(command).json", timeout: timeout)["ok"] as? Bool, true, command, file: file, line: line)
     }

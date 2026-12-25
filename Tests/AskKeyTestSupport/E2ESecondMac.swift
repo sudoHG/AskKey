@@ -16,8 +16,13 @@ final class E2ESecondMac {
     let vault: Vault
     let devices: DeviceCoordinator
 
+    /// The flows of this Mac. One that is not there fails the command at once, and not after its time.
+    var join: SyncEnrollmentJoin { get throws { try required(devices.syncJoin, or: .noSync) } }
+    var enrollment: SyncEnrollmentMember { get throws { try required(devices.enrollment, or: .noSync) } }
+    var pairing: SyncEnrollmentPairing { get throws { try required(devices.syncPairing, or: .noPairing) } }
+
     /// A new library in `folder`. With its own paths the Vault keeps `device-inbox.json` there too, and not in the one library
-    /// directory of the process, which is the App's. While a pairing is open it fetches its inbox every `interval`.
+    /// directory of the process, which is the App's. Its device services never wait longer than `interval` between two looks.
     init(beside app: FakeDeviceServicesBackend, on server: InMemorySyncServer, in folder: URL, interval: TimeInterval) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let vault = Vault(paths: VaultBootstrapPaths(directory: folder.appendingPathComponent("library", isDirectory: true)),
@@ -32,10 +37,15 @@ final class E2ESecondMac {
             authenticate: { _, _ in .authenticated(.allow) },
             isManagementSessionActive: { vault.hasActiveManagementSession },
             displayName: { Self.displayName },
-            sleep: { _ in try await Task.sleep(for: .seconds(interval)) }))
+            sleep: { try await Task.sleep(for: .seconds(min($0, interval))) }))
         try openManagement()
         try E2ESyncScenario.createCredentials(in: vault, isSecondMac: true)
         devices.start()
+    }
+
+    private func required<T>(_ flow: T?, or error: E2EDeviceScenarioError) throws -> T {
+        guard let flow else { throw error }
+        return flow
     }
 
     /// Opens the management session if none is open: opening another one ends the consents that were given in the first.
