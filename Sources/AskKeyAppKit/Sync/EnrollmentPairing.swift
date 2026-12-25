@@ -14,6 +14,13 @@ enum SyncEnrollmentRefusal: Error, Equatable, Sendable {
     case unreadable
     /// This Mac is a member of a library, so it joins no other one.
     case inLibrary
+
+    /// Reads what is stored about the library or the enrollment, and refuses if that does not open.
+    static func reading<T>(_ body: () throws -> T) throws -> T {
+        do { return try body() } catch SyncStorageError.rowRefused { throw Self.unreadable } catch is SyncStorageError {
+            throw Self.devices(.storageUnavailable)
+        }
+    }
 }
 
 /// One pairing session with another Mac, as the App drives it on either side (credential-sync spec → Enrollment pairing). The
@@ -167,13 +174,9 @@ extension DeviceCoordinator {
     func beginSyncPairing() throws -> SyncEnrollmentPairing {
         guard managementSessionIsOpen() else { throw SyncEnrollmentRefusal.devices(.managementRequired) }
         guard syncPairing == nil else { throw SyncEnrollmentRefusal.enrollmentOpen }
-        do {
+        try SyncEnrollmentRefusal.reading {
             if try vault.requireReadableSyncBinding()?.state == .joining { throw SyncEnrollmentRefusal.unfinished }
             if try vault.syncEnrollment() != nil { throw SyncEnrollmentRefusal.enrollmentOpen }
-        } catch SyncStorageError.rowRefused {
-            throw SyncEnrollmentRefusal.unreadable
-        } catch is SyncStorageError {
-            throw SyncEnrollmentRefusal.devices(.storageUnavailable)
         }
         let pairing = SyncEnrollmentPairing(self)
         syncPairing = pairing

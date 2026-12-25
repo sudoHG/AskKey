@@ -243,18 +243,19 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
         XCTAssertNil(b.sync.running, message, line: line)
     }
 
-    /// B still waits, for `step`.
-    func assertItIs(_ step: SyncJoinState.Step, _ obstacle: SyncJoinObstacle? = nil, _ message: String = "", line: UInt = #line) throws {
-        let memberName = try XCTUnwrap(stored, message, line: line).enrollment.memberName
+    /// B still waits, for `step`, and names the member as that names itself.
+    func assertItIs(_ step: SyncJoinState.Step, _ obstacle: SyncJoinObstacle? = nil, _ message: String = "", by memberName: String = "A",
+                    line: UInt = #line) throws {
         XCTAssertEqual(join.state, SyncJoinState(memberName: memberName, step: step, obstacle: obstacle), message, line: line)
+        XCTAssertNotNil(try stored, message, line: line)
         XCTAssertEqual(try ownRows(), library, message, line: line)
         let found = try b.mac.vault.syncBinding()?.isMember
         XCTAssertEqual(found, false, message, line: line)
     }
 
-    func assertItWaits(_ obstacle: SyncJoinObstacle? = nil, _ message: String = "", line: UInt = #line) throws {
+    func assertItWaits(_ obstacle: SyncJoinObstacle? = nil, _ message: String = "", by memberName: String = "A", line: UInt = #line) throws {
         guard case .awaitingAdd(let waiting) = try stored?.enrollment.state else { return XCTFail("it does not wait: \(message)", line: line) }
-        try assertItIs(.waiting(since: waiting.since), obstacle, message, line: line)
+        try assertItIs(.waiting(since: waiting.since), obstacle, message, by: memberName, line: line)
     }
 }
 

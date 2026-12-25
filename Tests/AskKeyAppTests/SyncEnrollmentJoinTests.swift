@@ -15,7 +15,6 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
         XCTAssertNil(join.state, "the pairing's phase says it")
         XCTAssertEqual(join.pairing?.phase, .waitingForChallenge)
         try await confirm()
-        XCTAssertEqual(join.state?.memberName, "A")
         XCTAssertEqual(b.script.authenticationReasons, ["join a synced library"])
         XCTAssertEqual(submissions.count, 1)
         XCTAssertNil(b.devices.syncPairing, "the sheet can close")
@@ -185,7 +184,7 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
         XCTAssertEqual(submissions, [])
     }
 
-    func execute(_ sql: String) throws { try b.mac.vault.store.db.write { try $0.execute(sql: sql) } }
+    func execute(_ sql: String) throws { try b.mac.execute(sql) }
 
     // MARK: Sending it
 

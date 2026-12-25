@@ -291,6 +291,20 @@ final class SyncEnrollmentMemberTests: SyncEnrollmentMemberTestCase {
         XCTAssertEqual(a.prompts, 1)
     }
 
+    /// The same for certain: the read and its second try both fail. The enrollment is as it was, with its consent.
+    func testAReadThatFailsTwiceSaysNothing() async throws {
+        let (a, b, result) = try await stopped(stops[4], .member)
+        try a.mac.execute("ALTER TABLE sync_state RENAME TO synthetic")
+        XCTAssertThrowsError(try a.mac.vault.syncEnrollment()) { XCTAssertFalse($0 is SyncStorageError || $0 is VaultError, "\($0)") }
+        await a.sync.onCompare?()
+        try a.mac.execute("ALTER TABLE synthetic RENAME TO sync_state")
+        XCTAssertEqual(a.enrollment.state, .adding("B", waitingFor: .failed(.other)))
+        a.letGo()
+        await a.enrollment.resume()
+        try await assertItIsAdded(a, b, result)
+        XCTAssertEqual(a.prompts, 1)
+    }
+
     /// The gate closes while the Add is on its way, and opens for the library's account again.
     func testAnAccountChangeWhileTheAddIsSent() async throws {
         for side in Side.allCases {

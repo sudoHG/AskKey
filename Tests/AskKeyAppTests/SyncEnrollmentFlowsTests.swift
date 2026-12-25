@@ -14,7 +14,7 @@ final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
     /// and is not what B waits for.
     func testAMacIsAddedAndFindsIt() async throws {
         for isFounded in [true, false] {
-            let name = "founded: \(isFounded)", gate = SyncGate()
+            let name = "founded: \(isFounded)", ownName = "Synthetic Mac", gate = SyncGate()
             try await start(isFounded: isFounded)
             _ = try a.mac.vault.createTextCredential(.init(name: "SYNTHETIC-A", value: "synthetic-value"), using: .allow)
             a.log.onSend { batch in
@@ -25,15 +25,14 @@ final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
             await a.enrollment.start()
             try await pairWithAsFlow()
             try await confirm { try await self.a.enrollment.consent(allowRemote: true) }
-            try assertItWaits(nil, name)
-            XCTAssertEqual(join.state?.memberName, "Synthetic Mac", "what A calls itself: \(name)")
+            try assertItWaits(nil, name, by: ownName)
 
             await a.enrollment.pairing?.tick()
             try await until("A has added B: \(name)") { if case .added = self.a.enrollment.state { true } else { false } }
             guard case .added(let added) = a.enrollment.state else { return }
             await gate.arrived()
             try await pass(5 * 60)
-            try assertItIs(.found, nil, name)
+            try assertItIs(.found, nil, name, by: ownName)
             XCTAssertEqual(try b.mac.vault.syncBinding()?.admission, added.admission.rawValue, name)
             XCTAssertEqual(try b.mac.vault.syncBinding()?.libraryID, enrolled.libraryID.rawValue, name)
             XCTAssertEqual(a.script.authenticationReasons, ["add a Mac to sync"], name)
@@ -45,7 +44,7 @@ final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
             let first = try XCTUnwrap(saves.firstIndex { $0.recordType == .head })
             if !isFounded { XCTAssertTrue(saves[..<first].contains(.item(item)), "a new library's first head lists it") }
             try await pass(5 * 60)
-            try assertItIs(.found, nil, name)
+            try assertItIs(.found, nil, name, by: ownName)
         }
     }
 
@@ -88,6 +87,9 @@ final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
         let cases: [(String, SyncEnrollmentMember.Obstacle, isAdded: Bool, () async throws -> Void)] = [
             ("no connection", .failed(.networkUnavailable), false, { self.b.mac.transport.failNext(.scanZone, with: .networkUnavailable) }),
             ("a newer version", .library(.needsNewerVersion), false, { _ = try await self.addWhatNeedsAnUpdate(below: false, sealed: false) }),
+            ("a row that does not open", .enrollment(.unreadable), false, {
+                try self.b.mac.vault.store.writeSyncTables { try $0.setState(.enrollment, Data("synthetic".utf8)) }
+            }),
             ("an open fork", .library(.forkOpen), true, {
                 try await self.add()
                 try await self.fork(with: self.member("C"))
@@ -100,12 +102,42 @@ final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
             await b.enrollment.start()
             XCTAssertEqual(b.enrollment.state, .refused(obstacle), name)
             XCTAssertNil(b.devices.syncPairing, name)
-            XCTAssertEqual(try stored?.enrollment, before.enrollment, name)
-            XCTAssertEqual(try stored?.isAdded, isAdded, name)
+            if obstacle != .enrollment(.unreadable) {
+                XCTAssertEqual(try stored?.enrollment, before.enrollment, name)
+                XCTAssertEqual(try stored?.isAdded, isAdded, name)
+            }
             XCTAssertEqual(try b.mac.vault.syncBinding()?.state, .joining, name)
             b.enrollment.dismiss()
             XCTAssertEqual(b.enrollment.state, .idle, name)
         }
+    }
+
+    /// Without the management session B asks CloudKit nothing, and the cancelled join stays as it is.
+    func testNoFoundingWithoutTheManagementSession() async throws {
+        try await beginCancelled()
+        let before = try stored, count = scans
+        b.script.managementActive = false
+        await b.enrollment.start()
+        XCTAssertEqual(b.enrollment.state, .refused(.enrollment(.devices(.managementRequired))))
+        try await rest()
+        XCTAssertEqual(scans, count)
+        XCTAssertEqual(try stored, before)
+        XCTAssertEqual(links, 0)
+    }
+
+    /// The consent is over and the Add is there: B is on that library's list, which the person has to decide on first.
+    func testNoFoundingWithoutAConsent() async throws {
+        try await beginCancelled()
+        advance(by: Self.day - 1)
+        try await rest()
+        try await add()
+        advance(by: 1)
+        await b.enrollment.start()
+        XCTAssertEqual(b.enrollment.state, .refused(.enrollment(.unfinished)))
+        try await rest()
+        try assertItIs(.found)
+        XCTAssertEqual(b.log.count(.send), 0)
+        XCTAssertEqual(links, 0)
     }
 
     /// The person closes the sheet while B still asks CloudKit. What it answers then opens no session.
@@ -146,12 +178,16 @@ final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
         for isCancelled in [false, true] {
             let name = "cancelled: \(isCancelled)"
             try await beginCancelled()
-            let hold = b.hold(.scanZone), first = Task { await self.b.enrollment.start() }
+            let count = scans, hold = b.hold(.scanZone), first = Task { await self.b.enrollment.start() }
             await hold.reached()
             if isCancelled { await b.enrollment.cancel() }
-            let second = Task { await self.b.enrollment.start() }
-            if !isCancelled { await second.value }
-            try await until("it still waits: \(name)") { self.b.enrollment.state == .preparing }
+            var isOver = false
+            let second = Task {
+                await self.b.enrollment.start()
+                isOver = true
+            }
+            try await until("the second tap is over, or waits as well: \(name)") { isOver != isCancelled && self.b.enrollment.state == .preparing }
+            XCTAssertEqual(scans, count + 1, name)
             await hold.release()
             await first.value
             await second.value

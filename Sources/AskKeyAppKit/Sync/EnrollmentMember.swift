@@ -137,7 +137,7 @@ final class SyncEnrollmentMember {
         guard let devices, pairing == nil, stored == nil, settling == nil else { return }
         let pairing: SyncEnrollmentPairing
         do {
-            if devices.managementSessionIsOpen(), (try? vault.unfinishedSyncJoin())?.consentEnds != nil {
+            if devices.managementSessionIsOpen(), try SyncEnrollmentRefusal.reading({ try vault.unfinishedSyncJoin() })?.consentEnds != nil {
                 guard try await settleCancelledJoin() else { return }
             }
             pairing = try devices.beginSyncPairing()
