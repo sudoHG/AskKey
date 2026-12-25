@@ -56,7 +56,7 @@ final class SyncEnrollmentPageTests: XCTestCase {
         return Shown(sections: try XCTUnwrap(shown), isCleared: context.evaluateScript("cleared")?.toString() == "/pair")
     }
 
-    func testASyncLinkIsSentToTheOtherMacOnEveryDevice() throws {
+    func testASyncLinkIsForTheMacToAddOnEveryDevice() throws {
         let link = try SyncEnrollmentVectorTests.tableLink(), pairing = link.pairing
         func fragment(_ text: String) -> String { "#" + text.dropFirst(PairingQRPayload.prefix.count) }
         XCTAssertEqual(link.text.count, SyncEnrollmentLink.textLength)
@@ -68,11 +68,14 @@ final class SyncEnrollmentPageTests: XCTestCase {
                 XCTAssertEqual(try open(fragment(link.text), agent: agent, language: language), Shown(sections: [block, "sync"], isCleared: true))
                 XCTAssertEqual(try open(fragment(pairing.text), agent: agent, language: language),
                                Shown(sections: [block, otherwise], isCleared: true))
+                for near in [fragment(link.text + "A"), String(fragment(link.text).dropLast())] {
+                    XCTAssertEqual(try open(near, agent: agent, language: language), Shown(sections: [block, otherwise], isCleared: true))
+                }
                 XCTAssertEqual(try open("", agent: agent, language: language), Shown(sections: [block, otherwise], isCleared: false))
             }
         }
         let texts = try matches(#"<section data-variant="sync" hidden>\s*<h1>(.*?)</h1>\s*</section>"#, in: page())
-        XCTAssertEqual(texts.first, "Paste this link into Ask Key on your other Mac.")
+        XCTAssertEqual(texts.first, "This link adds a Mac. Paste it into Ask Key on that Mac.")
         XCTAssertEqual(texts.count, 2, "in both languages")
     }
 }

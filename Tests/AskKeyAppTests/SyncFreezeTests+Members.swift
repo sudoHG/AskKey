@@ -63,7 +63,13 @@ extension SyncFreezeTests {
         let added = try await meet(sides) { try await $0.add(d) }
         XCTAssertEqual(try members(on: c)["D"]?.isOnPath, false, "the first statement of the other side is verified")
         XCTAssertEqual(try members(on: c)["A"]?.departure, .removed(by: second), "until the choice, the side that it follows")
+        var shown = try c.vault.syncMembers()
+        XCTAssertEqual(shown.entries.map(\.name), ["A", "B", "C", "E"])
+        XCTAssertEqual(shown.notices, [.joined(try e.admission)])
         try await choose(added, on: c)
+        shown = try c.vault.syncMembers()
+        XCTAssertEqual(shown.entries.map(\.name), ["A", "B", "C", "D"])
+        XCTAssertEqual(shown.notices, [.joined(added.digest)])
         for round in ["chosen", "written anew"] {
             let chosen = try members(on: c)
             XCTAssertEqual(chosen.keys.sorted(), ["A", "B", "C", "D", "E"], round)

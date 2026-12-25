@@ -263,6 +263,7 @@ final class SyncFoundingTests: SyncServicesTestCase {
                                               userRecordName: Mac.account)
         _ = try await b.sync.withCoordinator { try await $0.found(founding.founder, approvedBy: grant) }
         XCTAssertEqual(try b.mac.vault.unfinishedSyncFounding()?.isFounded, true)
+        XCTAssertEqual(try b.mac.vault.syncMembers().entries.map(\.admission), [try b.mac.admission], "its library stays")
         try await relaunch(b)
         let isGone = try await b.sync.endFounding()
         XCTAssertFalse(isGone)

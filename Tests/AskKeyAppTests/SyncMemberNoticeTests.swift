@@ -105,14 +105,51 @@ final class SyncMemberNoticeTests: SyncCoordinatorTestCase {
         try await a.coordinator.refresh()
         XCTAssertEqual(try notUpdated(a), [])
 
-        // A row that does not open.
+        // A row without a claim, and one that does not open.
+        try a.vault.store.writeSyncTables { try $0.saveHeadClaim(SyncHeadRow(), of: try b.admission) }
+        XCTAssertEqual(try notUpdated(a), ["B"])
         try a.write(#"UPDATE "sync_heads" SET "sealed" = x'00' WHERE "member" = ?"#, [try c.admission.rawValue])
-        XCTAssertEqual(try notUpdated(a), ["C"])
+        XCTAssertEqual(try notUpdated(a), ["B", "C"])
 
         // A Mac that is gone is not waited for.
         try await a.remove(c.admission)
         XCTAssertEqual(try notUpdated(a), ["B"])
         XCTAssertEqual(try names(a), ["A", "B", "C"])
+    }
+
+    // MARK: Who writes the list
+
+    /// What a Mac has read while it joins goes when the join ends without a membership.
+    func testAJoiningMacWritesNoList() async throws {
+        let a = try mac("A"), b = try mac("B"), c = try mac("C"), transcript = Mac.transcript("B")
+        try await a.found()
+        try await a.add(b)
+        let earlier = SyncMemberList([.init(library: Mac.libraryID, admission: Mac.digest("earlier"), device: b.card.deviceID, name: "Synthetic Mac",
+                                            admittedAt: Date(timeIntervalSince1970: 1_700_000_000), position: 3, signer: try a.admission,
+                                            departure: .left, isOnPath: true)],
+                                     chains: [Mac.libraryID: .init(tip: 4, recoveryKeyChange: nil, astray: [])])
+        try b.vault.store.writeSyncTables { try $0.saveMembers(earlier.entries, chain: earlier.chains[Mac.libraryID], of: Mac.libraryID) }
+        try b.begin()
+        let joined = try await b.coordinator.join(transcript: transcript, addedBy: a.card)
+        XCTAssertTrue(joined)
+        try await b.coordinator.refresh()
+        XCTAssertNotNil(try b.vault.syncBinding()?.admission)
+        XCTAssertEqual(try b.vault.syncMemberList(), earlier)
+        let grant = try await b.authorization.cancellationGrant(in: Mac.libraryID, until: b.clock.now().addingTimeInterval(60),
+                                                                clock: b.clock, reason: "synthetic")
+        _ = try await b.coordinator.append(approvedBy: grant) { _ in SyncChainDraft(body: .leave(.joinCancelled, finalHead: nil)) }
+        XCTAssertEqual(try b.vault.syncBinding()?.state, .left)
+        XCTAssertEqual(try b.vault.syncMemberList(), earlier, "from when it was a member")
+
+        try await a.coordinator.refresh()
+        try await a.add(c)
+        try c.begin()
+        let isAdded = try await c.coordinator.join(transcript: Mac.transcript("C"), addedBy: a.card)
+        XCTAssertTrue(isAdded)
+        XCTAssertEqual(try c.vault.syncMemberList(), SyncMemberList())
+        try c.becomeMember()
+        try await c.coordinator.refresh()
+        XCTAssertEqual(try names(c), ["A", "B", "C"])
     }
 
     // MARK: Joined
@@ -263,17 +300,22 @@ final class SyncMemberNoticeTests: SyncCoordinatorTestCase {
             try await startOver()
             let b = try await library("A", "B")[1]
             for name in ["SYNTHETIC-ONE", "SYNTHETIC-TWO"] {
+                let count = name == "SYNTHETIC-ONE" ? 1 : 2, before = try b.keptHead(b.admission)?.counter ?? 0
                 try b.create(name)
                 try await b.coordinator.refresh()
                 _ = try await b.coordinator.sendBatch()
                 b.clock.advance(by: 60)
                 b.transport.failNext(.send, with: error, after: 1)
                 try await b.send()
-                XCTAssertNil(try b.keptHead(b.admission).flatMap { head in head.versions.count == (name == "SYNTHETIC-ONE" ? 1 : 2) ? head : nil })
+                XCTAssertNotEqual(try b.keptHead(b.admission)?.versions.count, count, "its answer was lost")
                 try await b.relaunch()
-                try stage([record(.head(b.member.headID))], on: b)
+                // As it is there, or CloudKit would refuse the next one over it.
+                let sent = try record(.head(b.member.headID))
+                try b.vault.stageSyncPage(SyncInboundPage(records: [sent]), binding: XCTUnwrap(b.vault.syncBinding()?.id))
                 try await b.coordinator.refresh()
-                XCTAssertNotNil(try b.keptHead(b.admission))
+                let read = try XCTUnwrap(b.keptHead(b.admission))
+                XCTAssertGreaterThan(read.counter, before, "\(error)")
+                XCTAssertEqual(read.versions.count, count, "\(error)")
                 XCTAssertEqual(try notices(b), [], "\(error)")
             }
         }
@@ -308,6 +350,9 @@ final class SyncMemberNoticeTests: SyncCoordinatorTestCase {
     /// What the members' row and the binding say needs no key and no iCloud.
     func testTheListOutlivesTheChain() async throws {
         let macs = try await library("A", "B", "C"), (a, b, c) = (macs[0], macs[1], macs[2])
+        insert(try await a.head())
+        try await c.coordinator.refresh()
+        XCTAssertEqual(try notUpdated(c), ["B"])
         try await a.add(mac("D"))
         for mac in [b, c] { try await mac.coordinator.refresh() }
         await b.coordinator.stop()
@@ -353,7 +398,7 @@ final class SyncMemberNoticeTests: SyncCoordinatorTestCase {
         try await c.coordinator.refresh()
         XCTAssertEqual(try names(c), ["A", "B", "C", "D"])
         XCTAssertEqual(try notices(c), ["D joined"])
-        XCTAssertEqual(try notUpdated(c), ["A", "D"], "the tip is there again")
+        XCTAssertEqual(try notUpdated(c), ["A", "D"], "A's head is behind the tip, which is there again")
         try damage("binding", on: c)
         XCTAssertEqual(try c.vault.syncMembers(), SyncMembers())
     }

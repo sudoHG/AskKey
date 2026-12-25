@@ -58,6 +58,32 @@ final class SyncMemberListTests: SyncConflictTestCase {
         XCTAssertEqual(try library.vault.syncMemberList(), SyncMemberList([first, other], chains: [one: chain(5), two: chain(0)]))
     }
 
+    /// The row outlives every binding, so under any other names an update would lose the Macs in it.
+    func testTheStoredListKeepsItsNames() throws {
+        let library = try makeLibrary(), one = Macs.id("a library"), first = try entry("first", of: one, at: 0)
+        let removed = try entry("removed", of: one, at: 5, departure: .removed(by: first.admission), isOnPath: false)
+        let signer = Macs.digest("signer"), change = Macs.digest("change"), time = Date(timeIntervalSince1970: 1_800_000_000)
+        func bytes(_ digest: SyncDigest) -> Data { digest.rawValue }
+        let plist: [String: Any] = [
+            "entries": [["library": one.rawValue, "admission": bytes(first.admission), "device": first.device.rawValue, "name": "first",
+                         "admittedAt": time, "position": 0, "departed": false, "isOnPath": true] as [String: Any],
+                        ["library": one.rawValue, "admission": bytes(removed.admission), "device": removed.device.rawValue, "name": "removed",
+                         "admittedAt": time, "position": 5, "signer": bytes(signer), "departed": true, "removedBy": bytes(first.admission),
+                         "isOnPath": false] as [String: Any]],
+            "chains": [["library": one.rawValue, "tip": 7, "astray": [bytes(removed.admission)],
+                        "recoveryKeyChange": ["statement": bytes(change), "signer": bytes(first.admission), "position": 6] as [String: Any]] as [String: Any]],
+        ]
+        let list = SyncMemberList([first, removed], chains: [one: .init(
+            tip: 7, recoveryKeyChange: .init(statement: change, signer: first.admission, position: 6), astray: [removed.admission])])
+        try library.store.writeSyncTables { tables in
+            try tables.saveMembers(list.entries, chain: list.chains[one], of: one)
+            let row = try XCTUnwrap(tables.state(.members))
+            XCTAssertEqual(try PropertyListSerialization.propertyList(from: row, format: nil) as? NSDictionary, plist as NSDictionary)
+            try tables.setState(.members, PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0))
+        }
+        XCTAssertEqual(try library.vault.syncMemberList(), list)
+    }
+
     /// A row from before this Mac kept anything of the chain still has its entries.
     func testARowWithoutChainsStillReads() throws {
         let library = try makeLibrary(), one = Macs.id("a library"), first = try entry("first", of: one, at: 0)
