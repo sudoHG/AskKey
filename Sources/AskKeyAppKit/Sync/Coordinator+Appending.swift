@@ -62,7 +62,7 @@ extension SyncCoordinator {
     func append(_ turn: borrowing Turn, approvedBy grant: SyncSignatureGrant? = nil,
                 _ draft: (SyncChainPass) throws -> SyncChainDraft?) async throws -> SyncStatement {
         // A Remove that was interrupted is signed again if the chain has moved, and not lost to this one.
-        await resumeRemoval(turn)
+        try await resumeRemoval(turn)
         try await send(turn, grant)
         return try await appendNext(turn, approvedBy: grant, draft)
     }

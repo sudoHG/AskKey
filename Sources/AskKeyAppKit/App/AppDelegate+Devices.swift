@@ -21,7 +21,7 @@ extension AppDelegate {
         let store = deviceVault()
         let model = vault
         let registersForPushes = backend?.registersForRemoteNotifications == true
-        let coordinator = DeviceCoordinator(environment: DeviceCoordinatorEnvironment(
+        var environment = DeviceCoordinatorEnvironment(
             vault: store,
             backend: backend,
             inboxState: VaultDeviceInboxStateStore(vault: store),
@@ -40,7 +40,9 @@ extension AppDelegate {
             unregisterForRemoteNotifications: {
                 if registersForPushes { NSApp.unregisterForRemoteNotifications() }
             }
-        ))
+        )
+        environment.recoveryKeyWindow = SyncRecoveryKeyFlows.Window(model)
+        let coordinator = DeviceCoordinator(environment: environment)
         DeviceServicesHost.install(coordinator)
         guard backend != nil else { return }
         store.setDeviceServicesStopHandler { [weak coordinator] in

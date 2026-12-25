@@ -301,7 +301,8 @@ extension Vault {
 
     /// Ends sync on this Mac alone, where it cannot go on (credential-sync spec → Removal, leaving, erase and reset): the
     /// binding ends as after a Leave, but no statement says so. Nothing is read of a row that does not open: it goes. The
-    /// credentials keep what a freeze lowered them to, until the person chooses a permission.
+    /// credentials keep what a freeze lowered them to, until the person chooses a permission. A Mac that was being added goes
+    /// with it.
     ///
     /// A counter mark that does not open goes too, or this Mac could send nothing in a later library either. That is last:
     /// until the binding has ended, only the refused mark keeps this Mac from giving out a counter again. If it stays, the
@@ -316,6 +317,7 @@ extension Vault {
             } else {
                 try tables.deleteState(.binding)
             }
+            try tables.deleteState(.enrollment)
             try tables.deleteAppend()
         }
         try? deleteRefusedSyncWriterMark()

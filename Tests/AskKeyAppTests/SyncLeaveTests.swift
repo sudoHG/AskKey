@@ -24,14 +24,17 @@ final class SyncLeaveTests: SyncServicesTestCase {
         ["SYNTHETIC-A = synthetic-value, ask", "SYNTHETIC-B = synthetic-value, ask", "SYNTHETIC-C = \(value), ask"]
     }
 
-    func assertOnePrompt(_ c: SyncServicesMac, _ message: String = "", line: UInt = #line) {
-        XCTAssertEqual(c.script.authenticationReasons, [ManagementAuthenticationAction.leaveSync.reasonKey], message, line: line)
+    func assertOnePrompt(_ c: SyncServicesMac, _ message: String = "", line: UInt = #line) { assertPrompts(1, c, message, line: line) }
+
+    func assertPrompts(_ count: Int, _ c: SyncServicesMac, _ message: String = "", line: UInt = #line) {
+        let reason = ManagementAuthenticationAction.leaveSync.reasonKey
+        XCTAssertEqual(c.script.authenticationReasons, .init(repeating: reason, count: count), message, line: line)
     }
 
     /// C has left by its own Leave, and says so. It keeps `own`, and what sync knew about it. The others have `theirs`, which
     /// is what the head that the Leave names lists, and hold nothing back.
-    func assertItHasLeft(_ c: SyncServicesMac, _ others: [Mac], own: [String]? = nil, theirs: [String]? = nil, _ message: String = "",
-                         line: UInt = #line) async throws {
+    func assertItHasLeft(_ c: SyncServicesMac, _ others: [Mac], own: [String]? = nil, theirs: [String]? = nil, prompts: Int = 1,
+                         _ message: String = "", line: UInt = #line) async throws {
         try await until("it has left: \(message)", line: line) { try leaving(c).state == .left && c.state == .ended(.left) }
         XCTAssertEqual(try c.mac.credentials, own ?? Self.shared, message, line: line)
         XCTAssertNil(try c.mac.stored, message, line: line)
@@ -51,7 +54,7 @@ final class SyncLeaveTests: SyncServicesTestCase {
         c.devices.screenDidUnlockOrWake()
         await settle(c)
         XCTAssertEqual(c.log.count(.send), sends, "it sends nothing more: \(message)", line: line)
-        assertOnePrompt(c, message, line: line)
+        assertPrompts(prompts, c, message, line: line)
     }
 
     /// Waits until C says what CloudKit has not confirmed.
@@ -85,6 +88,9 @@ final class SyncLeaveTests: SyncServicesTestCase {
         await hold.reached()
         try await leaving(c).begin()
         try await unconfirmed(c, ["SYNTHETIC-NEW"])
+        // Nothing has stopped it, so there is no reason to end it on this Mac alone.
+        try await leaving(c).endOnThisMac()
+        XCTAssertEqual(try c.mac.vault.syncBinding()?.isMember, true)
         await hold.release()
         let all = Self.shared + ["SYNTHETIC-NEW = synthetic-value, ask"]
         try await assertItHasLeft(c, others, own: all, theirs: all)
@@ -143,17 +149,25 @@ final class SyncLeaveTests: SyncServicesTestCase {
 
     /// Something was changed while the head was still to be made: it goes first.
     func testAnEditBeforeTheFinalHead() async throws {
-        let (c, others) = try await launched(), hold = c.hold(.fetch), mac = c.mac
-        // The first of the two fetches is the schedule's, and the second the Leave's own.
-        try await leaving(c).begin()
-        await hold.reached()
-        let second = c.hold(.fetch)
-        await hold.release()
-        await second.reached()
-        try mac.change("SYNTHETIC-C", to: "synthetic-edit")
-        await second.release()
-        let all = Self.withC("synthetic-edit")
-        try await assertItHasLeft(c, others, own: all, theirs: all)
+        // The first fetch is the schedule's, the second the Leave's own, and the third the last one before the head.
+        for count in [2, 3] {
+            try await closeServices()
+            try await startOver()
+            let (c, others) = try await launched(), mac = c.mac
+            var hold = c.hold(.fetch)
+            try await leaving(c).begin()
+            await hold.reached()
+            for _ in 1..<count {
+                let next = c.hold(.fetch)
+                await hold.release()
+                await next.reached()
+                hold = next
+            }
+            try mac.change("SYNTHETIC-C", to: "synthetic-edit")
+            await hold.release()
+            let all = Self.withC("synthetic-edit")
+            try await assertItHasLeft(c, others, own: all, theirs: all, "fetch \(count)")
+        }
     }
 
     // MARK: Time
@@ -168,14 +182,44 @@ final class SyncLeaveTests: SyncServicesTestCase {
         await hold.reached()
         try await leaving(c).begin()
         XCTAssertTrue(SessionPolicy.isIdleExpiryHeld)
-        for _ in 0..<10 {
-            try await until("the flow waits") { c.mac.clock.nextWake.map { $0 > c.mac.clock.now() } == true }
-            c.mac.vaultLead.withLock { $0 += 60 }
-            c.mac.clock.advance(by: 60)
-            for _ in 0..<50 { await Task.yield() }
-        }
+        for _ in 0..<8 { try await passAMinute(c) }
         XCTAssertEqual(c.mac.vault.managementSessionID, session)
         await hold.release()
+        let all = Self.shared + ["SYNTHETIC-NEW = synthetic-value, ask"]
+        try await assertItHasLeft(c, others, own: all, theirs: all)
+        XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
+    }
+
+    private func passAMinute(_ c: SyncServicesMac) async throws {
+        try await until("the flow waits") { c.mac.clock.nextWake.map { $0 > c.mac.clock.now() } == true }
+        c.mac.vaultLead.withLock { $0 += 60 }
+        c.mac.clock.advance(by: 60)
+        for _ in 0..<50 { await Task.yield() }
+    }
+
+    /// CloudKit has confirmed nothing for ten minutes, so the flow keeps the session open no longer. It goes on while the session
+    /// lasts, and holds it again as soon as something moves.
+    func testAnUploadThatDoesNotMove() async throws {
+        let (c, others) = try await launched(), hold = c.hold(.send, at: .request), leaving = try leaving(c)
+        try c.mac.create("SYNTHETIC-NEW")
+        await hold.reached()
+        try await leaving.begin()
+        try await unconfirmed(c, ["SYNTHETIC-NEW"])
+        for _ in 0..<8 { try await passAMinute(c) }
+        XCTAssertTrue(SessionPolicy.isIdleExpiryHeld)
+        for _ in 0..<4 where SessionPolicy.isIdleExpiryHeld { try await passAMinute(c) }
+        XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
+        guard case .sending = leaving.state else { return XCTFail("\(leaving.state)") }
+        let hasStatement = expectation(description: "the Leave is out")
+        c.log.onSend { batch in
+            guard batch.hasStatement else { return nil }
+            let isHeld = await MainActor.run { SessionPolicy.isIdleExpiryHeld }
+            XCTAssertTrue(isHeld)
+            hasStatement.fulfill()
+            return nil
+        }
+        await hold.release()
+        await fulfillment(of: [hasStatement], timeout: 20)
         let all = Self.shared + ["SYNTHETIC-NEW = synthetic-value, ask"]
         try await assertItHasLeft(c, others, own: all, theirs: all)
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
@@ -236,12 +280,26 @@ final class SyncLeaveTests: SyncServicesTestCase {
             XCTAssertEqual(state.members.map(\.digest), [try macs[0].admission], name)
             XCTAssertEqual(state.recoveryKey != nil, expected == .withRecoveryKey, name)
         }
-        // The only member leaves nobody behind.
-        try await closeServices()
-        try await startOver()
-        let a = try await launch(on: synced(["A"])[0]), review = try await leaving(a).review()
-        XCTAssertEqual(review, SyncLeaveReview(way: .leave, leavesEntry: false, lastMember: nil))
-        try await leaving(a).begin()
-        try await until("it has left") { try leaving(a).state == .left }
+    }
+
+    /// The only member leaves nobody behind. No Rotate follows, and a key that it has set stays set for a restore.
+    func testTheOnlyMember() async throws {
+        for hasKey in [false, true] {
+            try await closeServices()
+            try await startOver()
+            let mac = try await synced(["A"])[0], name = "key: \(hasKey)"
+            if hasKey { try await mac.changeKey(.set) }
+            let a = try await launch(on: mac), review = try await leaving(a).review(), before = try await chain(a)
+            XCTAssertEqual(review, SyncLeaveReview(way: .leave, leavesEntry: false, lastMember: nil), name)
+            let coordinator = try XCTUnwrap(a.sync.running?.coordinator)
+            try await leaving(a).begin()
+            try await until("it has left: \(name)") { try leaving(a).state == .left }
+            let pass = await coordinator.pass, chain = try XCTUnwrap(pass?.chain)
+            XCTAssertEqual(chain.state.members, [], name)
+            XCTAssertEqual(chain.path.map(\.kind), before.path.map(\.kind) + [.leave], name)
+            XCTAssertEqual(statements.count, chain.path.count, name)
+            XCTAssertEqual(chain.state.recoveryKey?.statement, before.state.recoveryKey?.statement, name)
+            XCTAssertEqual(chain.state.recoveryKey != nil, hasKey, name)
+        }
     }
 }

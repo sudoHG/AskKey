@@ -8,10 +8,10 @@ enum SyncRecoveryKeyRefusal: Error, Equatable {
     case needsNewerVersion
     /// This Mac may have been removed, or a fork is open.
     case frozen
-    /// The Rotate for a Leave comes first.
-    case leavePending
     /// This Mac lacks an epoch key, so the envelopes that it would issue would lack it too.
     case envelopeMissing
+    /// The Rotate for a Leave comes first. The flow appends it, so nobody is told (`appendAfterLeaves`).
+    case leavePending
 }
 
 extension SyncChainPass {
@@ -20,13 +20,13 @@ extension SyncChainPass {
     func recoveryKeyRefusal(in vault: Vault) throws -> SyncRecoveryKeyRefusal? {
         if needsNewerVersion { return .needsNewerVersion }
         if try chain.hasOpenFork || !evidence.isEmpty || vault.syncBinding()?.freeze != nil { return .frozen }
-        if !chain.state.pendingLeaves.isEmpty { return .leavePending }
-        return missingEnvelopes.isEmpty ? nil : .envelopeMissing
+        if !missingEnvelopes.isEmpty { return .envelopeMissing }
+        return chain.state.pendingLeaves.isEmpty ? nil : .leavePending
     }
 }
 
 /// One statement that changes the recovery key, as `SyncRecoveryKeyFlow` appends it: the three Recovery statements here,
-/// and the Remove that replaces the key, which its own flow makes (T13).
+/// and the Remove that replaces the key (`SyncRemoval`).
 struct SyncRecoveryKeyChange: Sendable {
     typealias Draft = @Sendable (SyncChainPass, SyncRecoveryKey) throws -> SyncChainDraft?
 
@@ -42,6 +42,8 @@ struct SyncRecoveryKeyChange: Sendable {
     let kind: Kind
     /// Throws why the change may not go now, before the person is asked for anything. The draft judges it again.
     let check: @Sendable (SyncCoordinator) async throws -> Void
+    /// What the consent goes on with, without the key, if the change no longer applies once it was given.
+    var otherwise: (@MainActor @Sendable () -> Void)?
 
     /// The first key of a library, or the first since one was removed.
     static func create(in vault: Vault) -> Self {
@@ -74,7 +76,7 @@ private extension SyncCoordinator {
             return
         }
         guard pass.update.ended == nil else { throw SyncCoordinatorError.changeNoLongerApplies }
-        if let refusal = try pass.recoveryKeyRefusal(in: vault) { throw refusal }
+        if let refusal = try pass.recoveryKeyRefusal(in: vault), refusal != .leavePending { throw refusal }
         guard pass.chain.state.recoveryKey?.statement == statement else { throw SyncCoordinatorError.changeNoLongerApplies }
     }
 }
@@ -110,7 +112,7 @@ final class SyncRecoveryKeyFlow: Identifiable {
         case done
         /// The person cancelled the authentication.
         case cancelled
-        /// Another member has changed the key, also while it was shown: it is not to be kept then.
+        /// Another member has changed the key, also while it was shown: it is not to be kept then. A Remove goes on without it.
         case noLongerApplies
         /// The flow was closed, or its management session ended.
         case closed
@@ -155,7 +157,10 @@ final class SyncRecoveryKeyFlow: Identifiable {
             guard phase == .working else { return }
             guard consent == nil || isSessionOpen else { return end() }
             switch error {
-            case SyncCoordinatorError.changeNoLongerApplies: end(.noLongerApplies)
+            case SyncCoordinatorError.changeNoLongerApplies:
+                let hasConsent = consent != nil
+                end(.noLongerApplies)
+                if hasConsent { change.otherwise?() }
             // Before the consent the person has cancelled. After it the grant signs nothing more, and nothing is stored.
             case DeviceIdentityError.authenticationCancelled where consent == nil: end(.cancelled)
             case DeviceIdentityError.authenticationCancelled:
@@ -207,7 +212,7 @@ final class SyncRecoveryKeyFlow: Identifiable {
             if await isDone() { return }
             try await change.check(coordinator)
             do {
-                try await coordinator.append(approvedBy: grant) { pass in
+                try await coordinator.appendAfterLeaves(approvedBy: grant) { pass in
                     switch kind {
                     case .setting(_, let draft): try key.flatMap { try draft(pass, $0) }
                     case .removing(_, let draft): try draft(pass)

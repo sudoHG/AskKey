@@ -39,6 +39,20 @@ extension SyncEnrollmentJoinTests {
         XCTAssertNotNil(try stored)
     }
 
+    /// Adding a Mac settles it as well, and goes on in the new account.
+    func testAddingAMacAfterACancelledJoinOfAnotherAccount() async throws {
+        try await beginWaiting()
+        try await cancel()
+        try await rest()
+        try await changeAccount()
+        let scans = scans, enrollment = try XCTUnwrap(b.devices.enrollment)
+        await enrollment.start()
+        XCTAssertEqual(enrollment.state, .pairing)
+        XCTAssertNil(try b.mac.vault.syncBinding())
+        XCTAssertEqual(self.scans, scans)
+        await enrollment.pairing?.cancel()
+    }
+
     /// An unfinished founding keeps B from joining while its account is signed in.
     func testAFoundingOfAnotherAccount() async throws {
         try await start()

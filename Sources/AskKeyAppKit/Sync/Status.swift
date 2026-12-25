@@ -17,9 +17,9 @@ struct SyncStatus: Equatable, Sendable {
     static let missingWait: TimeInterval = 10 * 60
 
     var account: Account
-    /// Why the last fetch failed; nil once one succeeded. `zoneMissing` means that the library is gone from iCloud, and
-    /// `notResponding` that sync stopped until the App restarts, or until the call returns after all. These two, and an
-    /// account that is missing, are said whichever call finds them, a send included.
+    /// Why the last fetch failed; nil once one succeeded. `zoneMissing` means that the library is gone from iCloud, and is said
+    /// until then, whatever fails next. `notResponding` means that sync stopped until the App restarts, or until the call
+    /// returns after all. These two, and an account that is missing, are said whichever call finds them, a send included.
     var fetchFailure: SyncTransportError?
     /// A fetch or scan since the gate last opened has read everything.
     var hasFetched: Bool

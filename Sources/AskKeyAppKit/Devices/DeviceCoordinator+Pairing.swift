@@ -197,6 +197,7 @@ extension DeviceCoordinator {
         syncPairing?.managementSessionEnded()
         enrollment?.managementSessionEnded()
         syncLeaving?.cancel()
+        syncRecoveryKeys?.managementSessionEnded()
         guard pairingIsLive else {
             finishPairingSession()
             return

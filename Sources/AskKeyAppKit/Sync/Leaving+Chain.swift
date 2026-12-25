@@ -17,12 +17,13 @@ extension SyncCoordinator {
             try await self.read(turn)
             guard self.pass?.update.ended == nil else { return }
             if let stored = try self.storedAppend?.statement, case .leave(.leaveSync, let named) = stored.body {
-                if try named == self.lastHead {
+                if let last = try self.lastHead, named == .init(counter: last.counter, digest: last.digest),
+                   try !self.hasOwnNews(since: last) {
                     try await self.finishAppend(turn, approvedBy: grant)
                     guard self.pass?.update.ended == nil else { return }
                 } else {
-                    // The gate has closed since it was signed, and what came after that sent a later head. The read has
-                    // just asked for this one by name.
+                    // Its flow has ended, or the gate has closed, since it was signed, and this Mac has gone on sending. The read
+                    // has just asked for this one by name.
                     try self.drop(turn)
                 }
             }
@@ -37,9 +38,12 @@ extension SyncCoordinator {
     private func finalHead(_ turn: borrowing Turn, withoutUnsent: Bool) async throws -> SyncHead {
         for _ in 0..<SyncSendState.meetingLimit {
             if pass?.chain.state.pendingLeaves.isEmpty == false { try await rotateForLeaves(turn) }
-            // The last look before the head is made: what the person changes from here on stays on this Mac.
-            guard try withoutUnsent || !hasUnsent else { throw SyncUnsentChanges() }
-            do { return try await saveHead(turn) } catch SyncCoordinatorError.headNotSaved {
+            do {
+                return try await saveHead(turn) {
+                    // The last look: what the person changes once the head is made stays on this Mac.
+                    guard try withoutUnsent || !hasUnsent else { throw SyncUnsentChanges() }
+                }
+            } catch SyncCoordinatorError.headNotSaved {
                 // Another Leave may have come with what it read.
                 guard pass?.chain.state.pendingLeaves.isEmpty == false else { throw SyncCoordinatorError.headNotSaved }
             }
@@ -54,12 +58,11 @@ extension SyncCoordinator {
         }
     }
 
-    /// The last head of this Mac's that CloudKit saved, as a Leave names it.
-    private var lastHead: SyncStatement.FinalHead? {
+    /// The last head of this Mac's that CloudKit saved.
+    private var lastHead: SyncHead? {
         get throws {
             guard let pass, let own = pass.chain.state.admission(pass.update.admission) else { return nil }
             return try vault.syncOwnHead(of: own.digest, named: .head(own.member.headID)).head
-                .map { SyncStatement.FinalHead(counter: $0.counter, digest: $0.digest) }
         }
     }
 

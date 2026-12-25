@@ -103,7 +103,7 @@ extension SyncRemovalTests {
                 a.devices.screenDidUnlockOrWake()
                 try await until("A has the key") { try await self.chain(a).state.recoveryKey != nil }
                 let hold = a.hold(.send, at: isSaved ? .reply : .request)
-                try await removal(a).remove(target, exposure: .lostOrOutOfControl, clearsRecoveryKey: true)
+                try await removal(a).remove(target, exposure: .lostOrOutOfControl, clearing: recoveryKey(a))
                 await hold.reached()
                 await a.quit()
                 XCTAssertNotNil(try a.mac.stored, name)
@@ -149,19 +149,86 @@ extension SyncRemovalTests {
         XCTAssertFalse(statements.contains(stored.recordName.text))
     }
 
-    /// The gate closes and opens again while the request is out. It goes on by itself, before anything was stored too.
-    func testAClosedGateDoesNotEndIt() async throws {
-        for isStored in [false, true] {
+    /// The App goes on with it after a relaunch, and there is no connection yet, or CloudKit asks for a wait. Nobody is there to
+    /// try again, so it goes on waiting, and no other statement takes its place. The next complete fetch goes on with it.
+    func testARelaunchWithoutAConnection() async throws {
+        for error in [SyncTransportError.networkUnavailable, .timedOut, .rateLimited(retryAfter: 120)] {
             try await closeServices()
             try await startOver()
             let macs = try await synced(["A", "B", "C"]), a = try await launch(on: macs[0]), target = try macs[2].admission
-            let hold = isStored ? a.hold(.send, at: .request) : a.hold(.fetch)
+            let hold = a.hold(.send, at: .request), name = "\(error)", vault = a.mac.vault
             try await removal(a).remove(target, exposure: .lostOrOutOfControl)
             await hold.reached()
+            await a.quit()
+            let stored = try a.mac.stored, tries = SyncReadCount()
+            a.log.onSend { batch in
+                guard batch.hasStatement else { return nil }
+                _ = tries.next()
+                return .init(error: error, isSaved: false)
+            }
+            await a.launch()
+            try await until("it has tried: \(name)") { tries.count == 1 && a.status?.hasFetched == true }
+            await settle(a)
+            XCTAssertEqual(try removal(a).states, [target: .running], name)
+            do {
+                _ = try await a.sync.withCoordinator { try await $0.append { try $0.draft(for: .rotate, in: vault) } }
+                XCTFail("another one took its place: \(name)")
+            } catch let other as SyncTransportError { XCTAssertEqual(other, error, name) }
+            XCTAssertEqual(try a.mac.stored, stored, name)
+            XCTAssertNil(try isGivenUp(a), name)
+            a.log.onSend(nil)
+            a.mac.clock.advance(by: 180)
+            a.devices.screenDidUnlockOrWake()
+            try await assertItIsRemoved(target, by: a, name)
+            assertOnePrompt(a, name)
+        }
+    }
+
+    private enum Moment: CaseIterable { case waiting, reading, stored }
+
+    /// The gate closes and opens again while it waits for its turn, before anything was stored, or while the request is out. It
+    /// goes on by itself.
+    func testAClosedGateDoesNotEndIt() async throws {
+        for moment in Moment.allCases {
+            try await closeServices()
+            try await startOver()
+            let macs = try await synced(["A", "B", "C"]), a = try await launch(on: macs[0]), target = try macs[2].admission
+            let hold = moment == .stored ? a.hold(.send, at: .request) : a.hold(.fetch)
+            if moment == .waiting {
+                a.devices.screenDidUnlockOrWake()
+                await hold.reached()
+            }
+            try await removal(a).remove(target, exposure: .lostOrOutOfControl)
+            if moment == .waiting {
+                let coordinator = a.sync.running?.coordinator
+                try await until("it waits") { await coordinator?.waiting.isEmpty == false }
+            } else { await hold.reached() }
             a.mac.backend.signalAccountChange()
-            try await assertItIsRemoved(target, by: a, "stored: \(isStored)")
+            try await assertItIsRemoved(target, by: a, "\(moment)")
             assertOnePrompt(a)
         }
+    }
+
+    /// The first fetch after a launch may take minutes. What is stored is enough to choose by, and changes with nothing of it.
+    func testBeforeTheFirstFetchHasEnded() async throws {
+        let macs = try await synced(["A", "B", "C"]), target = try macs[2].admission, key = try await macs[1].changeKey(.set).digest
+        try await assertSame(macs)
+        let a = services(on: macs[0]), rows = try macs[0].keptRows
+        var fetch: InMemorySyncTransport.Hold?
+        a.prepare { _ in fetch = a.hold(.fetch) }
+        await a.launch()
+        await fetch?.reached()
+        let pass = await a.sync.running?.coordinator.pass
+        XCTAssertNil(pass)
+        let removal = try removal(a), review = try await removal.review(target)
+        XCTAssertEqual(review, SyncRemovalReview(target: .init(admission: target, name: "C"), added: [], recoveryKey: .stays(key), lastMember: nil))
+        await assertThrows(SyncRemovalObstacle.notMember) { try await removal.review(macs[0].admission) }
+        XCTAssertEqual(try macs[0].keptRows, rows)
+        try await removal.remove(target, exposure: .lostOrOutOfControl, clearing: key)
+        XCTAssertEqual(removal.states, [target: .running])
+        await fetch?.release()
+        try await assertItIsRemoved(target, by: a)
+        try await assertKeyChange(.clear, a, "as chosen")
     }
 
     /// Whatever else is appended first, one that was interrupted is not lost to it.

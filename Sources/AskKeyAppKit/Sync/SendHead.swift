@@ -46,6 +46,14 @@ extension SyncCoordinator {
         return try Set(vault.syncHeadLists(libraryID: libraryID).versions) != Set(last.versions)
     }
 
+    /// Whether CloudKit has confirmed something of this Mac's that `last` does not name. The others hold back what the final
+    /// head of a Mac that left does not name; what they wrote themselves changes nothing about that.
+    func hasOwnNews(since last: SyncHead) throws -> Bool {
+        let device = counters.device
+        let named = Dictionary(last.versions.map { ($0.itemID, $0.vector.counter(for: device)) }) { first, _ in first }
+        return try vault.syncHeadLists(libraryID: libraryID).versions.contains { $0.vector.counter(for: device) > named[$0.itemID] ?? 0 }
+    }
+
     func sendHead(over due: SyncDueHead, _ pass: SyncChainPass, _ turn: borrowing Turn) async throws -> Bool {
         // Also for one that cannot be made, or an awaited one would be tried without an end.
         sending.lastHead = (clock.now(), due.awaitedBy)
@@ -78,9 +86,10 @@ extension SyncCoordinator {
     }
 
     /// The same as a step of an operation that has the turn. A Leave follows in the same operation, or this Mac's
-    /// next head could take the place of the one that it names.
-    func saveHead(_ turn: borrowing Turn) async throws -> SyncHead {
+    /// next head could take the place of the one that it names. `check` has the last word before the head is made.
+    func saveHead(_ turn: borrowing Turn, if check: () throws -> Void = {}) async throws -> SyncHead {
         try await read(turn)
+        try check()
         guard let made = pass else { throw SyncCoordinatorError.notApplied }
         let head = try makeHead(), body = try head.sealed(contentKey: newestContentKey(made)), name = SyncRecordName.head(head.headID)
         // Whatever becomes of it, the next one that nothing waits for has its minute.

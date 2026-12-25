@@ -67,8 +67,11 @@ actor SyncCoordinator {
     private(set) var isFetchingSlowly = false
     /// A read of this coordinator has reached the server's current state.
     private(set) var hasFetched = false
-    /// Why the last fetch failed, or what else a call found that ends sync until a fetch succeeds; nil once one has.
-    private var fetchFailure: SyncTransportError?
+    /// Why the last fetch failed, or what else a call found that ends sync until a fetch succeeds; nil once one has. That the
+    /// library is gone stays true until then, whatever fails next.
+    private var fetchFailure: SyncTransportError? {
+        didSet { if oldValue == .zoneMissing, fetchFailure != nil { fetchFailure = oldValue } }
+    }
     /// What CloudKit or the network asked every call to wait for.
     let wait: SyncTransportWait
     /// What the send cycle keeps between two batches (`SendState.swift`).
@@ -153,6 +156,19 @@ actor SyncCoordinator {
         }
     }
 
+    /// What this Mac follows. Before the first read of this run it is made from what is stored. It asks nobody, waits for no
+    /// call that is out, and changes nothing.
+    var known: SyncChainPass? {
+        get throws {
+            if let pass { return pass }
+            let rows = try vault.syncChainRows(binding: bindingID)
+            guard let admission = rows.binding.admission.flatMap(SyncDigest.init(rawValue:)) else { return nil }
+            let window = try SyncChainPass.windows(rows, limit: budget, load: load, admission: admission, opening: nil, after: nil,
+                                                   identity: identity).first
+            return try SyncChainPass(rows, window: window ?? [], load: load, admission: admission, identity: identity)
+        }
+    }
+
     /// What the person has to choose between, the first fork first; empty without an open one. It asks nobody and changes
     /// nothing.
     var openForks: [SyncOpenFork] {
@@ -191,7 +207,7 @@ actor SyncCoordinator {
             self.sending.offerAgain(after: number, at: self.clock.now(), isScheduled: !beforeSend)
             // What follows reads once more, which forgets them.
             let items = self.items
-            await self.resumeRemoval(turn)
+            try? await self.resumeRemoval(turn)
             do { try await self.rotateIfDue(turn) } catch {
                 _ = try items.get()
                 throw error
@@ -306,20 +322,21 @@ actor SyncCoordinator {
     private func fetch(within limit: Duration, isScan: Bool = false, _ body: () async throws -> Void) async throws {
         let before = vault.deviceAccess.serialized { sink.pages }
         isFetchingSlowly = limit > SyncTransportDeadline.standard
+        var failure: SyncTransportError?
         do {
             try await body()
-            (fetchFailure, hasFetched) = (nil, true)
+            hasFetched = true
         } catch {
             note(error)
-            fetchFailure = error as? SyncTransportError ?? .other
+            failure = error as? SyncTransportError ?? .other
         }
-        isFetchingSlowly = false
-        if !isScan, fetchFailure == nil || vault.deviceAccess.serialized({ sink.pages }) > before {
+        (fetchFailure, isFetchingSlowly) = (failure, false)
+        if !isScan, failure == nil || vault.deviceAccess.serialized({ sink.pages }) > before {
             fetchLimit = SyncTransportDeadline.standard
-        } else if fetchFailure == .timedOut {
+        } else if failure == .timedOut {
             fetchLimit = min(max(fetchLimit, limit * 2), .seconds(3_600))
         }
-        if let fetchFailure { throw fetchFailure }
+        if let failure { throw failure }
     }
 
     /// After a statement of this Mac's own: what it removes is withdrawn at once, and nothing was fetched.

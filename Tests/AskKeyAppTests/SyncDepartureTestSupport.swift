@@ -66,7 +66,7 @@ extension SyncServicesTestCase {
     func launchAgain(_ services: SyncServicesMac) async throws {
         await services.quit()
         services.mac.vault.endManagementSession()
-        try services.mac.vault.beginManagementSession(using: .allow)
+        try services.mac.vault.beginManagementSession(using: .accepted)
         await services.launch()
     }
 

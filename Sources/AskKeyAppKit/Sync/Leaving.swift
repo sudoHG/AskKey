@@ -35,8 +35,6 @@ enum SyncLeaveObstacle: Error, Equatable, Sendable {
     case unavailable(SyncServicesState)
     /// It cannot go on, which it still could when the person began.
     case cannotGoOn(SyncLeaveCause)
-    /// The person did not authenticate, or the management session has ended.
-    case notAuthenticated
     /// CloudKit does not have the head that the Leave would name, and nothing else says why.
     case headNotSaved
     /// What CloudKit or the network last answered, or `other`.
@@ -53,7 +51,6 @@ enum SyncLeaveObstacle: Error, Equatable, Sendable {
         case SyncTransportError.quotaExceeded: .cannotGoOn(.storageFull)
         case SyncTransportError.zoneMissing: .cannotGoOn(.libraryGone)
         case let error as SyncTransportError: .failed(error)
-        case is DeviceIdentityError, VaultError.managementAuthenticationRequired: .notAuthenticated
         default: .failed(.other)
         }
     }
@@ -94,36 +91,55 @@ enum SyncLeavingState: Equatable, Sendable {
 }
 
 /// Taking this Mac out of its library (credential-sync spec → Removal, leaving, erase and reset). The person confirms with one
-/// system authentication, which covers one Leave. Up to its end the flow keeps the management session open; when that is
-/// closed, the flow ends, and nothing of it is sent any more. Whether this Mac has left, the binding says.
+/// system authentication, which covers one Leave. The flow keeps the management session open while it gets on. Once it has
+/// stopped, or nothing has changed for `patience`, the session ends as ever when nobody uses the window; the flow ends with
+/// it, and nothing of it is sent any more. Whether this Mac has left, the binding says.
 ///
 /// For the screens: from `begin` until `state` is `idle`, `left` or `endedOnThisMac`, they offer nothing else that appends a
 /// statement, because any other append sends a stored Leave first, also while this one is `stopped`. If another Mac removes
-/// this one meanwhile, `state` may be `stopped(.failed(.other))`, and `SyncServices.state` is `ended(.removed)`, which counts.
+/// this one meanwhile, `state` may be `stopped(.failed(.other))` for a moment, and then is `idle`; `SyncServices.state` is
+/// `ended(.removed)`, which counts.
 @Observable
 @MainActor
 final class SyncLeaving {
     /// How often the flow renews the Vault's own management session, which ends after five minutes.
     static let renewalInterval: TimeInterval = 60
+    /// How long the flow keeps the session open while the count of what CloudKit has not confirmed stays the same.
+    static let patience: TimeInterval = 10 * 60
 
     /// One Leave, from the authentication on.
     @MainActor
     private final class Attempt {
         let session: UInt64
+        /// The person has confirmed an end on this Mac only, so nothing is ever sent for them.
+        let isForThisMacOnly: Bool
         /// Nil where no library can be named, so nothing can be signed.
-        let grant: SyncSignatureGrant?
+        var grant: SyncSignatureGrant?
         var leavesUnsent = false
-        private let hold = SessionPolicy.holdIdleExpiry()
+        /// While both are set, the management session stays open.
+        private var hold: SessionExpiryHold?
         private var renewal: Task<Void, Never>?
 
-        init(session: UInt64, grant: SyncSignatureGrant?) { (self.session, self.grant) = (session, grant) }
+        init(session: UInt64, isForThisMacOnly: Bool, grant: SyncSignatureGrant?) {
+            (self.session, self.isForThisMacOnly, self.grant) = (session, isForThisMacOnly, grant)
+        }
 
-        func renew(_ body: @escaping @MainActor () async -> Void) { renewal = Task { await body() } }
+        /// `renewing` runs until the session is let go. Nothing changes while it is held.
+        func holdSession(renewing: @escaping @MainActor () async -> Void) {
+            guard hold == nil else { return }
+            hold = SessionPolicy.holdIdleExpiry()
+            renewal = Task { await renewing() }
+        }
+
+        func letSessionGo() {
+            renewal?.cancel()
+            hold?.release()
+            (renewal, hold) = (nil, nil)
+        }
 
         func end() {
             grant?.end()
-            renewal?.cancel()
-            hold.release()
+            letSessionGo()
         }
     }
 
@@ -135,6 +151,7 @@ final class SyncLeaving {
     /// Counts what the person ends, also while the system still asks.
     @ObservationIgnored private var ends = 0
     @ObservationIgnored private var isAsking = false
+    @ObservationIgnored private var isEndingHere = false
     @ObservationIgnored private var run: Task<Void, Never>?
     @ObservationIgnored private var runsAgain = false
 
@@ -143,7 +160,8 @@ final class SyncLeaving {
     init(_ sync: SyncServices, _ environment: DeviceCoordinatorEnvironment) {
         (self.sync, self.environment) = (sync, environment)
         sync.onNews.append { [weak self] in
-            if let self, case .sending = state { go() }
+            guard let self, attempt != nil, !isEndingHere, !endedWithBinding() else { return }
+            if case .sending = state { go() }
         }
     }
 
@@ -179,84 +197,106 @@ final class SyncLeaving {
         return SyncLeaveReview(way: way, leavesEntry: leavesEntry, lastMember: pass.lastMember(after: pass.update.admission))
     }
 
-    /// Without an answer it does.
+    /// Unless this Mac is the only member, as far as anything here says.
     private var leavesEntry: Bool {
         get async {
             if way == .onThisMacOnly(.libraryGone) { return false }
-            return await sync.running?.coordinator.pass?.chain.state.members.count != 1
+            if let pass = await sync.running?.coordinator.pass { return pass.chain.state.members.count != 1 }
+            return await Self.memberCount(in: vault) != 1
         }
     }
 
     // MARK: The person's steps
 
     /// The person has confirmed what `review` said. Returns once the system has authenticated them, and `state` says the rest.
+    /// Throws a `SyncLeaveObstacle` before it asks, and otherwise why they are not authenticated.
     func begin() async throws {
         guard attempt == nil, !isAsking else { return }
         let confirmed = way, began = ends
         if case .refused(let obstacle) = confirmed { throw obstacle }
         isAsking = true
         defer { isAsking = false }
-        let attempt: Attempt
-        do { attempt = try await authorize() } catch { throw SyncLeaveObstacle(error) }
+        var isForThisMacOnly = false
+        if case .onThisMacOnly = confirmed { isForThisMacOnly = true }
+        let attempt = try await authorize(forThisMacOnly: isForThisMacOnly)
         guard ends == began else {
             attempt.end()
-            throw SyncLeaveObstacle.notAuthenticated
+            throw DeviceIdentityError.authenticationCancelled
         }
         self.attempt = attempt
-        attempt.renew { [weak self] in await self?.keepSessionOpen(attempt) }
-        switch (confirmed, way) {
-        case (_, .leave):
+        holdSession(for: attempt)
+        if endedWithBinding() { return }
+        // Also if sync could go on here by now: a Leave is not what the person has confirmed.
+        if isForThisMacOnly { return await endOnThisMac() }
+        switch way {
+        case .leave:
             state = .sending(SyncUnconfirmed())
             // What failed before goes again after a fetch.
             sync.managementWindowOpened()
             go()
-        case (.onThisMacOnly, .onThisMacOnly): await endOnThisMac()
-        case (_, .onThisMacOnly(let cause)): state = .stopped(.cannotGoOn(cause))
-        case (_, .refused(let obstacle)): state = .stopped(obstacle)
+        case .onThisMacOnly(let cause): stop(.cannotGoOn(cause))
+        case .refused(let obstacle): stop(obstacle)
         }
     }
 
-    private func authorize() async throws -> Attempt {
-        let authorization = SyncSignatureAuthorization(vault: vault, authenticate: environment.authenticate)
-        let reason = ManagementAuthenticationAction.leaveSync.reasonKey
-        var grant: SyncSignatureGrant?
-        if let library = (try? vault.syncBinding()).flatMap({ SyncID(rawValue: $0.libraryID) }) {
-            grant = try await authorization.grant([.leave(.leaveSync)], in: library, reason: reason)
-        } else {
-            try await authorization.consent(reason: reason)
-        }
+    private func authorize(forThisMacOnly: Bool) async throws -> Attempt {
+        let grant = try await consent()
         guard let session = vault.managementSessionID else {
             grant?.end()
             throw VaultError.managementAuthenticationRequired
         }
-        return Attempt(session: session, grant: grant)
+        return Attempt(session: session, isForThisMacOnly: forThisMacOnly, grant: grant)
+    }
+
+    private func consent() async throws -> SyncSignatureGrant? {
+        let authorization = SyncSignatureAuthorization(vault: vault, authenticate: environment.authenticate)
+        let reason = ManagementAuthenticationAction.leaveSync.reasonKey
+        if let library = (try? vault.syncBinding()).flatMap({ SyncID(rawValue: $0.libraryID) }) {
+            return try await authorization.grant([.leave(.leaveSync)], in: library, reason: reason)
+        }
+        try await authorization.consent(reason: reason)
+        return nil
     }
 
     /// The person leaves without what CloudKit has not confirmed. It stays on this Mac only.
     func leaveWithoutUnsent() {
         guard let attempt, case .sending = state else { return }
         attempt.leavesUnsent = true
+        holdSession(for: attempt)
         go()
     }
 
-    /// Under the same authentication. A Leave that is stored goes first, with the head that it names.
+    /// Under the same authentication, and in the way that the person confirmed. A Leave that is stored goes first, with the head
+    /// that it names.
     func tryAgain() {
-        guard attempt != nil, case .stopped = state else { return }
+        guard let attempt, !isEndingHere, case .stopped = state else { return }
+        if attempt.isForThisMacOnly {
+            Task { await endOnThisMac() }
+            return
+        }
+        // Nothing has kept it open since.
+        guard vault.renewManagementSession(attempt.session) else { return cancel() }
         state = .sending(SyncUnconfirmed())
+        holdSession(for: attempt)
         go()
     }
 
     /// Ends sync here without a Leave, where it cannot go on or a Leave was stopped. Nothing is asked again, sent or fetched.
     func endOnThisMac() async {
-        guard let attempt, run == nil else { return }
-        guard vault.managementSessionID == attempt.session else { return end(as: .stopped(.notAuthenticated)) }
+        guard let attempt, run == nil, !isEndingHere else { return }
+        switch (state, way) {
+        case (.stopped, _), (_, .onThisMacOnly): break
+        default: guard attempt.isForThisMacOnly else { return }
+        }
+        guard vault.renewManagementSession(attempt.session) else { return cancel() }
+        isEndingHere = true
+        defer { isEndingHere = false }
         let leavesEntry = await leavesEntry
         guard self.attempt === attempt else { return }
-        attempt.grant?.end()
         do {
             try await Self.endSync(in: vault)
             end(as: .endedOnThisMac(leavesEntry: leavesEntry))
-        } catch { state = .stopped(SyncLeaveObstacle(error)) }
+        } catch where self.attempt === attempt { stop(SyncLeaveObstacle(error)) } catch {}
         sync.compare()
     }
 
@@ -281,10 +321,35 @@ final class SyncLeaving {
         (attempt, self.state) = (nil, state)
     }
 
+    /// It waits for the person, who may be gone.
+    private func stop(_ obstacle: SyncLeaveObstacle) {
+        state = .stopped(obstacle)
+        attempt?.letSessionGo()
+    }
+
+    /// The binding has ended, by this Leave, whatever became of its answer, or by another Mac's Remove, and the flow does too.
+    private func endedWithBinding() -> Bool {
+        switch sync.state {
+        case .ended, .noLibrary, .unfinished: end(as: hasLeft ? .left : .idle)
+        default: return false
+        }
+        return true
+    }
+
+    private func holdSession(for attempt: Attempt) {
+        attempt.holdSession { [weak self] in await self?.keepSessionOpen(attempt) }
+    }
+
     private func keepSessionOpen(_ attempt: Attempt) async {
         guard let clock = environment.backend?.clock else { return }
+        var count: Int?, since = clock.now()
         while self.attempt === attempt {
             guard environment.isManagementSessionActive(), vault.renewManagementSession(attempt.session) else { return cancel() }
+            if case .sending(let unconfirmed) = state {
+                if unconfirmed.count != count {
+                    (count, since) = (unconfirmed.count, clock.now())
+                } else if clock.now().timeIntervalSince(since) >= Self.patience { return attempt.letSessionGo() }
+            } else { count = nil }
             do { try await clock.sleep(until: clock.now().addingTimeInterval(Self.renewalInterval)) } catch { return }
         }
     }
@@ -302,44 +367,67 @@ final class SyncLeaving {
     }
 
     private func advance(_ attempt: Attempt) async {
-        guard case .sending = state else { return }
+        guard case .sending = state, !endedWithBinding() else { return }
         // The binding did not open when the person confirmed, and now it does.
-        guard let grant = attempt.grant else { return state = .stopped(.failed(.other)) }
+        guard let grant = attempt.grant else { return stop(.failed(.other)) }
         switch way {
         case .leave: break
-        case .onThisMacOnly(let cause): return state = .stopped(.cannotGoOn(cause))
-        case .refused(.unavailable(.ended)), .refused(.unavailable(.noLibrary)), .refused(.unavailable(.unfinished)):
-            return end(as: hasLeft ? .left : .idle)
+        case .onThisMacOnly(let cause): return stop(.cannotGoOn(cause))
         // It may be over in a moment, and then comes here again.
         case .refused(.unavailable), .refused(.notFetched): return
-        case .refused(let obstacle): return state = .stopped(obstacle)
+        case .refused(let obstacle): return stop(obstacle)
         }
         // A Leave that is stored goes first, with the head that it names. What was changed since is asked about only if that one
         // can never be on the chain.
         let isStored = (try? await sync.running?.coordinator.awaitsLeave) == true
-        guard self.attempt === attempt, case .sending = state else { return }
+        guard self.attempt === attempt, case .sending(let last) = state else { return }
         if !attempt.leavesUnsent, !isStored {
             let unconfirmed = await Self.unconfirmed(in: vault, for: sync.card)
             guard self.attempt === attempt, case .sending = state else { return }
-            guard let unconfirmed else { return state = .stopped(.failed(.other)) }
+            guard let unconfirmed else { return stop(.failed(.other)) }
             // The person may have said so meanwhile.
-            guard unconfirmed.isEmpty || attempt.leavesUnsent else { return state = .sending(unconfirmed) }
+            guard unconfirmed.isEmpty || attempt.leavesUnsent else {
+                // It moves again, or for the first time.
+                if unconfirmed.count != last.count { holdSession(for: attempt) }
+                return state = .sending(unconfirmed)
+            }
         }
         state = .leaving
-        var obstacle: SyncLeaveObstacle?, isUnsent = false
+        holdSession(for: attempt)
+        var obstacle: SyncLeaveObstacle?, isUnsent = false, isSpent = false
         do {
             let leavesUnsent = attempt.leavesUnsent
             try await sync.withCoordinator { try await $0.leaveSync(approvedBy: grant, withoutUnsent: leavesUnsent) }
-        } catch is SyncUnsentChanges { isUnsent = true } catch { obstacle = SyncLeaveObstacle(error) }
+        } catch is SyncUnsentChanges { isUnsent = true } catch DeviceIdentityError.authenticationCancelled { isSpent = true } catch {
+            obstacle = SyncLeaveObstacle(error)
+        }
         guard self.attempt === attempt else { return }
         if hasLeft { return end(as: .left) }
+        guard vault.managementSessionID == attempt.session else { return cancel() }
         // Something was changed since, so it is sent first, also if a stored Leave has held it back until now.
         if isUnsent {
             state = .sending(SyncUnconfirmed())
             sendWhatWaits()
             return go()
         }
-        state = .stopped(obstacle ?? .failed(.other))
+        if isSpent { return await consentAgain(attempt) }
+        stop(obstacle ?? .failed(.other))
+    }
+
+    /// The consent signs one Leave after each statement. The one that it has signed cannot go any more, because this Mac has
+    /// sent something since that its head does not name, and the chain is where it was. So the person is asked anew.
+    private func consentAgain(_ attempt: Attempt) async {
+        attempt.grant?.end()
+        do {
+            let grant = try await consent()
+            guard self.attempt === attempt else {
+                grant?.end()
+                return
+            }
+            attempt.grant = grant
+            state = .sending(SyncUnconfirmed())
+            go()
+        } catch { if self.attempt === attempt { cancel() } }
     }
 
     private func sendWhatWaits() {
@@ -354,6 +442,14 @@ final class SyncLeaving {
         guard let card, let sends = try? vault.syncOutboundStatus(writer: card.deviceID),
               let credentials = try? vault.syncCredentialIDs(of: Array(sends.waiting)) else { return nil }
         return SyncUnconfirmed(credentials: Set(credentials).sorted(), count: sends.waiting.count, unreadableCount: sends.unreadableCount)
+    }
+
+    /// The members of the library by the stored list; 0 where nothing says so.
+    private nonisolated static func memberCount(in vault: Vault) async -> Int {
+        guard let library = (try? vault.syncBinding()).flatMap({ SyncID(rawValue: $0.libraryID) }), let list = try? vault.syncMemberList() else {
+            return 0
+        }
+        return list.entries.count { $0.library == library && $0.isOnPath && $0.departure == nil }
     }
 
     private nonisolated static func endSync(in vault: Vault) async throws { try vault.endSyncOnThisMac() }

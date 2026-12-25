@@ -230,12 +230,11 @@ extension SyncRecoveryKeyFlowTests {
     private static let beyond: UInt64 = 1_000_000
 
     private enum Obstacle: CaseIterable {
-        case frozen, fork, leave, newer, envelope
+        case frozen, fork, newer, envelope
 
         var refusal: SyncRecoveryKeyRefusal {
             switch self {
             case .frozen, .fork: .frozen
-            case .leave: .leavePending
             case .newer: .needsNewerVersion
             case .envelope: .envelopeMissing
             }
@@ -254,8 +253,6 @@ extension SyncRecoveryKeyFlowTests {
             try await others[1].rotate()
             await hold.release()
             _ = try await task.value
-        // Its final head never comes, so the Rotate waits for it.
-        case .leave: _ = try await others[0].leave(naming: others[0].signedHead(Self.beyond))
         case .newer:
             var newer = try record(try await others[0].rotate().recordName)
             newer.formatVersion = 2
@@ -322,6 +319,34 @@ extension SyncRecoveryKeyFlowTests {
             XCTAssertEqual(person.reasons.count, 1)
             await person.confirm(flow)
             try await assertRecovery(macs)
+        }
+    }
+
+    /// A Leave that waits for its Rotate stands in nobody's way, whether it was here before the person was asked or came while
+    /// they were: the Rotate goes first, at once.
+    func testAPendingLeaveHasItsRotateFirst() async throws {
+        for isKnown in [true, false] {
+            for index in 0..<3 {
+                try await startOver()
+                let macs = try await library("A", "B", "C"), a = macs[0], person = person(a), what = "known \(isKnown), change \(index)"
+                if index > 0 { try await person.carryOut(person.creation) }
+                let change = index == 0 ? person.creation : index == 1 ? try await person.replacement : try await person.removal
+                try await assertSame(macs)
+                let asked = person.reasons.count
+                // Its final head never comes, so the Rotate would wait for it.
+                func leave() async throws { _ = try await macs[1].leave(naming: macs[1].signedHead(Self.beyond)) }
+                if isKnown {
+                    try await leave()
+                    try await a.coordinator.refresh()
+                } else {
+                    person.whileAsked = { do { try await leave() } catch { XCTFail("\(error)") } }
+                }
+                try await person.carryOut(change)
+                let kinds = try await a.pass.chain.path.suffix(3).map(\.kind)
+                XCTAssertEqual(kinds, [.leave, .rotate, .recovery], what)
+                XCTAssertEqual(person.reasons.count, asked + 1, what)
+                try await assertRecovery([a, macs[2]], what)
+            }
         }
     }
 

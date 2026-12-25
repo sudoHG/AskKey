@@ -6,23 +6,27 @@ import XCTest
 
 /// Removing another Mac (credential-sync spec → Membership statements → Appending; Removal, leaving, erase and reset). A
 /// runs the App's device services over a fake backend, and the others their coordinators, all on one in-memory server.
-/// What stops a Remove is in `SyncRemovalTests+Stops.swift`. Synthetic values only.
+/// What stops a Remove is in `SyncRemovalTests+Stops.swift`, and one that replaces the recovery key in
+/// `SyncRemovalTests+RecoveryKey.swift`. Synthetic values only.
 final class SyncRemovalTests: SyncServicesTestCase {
     func removal(_ a: SyncServicesMac) throws -> SyncRemoval { try XCTUnwrap(a.devices.syncRemoval) }
 
     /// The Removes on the chain that A follows, each with its target.
     func removes(_ a: SyncServicesMac) async throws -> [SyncStatement] { try await chain(a).path.filter { $0.kind == .remove } }
 
-    /// `target` is off the list, by one Remove, and nothing is said about it any more.
+    /// `target` is off the list, by one Remove, and nothing but `states` is said about it any more.
     func assertItIsRemoved(_ target: SyncDigest, by a: SyncServicesMac, exposure: SyncStatement.Exposure = .lostOrOutOfControl,
-                           _ message: String = "", line: UInt = #line) async throws {
+                           saying states: [SyncDigest: SyncRemovalState] = [:], _ message: String = "", line: UInt = #line) async throws {
         try await until("it is removed: \(message)", line: line) {
-            try await !self.chain(a).state.isMember(target) && self.removal(a).states.isEmpty
+            try await !self.chain(a).state.isMember(target) && self.removal(a).states == states
         }
         let removes = try await removes(a).filter { $0.removes(target) }
         XCTAssertEqual(removes.count, 1, message, line: line)
         guard case .remove(_, exposure, _, _, _)? = removes.first?.body else { return XCTFail("another answer: \(message)", line: line) }
     }
+
+    /// The statement that set the key which A knows.
+    func recoveryKey(_ a: SyncServicesMac) async throws -> SyncDigest? { try await chain(a).state.recoveryKey?.statement }
 
     func assertOnePrompt(_ a: SyncServicesMac, _ message: String = "", line: UInt = #line) {
         XCTAssertEqual(a.script.authenticationReasons, [ManagementAuthenticationAction.removeSyncMac.reasonKey], message, line: line)
@@ -52,7 +56,7 @@ final class SyncRemovalTests: SyncServicesTestCase {
         XCTAssertEqual(try c.vault.syncBinding()?.state, .removed)
         XCTAssertEqual(try c.keptRows, kept)
         let names = server.records(in: Mac.libraryID).map(\.name)
-        _ = try c.vault.createTextCredential(.init(name: "SYNTHETIC-LATER", value: "synthetic-value"), using: .allow)
+        _ = try c.vault.createTextCredential(.init(name: "SYNTHETIC-LATER", value: "synthetic-value"), using: .accepted)
         _ = try? await c.coordinator.sendBatch()
         XCTAssertEqual(server.records(in: Mac.libraryID).map(\.name), names)
         // It names the Mac that removed it, also after a relaunch.
@@ -109,12 +113,15 @@ final class SyncRemovalTests: SyncServicesTestCase {
         let c = try await launch(on: macs[2]), ofA = try await XCTUnwrap(c.devices.syncRemoval).review(macs[0].admission)
         XCTAssertEqual(ofA.added.map(\.name), ["B"], "without the Mac that removes")
 
-        for (setter, key, last) in [(nil, .notSet, .withoutRecoveryKey), (0, .stays, .withRecoveryKey), (1, .goes, .withoutRecoveryKey)]
-            as [(Int?, SyncRemovalReview.RecoveryKey, SyncLastMember)] {
+        for (setter, last) in [(nil, .withoutRecoveryKey), (0, .withRecoveryKey), (1, .withoutRecoveryKey)] as [(Int?, SyncLastMember)] {
             try await closeServices()
             try await startOver()
             let macs = try await synced(["A", "B"])
-            if let setter { try await macs[setter].changeKey(.set) }
+            var key = SyncRemovalReview.RecoveryKey.notSet
+            if let setter {
+                let statement = try await macs[setter].changeKey(.set)
+                key = setter == 0 ? .stays(statement.digest) : .goes
+            }
             let a = try await launch(on: macs[0]), review = try await self.removal(a).review(macs[1].admission)
             XCTAssertEqual(review.recoveryKey, key, "\(String(describing: setter))")
             XCTAssertEqual(review.lastMember, last, "\(String(describing: setter))")
@@ -132,7 +139,7 @@ final class SyncRemovalTests: SyncServicesTestCase {
                 let macs = try await synced(["A", "B", "C"]), name = "\(setter.map { macs[$0].name } ?? "nobody"), clears: \(clears)"
                 if let setter { try await macs[setter].changeKey(.set) }
                 let a = try await launch(on: macs[0]), target = try macs[2].admission
-                try await removal(a).remove(target, exposure: .replacedOrReset, clearsRecoveryKey: clears)
+                try await removal(a).remove(target, exposure: .replacedOrReset, clearing: clears ? recoveryKey(a) : nil)
                 try await assertItIsRemoved(target, by: a, exposure: .replacedOrReset, name)
                 try await assertKeyChange(setter != nil && (clears || setter == 2) ? .clear : .keep, a, name)
                 let state = try await chain(a).state
@@ -141,7 +148,7 @@ final class SyncRemovalTests: SyncServicesTestCase {
         }
     }
 
-    private func assertKeyChange(_ expected: SyncStatement.RecoveryKeyChange, _ a: SyncServicesMac, _ message: String,
+    func assertKeyChange(_ expected: SyncStatement.RecoveryKeyChange, _ a: SyncServicesMac, _ message: String,
                                  line: UInt = #line) async throws {
         guard case .remove(_, _, _, _, let change)? = try await removes(a).last?.body else { return XCTFail("no Remove: \(message)", line: line) }
         XCTAssertEqual(change, expected, message, line: line)
@@ -159,7 +166,7 @@ final class SyncRemovalTests: SyncServicesTestCase {
                 if change != .set { try await macs[1].changeKey(.set) }
                 try await c.coordinator.refresh()
                 let a = try await launch(on: macs[0]), hold = a.hold(.send, at: .request)
-                try await removal(a).remove(target, exposure: .lostOrOutOfControl, clearsRecoveryKey: clears)
+                try await removal(a).remove(target, exposure: .lostOrOutOfControl, clearing: clears ? recoveryKey(a) : nil)
                 await hold.reached()
                 try await c.changeKey(change, seed: 6)
                 await hold.release()
@@ -168,6 +175,21 @@ final class SyncRemovalTests: SyncServicesTestCase {
                 assertOnePrompt(a, name)
             }
         }
+    }
+
+    /// Another member replaces the key that the person chose to clear, while the Remove is on its way. The new one stays.
+    func testAnotherKeyThanTheOneToClear() async throws {
+        let macs = try await synced(["A", "B", "C"]), target = try macs[2].admission
+        try await macs[1].changeKey(.set)
+        let a = try await launch(on: macs[0]), hold = a.hold(.send, at: .request)
+        try await removal(a).remove(target, exposure: .lostOrOutOfControl, clearing: recoveryKey(a))
+        await hold.reached()
+        let new = try await macs[1].changeKey(.replace, seed: 6)
+        await hold.release()
+        try await assertItIsRemoved(target, by: a)
+        try await assertKeyChange(.keep, a, "the new key")
+        let key = try await recoveryKey(a)
+        XCTAssertEqual(key, new.digest)
     }
 
     // MARK: Among other statements

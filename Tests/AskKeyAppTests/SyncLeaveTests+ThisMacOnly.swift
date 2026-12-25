@@ -83,7 +83,7 @@ extension SyncLeaveTests {
             let mark = c.mac.library.keys.deviceItems[.syncWriterMark]
             XCTAssertEqual(own.contains("SYNTHETIC-A = synthetic-value, allowed"), stop.cause != .frozen, name)
             c.script.authenticationResults = [.cancelled]
-            await assertThrows(SyncLeaveObstacle.notAuthenticated) { try await leaving.begin() }
+            await assertThrows(DeviceIdentityError.authenticationCancelled) { try await leaving.begin() }
             XCTAssertEqual(leaving.way, .onThisMacOnly(stop.cause), name)
 
             try await leaving.begin()
@@ -97,6 +97,74 @@ extension SyncLeaveTests {
             XCTAssertEqual(c.script.authenticationReasons, .init(repeating: ManagementAuthenticationAction.leaveSync.reasonKey, count: 2), name)
             XCTAssertEqual(c.mac.library.keys.deviceItems[.syncWriterMark], stop.cause == .counterMarkRefused ? nil : mark, name)
             XCTAssertFalse(SessionPolicy.isIdleExpiryHeld, name)
+        }
+    }
+
+    /// The only member leaves no entry anywhere, also where no coordinator runs that could say so.
+    func testTheOnlyMemberLeavesNoEntry() async throws {
+        for account in [CloudKitAccountState.noAccount, .available(userRecordName: Self.other)] {
+            try await closeServices()
+            try await startOver()
+            let a = try await launch(on: synced(["A"])[0]), leaving = try leaving(a)
+            a.mac.backend.accountState = account
+            await a.devices.accountMayHaveChanged()
+            try await until("sync cannot go on") { if case .onThisMacOnly = leaving.way { true } else { false } }
+            XCTAssertNil(a.sync.running)
+            let review = await leaving.review()
+            XCTAssertFalse(review.leavesEntry)
+            try await leaving.begin()
+            XCTAssertEqual(leaving.state, .endedOnThisMac(leavesEntry: false))
+        }
+    }
+
+    /// The library is gone, and then there is no connection either. It stays gone until a fetch succeeds.
+    func testALibraryThatIsGoneWithoutAConnection() async throws {
+        let (c, _) = try await launched(), leaving = try leaving(c)
+        for error in [SyncTransportError.zoneMissing, .networkUnavailable, .timedOut] {
+            c.log.fetchError = error
+            c.mac.clock.advance(by: 3_600)
+            let count = c.log.count(.fetch)
+            c.devices.screenDidUnlockOrWake()
+            try await until("it has asked: \(error)") { c.log.count(.fetch) > count }
+            await settle(c)
+            XCTAssertEqual(leaving.way, .onThisMacOnly(.libraryGone), "\(error)")
+        }
+        c.log.fetchError = nil
+        c.mac.clock.advance(by: 3_600)
+        let count = c.log.count(.returned)
+        c.devices.screenDidUnlockOrWake()
+        try await until("it has asked") { c.log.count(.returned) > count }
+        await settle(c)
+        XCTAssertEqual(leaving.way, .leave, "\(c.state)")
+    }
+
+    /// The account is back while the system asks, so a Leave could go now. The person has confirmed an end on this Mac only, and
+    /// gets that one, also with a second try.
+    func testAnAccountThatComesBackMeanwhile() async throws {
+        let stop = try XCTUnwrap(cases.first { $0.cause == .noAccount })
+        for isStored in [true, false] {
+            let (c, _) = try await stopped(stop), leaving = try leaving(c), before = statements, name = "stored: \(isStored)"
+            c.script.duringAuthentication = {
+                c.mac.backend.accountState = .available(userRecordName: Mac.account)
+                await c.devices.accountMayHaveChanged()
+                c.mac.clock.advance(by: 120)
+                for _ in 0..<2_000 where leaving.way != .leave { try? await Task.sleep(for: .milliseconds(5)) }
+                guard !isStored else { return }
+                try? c.mac.execute("CREATE TRIGGER synthetic BEFORE INSERT ON sync_state BEGIN SELECT RAISE(ABORT, 'synthetic'); END")
+            }
+            try await leaving.begin()
+            XCTAssertNotNil(c.sync.running, name)
+            if !isStored {
+                XCTAssertEqual(leaving.way, .leave, name)
+                XCTAssertEqual(leaving.state, .stopped(.failed(.other)), name)
+                try c.mac.execute("DROP TRIGGER synthetic")
+                leaving.tryAgain()
+                try await until("it has tried again: \(name)") { leaving.state != .stopped(.failed(.other)) }
+            }
+            XCTAssertEqual(leaving.state, .endedOnThisMac(leavesEntry: true), name)
+            await settle(c)
+            XCTAssertEqual(statements, before, name)
+            assertOnePrompt(c, name)
         }
     }
 

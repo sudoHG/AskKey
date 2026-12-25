@@ -59,6 +59,58 @@ extension SyncLeaveTests {
         XCTAssertNotEqual(try others[0].keptHead(c.mac.admission), head)
     }
 
+    /// The Leave of a flow that has ended is stored, and this Mac has gone on sending, but its next head still waits for its
+    /// minute. The next Leave names a new head, or the others would hold back what the old one does not name.
+    func testALeaveThatIsOlderThanAChange() async throws {
+        let (c, others) = try await launched(), leaving = try leaving(c)
+        c.log.onSend { $0.hasStatement ? .init(error: .timedOut, isSaved: false) : nil }
+        try await leaving.begin()
+        try await until("it has stopped") { leaving.state == .stopped(.failed(.timedOut)) }
+        let first = try leave(c), head = try heads(c)
+        c.log.onSend(nil)
+        leaving.cancel()
+        try c.mac.change("SYNTHETIC-C", to: "synthetic-edit")
+        try await rest(c, "the change is there")
+        XCTAssertEqual(try c.mac.stored, first.bytes)
+        XCTAssertEqual(try heads(c), head)
+        try await leaving.begin()
+        let all = Self.withC("synthetic-edit")
+        try await assertItHasLeft(c, others, own: all, theirs: all, prompts: 2)
+        XCTAssertFalse(statements.contains(first.recordName.text))
+    }
+
+    /// The gate has closed and opened while the flow was stopped, and what the Leave held back has gone ahead of it. The consent
+    /// has signed one Leave after this statement and signs no other, so the person is asked again, and may decline.
+    func testATryThatNeedsAnotherConsent() async throws {
+        for consents in [true, false] {
+            try await closeServices()
+            try await startOver()
+            let (c, others) = try await launched(), leaving = try leaving(c), before = statements, name = "consents: \(consents)"
+            c.log.onSend { $0.hasStatement ? .init(error: .timedOut, isSaved: false) : nil }
+            try await leaving.begin()
+            try await until("it has stopped: \(name)") { leaving.state == .stopped(.failed(.timedOut)) }
+            c.log.onSend(nil)
+            c.mac.backend.signalAccountChange()
+            try await rest(c, "another coordinator runs: \(name)", made: 2)
+            try c.mac.change("SYNTHETIC-C", to: "synthetic-edit")
+            try await rest(c, "the change is there: \(name)", made: 2)
+            XCTAssertEqual(leaving.state, .stopped(.failed(.timedOut)), name)
+            if !consents { c.script.authenticationResults = [.cancelled] }
+            leaving.tryAgain()
+            if consents {
+                let all = Self.withC("synthetic-edit")
+                try await assertItHasLeft(c, others, own: all, theirs: all, prompts: 2, name)
+            } else {
+                try await until("the flow has ended: \(name)") { leaving.state == .idle }
+                await settle(c)
+                XCTAssertTrue(c.isRunning, name)
+                XCTAssertEqual(statements, before, name)
+                assertPrompts(2, c, name)
+            }
+            XCTAssertFalse(SessionPolicy.isIdleExpiryHeld, name)
+        }
+    }
+
     /// The head cannot be saved, so no Leave is signed: without one, the others would hold back what this Mac wrote last.
     func testAHeadThatCannotBeSaved() async throws {
         for error in [SyncTransportError.networkUnavailable, .other, .timedOut] {
@@ -92,6 +144,75 @@ extension SyncLeaveTests {
         assertOnePrompt(c)
     }
 
+    /// The answer to the Leave is lost, and a fetch finds it on the chain, or that another Mac has removed this one. The flow
+    /// ends by itself, and with it whatever it held.
+    func testAFetchThatEndsTheFlow() async throws {
+        for isRemoved in [false, true] {
+            try await closeServices()
+            try await startOver()
+            let (c, others) = try await launched(), leaving = try leaving(c), name = "removed: \(isRemoved)"
+            c.log.onSend { $0.hasStatement ? .init(error: .timedOut, isSaved: !isRemoved) : nil }
+            try await leaving.begin()
+            try await until("it has stopped: \(name)") { leaving.state == .stopped(.failed(.timedOut)) }
+            c.log.onSend(nil)
+            if isRemoved { try await others[0].coordinator.remove(SyncRemovalOrder(target: c.mac.admission, exposure: .replacedOrReset)) }
+            c.devices.screenDidUnlockOrWake()
+            try await until("the flow has ended: \(name)") { leaving.state == (isRemoved ? .idle : .left) }
+            XCTAssertEqual(c.state, .ended(isRemoved ? .removed : .left), name)
+            assertOnePrompt(c, name)
+        }
+    }
+
+    /// A flow that has stopped waits for the person, who may be gone, so it keeps the session open no longer. The next try does.
+    func testAStoppedFlowLetsTheSessionGo() async throws {
+        let (c, others) = try await launched(), leaving = try leaving(c)
+        c.log.onSend { $0.hasStatement ? .init(error: .timedOut, isSaved: false) : nil }
+        try await leaving.begin()
+        XCTAssertTrue(SessionPolicy.isIdleExpiryHeld)
+        try await until("it has stopped") { leaving.state == .stopped(.failed(.timedOut)) }
+        XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
+        c.log.onSend(nil)
+        leaving.tryAgain()
+        XCTAssertTrue(SessionPolicy.isIdleExpiryHeld)
+        try await assertItHasLeft(c, others)
+        XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
+    }
+
+    /// The session has ended by then, and nobody has told the flow yet.
+    func testATryAfterTheSession() async throws {
+        for endsHere in [false, true] {
+            try await closeServices()
+            try await startOver()
+            let (c, _) = try await launched(), leaving = try leaving(c), before = statements
+            c.log.onSend { $0.hasStatement ? .init(error: .timedOut, isSaved: false) : nil }
+            try await leaving.begin()
+            try await until("it has stopped") { leaving.state == .stopped(.failed(.timedOut)) }
+            c.log.onSend(nil)
+            c.mac.vault.endManagementSession()
+            if endsHere { await leaving.endOnThisMac() } else { leaving.tryAgain() }
+            XCTAssertEqual(leaving.state, .idle)
+            await settle(c)
+            XCTAssertTrue(c.isRunning)
+            XCTAssertEqual(statements, before)
+        }
+    }
+
+    /// Ending it on this Mac fails, because nothing can be stored. The consent stands, so the Leave can still go.
+    func testAnEndThatCannotBeStored() async throws {
+        let (c, others) = try await launched(), leaving = try leaving(c)
+        c.log.onSend { $0.hasStatement ? .init(error: .timedOut, isSaved: false) : nil }
+        try await leaving.begin()
+        try await until("it has stopped") { leaving.state == .stopped(.failed(.timedOut)) }
+        c.log.onSend(nil)
+        try c.mac.execute("CREATE TRIGGER synthetic BEFORE INSERT ON sync_state BEGIN SELECT RAISE(ABORT, 'synthetic'); END")
+        await leaving.endOnThisMac()
+        XCTAssertEqual(leaving.state, .stopped(.failed(.other)))
+        try c.mac.execute("DROP TRIGGER synthetic")
+        XCTAssertEqual(try c.mac.vault.syncBinding()?.isMember, true)
+        leaving.tryAgain()
+        try await assertItHasLeft(c, others)
+    }
+
     // MARK: The flow ends
 
     /// The window closes, or the session ends, while the Leave waits for a second try. It is not sent any more, and this Mac
@@ -119,7 +240,7 @@ extension SyncLeaveTests {
                     try await until("it has left: \(name)") { c.state == .ended(.left) }
                     continue
                 }
-                try c.mac.vault.beginManagementSession(using: .allow)
+                try c.mac.vault.beginManagementSession(using: .accepted)
                 try c.mac.change("SYNTHETIC-C", to: "synthetic-edit")
                 c.mac.clock.advance(by: 60)
                 c.devices.screenDidUnlockOrWake()
@@ -211,11 +332,15 @@ extension SyncLeaveTests {
     func testAPromptWithoutAnAnswer() async throws {
         let (c, _) = try await launched(), leaving = try leaving(c), before = statements
         c.script.authenticationResults = [.cancelled, .failed]
-        for _ in 0..<2 { await assertThrows(SyncLeaveObstacle.notAuthenticated) { try await leaving.begin() } }
+        await assertThrows(DeviceIdentityError.authenticationCancelled) { try await leaving.begin() }
+        await assertThrows(DeviceIdentityError.authenticationFailed) { try await leaving.begin() }
         c.script.duringAuthentication = { leaving.cancel() }
-        await assertThrows(SyncLeaveObstacle.notAuthenticated) { try await leaving.begin() }
+        await assertThrows(DeviceIdentityError.authenticationCancelled) { try await leaving.begin() }
         c.script.duringAuthentication = { c.mac.vault.endManagementSession() }
-        await assertThrows(SyncLeaveObstacle.notAuthenticated) { try await leaving.begin() }
+        do {
+            try await leaving.begin()
+            XCTFail("it began without a session")
+        } catch {}
         await settle(c)
         XCTAssertEqual(leaving.state, .idle)
         XCTAssertNil(try c.mac.stored)

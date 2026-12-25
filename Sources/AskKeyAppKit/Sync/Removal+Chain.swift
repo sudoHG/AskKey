@@ -6,7 +6,9 @@ import Foundation
 struct SyncRemovalOrder: Equatable, Sendable {
     /// What becomes of the recovery key, where the chain leaves a choice.
     enum KeyChoice: Equatable, Sendable {
-        case keep, clear
+        case keep
+        /// Clears the key that this statement had set, which the person saw. One set since stays.
+        case clear(SyncDigest)
         /// A statement that was stored at this position clears the key: the person chose that, or the chain demanded it. It
         /// is about the key that stood then, so one set since stays.
         case clearSet(before: UInt32)
@@ -15,10 +17,15 @@ struct SyncRemovalOrder: Equatable, Sendable {
     let target: SyncDigest
     let exposure: SyncStatement.Exposure
     var recoveryKey = KeyChoice.keep
+    /// It was to replace the recovery key, and that is not possible any more.
+    var hasLostNewKey = false
 }
 
-/// The permit ended, or the coordinator stopped, before the Remove was on the chain or had failed. It goes on.
-struct SyncRemovalInterrupted: Error, Equatable {}
+/// The Remove is neither on the chain nor has it failed, and goes on: the permit ended or the coordinator stopped, or, where
+/// nobody waits for it, there was no connection.
+struct SyncRemovalInterrupted: Error, Equatable {
+    var reason = SyncTransportError.stalePermit
+}
 
 /// The Remove (credential-sync spec → Membership statements → Appending; Removal, leaving, erase and reset). It needs no
 /// approval signature, so a stored one can go on without the person: after a relaunch, and when the chain has moved. What
@@ -27,32 +34,32 @@ struct SyncRemovalInterrupted: Error, Equatable {}
 extension SyncCoordinator {
     func remove(_ order: SyncRemovalOrder) async throws {
         makeRoom(for: .statement, readsItself: true)
-        try await serialized { (turn: borrowing Turn) in try await self.remove(order, turn) }
+        do {
+            try await serialized { (turn: borrowing Turn) in try await self.remove(order, turn) }
+        } catch SyncTransportError.stalePermit {
+            // The gate closed while it waited for its turn.
+            throw SyncRemovalInterrupted()
+        }
     }
 
     /// The same as a step of an operation that has the turn. It throws `SyncRemovalInterrupted` while it may still go on, and
-    /// anything else once nothing sends it any more.
-    func remove(_ order: SyncRemovalOrder, _ turn: borrowing Turn) async throws {
+    /// anything else once nothing sends it any more. `isAgain`: nobody waits for it, so what passes by itself does not end it.
+    private func remove(_ order: SyncRemovalOrder, isAgain: Bool = false, _ turn: borrowing Turn) async throws {
         do {
             // This one's statement would take the place of another one that was interrupted.
-            if try interruptedRemoval()?.target != order.target { await resumeRemoval(turn) }
+            if try interruptedRemoval()?.target != order.target { try await resumeRemoval(turn) }
             try await send(turn, nil)
-            var isRotated = false
-            while pass?.chain.state.isMember(order.target) != false {
-                do {
-                    try await appendNext(turn) { try $0.draft(for: order, in: self.vault) }
-                } catch SyncChainViolation.leavePending {
-                    // The person waits, so its Rotate waits for nothing that the leaver's last head names.
-                    try await rotateForLeaves(turn)
-                    isRotated = true
-                }
+            if pass?.chain.state.isMember(order.target) != false {
+                try await appendAfterLeaves(turn) { try $0.draft(for: order, in: self.vault) }
             }
             // Another member was faster, and nothing else would let go of this one's.
             if let stored = try storedAppend?.statement, stored.removes(order.target) { try drop(turn) }
-            if isRotated { applyStaged(turn) }
         } catch {
             // Whatever the call says: another member may have removed it too, or an answer was lost.
             if pass?.chain.state.isMember(order.target) == false { return }
+            if isAgain, let reason = error as? SyncTransportError, reason.passes, try interruptedRemoval()?.target == order.target {
+                throw SyncRemovalInterrupted(reason: reason)
+            }
             do {
                 try turn.checked {
                     guard let stored = try storedAppend?.statement, stored.removes(order.target) else { return }
@@ -61,13 +68,6 @@ extension SyncCoordinator {
             } catch { throw SyncRemovalInterrupted() }
             throw error
         }
-    }
-
-    /// Appends the Rotate that pending Leaves wait for, at once. Another member's may be there already.
-    func rotateForLeaves(_ turn: borrowing Turn) async throws {
-        do {
-            try await appendNext(turn) { $0.chain.state.pendingLeaves.isEmpty ? nil : try $0.draft(for: .rotate, in: self.vault) }
-        } catch SyncCoordinatorError.changeNoLongerApplies where pass?.update.ended == nil {}
     }
 
     /// The stored Remove of which nobody was told that it failed. One that replaces the recovery key ends with its flow.
@@ -82,16 +82,29 @@ extension SyncCoordinator {
     }
 
     /// Goes on with what a quit, a crash or a closed gate interrupted: after a complete read, and before anything else is
-    /// appended. A failure is told by its own flow (`takeFailedRemoval`), and not by the caller, whom it does not stop.
-    func resumeRemoval(_ turn: borrowing Turn) async {
+    /// appended, which would take its place. So it throws why it still waits. A failure is told by its own flow
+    /// (`takeFailedRemoval`), and not by the caller, whom it does not stop.
+    func resumeRemoval(_ turn: borrowing Turn) async throws {
         guard let order = try? interruptedRemoval() else { return }
-        do { try await remove(order, turn) } catch is SyncRemovalInterrupted {} catch { failedRemoval = (order.target, error) }
+        do { try await remove(order, isAgain: true, turn) } catch let interrupted as SyncRemovalInterrupted {
+            throw interrupted.reason
+        } catch { failedRemoval = (order.target, error) }
     }
 
     /// Hands over the failure of one that was gone on with here, once.
     func takeFailedRemoval() -> (target: SyncDigest, error: any Error)? {
         defer { failedRemoval = nil }
         return failedRemoval
+    }
+}
+
+private extension SyncTransportError {
+    /// It is over sooner or later, and says nothing about what was tried.
+    var passes: Bool {
+        switch self {
+        case .networkUnavailable, .timedOut, .rateLimited: true
+        default: false
+        }
     }
 }
 
@@ -118,7 +131,7 @@ extension SyncChainPass {
         if key.setter == order.target { return .clear }
         switch order.recoveryKey {
         case .keep: return .keep
-        case .clear: return .clear
+        case .clear(let statement): return key.statement == statement ? .clear : .keep
         case .clearSet(let position):
             return chain.path.contains { $0.digest == key.statement && $0.position < position } ? .clear : .keep
         }

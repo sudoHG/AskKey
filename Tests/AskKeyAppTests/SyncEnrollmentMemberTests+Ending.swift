@@ -292,6 +292,33 @@ extension SyncEnrollmentMemberTests {
         }
     }
 
+    /// Sync ends on this Mac alone while an Add still waits. The enrollment ends with it, and this Mac can begin anew.
+    func testSyncThatEndsHereMeanwhile() async throws {
+        for opens in [true, false] {
+            let (a, b) = try await pair(.member, others: ["C"]), c = macs[1], leaving = try XCTUnwrap(a.devices.syncLeaving)
+            let name = "the binding opens: \(opens)"
+            try await confirm(a, b)
+            try await c.coordinator.refresh()
+            insert(try await c.head(digest: Mac.digest("synthetic")))
+            try await take(a)
+            try await until("it waits: \(name)") { a.enrollment.state == .adding("B", waitingFor: .library(.frozen)) }
+            if opens { a.devices.screenDidUnlockOrWake() } else {
+                try a.mac.vault.store.writeSyncTables { try $0.setState(.binding, Data([0])) }
+                a.sync.compare()
+            }
+            try await until("sync cannot go on: \(name)") { leaving.way == .onThisMacOnly(opens ? .frozen : .unreadable) }
+            try await leaving.begin()
+            XCTAssertEqual(leaving.state, .endedOnThisMac(leavesEntry: true), name)
+            try await until("nothing is left of it: \(name)") { a.enrollment.state == .idle }
+            XCTAssertNil(try a.mac.vault.store.readSyncTables { try $0.state(.enrollment) }, name)
+            a.mac.clock.advance(by: 120)
+            await a.enrollment.start()
+            XCTAssertEqual(a.enrollment.state, .pairing, name)
+            await a.enrollment.cancel()
+            XCTAssertFalse(SessionPolicy.isIdleExpiryHeld, name)
+        }
+    }
+
     /// A freeze says that this Mac does not see all of the chain. An Add that it has signed may be on what is kept from it.
     func testAFreezeKeepsWhatWasSigned() async throws {
         let (a, _, result) = try await stopped(stops[4], .member, others: ["C"]), c = macs[1], signed = a.approvals
