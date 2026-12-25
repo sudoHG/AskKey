@@ -68,7 +68,7 @@ struct SyncSettingsPresentation: Equatable {
     // MARK: In no library
 
     private static func outsideLibrary(_ values: SyncSettingsValues) -> [Row] {
-        let intro = Row.intro(appLocalized("Keep the same credentials on your Macs. Each needs macOS 26 and the same Apple Account."))
+        let intro = Row.intro(appLocalized("Keep the same credentials on your Macs. Each needs macOS 26 or later and the same Apple Account."))
         if let begun = values.begun, begun.step != .joining(.cancelled) {
             // Nothing here tries again by itself, so **Continue** is on whatever stops it.
             return [intro, row(begun, isMember: false, isStopped: false)]

@@ -46,7 +46,7 @@ final class SyncPresentationTests: AskKeyAppTestCase {
     }
 
     func testAMacInNoLibraryMayBeginWhereverAPhoneCouldBePaired() {
-        let intro = Row.intro("Keep the same credentials on your Macs. Each needs macOS 26 and the same Apple Account.")
+        let intro = Row.intro("Keep the same credentials on your Macs. Each needs macOS 26 or later and the same Apple Account.")
         for state in [SyncServicesState.noLibrary, .ended(.left)] {
             XCTAssertEqual(rows(States.values(state)), [intro, .start(isEnabled: true)])
         }

@@ -201,12 +201,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Sync!!]" } }
       }
     },
-    "Keep the same credentials on your Macs. Each needs macOS 26 and the same Apple Account.": {
+    "Keep the same credentials on your Macs. Each needs macOS 26 or later and the same Apple Account.": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Keep the same credentials on your Macs. Each needs macOS 26 and the same Apple Account." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "让你的几台 Mac 使用同一套凭证。每台都需要 macOS 26，并登录同一个 Apple 账户。" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Keep the same credentials on your Macs. Each needs macOS 26 and the same Apple Account.!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Keep the same credentials on your Macs. Each needs macOS 26 or later and the same Apple Account." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "让你的几台 Mac 使用同一套凭证。每台都需要 macOS 26 或更高版本，并登录同一个 Apple 账户。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Keep the same credentials on your Macs. Each needs macOS 26 or later and the same Apple Account.!!]" } }
       }
     },
     "Add a Mac to Sync…": {

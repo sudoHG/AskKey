@@ -630,7 +630,7 @@ The Devices section gains a Sync group, and the first-run page gains **Join a Sy
 | Key | English | 简体中文 |
 |---|---|---|
 | section | Sync | 同步 |
-| intro | Keep the same credentials on your Macs. Each needs macOS 26 and the same Apple Account. | 让你的几台 Mac 使用同一套凭证。每台都需要 macOS 26，并登录同一个 Apple 账户。 |
+| intro | Keep the same credentials on your Macs. Each needs macOS 26 or later and the same Apple Account. | 让你的几台 Mac 使用同一套凭证。每台都需要 macOS 26 或更高版本，并登录同一个 Apple 账户。 |
 | buttons (also on the first-run page, without Add) | Add a Mac to Sync… · Join a Synced Library… · Restore from iCloud… | 添加 Mac… · 加入同步凭证库… · 从 iCloud 恢复… |
 | status | Synced %@ · %lld changes waiting to send · Still receiving changes: the connection is slow. · Getting the library… | 上次同步：%@ · %lld 项更改待发送 · 网速较慢，仍在接收更改。· 正在获取凭证库… |
 | member row | %1$@ · This Mac · Added by %2$@ on %3$@ · Not updated yet | %1$@ · 本机 · 由 %2$@ 于 %3$@ 添加 · 尚未更新 |
