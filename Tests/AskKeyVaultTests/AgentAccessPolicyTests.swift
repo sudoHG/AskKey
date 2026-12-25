@@ -316,10 +316,10 @@ final class AgentAccessPolicyTests: XCTestCase {
         XCTAssertNil(library.keys.policy)
     }
 
-    func testLocalEraseDeletesPolicyItemAndVaultKey() throws {
+    func testLocalEraseDeletesPolicyItemAndVaultKey() async throws {
         let library = try makeLibrary()
         try library.vault.beginManagementSession(using: .allow)
-        try library.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow)
+        try await library.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow)
         XCTAssertNil(library.keys.policy)
         XCTAssertNil(library.keys.appKey)
         XCTAssertEqual(library.keys.policyDeletes, 1)

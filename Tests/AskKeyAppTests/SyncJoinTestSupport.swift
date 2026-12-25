@@ -57,6 +57,16 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
         try keepLibrary()
     }
 
+    /// A and B are members of one library, with a credential each.
+    func startAsMembers() async throws {
+        try await closeServices()
+        try await startOver()
+        (enrollment, enrolled, verified) = (nil, nil, nil)
+        let macs = try await synced(["A", "B"])
+        (a, b) = (try await launch(on: macs[0]), try await launch(on: macs[1]))
+        try keepLibrary()
+    }
+
     /// B's library as it is now is what a join leaves alone.
     func keepLibrary() throws { library = try ownRows() }
 

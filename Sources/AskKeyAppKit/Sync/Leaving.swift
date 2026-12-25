@@ -181,7 +181,7 @@ final class SyncLeaving {
         }
     }
 
-    private static func cause(_ status: SyncStatus) -> SyncLeaveCause? {
+    static func cause(_ status: SyncStatus) -> SyncLeaveCause? {
         if status.fetchFailure == .zoneMissing { return .libraryGone }
         if status.needsNewerVersion { return .needsNewerVersion }
         if status.freeze != nil, status.freeze != .fork { return .frozen }

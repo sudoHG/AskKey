@@ -66,6 +66,12 @@ public enum LocalVaultEraseLanguage: Sendable {
     }
 }
 
+/// The owner has confirmed a local erase: the system authentication and the
+/// typed word were right, and nothing refuses it any more.
+public struct LocalVaultEraseConfirmation: Sendable {
+    fileprivate init() {}
+}
+
 /// Runs and recovers a local erase. The journal records each checkpoint;
 /// recovery acts on a checkpoint that leads to deleting data or the App key
 /// only when the App sealed it under the current App key, so another process
@@ -94,12 +100,24 @@ public final class LocalVaultEraseCoordinator: @unchecked Sendable {
         language: LocalVaultEraseLanguage,
         using authenticator: ManagementAuthenticator
     ) throws {
+        try erase(confirm(confirmation, language: language, using: authenticator))
+    }
+
+    func confirm(
+        _ confirmation: String,
+        language: LocalVaultEraseLanguage,
+        using authenticator: ManagementAuthenticator
+    ) throws -> LocalVaultEraseConfirmation {
         guard authenticator.confirm(reason: Self.authenticationReason) else {
             throw LocalVaultEraseError.authenticationRequired
         }
         guard confirmation == language.confirmationText else {
             throw LocalVaultEraseError.confirmationMismatch
         }
+        return LocalVaultEraseConfirmation()
+    }
+
+    func erase(_: LocalVaultEraseConfirmation) throws {
         lock.lock()
         defer { lock.unlock() }
         try startErase()
@@ -113,12 +131,7 @@ public final class LocalVaultEraseCoordinator: @unchecked Sendable {
         language: LocalVaultEraseLanguage,
         using authenticator: ManagementAuthenticator
     ) throws {
-        guard authenticator.confirm(reason: Self.authenticationReason) else {
-            throw LocalVaultEraseError.authenticationRequired
-        }
-        guard confirmation == language.confirmationText else {
-            throw LocalVaultEraseError.confirmationMismatch
-        }
+        _ = try confirm(confirmation, language: language, using: authenticator)
         lock.lock()
         defer { lock.unlock() }
         do {

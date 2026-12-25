@@ -322,11 +322,16 @@ struct FrozenSettingsPage: View {
                     .font(Theme.Fonts.mono)
                     .frame(maxWidth: 200)
                 Spacer()
+                if vault.isErasingLocalLibrary {
+                    ProgressView()
+                        .controlSize(.small)
+                }
                 Button(appLocalized("Cancel")) {
                     showingErase = false
                     eraseWord = ""
                 }
                 .buttonStyle(.secondaryAction)
+                .disabled(vault.isErasingLocalLibrary)
                 Button(appLocalized("Authenticate and Erase"), role: .destructive) {
                     Task {
                         _ = await vault.eraseLocalLibrary(
@@ -336,7 +341,7 @@ struct FrozenSettingsPage: View {
                 }
                 .buttonStyle(FrozenDangerButtonStyle())
                 .disabled(
-                    !FrozenEraseConfirmationPresentation.accepts(eraseWord)
+                    vault.isErasingLocalLibrary || !FrozenEraseConfirmationPresentation.accepts(eraseWord)
                 )
             }
         }

@@ -57,7 +57,7 @@ final class SyncServicesTests: SyncServicesTestCase {
         b.devices.identityBecameUnusable()
         let isReset = await b.devices.resetIdentity()
         XCTAssertTrue(isReset)
-        try b.erase()
+        try await b.erase()
         await settle(b)
         XCTAssertEqual(b.state, .undetermined)
         XCTAssertEqual(b.log.events, [])
@@ -81,7 +81,7 @@ final class SyncServicesTests: SyncServicesTestCase {
             ("a purge", { XCTAssertEqual(try b.mac.vault.purgeExpiredRecycledCredentials().count, 1) }),
             ("a change of the account", { backend.signalAccountChange() }),
             ("a check", { await b.devices.devicesOpened() }),
-            ("an erase", { try b.erase() })
+            ("an erase", { try await b.erase() })
         ]
         for (name, step) in steps {
             try await step()

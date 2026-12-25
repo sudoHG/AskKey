@@ -2,6 +2,7 @@ import XCTest
 import CryptoKit
 import AskKeyBroker
 import AskKeyDevices
+import os
 @testable import AskKeyVault
 
 final class LocalVaultLifecycleTests: XCTestCase {
@@ -335,7 +336,7 @@ final class LocalVaultLifecycleTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
     }
 
-    func testEraseDeletesTheSyncTablesWithTheLibraryAndBothSyncKeychainValues() throws {
+    func testEraseDeletesTheSyncTablesWithTheLibraryAndBothSyncKeychainValues() async throws {
         let library = try AgentAccessPolicyLibrary()
         defer { try? library.close() }
         try library.vault.beginManagementSession(using: .allow)
@@ -344,12 +345,53 @@ final class LocalVaultLifecycleTests: XCTestCase {
         try library.vault.saveSyncWriterMark(.init(deviceID: try XCTUnwrap(DeviceID(rawValue: Data(count: 16))), mark: 1))
         XCTAssertNotNil(library.keys.deviceItems[.syncWriterMark])
 
-        try library.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow)
+        try await library.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow)
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: library.paths.directory.path))
         XCTAssertNil(library.keys.deviceItems[.syncWriterMark])
         XCTAssertNil(library.keys.deviceItems[.syncAllowRemote])
         XCTAssertNil(library.keys.appKey)
+    }
+
+    /// What an erase waits for comes after everything that can refuse it and before its first step. From there on it goes on,
+    /// also once the management session has ended. Going on with an interrupted one waits for nothing.
+    @MainActor
+    func testTheFarewellComesBetweenTheConfirmationAndTheFirstStep() async throws {
+        let library = try AgentAccessPolicyLibrary(), vault = library.vault
+        defer { try? library.close() }
+        let steps = OSAllocatedUnfairLock(initialState: [String]())
+        try vault.beginManagementSession(using: .allow)
+        vault.setDeviceServicesStopHandler { steps.withLock { $0.append("stop") } }
+        vault.setLocalEraseFarewell { _ in
+            steps.withLock { $0.append("farewell") }
+            XCTAssertFalse(vault.hasUnfinishedLocalErase())
+            XCTAssertFalse(FileManager.default.fileExists(atPath: vault.localEraseJournalURL.path))
+            await Task.yield()
+            vault.endManagementSession()
+        }
+        func refusal(_ word: String, _ authenticator: ManagementAuthenticator) async -> (any Error)? {
+            do {
+                try await vault.eraseLocalLibrary(confirmation: word, language: .english, using: authenticator)
+                return nil
+            } catch { return error }
+        }
+        let denied = await refusal("ERASE", ManagementAuthenticator { _ in false }), mistyped = await refusal("erase", .allow)
+        XCTAssertEqual(denied as? LocalVaultEraseError, .authenticationRequired)
+        XCTAssertEqual(mistyped as? LocalVaultEraseError, .confirmationMismatch)
+        vault.endManagementSession()
+        let locked = await refusal("ERASE", .allow)
+        guard case .managementAuthenticationRequired? = locked as? VaultError else { return XCTFail("\(String(describing: locked))") }
+        XCTAssertEqual(steps.withLock { $0 }, [])
+        XCTAssertNotNil(library.keys.appKey)
+
+        try vault.beginManagementSession(using: .allow)
+        let error = await refusal("ERASE", .allow)
+        XCTAssertNil(error)
+        XCTAssertEqual(steps.withLock { $0 }, ["farewell", "stop"])
+        XCTAssertNil(library.keys.appKey)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: library.paths.directory.path))
+        try vault.recoverInterruptedLocalErase()
+        XCTAssertEqual(steps.withLock { $0 }, ["farewell", "stop"])
     }
 
     func testVaultQuiescingCancelsRequestsAndCleansDeliveriesBeforeBackupAndKeySteps() throws {

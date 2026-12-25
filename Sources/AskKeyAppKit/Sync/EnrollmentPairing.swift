@@ -12,7 +12,7 @@ enum SyncEnrollmentRefusal: Error, Equatable, Sendable {
     case unfinished
     /// What is stored about the library or the enrollment does not open.
     case unreadable
-    /// This Mac is a member of a library, so it joins no other one.
+    /// This Mac is a member of a library, so it joins no other one as long as that is in iCloud.
     case inLibrary
 
     /// Reads what is stored about the library or the enrollment, and refuses if that does not open.
@@ -176,7 +176,8 @@ extension DeviceCoordinator {
         guard syncPairing == nil, syncRestore == nil else { throw SyncEnrollmentRefusal.enrollmentOpen }
         try SyncEnrollmentRefusal.reading {
             if try vault.requireReadableSyncBinding()?.state == .joining { throw SyncEnrollmentRefusal.unfinished }
-            if try vault.syncEnrollment() != nil { throw SyncEnrollmentRefusal.enrollmentOpen }
+            // One in a library that is gone ends with its binding.
+            if try vault.syncEnrollment() != nil, sync?.goneBinding == nil { throw SyncEnrollmentRefusal.enrollmentOpen }
         }
         let pairing = SyncEnrollmentPairing(self)
         syncPairing = pairing

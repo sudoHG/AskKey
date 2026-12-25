@@ -55,9 +55,12 @@ public struct DeviceInboxState: Codable, Equatable, Sendable {
     }
 }
 
+public typealias LocalVaultEraseFarewell = @MainActor @Sendable (LocalVaultEraseConfirmation) async -> Void
+
 /// What the Vault keeps in memory for the device services: the storage
 /// epoch, the epoch's only list registry, the pairing authorization, and the
-/// handler that stops the services before a local erase.
+/// handlers that say goodbye to a synced library and stop the services before
+/// a local erase.
 final class VaultDeviceState: @unchecked Sendable {
     let access: DeviceUpgradeAccess
 
@@ -70,6 +73,7 @@ final class VaultDeviceState: @unchecked Sendable {
     private var registry: (epoch: UInt64, value: PairedDeviceRegistry)?
     private var authorizedPeer: DeviceID?
     private var stopHandler: (@Sendable () -> Void)?
+    private var farewell: LocalVaultEraseFarewell?
     private var purgeHandler: (@Sendable () -> Void)?
     let syncChanges = SyncChangeNotice()
 
@@ -80,6 +84,10 @@ final class VaultDeviceState: @unchecked Sendable {
     var currentEpoch: UInt64 { access.storageGeneration }
 
     func setStopHandler(_ handler: (@Sendable () -> Void)?) { withLock { stopHandler = handler } }
+    var eraseFarewell: LocalVaultEraseFarewell? {
+        get { withLock { farewell } }
+        set { withLock { farewell = newValue } }
+    }
     func setPurgeHandler(_ handler: @escaping @Sendable () -> Void) { withLock { purgeHandler = handler } }
     func askForPurge() { withLock { purgeHandler }?() }
 
@@ -242,6 +250,12 @@ extension Vault {
     /// local erase calls it before it deletes anything.
     public func setDeviceServicesStopHandler(_ handler: (@Sendable () -> Void)?) {
         deviceState.setStopHandler(handler)
+    }
+
+    /// What an erase waits for between its confirmation and its first step. It
+    /// has to end by itself.
+    public func setLocalEraseFarewell(_ farewell: LocalVaultEraseFarewell?) {
+        deviceState.eraseFarewell = farewell
     }
 
     /// The first step of a local erase: no store of the current epoch writes

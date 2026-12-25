@@ -136,13 +136,13 @@ extension SyncCoordinator {
     /// Lets go of a stored append that did not get through while another statement took its place, once the server has
     /// `answered` that it is not there: it never fits the chain again. This is for those that no flow comes back for, and that
     /// would stay and be asked for by name with every fetch: a Rotate, because another one is derived when one is due, or a
-    /// Remove, which is derived again from its order; and a Leave Sync, or a statement that sets or removes the recovery key,
-    /// once its flow has ended with its grant. Any other append is its own flow's to end, with its grant (`finishAppend`).
+    /// Remove, which is derived again from its order; and a member's Leave, or a statement that sets or removes the recovery
+    /// key, once its flow has ended with its grant. Any other append is its own flow's to end, with its grant (`finishAppend`).
     func dropOvertakenAppend(_ turn: borrowing Turn, answered: [SyncRecordName: SyncFetchedRecord]) throws {
         guard let pass, pass.update.ended == nil, let own = pass.unsettledAppend, own.predecessor != pass.chain.tip.digest,
               answered[own.recordName] == nil else { return }
         switch own.body {
-        case .recovery, .remove(_, _, _, _, .replace), .leave(.leaveSync, _):
+        case .recovery, .remove(_, _, _, _, .replace), .leave(.leaveSync, _), .leave(.localErase, _):
             guard !grants.contains(where: { $0.covers(own) }) else { return }
         case .rotate, .remove: break
         case .found, .add, .leave: return

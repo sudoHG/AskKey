@@ -160,7 +160,8 @@ final class SyncServices {
         repeat {
             while let ending { await ending.value }
             compare()
-            await comparison?.value
+            // What ended just then has asked for another one, and only that one starts what follows.
+            while let comparison { await comparison.value }
         } while ending != nil
     }
 

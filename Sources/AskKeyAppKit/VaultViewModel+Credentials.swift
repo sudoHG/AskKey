@@ -231,6 +231,7 @@ extension VaultViewModel {
 
     @discardableResult
     func eraseLocalLibrary(confirmation: String) async -> Bool {
+        guard !isErasingLocalLibrary else { return false }
         guard !isLocked, hasManagementSession else {
             presentError(VaultError.managementAuthenticationRequired)
             return false
@@ -246,9 +247,12 @@ extension VaultViewModel {
             guard let confirmed = await confirmDeviceOwner(reason: reason) else { return false }
             authenticator = confirmed
         }
-        guard generation == managementAuthorizationGeneration, !Task.isCancelled else { return false }
+        // Asked again, because two clicks may each have opened a prompt.
+        guard generation == managementAuthorizationGeneration, !Task.isCancelled, !isErasingLocalLibrary else { return false }
+        isErasingLocalLibrary = true
+        defer { isErasingLocalLibrary = false }
         do {
-            try eraseLocalLibraryImpl(confirmation, localEraseLanguage, authenticator)
+            try await eraseLocalLibraryImpl(confirmation, localEraseLanguage, authenticator)
             lock()
             refreshAgentAccessStateAfterErase()
             return true

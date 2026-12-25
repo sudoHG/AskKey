@@ -2,17 +2,21 @@ import CryptoKit
 import Foundation
 
 extension Vault {
+    /// Checks first what can refuse the erase: the management session, the
+    /// system authentication and the typed word. Then this Mac says goodbye to
+    /// the library it syncs with (`setLocalEraseFarewell`), which takes a
+    /// bounded time, and from there on the erase goes on whatever happens.
+    @MainActor
     public func eraseLocalLibrary(
         confirmation: String,
         language: LocalVaultEraseLanguage,
         using authenticator: ManagementAuthenticator
-    ) throws {
+    ) async throws {
         try requireManagementSession()
-        try makeLocalEraseCoordinator().erase(
-            confirmation: confirmation,
-            language: language,
-            using: authenticator
-        )
+        let coordinator = makeLocalEraseCoordinator()
+        let confirmed = try coordinator.confirm(confirmation, language: language, using: authenticator)
+        await deviceState.eraseFarewell?(confirmed)
+        try coordinator.erase(confirmed)
     }
 
     /// Completes an erase the App sealed. Any other journal stops Agent

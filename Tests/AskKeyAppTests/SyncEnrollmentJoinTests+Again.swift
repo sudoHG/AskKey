@@ -249,7 +249,7 @@ extension SyncEnrollmentJoinTests {
                     XCTAssertNotNil(try b.mac.stored, name)
                 }
                 let events = b.log.events
-                if isErase { try b.erase() } else {
+                if isErase { try await b.erase() } else {
                     b.devices.identityBecameUnusable()
                     let isReset = await b.devices.resetIdentity()
                     XCTAssertTrue(isReset, name)

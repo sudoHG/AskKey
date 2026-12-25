@@ -244,8 +244,12 @@ extension SyncTables {
 
     /// What `Vault.beginSyncBinding` writes, for a transaction that does more: the commit of a restore.
     func beginBinding(_ libraryID: SyncID, userRecordName: String, founder: SyncStatement.Member?,
-                      restored: SyncRestoredLibrary? = nil) throws -> SyncBindingPayload {
-        if try isInLibrary() { throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue) }
+                      restored: SyncRestoredLibrary? = nil, replacing gone: Data? = nil) throws -> SyncBindingPayload {
+        if try isInLibrary() {
+            guard let gone, let binding = try binding(), binding.isMember, binding.id == gone else {
+                throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
+            }
+        }
         try deleteLibraryState()
         try deleteState(.enrollment)
         var binding = SyncBindingPayload(libraryID: libraryID)
@@ -325,12 +329,21 @@ extension Vault {
     /// next library says so, and can be ended in the same way.
     package func endSyncOnThisMac() throws {
         try requireManagementSession()
+        try endSync()
+    }
+
+    /// The same for the binding `id`, once this Mac has deleted its library from iCloud. The person has authenticated for that,
+    /// and nothing takes it back, so nobody is asked again.
+    package func endDeletedSyncLibrary(_ id: Data) throws { try endSync(only: id) }
+
+    private func endSync(only id: Data? = nil) throws {
         try writeSyncTables { tables in
             if let binding = try tables.ifReadable({ try tables.binding() }) ?? nil {
-                guard !binding.hasEnded else { return }
+                guard !binding.hasEnded, id == nil || binding.id == id else { return }
                 if binding.state == .joining { return try tables.endJoin(binding, as: nil) }
                 try tables.endBinding(.left)
             } else {
+                guard id == nil else { return }
                 try tables.deleteState(.binding)
             }
             for key in [SyncStateKey.enrollment, .removals] { try tables.deleteState(key) }
@@ -344,14 +357,19 @@ extension Vault {
     /// the chain, the transport, the inbound queue, the recovery key and an enrollment held for an earlier one goes, and so does
     /// a merge plan made under it. The item mapping stays, and so do the earlier library's versions, decisions, unsent changes and
     /// intents: until this Mac is a member (`storeSyncBinding`) it can still give up, and a merge reads the mapping.
+    ///
+    /// `gone` is the ID of a member's binding whose library is no longer in iCloud. It ends in the same transaction, as with
+    /// `endSyncOnThisMac`, also with regard to the counter mark.
     package func beginSyncBinding(libraryID: SyncID, userRecordName: String, founder: SyncStatement.Member? = nil,
-                                  enrollment: SyncEnrollment? = nil) throws -> SyncBindingPayload {
+                                  enrollment: SyncEnrollment? = nil, replacing gone: Data? = nil) throws -> SyncBindingPayload {
         try requireManagementSession()
-        return try writeSyncTables { tables in
-            let binding = try tables.beginBinding(libraryID, userRecordName: userRecordName, founder: founder)
+        let binding = try writeSyncTables { tables in
+            let binding = try tables.beginBinding(libraryID, userRecordName: userRecordName, founder: founder, replacing: gone)
             if let enrollment { try tables.beginEnrollment(enrollment, for: binding) }
             return binding
         }
+        if gone != nil { try? deleteRefusedSyncWriterMark() }
+        return binding
     }
 }
 
@@ -381,16 +399,17 @@ extension Vault {
 
     /// Starts founding the library as `founder`, while no other binding stands, for the `enrollment` of the first other Mac
     /// if there is one. The person's answer to Use Allow from other Macs is kept first, so that a founding which goes on
-    /// after a relaunch still has it.
+    /// after a relaunch still has it. `gone` as with `beginSyncBinding`: its library has an answer too, which is lost then.
     package func beginSyncFounding(libraryID: SyncID, as founder: SyncStatement.Member, allowRemote: Bool, userRecordName: String,
-                                   enrollment: SyncEnrollment? = nil) throws -> SyncBindingPayload {
+                                   enrollment: SyncEnrollment? = nil, replacing gone: Data? = nil) throws -> SyncBindingPayload {
         try requireManagementSession()
         // The answer would take the place of the one that a standing library has.
-        if let binding = try requireReadableSyncBinding(), !binding.hasEnded {
+        if let binding = try requireReadableSyncBinding(), !binding.hasEnded, gone == nil || binding.id != gone {
             throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
         }
         try saveSyncAllowRemote(allowRemote, libraryID: libraryID)
-        return try beginSyncBinding(libraryID: libraryID, userRecordName: userRecordName, founder: founder, enrollment: enrollment)
+        return try beginSyncBinding(libraryID: libraryID, userRecordName: userRecordName, founder: founder, enrollment: enrollment,
+                                    replacing: gone)
     }
 
     /// Lets go of the founding that began the binding `id`, with everything stored for it. False, and nothing goes, once

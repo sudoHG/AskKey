@@ -64,6 +64,53 @@ final class LocalVaultLifecycleViewModelTests: AskKeyAppTestCase {
         XCTAssertFalse(viewModel.hasManagementSession)
     }
 
+    /// The erase may wait before it deletes anything. A value says that it runs. Another click opens no prompt, one whose prompt
+    /// was open already erases nothing, and closing the window changes nothing.
+    func testAnEraseThatWaits() async {
+        let recorder = AppEraseRecorder(), gate = SyncGate(), prompt = SyncGate()
+        let defaults = UserDefaults(suiteName: "WaitingErase-\(UUID().uuidString)") ?? .standard
+        defaults.set("en", forKey: "languageMode")
+        var prompts = 0
+        let viewModel = VaultViewModel(
+            runtimeFileCleanupFailures: { false },
+            eraseLocalLibrary: { confirmation, language, authenticator in
+                await gate.pass()
+                try recorder.erase(confirmation: confirmation, language: language, authenticator: authenticator)
+            },
+            authenticateLocalErase: { reason in
+                prompts += 1
+                if prompts == 1 { await prompt.pass() }
+                return recorder.authenticate(reason: reason)
+            },
+            preferences: AppPreferences(defaults: defaults)
+        )
+        viewModel.isLocked = false
+        viewModel.hasManagementSession = true
+
+        let late = Task { await viewModel.eraseLocalLibrary(confirmation: "ERASE") }
+        await prompt.arrived()
+        XCTAssertFalse(viewModel.isErasingLocalLibrary)
+        let erase = Task { await viewModel.eraseLocalLibrary(confirmation: "ERASE") }
+        await gate.arrived()
+        XCTAssertTrue(viewModel.isErasingLocalLibrary)
+        let again = await viewModel.eraseLocalLibrary(confirmation: "ERASE")
+        XCTAssertFalse(again)
+        XCTAssertEqual(prompts, 2)
+        await prompt.open()
+        let isLateErased = await late.value
+        XCTAssertFalse(isLateErased)
+        viewModel.lock()
+        XCTAssertTrue(viewModel.isErasingLocalLibrary)
+        XCTAssertEqual(recorder.eraseAttempts, 0)
+
+        await gate.open()
+        let isErased = await erase.value
+        XCTAssertTrue(isErased)
+        XCTAssertFalse(viewModel.isErasingLocalLibrary)
+        XCTAssertEqual(recorder.eraseAttempts, 1)
+        XCTAssertNil(viewModel.errorMessage)
+    }
+
     func testSettingsKeepLocalEraseAndCloudDeletionSeparateAndHonest() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

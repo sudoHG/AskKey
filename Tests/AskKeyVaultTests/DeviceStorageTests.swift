@@ -509,7 +509,7 @@ final class DeviceStorageTests: XCTestCase {
             itemsWhenStopped.set(keys.deviceItems.count)
         }
 
-        try library.vault.eraseLocalLibrary(confirmation: LocalVaultEraseLanguage.english.confirmationText,
+        try await library.vault.eraseLocalLibrary(confirmation: LocalVaultEraseLanguage.english.confirmationText,
                                             language: .english, using: .allow)
 
         XCTAssertEqual(itemsWhenStopped.value, 2, "the services stop before anything is deleted")

@@ -541,12 +541,12 @@ final class AgentAccessPolicyViewModelTests: AskKeyAppTestCase {
     private func makeModel(
         _ library: AgentAccessPolicyTestLibrary,
         authenticate: @escaping () -> ManagementAuthenticator? = { .allow },
-        erase: ((String, LocalVaultEraseLanguage, ManagementAuthenticator) throws -> Void)? = nil
+        erase: (@MainActor (String, LocalVaultEraseLanguage, ManagementAuthenticator) async throws -> Void)? = nil
     ) -> VaultViewModel {
         VaultViewModel(
             runtimeFileCleanupFailures: { false },
             accessRecords: .empty,
-            eraseLocalLibrary: erase ?? { try library.vault.eraseLocalLibrary(confirmation: $0, language: $1, using: $2) },
+            eraseLocalLibrary: erase ?? { try await library.vault.eraseLocalLibrary(confirmation: $0, language: $1, using: $2) },
             authenticateLocalErase: { _ in .allow },
             unlockVault: { try library.vault.unlock() },
             beginManagementSession: { try library.vault.beginManagementSession(using: $0) },

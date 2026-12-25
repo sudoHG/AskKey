@@ -53,6 +53,7 @@ extension AppDelegate {
                 DispatchQueue.main.async { coordinator?.stopForLocalErase() }
             }
         }
+        store.setLocalEraseFarewell { [weak coordinator] in await coordinator?.leaveBeforeErase($0) }
         observeManagementSessionForDevices()
         observeScreenLockForRemoteApproval()
         coordinator.start()
