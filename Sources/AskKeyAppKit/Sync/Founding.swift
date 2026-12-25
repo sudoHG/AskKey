@@ -13,6 +13,12 @@ struct SyncFounding: Equatable, Sendable {
     var operation: SyncApprovedOperation { .found(founder) }
 }
 
+/// Whether something carries a founding on, or why the last step stopped.
+enum SyncFoundingProgress {
+    case running
+    case stopped(any Error)
+}
+
 /// Founding a library (credential-sync spec → State machines → Founding): an operation of its own, for the first Add, for
 /// Start Over and for the restore. Each step leaves something to go on from, at once or after a relaunch:
 ///
@@ -50,6 +56,28 @@ extension SyncServices {
     /// Goes on with the founding that stands, from the step at which it stopped, in the management session. `consent` is
     /// asked only when the Found has to be sent, for exactly the founder that was stored. Returns once this Mac is a member.
     func resumeFounding(_ consent: @MainActor (SyncFounding) async throws -> SyncSignatureGrant) async throws {
+        try await tellingProgress { try await carryFoundingOn(consent) }
+    }
+
+    /// `foundingProgress` says that it runs, and then how it ended.
+    private func tellingProgress<T>(_ step: () async throws -> T) async throws -> T {
+        foundingSteps += 1
+        foundingProgress = .running
+        func end(_ error: (any Error)?) {
+            foundingSteps -= 1
+            if foundingSteps == 0 { foundingProgress = error.map(SyncFoundingProgress.stopped) }
+        }
+        do {
+            let result = try await step()
+            end(nil)
+            return result
+        } catch {
+            end(error)
+            throw error
+        }
+    }
+
+    private func carryFoundingOn(_ consent: @MainActor (SyncFounding) async throws -> SyncSignatureGrant) async throws {
         let ends = foundingEnds
         // Nobody who has given it up meanwhile finds this Mac a member. The founding stays for them, as `endFounding` says.
         func requireStanding() throws { if ends != foundingEnds { throw DeviceIdentityError.authenticationCancelled } }
@@ -74,12 +102,14 @@ extension SyncServices {
         foundingGrants = []
     }
 
-    /// The person gives the founding up. False if the library stays: CloudKit has it, with this Mac alone, and the founding
-    /// is offered again. Once a Found is stored, CloudKit may have it, so only a complete read lets go of it. Without one
+    /// The person gives the founding up. False if the library stays: CloudKit has it, with this Mac alone, and whoever asked
+    /// goes on with the founding. Once a Found is stored, CloudKit may have it, so only a complete read lets go of it. Without one
     /// this throws, and the founding stays as it is.
     ///
     /// While another account is signed in, no read can say it, and the founding goes (`endUnfinishedElsewhere`).
-    func endFounding() async throws -> Bool {
+    func endFounding() async throws -> Bool { try await tellingProgress { try await giveFoundingUp() } }
+
+    private func giveFoundingUp() async throws -> Bool {
         endFoundingConsents()
         defer { compare() }
         func isGone() throws -> Bool { try vault.syncBinding()?.hasEnded ?? true }

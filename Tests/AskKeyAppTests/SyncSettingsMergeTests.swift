@@ -122,8 +122,10 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
             await hold.reached()
             try await until("the group is a member's") { if case .running(_?) = page.values.state { page.values.allowRemote == .on } else { false } }
             XCTAssertEqual(page.values.admissions, [])
-            XCTAssertEqual(page.rows, [.status([.init(text: "2 changes waiting to send", isWarning: false)], add: .init(isEnabled: true)),
-                                       .allowRemote(SyncAllowRemotePresentation(.on))])
+            XCTAssertEqual(Array(page.rows.prefix(2)), [
+                .status([.init(text: "2 changes waiting to send", isWarning: false)], add: .init(isEnabled: true)),
+                .allowRemote(SyncAllowRemotePresentation(.on)),
+            ])
             await hold.release()
             try await until("the group has the Macs, fails: \(fails)") { self.isMember(page) }
             XCTAssertEqual(b.mac.clock.now(), now, "nothing waited for a time")

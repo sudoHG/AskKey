@@ -14,13 +14,23 @@ extension SyncSettingsViewModel {
         enum Kind: Equatable {
             /// **Create…** is still to be pressed.
             case offer
+            /// The same, after a Remove has left no key. The last status may still have the one of this statement.
+            case offerAfterRemoving(SyncDigest?)
             case create
             /// With the statement of the key that was on screen.
             case replace(SyncDigest), remove(SyncDigest)
+            /// The same, with the Remove of a Mac, whose sheet shows it until the new key is there.
+            case replaceRemoving(SyncDigest, SyncDigest, SyncStatement.Exposure)
         }
 
         let kind: Kind
         var isQuestion: Bool { if case .remove = kind { true } else { false } }
+        var isOffer: Bool {
+            switch kind {
+            case .offer, .offerAfterRemoving: true
+            case .create, .replace, .remove, .replaceRemoving: false
+            }
+        }
         fileprivate(set) var flow: SyncRecoveryKeyFlow?
         /// Another Mac's change is news only once the key was on screen.
         fileprivate var hasShownKey = false
@@ -30,7 +40,7 @@ extension SyncSettingsViewModel {
         fileprivate init(_ kind: Kind) { self.kind = kind }
 
         /// Why the flow waits for the person. Nil while it does not, and from the press on that lets it go on.
-        fileprivate var failure: (any Error)? {
+        var failure: (any Error)? {
             switch flow?.phase {
             case .ready, .unfinished: call == nil ? flow?.failure : nil
             case nil, .working, .showing, .ended: nil
@@ -44,9 +54,13 @@ extension SyncSettingsViewModel {
 
     /// What the group shows beside the members. Whatever has no flow yet is not among the flows, and no button is drawn for it.
     var libraryValues: SyncLibraryValues {
-        SyncLibraryValues(flows: flows == nil ? [.eraseLocalData] : [.eraseLocalData, .recoveryKey], recoveryKey: currentRecoveryKey,
-                          offersRecoveryKey: offersRecoveryKey, question: question)
+        SyncLibraryValues(flows: flows == nil ? [.eraseLocalData, .remove, .leave] : [.eraseLocalData, .remove, .leave, .recoveryKey],
+                          recoveryKey: currentRecoveryKey,
+                          offersRecoveryKey: offersRecoveryKey, removals: removals, departures: departures, question: question)
     }
+
+    /// The one that the last status has. After a statement that is a moment old.
+    private var lastKey: SyncRecoveryKeyStatus? { if case .running(let status?) = state { status.recoveryKey } else { nil } }
 
     private var currentRecoveryKey: SyncCurrentRecoveryKey {
         guard case .running(let status?) = state else { return .unknown }
@@ -62,8 +76,8 @@ extension SyncSettingsViewModel {
     private func isOnScreen(_ statement: SyncDigest) -> Bool {
         guard let step = recoveryKeyStep, let flow = step.flow, !flow.hasEnded else { return false }
         return switch step.kind {
-        case .offer, .create: true
-        case .replace(let old): statement != old
+        case .offer, .offerAfterRemoving, .create: true
+        case .replace(let old), .replaceRemoving(let old, _, _): statement != old
         case .remove: false
         }
     }
@@ -72,7 +86,7 @@ extension SyncSettingsViewModel {
     var recoveryKeyStage: SyncRecoveryKeyStage? {
         guard let step = recoveryKeyStep, !step.isQuestion else { return nil }
         guard let flow = step.flow, flow.phase != .ended(.cancelled) else {
-            return step.kind == .offer && offersRecoveryKey ? .offer : nil
+            return stands(step.kind) ? .offer : nil
         }
         switch flow.phase {
         case .working: return .working
@@ -86,7 +100,19 @@ extension SyncSettingsViewModel {
         }
     }
 
-    private var question: SyncQuestion? {
+    /// Whether the sheet still offers a key.
+    private func stands(_ kind: RecoveryKeyStep.Kind) -> Bool {
+        switch kind {
+        case .offer: return offersRecoveryKey
+        case .offerAfterRemoving(let gone): return lastKey.map { $0.statement == gone } ?? true
+        case .create, .replace, .remove, .replaceRemoving: return false
+        }
+    }
+
+    /// There is one at a time.
+    private var question: SyncQuestion? { keyQuestion ?? leaveQuestion ?? departureAnswer.map(SyncQuestion.init) }
+
+    private var keyQuestion: SyncQuestion? {
         guard let step = recoveryKeyStep, step.isQuestion else { return nil }
         let isRunning = step.flow.map { !$0.hasEnded && step.failure == nil } ?? false
         return SyncQuestion(subject: .removeRecoveryKey, isRunning: isRunning, failure: step.failure.flatMap(SyncFailure.init))
@@ -96,8 +122,10 @@ extension SyncSettingsViewModel {
 
     /// Whatever opens a sheet or a question asks this first. A question that is still open closes as with **Cancel**.
     func mayOpen() -> Bool {
-        guard sheet == nil, joinSheet == nil, recoveryKeyStage == nil, question?.isActing != true else { return false }
+        guard sheet == nil, joinSheet == nil, removeSheet == nil, recoveryKeyStage == nil, question?.isActing != true else { return false }
         closeRecoveryKey()
+        cancelLeave()
+        departureAnswer = nil
         return true
     }
 
@@ -113,8 +141,20 @@ extension SyncSettingsViewModel {
         switch kind {
         case .create, .replace: proceed()
         // The person answers first.
-        case .offer, .remove: break
+        case .offer, .offerAfterRemoving, .remove, .replaceRemoving: break
         }
+    }
+
+    /// In the sheet of the Remove, which goes on to this one.
+    func offerRecoveryKeyAfterRemoving() { recoveryKeyStep = RecoveryKeyStep(.offerAfterRemoving(lastKey?.statement)) }
+
+    /// Another Mac may have set one since, which stays.
+    func hasNoRecoveryKey(without mac: SyncDigest) -> Bool { lastKey.map { $0.setter == mac } ?? true }
+
+    /// `statement` had set the key that the person saw.
+    func replaceRecoveryKey(_ statement: SyncDigest, removing mac: SyncDigest, exposure: SyncStatement.Exposure) {
+        recoveryKeyStep = RecoveryKeyStep(.replaceRemoving(statement, mac, exposure))
+        proceed()
     }
 
     /// **Close**, **Cancel**, and the end of the page or of the management session. A flow that has not ended would keep every
@@ -127,9 +167,10 @@ extension SyncSettingsViewModel {
         readAgain()
     }
 
-    /// After every change: what has nothing to show any more closes.
+    /// After every change: what has nothing to show any more closes. While the sheet of a Remove is open, that one decides.
     func settleRecoveryKey() {
-        guard let step = recoveryKeyStep else { return }
+        settleRemoveSheet()
+        guard removeSheet == nil, let step = recoveryKeyStep else { return }
         if !(step.isQuestion ? isAsked(step) : recoveryKeyStage != nil) { closeRecoveryKey() }
     }
 
@@ -140,23 +181,30 @@ extension SyncSettingsViewModel {
         case nil, .ready, .working, .unfinished, .ended(.cancelled): break
         }
         if let error = step.failure, SyncFailure(error) == nil { return false }
-        return window.map { SyncSettingsPresentation(values(in: $0)).hasOpenQuestion } ?? false
+        return hasOpenQuestion
     }
+
+    /// Whether the question that the person has opened still has its row.
+    var hasOpenQuestion: Bool { window.map { SyncSettingsPresentation(values(in: $0)).hasOpenQuestion } ?? false }
 
     // MARK: Steps
 
     /// The buttons of the group that `SyncSettingsValues.library` adds. The page itself has **Erase Local Data…**.
     func perform(_ action: SyncGroupAction) {
-        let key: SyncDigest? = if case .running(let status?) = state { status.recoveryKey?.statement } else { nil }
+        let key = lastKey?.statement
         switch action {
         case .createRecoveryKey: open(.create)
         case .replaceRecoveryKey: if let key { open(.replace(key)) }
         case .removeRecoveryKey: if let key { open(.remove(key)) }
         case .declineRecoveryKey: Task { await declineRecoveryKey() }
-        case .cancel: if question != nil { closeRecoveryKey() }
-        case .confirm: if question != nil { proceed() }
-        case .restore, .eraseLocalData, .remove, .startOver, .deleteLibrary, .leave, .leaveAnyway, .leaveHereOnly, .answerDeparture,
-             .keepOldLibrary, .deleteOldLibrary: break
+        case .cancel: if keyQuestion != nil { closeRecoveryKey() } else { cancelLeave() }
+        case .confirm: if keyQuestion != nil { proceed() } else { confirmLeave() }
+        case .remove(let mac): removeMac(mac)
+        case .leave: leaveSync()
+        case .leaveAnyway: leaveWithoutUnsent()
+        case .leaveHereOnly: endSyncHere()
+        case .answerDeparture(let mac, let exposure): answerDeparture(mac, exposure)
+        case .restore, .eraseLocalData, .startOver, .deleteLibrary, .keepOldLibrary, .deleteOldLibrary: break
         }
     }
 
@@ -168,15 +216,15 @@ extension SyncSettingsViewModel {
             copy: { self.recoveryKeyStep?.flow?.copyRecoveryKey() },
             type: { self.type($0) },
             done: { Task { await self.confirmRecoveryKey() } },
-            close: { self.closeRecoveryKey() })
+            close: { self.closeRemoveSheet() })
     }
 
     /// **Create…** in the offer, **Try Again** and the answer of the question: one press, one run. What the person has consented
     /// to goes on, and otherwise they are asked again.
     private func proceed() {
         guard let step = recoveryKeyStep, step.call == nil else { return }
-        guard hasSession() else { return closeRecoveryKey() }
-        if step.flow?.hasEnded ?? true { step.flow = flows?.begin(change(for: step.kind)) }
+        guard hasSession() else { return }
+        if step.flow?.hasEnded ?? true { step.flow = change(for: step.kind).flatMap { flows?.begin($0) } }
         guard let flow = step.flow else { return closeRecoveryKey() }
         step.call = Task {
             await flow.proceed()
@@ -186,11 +234,13 @@ extension SyncSettingsViewModel {
         }
     }
 
-    private func change(for kind: RecoveryKeyStep.Kind) -> SyncRecoveryKeyChange {
+    private func change(for kind: RecoveryKeyStep.Kind) -> SyncRecoveryKeyChange? {
         switch kind {
-        case .offer, .create: .create(in: sync.vault)
+        case .offer, .offerAfterRemoving, .create: .create(in: sync.vault)
         case .replace(let statement): .replace(statement, in: sync.vault)
         case .remove(let statement): .remove(statement, in: sync.vault)
+        case .replaceRemoving(let statement, let mac, let exposure):
+            devices.coordinator.syncRemoval?.replacing(statement, removing: mac, exposure: exposure)
         }
     }
 
@@ -216,6 +266,12 @@ extension SyncSettingsViewModel {
         if flow.phase == .ended(.done) { confirmedIn = state }
         settleRecoveryKey()
         readAgain()
+    }
+}
+
+private extension SyncQuestion {
+    init(_ answer: SyncSettingsViewModel.DepartureAnswer) {
+        self.init(subject: answer.subject, isRunning: answer.isRunning, failure: answer.failure)
     }
 }
 

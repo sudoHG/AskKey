@@ -183,6 +183,7 @@ struct SyncSheetPresentation: Equatable {
         case .full: appLocalized("Sync already has 8 Macs.")
         case .device(let failure): text(failure)
         case .unreadable: appLocalized("This Mac's sync data couldn't be read.")
+        case .stillListed: appLocalized("That Mac is still on the list. Remove its old entry first.")
         case .other: failure
         }
     }

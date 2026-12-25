@@ -913,6 +913,14 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Sync already has 8 Macs.!!]" } }
       }
     },
+    "That Mac is still on the list. Remove its old entry first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "That Mac is still on the list. Remove its old entry first." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "那台 Mac 还在名单里，请先移除它的旧条目。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!That Mac is still on the list. Remove its old entry first.!!]" } }
+      }
+    },
     "Join a Synced Library": {
       "extractionState": "extracted_with_value",
       "localizations": {

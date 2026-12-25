@@ -65,6 +65,21 @@ extension SyncSettingsViewModelTests {
         XCTAssertEqual(sheet.size, size)
     }
 
+    /// A Remove goes on to the new key in the same sheet, and that one leaves nothing there either.
+    func testARemoveGoesOnToTheKeyInItsSheet() async throws {
+        let (_, page, others) = try await openLibrary(["C", "D"], keyOf: "D"), sheet = Sheet(page.model), title = "Remove “C”?"
+        try await openRemove(page, others[0])
+        XCTAssertTrue(sheet.texts.contains(title))
+        answer(page, .replace)
+        page.removing.remove()
+        try await until("the key is shown") { page.newKey != nil }
+        let key = try XCTUnwrap(page.newKey?.key.groupedText)
+        XCTAssertTrue(sheet.texts.contains(key))
+        XCTAssertFalse(sheet.texts.contains(title))
+        page.model.recoveryKeyActions.close()
+        XCTAssertFalse(sheet.texts.contains { $0.contains(key) })
+    }
+
     /// A Mac that was removed. The button leads to the page's own dialog, and asks for nothing.
     func testEraseLocalDataOpensThePagesDialog() async throws {
         let (a, _) = try await pair(.member, others: ["C"]), window = try SyncTestPage(a).window, c = macs[1]

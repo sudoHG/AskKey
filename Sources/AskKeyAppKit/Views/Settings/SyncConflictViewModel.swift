@@ -58,7 +58,7 @@ final class SyncConflictViewModel {
     }
 
     /// Everything that changed until now is in `decisions`, unless the read fails.
-    private func refreshed() async {
+    func refreshed() async {
         refresh()
         await reading?.value
     }

@@ -12,7 +12,7 @@ import Foundation
 final class SyncSettingsViewModel {
     /// What runs, so that a second press of its button does nothing.
     enum Action: Hashable {
-        case cancelBegun, setAllowRemote, declineRecoveryKey
+        case cancelBegun, setAllowRemote, declineRecoveryKey, continueFounding
         case dismiss(SyncSettingsActions.Dismissal)
     }
 
@@ -27,6 +27,9 @@ final class SyncSettingsViewModel {
         /// Where the flow for the recovery key stands. Neither its key nor what is typed of it.
         let recoveryKey: SyncRecoveryKeyFlow.Phase?
         let offersRecoveryKey: Bool
+        /// Where each Remove and a Leave stand.
+        let removals: [SyncDigest: SyncRemovalState]
+        let leaving: SyncLeavingState
         let isManaging: Bool
         let canJoin: Bool?
     }
@@ -38,6 +41,10 @@ final class SyncSettingsViewModel {
         let allowRemote: SyncAllowRemoteValue?
         /// The founding has left the offer to create a recovery key.
         let offersRecoveryKey: Bool
+        /// The Macs that left or were removed.
+        let departures: [SyncDeparture]
+        /// A founding has begun and not ended.
+        let isFounding: Bool
     }
 
     let devices: DevicesSettingsModel
@@ -62,6 +69,11 @@ final class SyncSettingsViewModel {
     /// The sheet or the question for the recovery key, while it is open (`SyncSettingsViewModel+RecoveryKey.swift`). An Add goes
     /// on to that sheet.
     var recoveryKeyStep: RecoveryKeyStep?
+    /// **Remove…** of a Mac, while its sheet is open (`SyncSettingsViewModel+Remove.swift`). It goes on to the one for the key.
+    var removeSheet: RemoveSheet?
+    /// What the person has pressed for a Leave, and the last answer about a Mac that left (`SyncSettingsViewModel+Leave.swift`).
+    var leaveStep: LeaveStep?
+    var departureAnswer: DepartureAnswer?
     /// The state in which the person has confirmed a new recovery key. It still calls that one unsaved.
     var confirmedIn: SyncServicesState?
 
@@ -69,6 +81,8 @@ final class SyncSettingsViewModel {
     private var reading: Reading?
     var members: SyncMembers? { reading?.members }
     var offersRecoveryKey: Bool { reading?.offersRecoveryKey == true }
+    var departures: [SyncDeparture] { reading?.departures ?? [] }
+    var isFounding: Bool { reading?.isFounding == true }
     private var acting: Set<Action> = []
     @ObservationIgnored private var isOpen = false
     @ObservationIgnored private var followed: Sources?
@@ -92,7 +106,7 @@ final class SyncSettingsViewModel {
     /// Until this Mac is a member, each step of what has begun turns the services to `waiting` and back while they can't run, as
     /// under another account. What has begun gives the reason itself.
     var state: SyncServicesState {
-        if case .waiting = sync.state, joining != nil || members?.isJoining == true { return .unfinished }
+        if case .waiting = sync.state, joining != nil || members?.isJoining == true || isFounding { return .unfinished }
         return sync.state
     }
 
@@ -120,13 +134,13 @@ final class SyncSettingsViewModel {
     /// Where a join stands that has begun and not ended.
     private var joining: SyncJoinStep? { join.state.flatMap(SyncJoinStep.init) }
 
-    private var begun: SyncBegun? {
+    var begun: SyncBegun? {
         if let joining { return SyncBegun(step: .joining(joining), stop: join.state?.obstacle.flatMap(SyncStop.init)) }
         return switch enrollment.state {
         case .adding(let mac, let obstacle): SyncBegun(step: .adding(mac: mac), stop: obstacle.flatMap(SyncStop.init))
         case .ending(_, let obstacle):
             SyncBegun(step: .cancellingAdd, stop: obstacle.flatMap(SyncStop.init), isCancelling: acting.contains(.cancelBegun))
-        case .idle, .preparing, .pairing, .sessionEnded, .refused, .added, .notAdded, .unreadable: nil
+        case .idle, .preparing, .pairing, .sessionEnded, .refused, .added, .notAdded, .unreadable: founding
         }
     }
 
@@ -134,7 +148,7 @@ final class SyncSettingsViewModel {
         SyncSettingsActions(
             addMac: { Task { await self.addMac() } },
             joinLibrary: { self.joinLibrary() },
-            continueAdd: { Task { await self.continueAdd() } },
+            continueAdd: { Task { await self.continueBegun() } },
             reviewMerge: { self.reviewMerge() },
             cancelBegun: { Task { await self.cancelBegun() } },
             dismiss: { dismissal in Task { await self.dismiss(dismissal) } },
@@ -150,6 +164,8 @@ final class SyncSettingsViewModel {
 
     func pageOpened(in window: VaultViewModel) {
         (self.window, isOpen, followed, mayAskAgain) = (window, true, nil, true)
+        // One that has ended since asks nothing.
+        if leavingState == .idle { leaveStep = nil }
         visits += 1
         follow(visits)
     }
@@ -161,7 +177,9 @@ final class SyncSettingsViewModel {
         (isOpen, followed, wantsToJoin) = (false, nil, false)
         if sheet != nil { leaveSheet() }
         leaveJoinSheet()
-        closeRecoveryKey()
+        closeRemoveSheet()
+        leaveTheLeave()
+        departureAnswer = nil
         join.isWatched = false
     }
 
@@ -171,6 +189,7 @@ final class SyncSettingsViewModel {
         let now = withObservationTracking {
             Sources(state: state, enrollment: enrollment.state, phase: enrollment.pairing?.phase, join: join.state,
                     joinStage: joinValues?.stage, recoveryKey: recoveryKeyStep?.flow?.phase, offersRecoveryKey: offersRecoveryKey,
+                    removals: devices.coordinator.syncRemoval?.states ?? [:], leaving: leavingState,
                     isManaging: window?.hasManagementSession == true, canJoin: canJoinNow)
         } onChange: { [weak self] in
             Task { @MainActor in self?.follow(visit) }
@@ -181,7 +200,8 @@ final class SyncSettingsViewModel {
         if now.isManaging { settleSheet() } else if sheet != nil { leaveSheet() }
         if now.isManaging { settleJoinSheet(at: now.joinStage, now.join) } else { leaveJoinSheet() }
         settleWish(now.canJoin, isManaging: now.isManaging)
-        if now.isManaging { settleRecoveryKey() } else { closeRecoveryKey() }
+        if now.isManaging { settleRecoveryKey() } else { closeRemoveSheet() }
+        if now.isManaging { settleLeave(after: before?.leaving) } else { cancelLeave() }
         // It asks more often while the person sees it wait, and reads an old plan anew when they open it.
         let isWatched = switch joining {
         case .waiting?: true
@@ -191,6 +211,11 @@ final class SyncSettingsViewModel {
         if join.isWatched != isWatched { join.isWatched = isWatched }
         // A join may begin and end between two looks of the services at what is stored.
         if now.state != before?.state || now.enrollment != before?.enrollment || (now.join == nil) != (before?.join == nil) { readAgain() }
+        // Nor do the services look again for what a Remove has read of the chain.
+        if let before, now.removals != before.removals {
+            sync.readStatusAgain()
+            readAgain()
+        }
         // Before this Mac is a member, nothing asks CloudKit again by itself.
         if mayAskAgain, now.state == .unfinished, case .ending = now.enrollment {
             mayAskAgain = false
@@ -214,13 +239,21 @@ final class SyncSettingsViewModel {
                     let members = try vault.syncMembers()
                     // What this cannot read, the services take for off too.
                     return Reading(members: members, allowRemote: members.libraryID.map { (try? vault.syncAllowRemote(libraryID: $0)) ?? .refused },
-                                   offersRecoveryKey: (try? vault.syncBinding())?.offersRecoveryKey == true)
+                                   offersRecoveryKey: (try? vault.syncBinding())?.offersRecoveryKey == true,
+                                   departures: ((try? vault.syncCredentialsToChange()) ?? []).map(SyncDeparture.init),
+                                   isFounding: (try? vault.unfinishedSyncFounding()) != nil)
                 }
                 // Without the vault the services still say why.
-                reading = (try? result.get()) ?? reading ?? Reading(members: SyncMembers(), allowRemote: nil, offersRecoveryKey: false)
+                reading = (try? result.get()) ?? reading ?? Reading(members: SyncMembers(), allowRemote: nil, offersRecoveryKey: false,
+                                                                    departures: [], isFounding: false)
             }
             read = nil
         }
+    }
+
+    func readToTheEnd() async {
+        readAgain()
+        await read?.value
     }
 
     // MARK: Actions of the group
@@ -228,11 +261,14 @@ final class SyncSettingsViewModel {
     /// The vault's session can end before the window's, as after a long run. Then the page locks, because unlocking opens both.
     func hasSession() -> Bool {
         if devices.coordinator.managementSessionIsOpen() { return true }
+        closeRemoveSheet()
+        cancelLeave()
         window?.endManagementSession()
         return false
     }
 
     func cancelBegun() async {
+        if showsFounding { return await cancelFounding() }
         await act(.cancelBegun) {
             guard joining != nil else { return await enrollment.cancel() }
             guard hasSession() else { return }
@@ -276,6 +312,12 @@ final class SyncSettingsViewModel {
     }
 
     nonisolated static func offMain<T: Sendable>(_ body: @Sendable () throws -> T) async throws -> T { try body() }
+}
+
+private extension SyncDeparture {
+    init(_ exposure: SyncDepartureExposure) {
+        self.init(admission: exposure.admission, mac: exposure.macName, asks: exposure.asks && !exposure.entries.isEmpty)
+    }
 }
 
 private extension SyncCredentialLabel {

@@ -89,10 +89,9 @@ struct SyncRecoverySheetPresentation: Equatable {
         let title = appLocalizedFormat("Remove “%@”?", values.mac)
         self = switch values.stage {
         case .asking:
-            // The Remove can't begin, whatever the answer.
+            // With a failure the Remove can't begin, whatever the answer.
             Self(title, appLocalized("Is this Mac lost or out of your control?"), .none,
-                 [.cancel, .lost(isEnabled: values.failure == nil), .notLost(isEnabled: values.failure == nil)],
-                 failure: values.failure)
+                 [.cancel, .lost(isEnabled: values.canBeAnswered), .notLost(isEnabled: values.canBeAnswered)], failure: values.failure)
         case .confirming:
             Self(title, appLocalized("It keeps what it received. Its changes applied on this Mac stay in effect."),
                  .removal(Self.removal(values)), [.back, .cancel, .remove],

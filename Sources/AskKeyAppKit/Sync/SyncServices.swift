@@ -82,6 +82,9 @@ package final class SyncServices {
     @ObservationIgnored private var wait: (binding: Data, wait: SyncTransportWait)?
     /// How many steps of flows have the coordinator now, or wait for it.
     @ObservationIgnored private var steps = 0
+    /// What the last step of a founding came to (`Founding.swift`). It says nothing while none stands.
+    var foundingProgress: SyncFoundingProgress?
+    @ObservationIgnored var foundingSteps = 0
     /// The consents to the founding of this run, until it ends (`Founding.swift`).
     @ObservationIgnored var foundingGrants: [SyncSignatureGrant] = []
     /// How often a founding was given up. A consent that was still being given by then counts for nothing.

@@ -325,7 +325,7 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
         let pairing = try await SyncTestEnrollment(a, c, memberSide: XCTUnwrap(a.enrollment.pairing)), code = try await pairing.exchangeToCodes()
         await page.model.enter(code.formatted)
         await page.model.consent(allowRemote: nil)
-        XCTAssertEqual(page.add?.stage, .refused(.other), "C is a member already")
+        XCTAssertEqual(page.add?.stage, .refused(.stillListed), "C is a member already")
         XCTAssertNil(a.devices.syncPairing, "the session is over")
         XCTAssertEqual(a.prompts, 0)
         page.model.addActions.close()
@@ -459,7 +459,7 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
         let (a, _) = try await pair(.member), page = try await open(a), db = try a.mac.vault.store.db, reads = ReadCounter()
         await settle(a)
         try await db.write { db in
-            db.trace { if case .statement(let statement) = $0, statement.expandedSQL.contains("'members'") { reads.add() } }
+            db.trace { if case .statement(let statement) = $0, statement.expandedSQL.contains("sync_exposures") { reads.add() } }
         }
         let release = DispatchSemaphore(value: 0), held = Flag()
         Thread.detachNewThread {
@@ -568,7 +568,7 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
             (.unavailable(.waiting(.accountChanged)), .device(.accountUnavailable(.accountChanged))),
             (.failed(.networkUnavailable), .device(.iCloudUnavailable)), (.failed(.timedOut), .device(.iCloudUnavailable)),
             (.failed(.rateLimited(retryAfter: 3)), .device(.iCloudUnavailable)),
-            (.library(.forkOpen), .other), (.library(.frozen), .other), (.library(.leavePending), .other), (.library(.alreadyMember), .other),
+            (.library(.forkOpen), .other), (.library(.frozen), .other), (.library(.leavePending), .other), (.library(.alreadyMember), .stillListed),
             (.library(.keyMissing), .other), (.library(.tooLate), .other), (.enrollment(.enrollmentOpen), .other),
             (.enrollment(.unfinished), .other), (.enrollment(.unreadable), .unreadable), (.unavailable(.unreadable), .other),
             (.failed(.quotaExceeded), .other), (.failed(.notResponding), .other), (.failed(.other), .other), (.needsConsent, .other),

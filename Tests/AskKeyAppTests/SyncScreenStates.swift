@@ -241,6 +241,7 @@ enum SyncScreenStates {
             ("can't start: iCloud", add(.refused(.device(.iCloudUnavailable))), ""),
             ("can't start: update", add(.refused(.needsNewerVersion)), ""),
             ("can't start: 8 Macs", add(.refused(.full)), ""),
+            ("can't start: still listed", add(.refused(.stillListed)), ""),
             ("can't start: keys", add(.refused(.device(.identityUnusable))), ""),
             ("can't start: no account", add(.refused(.device(.accountUnavailable(.noAccount)))), ""),
             ("can't start: another account", add(.refused(.device(.accountUnavailable(.accountChanged)))), ""),

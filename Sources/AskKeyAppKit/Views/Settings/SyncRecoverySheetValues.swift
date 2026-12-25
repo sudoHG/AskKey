@@ -58,6 +58,8 @@ struct SyncRemoveValues: Equatable {
 
     let mac: String
     var stage = Stage.asking
+    /// What the Remove would do is known. Until then nobody can answer.
+    var isReviewed = true
     /// The Macs that it added and that are still members, without this one.
     var added: [String] = []
     var recoveryKey = RecoveryKey.none
@@ -69,6 +71,8 @@ struct SyncRemoveValues: Equatable {
     var leavesOneMember = false
     var isAuthenticating = false
     var failure: SyncFailure?
+
+    var canBeAnswered: Bool { isReviewed && failure == nil }
 
     /// The new key ends with the sheet, and so does the Remove.
     var replacesKey: Bool { recoveryKey == .setByAnother && choice == .replace }

@@ -60,6 +60,8 @@ enum SyncStartRefusal: Equatable {
     case device(PairingStartFailure)
     /// What is stored about the library or an enrollment does not open.
     case unreadable
+    /// The other Mac ended sync on its own side only, so the library still lists it.
+    case stillListed
     case other
 }
 

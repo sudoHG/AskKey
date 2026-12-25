@@ -67,7 +67,7 @@ enum SyncRecoveryScreenStates {
 
     /// The group with only the buttons that the model has connected.
     private static func connected() -> [(name: String, values: SyncSettingsValues)] {
-        let flows: Set<SyncGroupFlow> = [.eraseLocalData, .recoveryKey]
+        let flows: Set<SyncGroupFlow> = [.eraseLocalData, .remove, .recoveryKey, .leave]
         func only(_ values: SyncSettingsValues) -> SyncSettingsValues {
             var values = values
             values.library?.flows = flows
@@ -88,6 +88,20 @@ enum SyncRecoveryScreenStates {
             ("connected, remove the key", only(asking(.removeRecoveryKey))),
             ("connected, remove the key, no connection", only(asking(.removeRecoveryKey, failure: .refused(.device(.iCloudUnavailable))))),
             ("connected, library gone", only(member(gone))),
+            ("connected, library gone, Leave", only(asking(.leave(.asked), status: gone))),
+            ("connected, a Mac is being removed", only(member { $0.removals = [Base.digest(2): .running] })),
+            ("connected, a Remove that failed", only(member { $0.removals = [Base.digest(1): .failed(.refused(.device(.iCloudUnavailable)))] })),
+            ("connected, Leave", only(asking(.leave(.asked)))),
+            ("connected, Leave, 1 not sent", only(asking(.leave(.unsent(["Deploy Key"], count: 1))))),
+            ("connected, Leave, on this Mac only", only(asking(.leave(.asked), status: Base.status { $0.isOverQuota = true }))),
+            ("connected, leaving", only(asking(.leave(.asked), isRunning: true))),
+            ("connected, Leave failed", only(asking(.leave(.failed), failure: .refused(.device(.iCloudUnavailable))))),
+            ("connected, ending here", only(asking(.leave(.failed), isRunning: true, failure: .refused(.device(.iCloudUnavailable))))),
+            ("connected, a Mac left", only(member { $0.departures = [departure(3, "iMac")] })),
+            ("connected, a Mac left, answer failed", only(asking(.departure(Base.digest(3), .replacedOrReset), failure: .other) {
+                $0.departures = [departure(3, "iMac")]
+            })),
+            ("connected, another account", only(waiting(.accountChanged))),
         ]
     }
 
@@ -224,6 +238,7 @@ enum SyncRecoveryScreenStates {
         let sixMacs = ["Mac Pro", "Office Mac", "Travel Mac", "Test Mac", "iMac", longName]
         return [
             ("lost or not", remove(.asking), ""),
+            ("lost or not, not known yet", remove(.asking) { $0.isReviewed = false }, ""),
             ("lost or not, can't begin", remove(.asking) { $0.failure = .stopped(.needsNewerVersion) }, ""),
             ("confirm", remove(), ""),
             ("confirm, its key", remove { $0.recoveryKey = .setByThatMac }, ""),
@@ -243,6 +258,7 @@ enum SyncRecoveryScreenStates {
             ("removing", remove(.removing), ""),
             ("removing, new key", remove(.removing) { ($0.recoveryKey, $0.choice) = (.setByAnother, .replace) }, ""),
             ("new key", remove(.recoveryKey(newKey())), ""),
+            ("new key, no connection", remove(.recoveryKey(.failed(.refused(.device(.iCloudUnavailable))))), ""),
             ("offer", remove(.recoveryKey(.offer)), ""),
         ]
     }

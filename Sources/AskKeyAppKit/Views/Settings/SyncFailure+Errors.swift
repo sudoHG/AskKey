@@ -13,6 +13,8 @@ extension SyncFailure {
         case SyncCoordinatorError.notApplied, SyncCounterError.noCompleteFetch: self = .stopped(.iCloud)
         case let error as SyncTransportError: self.init(error)
         case let error as SyncUnavailable: self.init(error.state)
+        case let obstacle as SyncRemovalObstacle: self.init(obstacle)
+        case let obstacle as SyncLeaveObstacle: self.init(obstacle)
         case SyncStorageError.rowRefused, SyncStorageError.keychainValueRefused, SyncStorageError.writerMarkRegression:
             self = .refused(.unreadable)
         case DeviceIdentityError.authenticationCancelled: self = .authenticationCancelled
@@ -29,6 +31,32 @@ extension SyncFailure {
         // The last does not say which account it is.
         case .networkUnavailable, .timedOut, .rateLimited, .accountUnavailable: .refused(.device(.iCloudUnavailable))
         case .cancelled, .recordMissing, .tooLarge, .stalePermit, .other: .other
+        }
+    }
+
+    /// Nor is there a word for a Mac that is no member any more: there is nothing left to remove.
+    private init?(_ obstacle: SyncRemovalObstacle) {
+        switch obstacle {
+        case .forkOpen, .notMember: return nil
+        case .needsNewerVersion: self = .stopped(.needsNewerVersion)
+        case .unavailable(let state): self.init(state)
+        case .failed(let error): self.init(error)
+        }
+    }
+
+    private init?(_ obstacle: SyncLeaveObstacle) {
+        switch obstacle {
+        case .forkOpen, .cannotGoOn(.frozen): return nil
+        case .notFetched: self = .stopped(.iCloud)
+        case .cannotGoOn(.otherAccount): self = .stopped(.otherAccount)
+        case .cannotGoOn(.noAccount): self = .refused(.device(.accountUnavailable(.noAccount)))
+        case .cannotGoOn(.storageFull): self = .stopped(.storageFull)
+        case .cannotGoOn(.needsNewerVersion): self = .stopped(.needsNewerVersion)
+        case .cannotGoOn(.libraryGone): self = .stopped(.libraryGone)
+        case .cannotGoOn(.counterMarkRefused), .cannotGoOn(.unreadable): self = .refused(.unreadable)
+        case .unavailable(let state): self.init(state)
+        case .headNotSaved: self = .other
+        case .failed(let error): self.init(error)
         }
     }
 

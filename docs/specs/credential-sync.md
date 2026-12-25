@@ -409,7 +409,7 @@ Before kind 3, cancel, expiry, the third wrong code, management lock, an account
 
 **Founding** is an operation of its own, which the first Add, Start Over and a restore share. The `binding` row keeps the founder's card, head ID and display name until this Mac is a member, and `sync-allow-remote` is written before it, so a founding goes on after a stop at any point with the same library and the same answer. The library goes into the iCloud account that was verified before the person was asked, or nowhere. Once a Found is stored, CloudKit may have it: it is sent again with the same bytes and never signed anew. The tip and the statement are read by name first, because an answer may have been lost. When the Found is on the chain, one transaction lists every credential, recycled ones included, binds each, and makes this Mac a member, so a credential created meanwhile is either on that list or records its intent. From then on the upload needs nobody.
 
-The person can give a founding up. Before a Found was stored, the binding goes with its rows. Afterwards it goes only once CloudKit has answered that the zone does not exist, or a complete read has shown that the Found is not there; while it cannot answer, the founding stays. With the Found in CloudKit the library stays, with this Mac alone, and the founding is offered again.
+The person can give a founding up. Before a Found was stored, the binding goes with its rows. Afterwards it goes only once CloudKit has answered that the zone does not exist, or a complete read has shown that the Found is not there; while it cannot answer, the founding stays. With the Found in CloudKit the library stays, with this Mac alone, and the founding goes on.
 
 #### 2. Joining and the merge plan (joining Mac)
 
@@ -672,6 +672,7 @@ The Devices section gains a Sync group, and the first-run page gains **Join a Sy
 | uploading | Uploading %1$lld of %2$lld… | 正在上传 %1$lld/%2$lld… |
 | done | “%@” was added. Finish on that Mac. | 已添加“%@”，请在那台 Mac 上完成。 |
 | limit | Sync already has 8 Macs. | 同步已有 8 台 Mac。 |
+| still listed | That Mac is still on the list. Remove its old entry first. | 那台 Mac 还在名单里，请先移除它的旧条目。 |
 | join title | Join a Synced Library | 加入同步凭证库 |
 | paste | Paste the link from the other Mac, or scan its QR code. · Scan QR Code… · This isn't a sync link. · This link has expired. | 粘贴另一台 Mac 上的链接，或扫描它的二维码。· 扫描二维码… · 这不是同步链接。· 此链接已过期。 |
 | camera use (Info.plist) | Ask Key uses the camera only to scan a sync QR code. | 请旨仅用相机扫描同步二维码。 |

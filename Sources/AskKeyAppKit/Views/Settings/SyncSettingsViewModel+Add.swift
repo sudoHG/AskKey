@@ -256,6 +256,7 @@ extension SyncStartRefusal {
         self = switch obstacle {
         case .library(.needsNewerVersion): .needsNewerVersion
         case .library(.full): .full
+        case .library(.alreadyMember): .stillListed
         case .enrollment(.devices(let failure)): .device(failure)
         case .enrollment(.unreadable): .unreadable
         case .identity(.secureEnclaveUnavailable): .device(.secureEnclaveUnavailable)
