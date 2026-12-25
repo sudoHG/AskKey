@@ -8,7 +8,7 @@ import XCTest
 extension SyncRetirementTests {
     /// A and B with a second epoch. The next fetch of A retires the first one.
     private func ready() async throws -> [Mac] {
-        let macs = try await library("A", "B"), a = macs[0], b = macs[1]
+        let macs = try await library("A", "B"), a = macs[0]
         try a.create(Self.one)
         try await settle(macs)
         try await rotate(by: a)
