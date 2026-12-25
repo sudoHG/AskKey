@@ -252,6 +252,7 @@ enum SyncRecoveryScreenStates {
             ("one Mac stays, clear the key", choosing(.clear, leavesOne: true), ""),
             ("it added one Mac", remove { $0.added = [mini] }, ""),
             ("it added six Macs", remove(.confirming, longName) { ($0.added, $0.recoveryKey) = (sixMacs, .setByAnother) }, ""),
+            ("confirm, changed", remove { ($0.added, $0.recoveryKey, $0.isChanged) = ([mini], .setByAnother, true) }, ""),
             ("authenticating", remove { ($0.recoveryKey, $0.isAuthenticating) = (.setByAnother, true) }, ""),
             ("authentication cancelled", remove { ($0.recoveryKey, $0.failure) = (.setByAnother, .authenticationCancelled) }, ""),
             ("failed", remove { ($0.recoveryKey, $0.failure) = (.setByAnother, .stopped(.iCloud)) }, ""),

@@ -70,6 +70,8 @@ struct SyncRemoveValues: Equatable {
     /// This Mac will be the only one.
     var leavesOneMember = false
     var isAuthenticating = false
+    /// It would do something else than the person has confirmed.
+    var isChanged = false
     var failure: SyncFailure?
 
     var canBeAnswered: Bool { isReviewed && failure == nil }

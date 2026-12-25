@@ -34,10 +34,15 @@ extension SyncSettingsViewModel {
 
     /// What stops it, `foundingProgress` keeps for the row.
     private func carryFoundingOn() async {
-        let vault = sync.vault, authenticate = devices.coordinator.environment.authenticate
+        let authorization = SyncSignatureAuthorization(vault: sync.vault, authenticate: devices.coordinator.environment.authenticate)
         try? await sync.resumeFounding { founding in
-            try await SyncSignatureAuthorization(vault: vault, authenticate: authenticate)
-                .grant([founding.operation], in: founding.libraryID, reason: ManagementAuthenticationAction.startSyncedLibrary.reasonKey)
+            let prompt = Task {
+                try await authorization.grant([founding.operation], in: founding.libraryID,
+                                              reason: ManagementAuthenticationAction.startSyncedLibrary.reasonKey)
+            }
+            foundingPrompt = prompt
+            defer { foundingPrompt = nil }
+            return try await prompt.value
         }
     }
 }

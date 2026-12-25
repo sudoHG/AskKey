@@ -44,6 +44,20 @@ extension SyncRecoveryPresentationTests {
         XCTAssertEqual(six.added.map(\.names.count), [6])
     }
 
+    /// Nobody was asked then, so it says why nothing has happened, until there is something else to say.
+    func testARemoveThatHasChangedSaysSo() {
+        func feedback(_ change: @escaping (inout SyncRemoveValues) -> Void) -> Line? {
+            Sheet(States.remove {
+                $0.isChanged = true
+                change(&$0)
+            }).feedback
+        }
+        XCTAssertEqual(feedback { _ in }, Line(text: "Something changed. Review it again.", isWarning: false))
+        XCTAssertEqual(feedback { $0.failure = .authenticationFailed }, SyncFailure.authenticationFailed.notice)
+        XCTAssertEqual(feedback { $0.isAuthenticating = true }, Line(text: "Waiting for system authentication…", isWarning: false))
+        XCTAssertNil(Sheet(States.remove()).feedback)
+    }
+
     /// The consent and the new key end with the sheet, so it does not say that a Remove goes on without it.
     func testOnlyARemoveWithANewKeyCanBeTakenBack() {
         let cases: [(SyncRemoveValues.RecoveryKey, SyncRecoveryKeyChoice, Sheet.Button)] = [

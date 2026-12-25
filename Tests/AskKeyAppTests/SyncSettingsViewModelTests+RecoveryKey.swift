@@ -337,8 +337,7 @@ extension SyncSettingsViewModelTests {
         try await c.changeKey(.set)
         await hold.release()
         try await until("the sheet closes") { page.stage == nil }
-        // The append has read only the chain, and the next fetch brings the envelope.
-        a.devices.screenDidUnlockOrWake()
+        // No fetch comes after the one of the append.
         try await until("the row has the other key") { page.keyRow?.lines == ["Set by C"] }
 
         // Once it was on screen, the person has to know that it is not the one.
@@ -428,8 +427,7 @@ extension SyncSettingsViewModelTests {
         XCTAssertNil(page.stage)
         let prompts = a.prompts
         page.model.addActions.close()
-        XCTAssertNil(page.add)
-        XCTAssertEqual(page.stage, .offer, "the same sheet goes on")
+        try await until("the same sheet goes on") { page.add == nil && page.stage == .offer }
         a.script.authenticationResults = [.cancelled]
         page.model.recoveryKeyActions.create()
         page.model.recoveryKeyActions.create()
@@ -456,7 +454,7 @@ extension SyncSettingsViewModelTests {
             try await take(a)
             try await until("it is added: \(name)") { page.add?.stage == .added(mac: "B") && page.model.offersRecoveryKey }
             page.model.addActions.close()
-            XCTAssertEqual(page.stage, .offer, name)
+            try await until("a key is offered: \(name)") { page.stage == .offer }
             if inTheSheet {
                 page.model.recoveryKeyActions.later()
                 page.model.recoveryKeyActions.later()
@@ -487,7 +485,7 @@ extension SyncSettingsViewModelTests {
         try await take(a)
         try await until("it is added") { page.add?.stage == .added(mac: "B") && page.model.offersRecoveryKey }
         page.model.addActions.close()
-        XCTAssertEqual(page.stage, .offer)
+        try await until("a key is offered") { page.stage == .offer }
         try a.mac.vault.endSyncRecoveryKeyOffer()
         page.model.readAgain()
         try await until("the sheet closes") { page.model.recoveryKeyStep == nil }
@@ -563,27 +561,5 @@ extension SyncSettingsViewModelTests {
                 a.mac.clock.advance(by: SyncTransportWait.standard)
             }
         }
-    }
-
-    // MARK: Words
-
-    func testWhyAFlowDidNotGetThrough() {
-        let cases: [(any Error, SyncFailure?)] = [
-            (SyncCoordinatorError.needsNewerVersion, .stopped(.needsNewerVersion)), (SyncRecoveryKeyRefusal.needsNewerVersion, .stopped(.needsNewerVersion)),
-            (SyncTransportError.notResponding, .stopped(.notResponding)), (SyncTransportError.quotaExceeded, .stopped(.storageFull)),
-            (SyncTransportError.zoneMissing, .stopped(.libraryGone)), (SyncUnavailable(state: .waiting(.accountChanged)), .stopped(.otherAccount)),
-            (SyncUnavailable(state: .waiting(.noAccount)), .refused(.device(.accountUnavailable(.noAccount)))),
-            (SyncUnavailable(state: .waiting(.restricted)), .refused(.device(.accountUnavailable(.restricted)))),
-            (SyncTransportError.networkUnavailable, .refused(.device(.iCloudUnavailable))), (SyncTransportError.timedOut, .refused(.device(.iCloudUnavailable))),
-            (SyncTransportError.rateLimited(retryAfter: 3), .refused(.device(.iCloudUnavailable))),
-            (SyncTransportError.accountUnavailable, .refused(.device(.iCloudUnavailable))),
-            (SyncCoordinatorError.notApplied, .stopped(.iCloud)), (SyncCounterError.noCompleteFetch, .stopped(.iCloud)),
-            (SyncUnavailable(state: .unreadable), .refused(.unreadable)), (SyncStorageError.writerMarkRegression, .refused(.unreadable)),
-            (DeviceIdentityError.authenticationCancelled, .authenticationCancelled), (DeviceIdentityError.authenticationFailed, .authenticationFailed),
-            (SyncCoordinatorError.forkOpen, nil), (SyncRecoveryKeyRefusal.frozen, nil),
-            (SyncRecoveryKeyRefusal.envelopeMissing, .other), (SyncCoordinatorError.changeNoLongerApplies, .other), (SyncTransportError.other, .other),
-            (SyncUnavailable(state: .noLibrary), .other), (CocoaError(.fileNoSuchFile), .other), (VaultError.managementAuthenticationRequired, .other),
-        ]
-        for (error, failure) in cases { XCTAssertEqual(SyncFailure(error), failure, "\(error)") }
     }
 }

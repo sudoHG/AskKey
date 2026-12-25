@@ -59,6 +59,30 @@ extension SyncLeaveTests {
         XCTAssertNotEqual(try others[0].keptHead(c.mac.admission), head)
     }
 
+    /// The person has left a change behind, and the head does not get through. What they change after that is named before the
+    /// next try leaves it behind too.
+    func testAChangeAfterOneThatWasLeftBehind() async throws {
+        let (c, others) = try await launched(), leaving = try leaving(c)
+        c.log.onSend { $0.hasItem ? .init(error: .tooLarge, isSaved: false) : nil }
+        try c.mac.change("SYNTHETIC-C", to: "synthetic-large")
+        try await until("it is not synced") { c.status?.notSynced.count == 1 }
+        try await leaving.begin()
+        try await unconfirmed(c, ["SYNTHETIC-C"])
+        c.log.onSend { $0.hasItem ? .init(error: .tooLarge, isSaved: false) : $0.hasHead ? .init(error: .networkUnavailable, isSaved: false) : nil }
+        leaving.leaveWithoutUnsent()
+        try await until("the head does not get through") { leaving.state == .stopped(.failed(.networkUnavailable)) }
+        XCTAssertNil(try c.mac.stored)
+        c.log.onSend { $0.hasItem ? .init(error: .tooLarge, isSaved: false) : nil }
+        try c.mac.create("SYNTHETIC-NEW")
+        c.mac.clock.advance(by: 60)
+        leaving.tryAgain()
+        try await unconfirmed(c, ["SYNTHETIC-C", "SYNTHETIC-NEW"])
+        await settle(c)
+        XCTAssertNotEqual(leaving.state, .left)
+        leaving.leaveWithoutUnsent()
+        try await assertItHasLeft(c, others, own: Self.withC("synthetic-large") + ["SYNTHETIC-NEW = synthetic-value, ask"])
+    }
+
     /// The Leave of a flow that has ended is stored, and this Mac has gone on sending, but its next head still waits for its
     /// minute. The next Leave names a new head, or the others would hold back what the old one does not name.
     func testALeaveThatIsOlderThanAChange() async throws {

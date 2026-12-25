@@ -463,6 +463,11 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
         XCTAssertEqual(text(setter: 0), [leaving, clears], "the key that this Mac has set goes with it")
         XCTAssertEqual(text(setter: 0, others: 1), [leaving, clears, Self.withoutKey])
         XCTAssertEqual(text(setter: 0, others: 0), [leaving], "nobody is there to clear it")
+        // Its Rotate has not come yet, so the key is still the one that is set.
+        let left = States.asking(.leave(.asked), { $0.recoveryKey = .set(SyncSetRecoveryKey(setter: Base.digest(2))) }) {
+            $0.admissions[2].departure = .left
+        }
+        XCTAssertEqual(questions(left)[0].text, [leaving, Self.withoutKey], "the key of a Mac that left is none")
         XCTAssertEqual(text(setter: nil, others: 1), [leaving, Self.withoutKey])
         XCTAssertEqual(text(setter: nil, others: 0), [leaving], "nobody stays")
         let unknown = States.asking(.leave(.asked), { $0.recoveryKey = .unknown }, others: States.twoMacs)
@@ -486,9 +491,9 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
     }
 
     func testALeaveThatStillSendsNamesFiveCredentialsAtMost() {
-        func text(_ names: [String], count: Int, setter: Int = 1,
+        func text(_ names: [String], count: Int, setter: Int = 1, status: SyncStatus = Base.status(),
                   others change: @escaping (inout SyncSettingsValues) -> Void = { _ in }) -> [String] {
-            questions(States.asking(.leave(.unsent(names, count: count)), {
+            questions(States.asking(.leave(.unsent(names, count: count)), status: status, {
                 $0.recoveryKey = .set(SyncSetRecoveryKey(setter: Base.digest(setter)))
             }, others: change))[0].text
         }
@@ -500,6 +505,8 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
         // **Leave Anyway** clears the key too.
         XCTAssertEqual(text(["NAS"], count: 1, setter: 0), [start + "NAS.", "This Mac set the recovery key. Leaving clears it."])
         XCTAssertEqual(text(["NAS"], count: 1, setter: 0, others: States.onlyThisMac), [start + "NAS."])
+        XCTAssertEqual(text(["NAS"], count: 1, setter: 0, status: Base.status { $0.isOverQuota = true }), [start + "NAS."],
+                       "the others don't hear of it")
         XCTAssertEqual(text([], count: 1), ["1 change waiting to send"])
         XCTAssertEqual(text([], count: 1_000), ["1,000 changes waiting to send"])
         let buttons = questions(States.asking(.leave(.unsent([], count: 1))))[0].buttons

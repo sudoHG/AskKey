@@ -152,7 +152,7 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
             await settle(a)
             XCTAssertEqual(page.add?.stage, .added(mac: "B"), name)
             page.model.addActions.close()
-            XCTAssertNil(page.add, name)
+            try await until("the sheet closes: \(name)") { page.add == nil }
             XCTAssertEqual(a.enrollment.state, .idle, name)
             try await until("the list has it: \(name)") { page.names == [founds ? "Synthetic Mac" : "A", "B"] && !page.values.isPairing }
             XCTAssertEqual(try a.mac.vault.syncAllowRemote(libraryID: result.libraryID).isOn, !founds, name)

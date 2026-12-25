@@ -96,23 +96,42 @@ extension SyncSettingsViewModelTests {
         }
     }
 
-    /// Before the person has consented the key becomes another one. They decide again, about that one.
+    /// Before the person has consented the key becomes another one, also while the flow for the new key has begun already. They
+    /// decide again, about that one.
     func testAnotherKeyBeforeTheConsent() async throws {
-        let (a, page, others, target) = try await replacing(), before = a.status?.recoveryKey?.statement
-        try await others[1].changeKey(.replace, seed: 6)
-        a.devices.screenDidUnlockOrWake()
-        try await until("A knows it") { a.status?.recoveryKey.map { $0.statement != before } ?? false }
-        page.removing.remove()
-        try await until("it is asked again") { page.remove?.stage == .asking && page.remove?.isReviewed == true }
-        XCTAssertEqual(page.remove, SyncRemoveValues(mac: "C", recoveryKey: .setByAnother, canReplaceKey: true))
-        XCTAssertNil(a.devices.syncRecoveryKeys?.open)
-        XCTAssertEqual(a.prompts, 0)
-        answer(page, .replace)
-        page.removing.remove()
-        try await save(page)
-        let removed = try await removes(a)
-        XCTAssertEqual(removed.map(\.target), [target])
-        XCTAssertEqual(a.prompts, 1)
+        for hasBegun in [false, true] {
+            let (a, page, others, target) = try await replacing(), before = a.status?.recoveryKey?.statement, name = "begun: \(hasBegun)"
+            try await others[1].changeKey(.replace, seed: 6)
+            if hasBegun {
+                // Every step of a flow waits for the services to compare what runs.
+                let compared = a.sync.onCompare, (stream, gate) = AsyncStream.makeStream(of: Void.self)
+                a.sync.onCompare = {
+                    for await _ in stream { break }
+                    await compared?()
+                }
+                page.removing.remove()
+                try await until("the flow has begun") { a.devices.syncRecoveryKeys?.open != nil }
+                try await a.sync.running?.coordinator.refresh()
+                XCTAssertEqual(page.remove, Self.working)
+                a.sync.onCompare = compared
+                gate.finish()
+            } else {
+                a.devices.screenDidUnlockOrWake()
+                try await until("A knows it") { a.status?.recoveryKey.map { $0.statement != before } ?? false }
+                page.removing.remove()
+            }
+            try await until("it is read again: \(name)") { page.remove?.isAuthenticating == false && page.remove?.isChanged == true }
+            XCTAssertEqual(page.remove, SyncRemoveValues(mac: "C", stage: .confirming, recoveryKey: .setByAnother, canReplaceKey: true,
+                                                         isChanged: true), name)
+            XCTAssertNil(a.devices.syncRecoveryKeys?.open, name)
+            XCTAssertEqual(a.prompts, 0, name)
+            page.removing.choose(.replace)
+            page.removing.remove()
+            try await save(page)
+            let removed = try await removes(a)
+            XCTAssertEqual(removed.map(\.target), [target], name)
+            XCTAssertEqual(a.prompts, 1, name)
+        }
     }
 
     /// After it the Remove goes on without the new key, and the sheet offers one only where none is set.

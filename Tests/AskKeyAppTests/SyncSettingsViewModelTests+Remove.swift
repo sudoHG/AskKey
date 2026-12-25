@@ -15,6 +15,14 @@ extension SyncTestPage {
         for case .member(let member) in rows where member.name == name { return member }
         return nil
     }
+
+    /// The group says that the Mac list split, and has **Choose…**.
+    var asksForTheList: Bool {
+        rows.contains { row in
+            guard case .status(let lines, let button?) = row else { return false }
+            return lines.first?.text == "Sync is paused: the Mac list split." && button.choosesList && button.isEnabled
+        }
+    }
 }
 
 /// **Remove…** of a Mac, from its row to the end. With **Replace…** it is in `SyncSettingsViewModelTests+RemoveReplacing.swift`.
@@ -183,7 +191,12 @@ extension SyncSettingsViewModelTests {
             try await d.changeKey(isBefore ? .replace : .set, seed: 6)
             a.devices.screenDidUnlockOrWake()
             try await until("A knows it: \(name)") { page.keyRow?.lines == ["Set by D"] }
-            if isBefore { page.removing.remove() }
+            if isBefore {
+                page.removing.remove()
+                try await until("it is read again") { page.remove?.isChanged == true }
+                XCTAssertEqual(page.remove?.recoveryKey, .setByAnother)
+                page.removing.remove()
+            }
             try await until("the sheet closes: \(name)") { page.remove == nil && page.members == ["A", "D"] }
             XCTAssertNil(page.stage, name)
             XCTAssertEqual(page.keyRow?.lines, ["Set by D"], name)
@@ -393,6 +406,87 @@ extension SyncSettingsViewModelTests {
         }
     }
 
+    /// The target adds a Mac while the sheet is open. Nobody is asked to consent before they have read of it.
+    func testARemoveThatHasChangedIsReadAgain() async throws {
+        for choice in [SyncRecoveryKeyChoice.keep, .clear, .replace] {
+            let (a, page, others) = try await openLibrary(["C", "D"], keyOf: "D"), c = others[0], e = try mac("E"), name = "\(choice)"
+            let target = try await openRemove(page, c)
+            answer(page, choice)
+            try await c.add(e)
+            try await e.join(addedBy: c)
+            a.devices.screenDidUnlockOrWake()
+            try await until("E is there: \(name)") { page.members == ["A", "C", "D", "E"] }
+            XCTAssertEqual(page.remove?.added, [], "it changes nothing under the person's eyes: \(name)")
+            page.removing.remove()
+            try await until("it is read again: \(name)") { page.remove?.isAuthenticating == false && page.remove?.isChanged == true }
+            let changed = SyncRemoveValues(mac: "C", stage: .confirming, added: ["E"], recoveryKey: .setByAnother, choice: choice,
+                                           canReplaceKey: true, isChanged: true)
+            XCTAssertEqual(page.remove, changed, "the key is the same, and so is the choice: \(name)")
+            await settle(a)
+            XCTAssertEqual(page.remove, changed, name)
+            XCTAssertEqual(a.prompts, 0, name)
+            XCTAssertNil(a.devices.syncRecoveryKeys?.open, name)
+            if choice == .keep {
+                page.removing.back()
+                XCTAssertEqual(page.remove?.isChanged, false)
+                answer(page)
+            }
+            page.removing.remove()
+            XCTAssertEqual(page.remove?.isChanged, false, name)
+            if choice == .replace { try await save(page) }
+            try await until("it is removed: \(name)") { page.remove == nil && page.members == ["A", "D", "E"] }
+            let removed = try await removes(a)
+            XCTAssertEqual(removed.map(\.target), [target], name)
+            XCTAssertEqual(a.prompts, 1, name)
+        }
+    }
+
+    /// The other one of two Macs takes the key over. What was chosen was about the last one.
+    func testAKeyThatHasChangedIsReadAgain() async throws {
+        let (a, page, others) = try await openLibrary(["C"], keyOf: "A"), c = others[0], prompts = a.prompts
+        try await openRemove(page, c)
+        XCTAssertEqual(page.remove?.leavesOneWithoutKey, false)
+        answer(page, .clear)
+        try await c.coordinator.refresh()
+        try await c.changeKey(.replace, seed: 6)
+        a.devices.screenDidUnlockOrWake()
+        try await until("A knows it") { page.keyRow?.lines == ["Set by C"] }
+        page.removing.remove()
+        try await until("it is read again") { page.remove?.isChanged == true }
+        XCTAssertEqual(page.remove, SyncRemoveValues(mac: "C", stage: .confirming, recoveryKey: .setByThatMac, choice: .keep, canReplaceKey: true,
+                                                     leavesOneMember: true, isChanged: true))
+        page.removing.remove()
+        try await until("the key has gone with it, so another one is offered") { page.stage == .offer && page.remove == nil }
+        XCTAssertEqual(a.prompts, prompts + 1)
+    }
+
+    /// Whether a key is offered goes by what the Remove has done, and not by what was read before it.
+    func testAKeyThatChangesAfterTheConsent() async throws {
+        let cases: [(setter: String?, choice: SyncRecoveryKeyChoice?, by: String, change: Mac.KeyChange, key: SyncStatement.RecoveryKeyChange, offers: Bool)] = [
+            (nil, nil, "C", .set, .clear, true), ("D", nil, "C", .replace, .clear, true), ("D", .clear, "C", .replace, .clear, false),
+            ("C", nil, "D", .replace, .keep, false), ("D", .clear, "D", .replace, .keep, false),
+        ]
+        for (setter, choice, by, change, key, offers) in cases {
+            let (a, page, others) = try await openLibrary(["C", "D"], keyOf: setter), name = "\(setter ?? "nobody"), \(by), \(String(describing: choice))"
+            try await openRemove(page, others[0])
+            answer(page, choice)
+            let hold = a.hold(.send, at: .request)
+            page.removing.remove()
+            await hold.reached()
+            let other = try XCTUnwrap(others.first { $0.name == by })
+            try await other.coordinator.refresh()
+            try await other.changeKey(change, seed: 6)
+            await hold.release()
+            try await until("it is removed: \(name)") { page.remove == nil && page.members == ["A", "D"] }
+            XCTAssertEqual(page.stage, offers ? .offer : nil, name)
+            let removed = try await removes(a)
+            XCTAssertEqual(removed.first?.key, key, name)
+            await settle(a)
+            XCTAssertEqual(page.stage, offers ? .offer : nil, "also once the status says it: \(name)")
+            XCTAssertEqual(a.prompts, 1, name)
+        }
+    }
+
     /// This Mac is removed itself, so there is no library any more that a new key would be for.
     func testThisMacIsRemovedMeanwhile() async throws {
         let (a, page, others) = try await openLibrary(["C", "D"], keyOf: "C"), hold = a.hold(.send, at: .request)
@@ -421,6 +515,7 @@ extension SyncSettingsViewModelTests {
             XCTAssertNil(page.stage, name)
             XCTAssertNil(a.devices.syncRecoveryKeys?.open, name)
             XCTAssertNil(page.member("C")?.failure, name)
+            XCTAssertTrue(page.asksForTheList, "the group says why: \(name)")
             XCTAssertEqual(a.prompts, 0, name)
         }
     }

@@ -39,7 +39,7 @@ struct SyncRestoreSheet: View {
         case .preview(let preview, let isChanged):
             VStack(alignment: .leading, spacing: Theme.Spacing.md) {
                 if isChanged {
-                    BackupNotice(text: appLocalized("Something changed. Review it again."), isWarning: false)
+                    BackupNotice(text: SyncRecoverySheetPresentation.changedText, isWarning: false)
                         .accessibilityIdentifier("sync-restore-changed")
                 }
                 GroupedList {

@@ -68,6 +68,7 @@ extension SyncSettingsViewModel {
     /// The end of the page. What the person was asked ends with it, and what they have answered goes on.
     func leaveTheLeave() {
         switch leavingState {
+        case .leaving where leaving?.isAskingAgain == true: cancelLeave()
         case .leaving: break
         case .sending(let unconfirmed) where unconfirmed.isEmpty || leaveStep?.unsent != nil: break
         case .stopped where leaveStep?.isEndingHere == true: break
@@ -141,19 +142,22 @@ extension SyncSettingsViewModel {
 
     /// Nobody is authenticated for it: it decides only what this Mac shows.
     func answerDeparture(_ admission: SyncDigest, _ exposure: SyncStatement.Exposure) {
-        guard mayOpen() else { return }
-        departureAnswer = DepartureAnswer(subject: .departure(admission, exposure))
+        guard mayOpen(), hasSession() else { return }
+        let subject = SyncQuestion.Subject.departure(admission, exposure)
+        // The page may have closed since, and the person have answered about another Mac.
+        var isCurrent: Bool { departureAnswer?.subject == subject }
+        departureAnswer = DepartureAnswer(subject: subject)
         Task { [vault = sync.vault] in
             do {
                 try await Self.offMain { try vault.answerSyncDeparture(admission: admission, exposure: exposure) }
                 // Credentials to Change goes by the answer. The question stands until the next read.
                 await window?.syncDecisions.refreshed()
                 await readToTheEnd()
-                departureAnswer = nil
-            } catch {
+                if isCurrent { departureAnswer = nil }
+            } catch where isCurrent {
                 departureAnswer?.isRunning = false
                 departureAnswer?.failure = SyncFailure(error) ?? .other
-            }
+            } catch {}
         }
     }
 }

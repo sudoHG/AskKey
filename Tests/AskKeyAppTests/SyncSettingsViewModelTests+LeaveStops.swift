@@ -37,8 +37,19 @@ extension SyncSettingsViewModelTests {
                 leave(page)
                 try await until("the prompt is closed") { isCancelled }
             case .sending:
+                // That lasts only for a moment. What waits for the change runs before the Leave goes on.
+                let closed = expectation(description: "the page closes while it looks for what is unsent")
+                withObservationTracking { _ = page.leaving } onChange: {
+                    Task { @MainActor in
+                        XCTAssertEqual(page.leaving, .sending(SyncUnconfirmed()))
+                        page.model.pageClosed()
+                        closed.fulfill()
+                    }
+                }
+                hold = a.hold(.send, at: .request)
                 leave(page)
-                try await until("it looks for what is unsent") { page.leaving == .sending(SyncUnconfirmed()) }
+                await fulfillment(of: [closed], timeout: 20)
+                await hold?.reached()
                 expected = Self.leaves
             case .unsent: try await leaveWithUnsent(a, page)
             case .leftAnyway:
@@ -66,6 +77,34 @@ extension SyncSettingsViewModelTests {
                 try await assertItHasLeft(a, page, others[0], name)
             }
         }
+    }
+
+    /// A try may need another consent. While the system asks for it, the end of the page is **Cancel** too, whatever the person
+    /// then answers.
+    func testThePageClosesWhileTheSystemAsksAgain() async throws {
+        let (a, page, _) = try await openLibrary(["C"]), before = statements
+        a.log.onSend { $0.hasStatement ? .init(error: .timedOut, isSaved: false) : nil }
+        leave(page)
+        try await until("it has stopped") { page.leaving == .stopped(.failed(.timedOut)) }
+        a.log.onSend(nil)
+        // The gate closes and opens, and what the Leave held back goes ahead of it.
+        a.mac.backend.signalAccountChange()
+        try await rest(a, "another coordinator runs", made: 2)
+        try a.mac.change("SYNTHETIC-A", to: "synthetic-edit")
+        try await rest(a, "the change is there", made: 2)
+        XCTAssertEqual(page.questionRow?.buttons, ["Cancel", "Try Again", "Leave Anyway"])
+        var isCancelled = false
+        a.script.duringAuthentication = {
+            XCTAssertEqual(page.question, Self.leaves)
+            page.model.pageClosed()
+            for _ in 0..<200 where !Task.isCancelled { await Task.yield() }
+            isCancelled = Task.isCancelled
+        }
+        page.model.perform(.confirm)
+        try await until("the prompt is closed") { isCancelled }
+        page.model.pageOpened(in: page.window)
+        try await assertItSyncsOn(a, page, before, "asked again")
+        XCTAssertEqual(a.prompts, 2)
     }
 
     /// Something stops it while nobody looks. The next visit asks.
@@ -122,7 +161,8 @@ extension SyncSettingsViewModelTests {
                     leave(page)
                     try await until("the prompt is closed: \(name)") { isCancelled }
                 case "leaving":
-                    hold = a.hold(.fetch)
+                    // The head is the first that is sent.
+                    hold = a.hold(.send, at: .request)
                     leave(page)
                     await hold?.reached()
                     XCTAssertEqual(page.leaving, .leaving, name)
@@ -191,6 +231,7 @@ extension SyncSettingsViewModelTests {
             if !isAsked { page.model.perform(.leave) }
             page.model.perform(.confirm)
             try await until("the question closes: \(name)") { page.question == nil }
+            XCTAssertTrue(page.asksForTheList, "the group says why: \(name)")
             XCTAssertEqual(a.prompts, 0, name)
             XCTAssertEqual(page.leaving, .idle, name)
         }

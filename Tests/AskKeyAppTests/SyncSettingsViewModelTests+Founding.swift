@@ -83,11 +83,70 @@ extension SyncSettingsViewModelTests {
             XCTAssertEqual(buttons(page), .continueAdd(isEnabled: true), "\(error)")
             a.mac.clock.advance(by: SyncTransportWait.standard)
         }
-        a.script.duringAuthentication = { page.model.pageClosed() }
         await page.model.continueBegun()
+        try await until("this Mac is a member") { a.isRunning && page.values.begun == nil && page.members == ["Synthetic Mac"] }
+    }
+
+    /// While the system asks, the end of the page or of the session is **Cancel**, whatever the person then answers. Once they
+    /// are authenticated the founding goes on without the page.
+    func testThePageClosesUnderAFounding() async throws {
+        let (a, page) = try await leftByARelaunch()
+        let ways: [(name: String, leave: () -> Void, comeBack: () -> Void)] = [
+            ("the page", { page.model.pageClosed() }, { page.model.pageOpened(in: page.window) }),
+            ("the session", { page.window.hasManagementSession = false }, { page.window.hasManagementSession = true }),
+        ]
+        for (way, leave, comeBack) in ways {
+            var isCancelled = false
+            a.script.duringAuthentication = {
+                leave()
+                for _ in 0..<200 where !Task.isCancelled { await Task.yield() }
+                isCancelled = Task.isCancelled
+            }
+            await page.model.continueBegun()
+            XCTAssertTrue(isCancelled, "the system closes its prompt: \(way)")
+            comeBack()
+            try await quiet(a, "nothing goes on: \(way)")
+            XCTAssertEqual(page.values.begun, Self.founding(), way)
+            XCTAssertEqual(buttons(page), .continueAdd(isEnabled: true), way)
+            XCTAssertFalse(a.isRunning, way)
+        }
+        a.script.duringAuthentication = nil
+        let hold = a.hold(.send, at: .request)
+        page.model.actions.continueAdd()
+        await hold.reached()
+        page.model.pageClosed()
+        await hold.release()
         try await until("this Mac is a member") { a.isRunning }
+        XCTAssertEqual(a.prompts, 3)
         page.model.pageOpened(in: page.window)
         try await until("the row is gone") { page.values.begun == nil && page.members == ["Synthetic Mac"] }
+    }
+
+    /// Another visit begins with every change of an Add that ends, just before the change is there.
+    private static func reopenWhileItEnds(_ page: SyncTestPage) {
+        withObservationTracking { _ = page.model.enrollment.state } onChange: {
+            MainActor.assumeIsolated {
+                if case .ending = page.model.enrollment.state {
+                    page.model.pageClosed()
+                    page.model.pageOpened(in: page.window)
+                }
+                reopenWhileItEnds(page)
+            }
+        }
+    }
+
+    /// Each visit asks what became of a cancelled Add. If that has just ended, its founding is the person's to give up.
+    func testAVisitDoesNotGiveAFoundingUp() async throws {
+        let (a, _, _) = try await stopped(stops[3], .founder), page = try await open(a), prompts = a.prompts
+        a.letGo()
+        try await until("the founding is known") { page.model.isFounding }
+        Self.reopenWhileItEnds(page)
+        await page.model.enrollment.cancel()
+        try await until("the founding stands alone") { page.model.enrollment.state == .idle && page.values.begun == Self.founding() }
+        try await quiet(a, "nobody goes on with it")
+        XCTAssertEqual(page.values.begun, Self.founding())
+        XCTAssertFalse(a.isRunning)
+        XCTAssertEqual(a.prompts, prompts)
     }
 
     func testAFoundingIsGivenUp() async throws {

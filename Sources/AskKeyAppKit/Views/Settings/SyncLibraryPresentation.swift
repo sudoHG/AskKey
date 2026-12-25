@@ -95,20 +95,21 @@ struct SyncLibraryPresentation {
 
     // MARK: Whom a Leave leaves behind
 
-    private var others: Int { values.admissions.filter { $0.departure == nil && $0.admission != values.ownAdmission }.count }
+    private func isOther(_ entry: SyncMemberList.Entry) -> Bool { entry.departure == nil && entry.admission != values.ownAdmission }
+    private var others: Int { values.admissions.count(where: isOther) }
 
     /// Not while the members are not known.
     private var isOnlyMember: Bool {
         others == 0 && values.admissions.contains { $0.departure == nil && $0.admission == values.ownAdmission }
     }
 
-    /// The one Mac that would be left has no key, or loses the one that this Mac has set.
+    /// The one Mac that would be left has no key, or only one that this Mac or one that has left has set.
     private var leavesOneWithoutKey: Bool {
         guard others == 1 else { return false }
         return switch library.recoveryKey {
         case .unknown: false
         case .notSet: true
-        case .set(let key): key.setter == values.ownAdmission
+        case .set(let key): !values.admissions.contains { $0.admission == key.setter && isOther($0) }
         }
     }
 

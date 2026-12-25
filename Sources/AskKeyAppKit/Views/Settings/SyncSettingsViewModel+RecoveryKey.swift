@@ -32,8 +32,8 @@ extension SyncSettingsViewModel {
             }
         }
         fileprivate(set) var flow: SyncRecoveryKeyFlow?
-        /// Another Mac's change is news only once the key was on screen.
-        fileprivate var hasShownKey = false
+        /// The key was on screen when another Mac has changed it or removed this one, so the person has to know.
+        fileprivate var isOvertaken = false
         /// Awaits the flow. Its cancellation closes the system's prompt.
         fileprivate var call: Task<Void, Never>?
 
@@ -65,8 +65,7 @@ extension SyncSettingsViewModel {
     private var currentRecoveryKey: SyncCurrentRecoveryKey {
         guard case .running(let status?) = state else { return .unknown }
         guard let key = status.recoveryKey else {
-            // Before the chain was followed, nobody knows of one.
-            return status.hasFetched || status.fetchFailure != nil ? .notSet : .unknown
+            return status.followsChain ? .notSet : .unknown
         }
         return .set(SyncSetRecoveryKey(setter: key.setter, isInICloud: key.isInCloud,
                                        isSaved: !key.isUnsaved || isOnScreen(key.statement) || state == confirmedIn))
@@ -85,6 +84,9 @@ extension SyncSettingsViewModel {
     /// Nil when there is no sheet, or nothing for it to show.
     var recoveryKeyStage: SyncRecoveryKeyStage? {
         guard let step = recoveryKeyStep, !step.isQuestion else { return nil }
+        if step.isOvertaken { return .overtaken }
+        // There is nothing left that a key could open.
+        if isInNoLibrary { return step.flow?.phase == .showing ? .overtaken : nil }
         guard let flow = step.flow, flow.phase != .ended(.cancelled) else {
             return stands(step.kind) ? .offer : nil
         }
@@ -96,7 +98,7 @@ extension SyncSettingsViewModel {
         case .showing:
             guard let key = flow.recoveryKey.flatMap({ try? BackupRecoveryKey(parsing: $0) }) else { return nil }
             return .key(SyncShownRecoveryKey(key: key, isConfirmed: flow.isConfirmed, failure: flow.failure.flatMap(SyncFailure.init)))
-        case .ended(let end): return end == .noLongerApplies && step.hasShownKey ? .overtaken : nil
+        case .ended: return nil
         }
     }
 
@@ -131,8 +133,15 @@ extension SyncSettingsViewModel {
 
     /// **Done** of an Add that has founded the library goes on to the offer in the same sheet. **Close** before that does not.
     func finishAdd() {
-        if case .added? = addValues?.stage, sheet?.founds == true, offersRecoveryKey { recoveryKeyStep = RecoveryKeyStep(.offer) }
-        closeSheet()
+        guard let sheet, sheet.founds, case .added? = addValues?.stage else { return closeSheet() }
+        Task {
+            // What was read last may be older than the library.
+            await readToTheEnd()
+            // Nor does a second press do anything.
+            guard self.sheet === sheet else { return }
+            if offersRecoveryKey { recoveryKeyStep = RecoveryKeyStep(.offer) }
+            closeSheet()
+        }
     }
 
     private func open(_ kind: RecoveryKeyStep.Kind) {
@@ -147,9 +156,6 @@ extension SyncSettingsViewModel {
 
     /// In the sheet of the Remove, which goes on to this one.
     func offerRecoveryKeyAfterRemoving() { recoveryKeyStep = RecoveryKeyStep(.offerAfterRemoving(lastKey?.statement)) }
-
-    /// Another Mac may have set one since, which stays.
-    func hasNoRecoveryKey(without mac: SyncDigest) -> Bool { lastKey.map { $0.setter == mac } ?? true }
 
     /// `statement` had set the key that the person saw.
     func replaceRecoveryKey(_ statement: SyncDigest, removing mac: SyncDigest, exposure: SyncStatement.Exposure) {
@@ -171,6 +177,10 @@ extension SyncSettingsViewModel {
     func settleRecoveryKey() {
         settleRemoveSheet()
         guard removeSheet == nil, let step = recoveryKeyStep else { return }
+        if isInNoLibrary, !step.isQuestion, step.flow?.phase == .showing {
+            step.isOvertaken = true
+            step.flow?.end()
+        }
         if !(step.isQuestion ? isAsked(step) : recoveryKeyStage != nil) { closeRecoveryKey() }
     }
 
@@ -229,6 +239,8 @@ extension SyncSettingsViewModel {
         step.call = Task {
             await flow.proceed()
             step.call = nil
+            // Whatever has become of it, the append may have read more of the chain than the last status knows.
+            sync.readStatusAgain()
             settleRecoveryKey()
             readAgain()
         }
@@ -259,9 +271,9 @@ extension SyncSettingsViewModel {
 
     /// **Done**, once the last group is typed.
     func confirmRecoveryKey() async {
-        guard let step = recoveryKeyStep, let flow = step.flow, flow.phase == .showing else { return }
-        step.hasShownKey = true
+        guard let step = recoveryKeyStep, let flow = step.flow, flow.phase == .showing, !isInNoLibrary else { return }
         await flow.confirm()
+        if flow.phase == .ended(.noLongerApplies) || isInNoLibrary { step.isOvertaken = true }
         // Until the next status, the last one still says that nobody has saved it.
         if flow.phase == .ended(.done) { confirmedIn = state }
         settleRecoveryKey()

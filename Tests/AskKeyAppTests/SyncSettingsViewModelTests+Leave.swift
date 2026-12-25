@@ -306,6 +306,67 @@ extension SyncSettingsViewModelTests {
         }
     }
 
+    /// The page closes under an answer. What becomes of that one then says nothing about another Mac.
+    func testAnAnswerThatEndsUnderAnotherOne() async throws {
+        let (a, page, others) = try await openLibrary(["C", "D"])
+        for mac in others {
+            try await mac.coordinator.refresh()
+            try await mac.leave()
+        }
+        let c = try others[0].admission, d = try others[1].admission
+        a.devices.screenDidUnlockOrWake()
+        try await until("it asks about both") { Set(page.model.departures.filter(\.asks).map(\.admission)) == [c, d] }
+        func answers() throws -> [SyncDigest: SyncStatement.Exposure] {
+            Dictionary(uniqueKeysWithValues: try a.mac.vault.syncCredentialsToChange().compactMap { exposure in exposure.answer.map { (exposure.admission, $0) } })
+        }
+        func refuseAnswers(about mac: SyncDigest) throws {
+            let row = mac.rawValue.map { String(format: "%02x", $0) }.joined()
+            try a.mac.execute("""
+                DROP TRIGGER IF EXISTS synthetic;
+                CREATE TRIGGER synthetic BEFORE INSERT ON sync_exposures WHEN NEW.entry_id = x'\(row)' BEGIN SELECT RAISE(ABORT, 'synthetic'); END
+                """)
+        }
+        try refuseAnswers(about: d)
+        page.model.perform(.answerDeparture(c, .lostOrOutOfControl))
+        page.model.pageClosed()
+        page.model.pageOpened(in: page.window)
+        page.model.perform(.answerDeparture(d, .replacedOrReset))
+        let failed = SyncQuestion(subject: .departure(d, .replacedOrReset), failure: .other)
+        try await until("the second one failed") { page.question == failed }
+        try await until("the first one counts") { try answers() == [c: .lostOrOutOfControl] }
+        try await quiet(a, "both have ended")
+        XCTAssertEqual(page.question, failed)
+
+        // The other way round, a failure that nobody waits for is not told about the next one.
+        try refuseAnswers(about: c)
+        page.model.perform(.answerDeparture(c, .replacedOrReset))
+        page.model.pageClosed()
+        page.model.pageOpened(in: page.window)
+        page.model.perform(.answerDeparture(d, .replacedOrReset))
+        var failures: [SyncFailure?] = []
+        try await until("the second one counts") {
+            failures.append(page.question?.failure)
+            return page.question == nil
+        }
+        try await quiet(a, "both have ended")
+        XCTAssertEqual(failures.compactMap { $0 }, [])
+        XCTAssertNil(page.question)
+        XCTAssertEqual(try answers(), [c: .lostOrOutOfControl, d: .replacedOrReset])
+    }
+
+    func testTheVaultsSessionEndsBeforeAnAnswer() async throws {
+        let (a, page, others) = try await openLibrary(["C"]), c = try others[0].admission
+        try await others[0].leave()
+        a.devices.screenDidUnlockOrWake()
+        try await until("it asks") { departureButtons(page) != nil }
+        a.mac.vault.endManagementSession()
+        page.model.perform(.answerDeparture(c, .lostOrOutOfControl))
+        XCTAssertNil(page.question)
+        XCTAssertFalse(page.window.hasManagementSession, "the page locks")
+        try await quiet(a, "nothing is stored")
+        XCTAssertNil(try XCTUnwrap(a.mac.vault.syncCredentialsToChange().first).answer)
+    }
+
     /// Nothing is asked about a Mac of which Credentials to Change has nothing any more.
     func testAMacThatLeftWithNothingToChange() async throws {
         let (a, page, others) = try await openLibrary(["C"])

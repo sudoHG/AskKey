@@ -84,4 +84,6 @@ package struct SyncStatus: Equatable, Sendable {
     var missingChanges: Set<SyncDigest>
     /// The recovery key that is set; nil without one.
     var recoveryKey: SyncRecoveryKeyStatus?
+    /// The chain was followed in this run of the App. Before that nobody knows whether a key is set.
+    var followsChain = true
 }

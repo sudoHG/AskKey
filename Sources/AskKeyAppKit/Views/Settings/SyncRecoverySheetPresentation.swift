@@ -59,12 +59,14 @@ struct SyncRecoverySheetPresentation: Equatable {
     let isBusy: Bool
 
     private init(_ title: String, _ message: String?, _ content: Content, _ buttons: [Button],
-                 failure: SyncFailure? = nil, isAuthenticating: Bool = false) {
+                 failure: SyncFailure? = nil, isAuthenticating: Bool = false, isChanged: Bool = false) {
         (self.title, self.message, self.content, self.buttons, isBusy) = (title, message, content, buttons, isAuthenticating)
         feedback = isAuthenticating
             ? DevicesPresentation.Notice(text: appLocalized("Waiting for system authentication…"), isWarning: false)
-            : failure?.notice
+            : failure?.notice ?? (isChanged ? DevicesPresentation.Notice(text: Self.changedText, isWarning: false) : nil)
     }
+
+    static var changedText: String { appLocalized("Something changed. Review it again.") }
 
     // MARK: The recovery key
 
@@ -95,7 +97,7 @@ struct SyncRecoverySheetPresentation: Equatable {
         case .confirming:
             Self(title, appLocalized("It keeps what it received. Its changes applied on this Mac stay in effect."),
                  .removal(Self.removal(values)), [.back, .cancel, .remove],
-                 failure: values.failure, isAuthenticating: values.isAuthenticating)
+                 failure: values.failure, isAuthenticating: values.isAuthenticating, isChanged: values.isChanged)
         // The new key ends with the sheet, and with it the Remove. Any other goes on.
         case .removing: Self(title, nil, .working, values.replacesKey ? [.cancel] : [.close])
         case .recoveryKey(let stage): Self(stage)

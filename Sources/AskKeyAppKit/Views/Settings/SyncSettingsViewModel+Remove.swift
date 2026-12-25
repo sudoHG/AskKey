@@ -19,6 +19,8 @@ extension SyncSettingsViewModel {
         /// Nil until it has returned.
         fileprivate(set) var review: SyncRemovalReview?
         fileprivate(set) var choice = SyncRecoveryKeyChoice.keep
+        /// The review is another one than the person has confirmed.
+        fileprivate(set) var isChanged = false
         fileprivate(set) var failure: SyncFailure?
         fileprivate var exposure = SyncStatement.Exposure.replacedOrReset
         /// Awaits the review, or the person's consent. Its cancellation closes the system's prompt.
@@ -55,7 +57,7 @@ extension SyncSettingsViewModel {
         case .stays: review?.lastMember == .withoutRecoveryKey ? .none : .setByAnother
         }
         (values.leavesOneMember, values.canReplaceKey) = (review?.lastMember != nil, devices.coordinator.syncRecoveryKeys != nil)
-        (values.choice, values.failure) = (sheet.choice, sheet.failure)
+        (values.choice, values.isChanged, values.failure) = (sheet.choice, sheet.isChanged, sheet.failure)
         values.isAuthenticating = sheet.step == .confirming && sheet.call != nil
         return values
     }
@@ -100,6 +102,16 @@ extension SyncSettingsViewModel {
         }
     }
 
+    /// Whether the Remove would still do what the person has read. Otherwise the sheet has the new review.
+    private func isUnchanged(_ sheet: RemoveSheet) async throws -> Bool {
+        guard let review = try await removal?.review(sheet.target), removeSheet === sheet else { return false }
+        if review == sheet.review { return true }
+        // What they chose was about the key that was set then.
+        if review.recoveryKey != sheet.review?.recoveryKey { sheet.choice = .keep }
+        (sheet.review, sheet.isChanged) = (review, true)
+        return false
+    }
+
     /// Ends nothing but a system prompt and a flow for the recovery key.
     func closeRemoveSheet() {
         removeSheet?.call?.cancel()
@@ -131,7 +143,7 @@ extension SyncSettingsViewModel {
     private func returnToTheQuestion() {
         guard let sheet = removeSheet, sheet.step == .confirming, sheet.call == nil else { return }
         // A failure at the question says that no Remove can begin.
-        (sheet.step, sheet.failure) = (.asking, nil)
+        (sheet.step, sheet.isChanged, sheet.failure) = (.asking, false, nil)
     }
 
     private func choose(_ choice: SyncRecoveryKeyChoice) {
@@ -139,21 +151,23 @@ extension SyncSettingsViewModel {
         sheet.choice = choice
     }
 
+    /// Nobody is asked to consent to something else than they have read.
     private func confirmRemoval() {
-        guard let sheet = removeSheet, sheet.step == .confirming, sheet.call == nil, let values = removeValues, let removal else { return }
+        guard let sheet = removeSheet, sheet.step == .confirming, sheet.call == nil, let removal else { return }
         guard hasSession() else { return }
-        sheet.failure = nil
-        var key: SyncDigest?
-        if case .stays(let statement)? = sheet.review?.recoveryKey, values.recoveryKey == .setByAnother { key = statement }
-        if values.replacesKey, let key {
-            sheet.step = .removing
-            replaceRecoveryKey(key, removing: sheet.target, exposure: sheet.exposure)
-            return
-        }
+        (sheet.isChanged, sheet.failure) = (false, nil)
         sheet.call = Task {
             do {
-                try await removal.remove(sheet.target, exposure: sheet.exposure, clearing: sheet.choice == .clear ? key : nil)
-                sheet.step = .removing
+                if try await isUnchanged(sheet), let values = removeValues {
+                    var key: SyncDigest?
+                    if case .stays(let statement)? = sheet.review?.recoveryKey, values.recoveryKey == .setByAnother { key = statement }
+                    if values.replacesKey, let key {
+                        (sheet.step, sheet.call) = (.removing, nil)
+                        return replaceRecoveryKey(key, removing: sheet.target, exposure: sheet.exposure)
+                    }
+                    try await removal.remove(sheet.target, exposure: sheet.exposure, clearing: sheet.choice == .clear ? key : nil)
+                    sheet.step = .removing
+                }
             } catch { fail(sheet, error) }
             sheet.call = nil
             settleRemoveSheet()
@@ -167,11 +181,8 @@ extension SyncSettingsViewModel {
         guard let removal else { return }
         for case (let target, .removedWithoutNewKey) in removal.states where target != removeSheet?.target { removal.dismiss(target) }
         guard let sheet = removeSheet else { return }
-        // This Mac may be the one that was removed.
-        switch state {
-        case .noLibrary, .unfinished, .ended: return closeRemoveSheet()
-        case .undetermined, .storageUnavailable, .unreadable, .waiting, .running: break
-        }
+        // This Mac may be the one that was removed. A new key has its own screens.
+        if isInNoLibrary, recoveryKeyStep?.flow?.phase != .showing { return closeRemoveSheet() }
         guard sheet.step == .removing else { return }
         if let step = recoveryKeyStep {
             settle(sheet, with: step)
@@ -189,8 +200,20 @@ extension SyncSettingsViewModel {
         // It is off the list, or nobody can say so any more.
         case nil:
             guard case .running = state else { return closeRemoveSheet() }
-            end(sheet, offersKey: sheet.review?.recoveryKey == .goes && hasNoRecoveryKey(without: sheet.target))
+            guard sheet.call == nil else { return }
+            sheet.call = Task {
+                let offersKey = await hasLostItsKey(to: sheet)
+                if removeSheet === sheet { end(sheet, offersKey: offersKey) }
+            }
         }
+    }
+
+    /// The Remove has cleared the recovery key without the person's choice, and nobody has set another one since. What they had
+    /// read may be older.
+    private func hasLostItsKey(to sheet: RemoveSheet) async -> Bool {
+        guard sheet.choice != .clear, let chain = await sync.running?.coordinator.pass?.chain, chain.state.recoveryKey == nil,
+              case .remove(_, _, _, _, .clear)? = chain.path.last(where: { $0.removes(sheet.target) })?.body else { return false }
+        return true
     }
 
     /// The Mac is removed. A key that went with it is worth a new one.
@@ -213,10 +236,12 @@ extension SyncSettingsViewModel {
             closeRecoveryKey()
             sheet.choice = .keep
             if removal?.states[sheet.target] != nil { return settleRemoveSheet() }
-            // Nobody was asked yet, so nothing is removed. The person decides once more, about the key that is set now.
-            sheet.review = nil
-            sheet.step = .asking
-            review(sheet)
+            // Nobody was asked yet, so nothing is removed. The person reads once more what it would do.
+            sheet.step = .confirming
+            sheet.call = Task {
+                do { _ = try await isUnchanged(sheet) } catch { fail(sheet, error) }
+                sheet.call = nil
+            }
         case nil, .ended(.done), .ended(.closed): closeRemoveSheet()
         case .working: break
         }

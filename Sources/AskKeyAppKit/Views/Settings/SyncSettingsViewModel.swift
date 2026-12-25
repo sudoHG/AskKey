@@ -78,6 +78,8 @@ final class SyncSettingsViewModel {
     var departureAnswer: DepartureAnswer?
     /// The state in which the person has confirmed a new recovery key. It still calls that one unsaved.
     var confirmedIn: SyncServicesState?
+    /// The system asks for the consent to a founding (`SyncSettingsViewModel+Founding.swift`). Its cancellation closes the prompt.
+    @ObservationIgnored var foundingPrompt: Task<SyncSignatureGrant, any Error>?
 
     /// As last read. What was read before stays until the next read has returned.
     private var reading: Reading?
@@ -110,6 +112,14 @@ final class SyncSettingsViewModel {
     var state: SyncServicesState {
         if case .waiting = sync.state, joining != nil || members?.isJoining == true || isFounding { return .unfinished }
         return sync.state
+    }
+
+    /// As once another Mac has removed this one. The group says who did it.
+    var isInNoLibrary: Bool {
+        switch state {
+        case .noLibrary, .unfinished, .ended: true
+        case .undetermined, .storageUnavailable, .unreadable, .waiting, .running: false
+        }
     }
 
     /// Nothing is known before the first read, and the group shows nothing then.
@@ -173,7 +183,7 @@ final class SyncSettingsViewModel {
     }
 
     /// Without its sheet nobody can go on with a pairing, so it ends. An Add that the other Mac has confirmed goes on, and so
-    /// does a join that this one has.
+    /// does a join that this one has. What the system still asks is cancelled.
     func pageClosed() {
         // The last phase may hold a code.
         (isOpen, followed, wantsToJoin, opensAtGroup) = (false, nil, false, false)
@@ -181,6 +191,7 @@ final class SyncSettingsViewModel {
         leaveJoinSheet()
         closeRemoveSheet()
         leaveTheLeave()
+        foundingPrompt?.cancel()
         departureAnswer = nil
         join.isWatched = false
     }
@@ -203,7 +214,10 @@ final class SyncSettingsViewModel {
         if now.isManaging { settleJoinSheet(at: now.joinStage, now.join) } else { leaveJoinSheet() }
         settleWish(now.canJoin, isManaging: now.isManaging)
         if now.isManaging { settleRecoveryKey() } else { closeRemoveSheet() }
-        if now.isManaging { settleLeave(after: before?.leaving) } else { cancelLeave() }
+        if now.isManaging { settleLeave(after: before?.leaving) } else {
+            cancelLeave()
+            foundingPrompt?.cancel()
+        }
         // It asks more often while the person sees it wait, and reads an old plan anew when they open it.
         let isWatched = switch joining {
         case .waiting?: true
@@ -221,7 +235,11 @@ final class SyncSettingsViewModel {
         // Before this Mac is a member, nothing asks CloudKit again by itself.
         if mayAskAgain, now.state == .unfinished, case .ending = now.enrollment {
             mayAskAgain = false
-            Task { await cancelBegun() }
+            Task {
+                // A founding that it has left by now is the person's to give up.
+                guard case .ending = enrollment.state else { return }
+                await cancelBegun()
+            }
         }
     }
 
