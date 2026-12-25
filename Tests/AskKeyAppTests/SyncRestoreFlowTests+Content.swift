@@ -209,8 +209,12 @@ extension SyncRestoreFlowTests {
             try a.decide(deletion == "none" ? .keepThisMacs : .keepTheEdit)
             for _ in 0..<2 { for mac in macs { try await mac.sync() } }
             try await assertLacks(0, credentials: 1, conflicts: 0, "decided, deleted on \(deletion)")
+            guard case .item(let branchID)? = SyncRecordName(text: branch.name) else { return XCTFail(branch.name) }
+            let cleanup = try await onServer(branchID, for: a)
             insert(branch)
             try await assertLacks(0, credentials: 1, conflicts: 0, "the cleanup has not arrived, deleted on \(deletion)")
+            insert(try await a.head(100, listing: [try XCTUnwrap(cleanup).listing]))
+            try await assertLacks(0, credentials: 1, conflicts: 0, "a head lists the cleanup, deleted on \(deletion)")
         }
     }
 

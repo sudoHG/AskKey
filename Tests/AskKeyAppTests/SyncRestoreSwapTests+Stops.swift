@@ -294,6 +294,29 @@ extension SyncRestoreSwapTests {
         XCTAssertThrowsError(try begin()) { XCTAssertEqual($0 as? SyncEnrollmentRefusal, .inLibrary) }
     }
 
+    /// A scan may go on after it was stopped. Until it has ended there is no coordinator.
+    func testTheCoordinatorWaitsForTheReader() async throws {
+        _ = try await library()
+        let app = try await openApp(), flow = try begin()
+        _ = try await previewed(flow)
+        let hold = app.hold(.scanZone, ignoringCancel: true), restoring = Task { await flow.restore() }
+        await hold.reached()
+        let founding = try app.sync.newFounding(named: "R")
+        let grant = try await app.mac.authorization.grant([founding.operation], in: founding.libraryID, reason: "synthetic")
+        let beginning = Task { try await app.sync.found(founding, allowRemote: true, approvedBy: grant) }
+        try await until("the library begins and the reader is stopped") { app.sync.reader == nil }
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertNil(app.sync.running)
+        XCTAssertEqual(app.log.count(.made), 1)
+        await hold.release()
+        await restoring.value
+        try await beginning.value
+        XCTAssertNotNil(flow.failure)
+        XCTAssertNotNil(app.sync.running)
+        XCTAssertEqual(try app.mac.credentials, Self.mine)
+        flow.close()
+    }
+
     /// Whatever was made before had ended.
     private func assertOneAfterAnother(line: UInt = #line) throws {
         let events = app.log.events, made = events.indices.filter { events[$0] == .made }

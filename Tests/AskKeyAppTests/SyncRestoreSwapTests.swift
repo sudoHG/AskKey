@@ -356,6 +356,17 @@ final class SyncRestoreSwapTests: SyncRestoreSwapTestCase {
         XCTAssertNil(flow.failure)
         XCTAssertEqual(flow.key, written.groupedText)
 
+        // CloudKit answers all the same, and nobody wants to know any more that this key opens nothing.
+        let late = app.hold(.scanZone, ignoringCancel: true)
+        flow.key = BackupRecoveryKey.generate().groupedText
+        let trying = Task { await flow.find() }
+        await late.reached()
+        flow.cancel()
+        await late.release()
+        await trying.value
+        XCTAssertEqual(flow.phase, .key)
+        XCTAssertNil(flow.failure)
+
         let preview = try await previewed(flow), hold = app.hold(.scanZone), restoring = Task { await flow.restore() }
         await hold.reached()
         XCTAssertTrue(flow.isCancellable)

@@ -165,8 +165,13 @@ final class SyncRestoreCommitTests: SyncMergeTestCase {
         items.append(try branch(macs, "covered", of: Macs.id("SYNTHETIC-COVERED"), ["A": 1, "B": 1],
                                 Macs.credential("SYNTHETIC-COVERED", value: "a")))
         items.append(try cleanup(macs, "cleaned", of: Macs.id("SYNTHETIC-CLEANED"), ["A": 3, "B": 1]))
+        // Nobody else has this one's name, and it is the other side of a conflict all the same.
+        items.append(try remote(macs, "SYNTHETIC-RENAMED", "b"))
+        items.append(try branch(macs, "renamed", of: Macs.id("SYNTHETIC-RENAMED"), ["A": 1],
+                                Macs.credential("SYNTHETIC-NEW-NAME", value: "a")))
+        (expected["SYNTHETIC-RENAMED"], expected["SYNTHETIC-NEW-NAME (from A)"]) = (.used("b"), .used("a"))
         let preview = try restore(library, macs, items)
-        XCTAssertEqual([preview.credentials, preview.openConflicts, preview.missing], [expected.count, cases.count, 0])
+        XCTAssertEqual([preview.credentials, preview.openConflicts, preview.missing], [expected.count, cases.count + 1, 0])
         XCTAssertEqual(try shown(library), expected)
     }
 
@@ -178,7 +183,7 @@ final class SyncRestoreCommitTests: SyncMergeTestCase {
         func named(_ name: String, _ id: SyncID, _ value: String, writer: String = "B") throws -> SyncInboundItem {
             try macs.item(writer, id, [writer: 1], content: Macs.credential(name, value: value))
         }
-        let gone = Macs.id("deleted")
+        let gone = Macs.id("deleted"), alsoGone = Macs.id("also deleted")
         let items = try [
             named("SYNTHETIC-TWICE", ids[2], "synthetic-3", writer: studio), named("synthetic-twice", ids[1], "synthetic-2"),
             named("SYNTHETIC-TWICE", ids[0], "synthetic-1"),
@@ -186,12 +191,15 @@ final class SyncRestoreCommitTests: SyncMergeTestCase {
             named("SYNTHETIC-TWICE (from B)", Macs.id("other"), "synthetic-4"),
             macs.item("B", gone, ["B": 1], content: nil),
             branch(macs, "branch", of: gone, ["A": 1], Macs.credential("Synthetic-Twice", value: "synthetic-5")),
+            // So has this one, which gets its name after all originals.
+            macs.item("B", alsoGone, ["B": 1], content: nil),
+            branch(macs, "another branch", of: alsoGone, ["A": 1], Macs.credential("SYNTHETIC-TWICE (from B 2)", value: "synthetic-6")),
         ]
         try restore(library, macs, items)
         XCTAssertEqual(try shown(library), [
             "SYNTHETIC-TWICE": .used("synthetic-1"), "SYNTHETIC-TWICE (from B)": .used("synthetic-4"),
-            "synthetic-twice (from B 2)": .used("synthetic-2"), "SYNTHETIC-TWICE (from Studio Mac)": .used("synthetic-3"),
-            "Synthetic-Twice (from A)": .used("synthetic-5"),
+            "synthetic-twice (from B 3)": .used("synthetic-2"), "SYNTHETIC-TWICE (from Studio Mac)": .used("synthetic-3"),
+            "Synthetic-Twice (from A)": .used("synthetic-5"), "SYNTHETIC-TWICE (from B 2)": .used("synthetic-6"),
         ])
     }
 

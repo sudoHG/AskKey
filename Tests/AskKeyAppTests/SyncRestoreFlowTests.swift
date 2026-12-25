@@ -149,6 +149,12 @@ final class SyncRestoreFlowTests: SyncRestoreTestCase {
         try await restore()
         r.transport.unreadableRecords = [SyncRecordName.item(item).text: .other]
         try await assertLacks(1, credentials: 1)
+        // Nor can this one, which no head lists yet.
+        let new = Mac.id("new"), version = try a.version(new, [(a, 1_000)], content: Mac.content("SYNTHETIC-NEW"))
+        insert(try await a.sealed(version))
+        r.transport.unreadableRecords[SyncRecordName.item(new).text] = .other
+        try await assertLacks(2, credentials: 1)
+        server.deleteRecord(named: SyncRecordName.item(new).text, in: Mac.libraryID)
         let chain = try await a.pass.chain
         let others = [chain.tip.recordName, .tip, .head(a.member.headID), .recoveryEnvelope(try XCTUnwrap(chain.tip.recoveryEnvelope))]
         for other in others {
@@ -174,10 +180,11 @@ final class SyncRestoreFlowTests: SyncRestoreTestCase {
         try await a.sync()
         try await restore()
         let membershipKey = try await a.pass.keyring.membershipKey
-        // Whichever the server returns first.
         for _ in 0..<4 { insert(try forgedEnvelope()) }
         insert(try forgedEnvelope(membershipKey: membershipKey))
         try await assertLacks(0, credentials: 1)
+        firstCopies = [try forgedEnvelope()]
+        try await assertLacks(0, credentials: 1, "a forged one comes first")
         let real = try await a.pass.chain.tip
         server.deleteRecord(named: SyncRecordName.recoveryEnvelope(try XCTUnwrap(real.recoveryEnvelope)).text, in: Mac.libraryID)
         // The statements open, and show that the key is the library's. No epoch key comes from an envelope that none issued.

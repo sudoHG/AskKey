@@ -63,7 +63,7 @@ extension Vault {
                     }
                 }
                 try CredentialGroupsConfig.write(plan.groups, tables.db, vaultKey: key)
-                try tables.delete(.inbound)
+                // The stage goes with it.
                 _ = try tables.beginBinding(libraryID, userRecordName: userRecordName, founder: founder,
                                             restored: preview.isComplete ? SyncRestoredLibrary(preview) : nil)
             }
