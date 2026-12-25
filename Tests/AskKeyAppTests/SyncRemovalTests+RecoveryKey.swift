@@ -82,7 +82,7 @@ extension SyncRemovalTests {
             case .targetReplaces: try await start.macs[2].changeKey(.replace, seed: 6)
             case .anotherReplaces: try await b.changeKey(.replace, seed: 6)
             case .anotherRemovesIt: try await b.changeKey(.remove)
-            case .anotherIsFaster: try await b.coordinator.remove(SyncRemovalOrder(target: target, exposure: .lostOrOutOfControl))
+            case .anotherIsFaster: try await b.remove(SyncRemovalOrder(target: target, exposure: .lostOrOutOfControl))
             }
             await hold.release()
             await task.value
@@ -192,6 +192,37 @@ extension SyncRemovalTests {
                 XCTAssertEqual(statements, before, name)
                 XCTAssertEqual(try removal(a).states, [:], name)
             }
+            assertOnePrompt(a, name)
+        }
+    }
+
+    /// The App quits while the request is out, and the new key goes with it. The next launch sends nothing and removes nobody
+    /// without the key: it says that this was not done, until the person has read it. If CloudKit has the statement, the Mac is
+    /// removed, and its key is unsaved.
+    func testAQuitDuringAReplacement() async throws {
+        for isSaved in [false, true] {
+            let start = try await launched(), a = start.a, target = start.target, name = "saved: \(isSaved)"
+            let flow = try begin(start), hold = a.hold(.send, at: isSaved ? .reply : .request), task = Task { await flow.proceed() }
+            await hold.reached()
+            XCTAssertEqual(try removal(a).states, [:], "its flow says how it goes: \(name)")
+            let before = statements
+            await a.quit()
+            await task.value
+            try await launchAgain(a)
+            if isSaved {
+                try await assertItIsRemoved(target, by: a, name)
+                try await until("it says so: \(name)") { a.status?.recoveryKey?.isUnsaved == true }
+            } else {
+                try await rest(a, "it has read: \(name)", made: 2) { a.status?.hasFetched == true }
+                await settle(a)
+                let removal = try removal(a), isMember = try await chain(a).state.isMember(target)
+                XCTAssertTrue(isMember, name)
+                XCTAssertEqual(statements, before, name)
+                XCTAssertEqual(removal.states, [target: .failed(.interrupted)], name)
+                removal.dismiss(target)
+                XCTAssertEqual(removal.states, [:], name)
+            }
+            XCTAssertEqual(try a.mac.vault.syncRemovalOrders(), [], name)
             assertOnePrompt(a, name)
         }
     }

@@ -211,7 +211,7 @@ extension SyncLeaveTests {
             await c.quit()
             var refusal = try await a.coordinator.refusalToAdd(c.mac.card, reads: true)
             XCTAssertEqual(refusal, .alreadyMember, name)
-            try await a.coordinator.remove(SyncRemovalOrder(target: admission, exposure: .replacedOrReset))
+            try await a.remove(SyncRemovalOrder(target: admission, exposure: .replacedOrReset))
             refusal = try await a.coordinator.refusalToAdd(c.mac.card, reads: true)
             XCTAssertNil(refusal, name)
             c.mac.openGate()

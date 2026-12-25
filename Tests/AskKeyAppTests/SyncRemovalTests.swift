@@ -200,7 +200,7 @@ final class SyncRemovalTests: SyncServicesTestCase {
         let removal = try removal(a), hold = a.hold(.send, at: .request)
         try await removal.remove(b.admission, exposure: .lostOrOutOfControl)
         await hold.reached()
-        try await b.coordinator.remove(SyncRemovalOrder(target: own, exposure: .lostOrOutOfControl))
+        try await b.remove(SyncRemovalOrder(target: own, exposure: .lostOrOutOfControl))
         await hold.release()
         try await until("A has stopped") { a.state == .ended(.removed) }
         try await until("nothing is said about B") { removal.states.isEmpty }
@@ -215,7 +215,7 @@ final class SyncRemovalTests: SyncServicesTestCase {
         let hold = a.hold(.send, at: .request)
         try await removal(a).remove(target, exposure: .lostOrOutOfControl)
         await hold.reached()
-        try await macs[1].coordinator.remove(SyncRemovalOrder(target: target, exposure: .replacedOrReset))
+        try await macs[1].remove(SyncRemovalOrder(target: target, exposure: .replacedOrReset))
         await hold.release()
         try await assertItIsRemoved(target, by: a, exposure: .replacedOrReset)
         XCTAssertEqual(statements.count, 4)

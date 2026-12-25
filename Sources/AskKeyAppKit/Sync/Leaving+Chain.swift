@@ -16,7 +16,7 @@ extension SyncCoordinator {
         try await serialized { (turn: borrowing Turn) in
             try await self.read(turn)
             guard self.pass?.update.ended == nil else { return }
-            if let stored = try self.storedAppend?.statement, case .leave(.leaveSync, let named) = stored.body {
+            if let stored = try self.storedAppend, case .leave(.leaveSync, let named) = stored.body {
                 if let last = try self.lastHead, named == .init(counter: last.counter, digest: last.digest),
                    try !self.hasOwnNews(since: last) {
                     try await self.finishAppend(turn, approvedBy: grant)
@@ -69,7 +69,7 @@ extension SyncCoordinator {
     /// A stored Leave may still be sent, so nothing of this Mac's goes after the head that it names.
     var awaitsLeave: Bool {
         get throws {
-            guard grants.contains(where: \.isLive), let stored = try storedAppend?.statement, stored.kind == .leave else { return false }
+            guard grants.contains(where: \.isLive), let stored = try storedAppend, stored.kind == .leave else { return false }
             return grants.contains { $0.covers(stored) }
         }
     }

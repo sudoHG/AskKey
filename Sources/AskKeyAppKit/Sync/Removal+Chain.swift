@@ -1,100 +1,63 @@
 import AskKeyDevices
 import AskKeyVault
-import Foundation
-
-/// What the person chose for one Remove. Every try derives the statement from it anew.
-struct SyncRemovalOrder: Equatable, Sendable {
-    /// What becomes of the recovery key, where the chain leaves a choice.
-    enum KeyChoice: Equatable, Sendable {
-        case keep
-        /// Clears the key that this statement had set, which the person saw. One set since stays.
-        case clear(SyncDigest)
-        /// A statement that was stored at this position clears the key: the person chose that, or the chain demanded it. It
-        /// is about the key that stood then, so one set since stays.
-        case clearSet(before: UInt32)
-    }
-
-    let target: SyncDigest
-    let exposure: SyncStatement.Exposure
-    var recoveryKey = KeyChoice.keep
-    /// It was to replace the recovery key, and that is not possible any more.
-    var hasLostNewKey = false
-}
-
-/// The Remove is neither on the chain nor has it failed, and goes on: the permit ended or the coordinator stopped, or, where
-/// nobody waits for it, there was no connection.
-struct SyncRemovalInterrupted: Error, Equatable {
-    var reason = SyncTransportError.stalePermit
-}
 
 /// The Remove (credential-sync spec → Membership statements → Appending; Removal, leaving, erase and reset). It needs no
-/// approval signature, so a stored one can go on without the person: after a relaunch, and when the chain has moved. What
-/// ends it is that its target is no member on the followed path any more, or a failure that the person is told of. The
-/// stored statement says which: only one that is not given up is ever sent.
+/// approval signature, so it can go on without the person: after a relaunch, and when the chain has moved. Every try derives
+/// its statement anew from its order (`SyncRemovalOrder`), and only what a running order signed last is ever sent again.
 extension SyncCoordinator {
-    func remove(_ order: SyncRemovalOrder) async throws {
+    /// Goes on with the order for `target` that the person has just given. Unlike a fetch that goes on with it, nothing waits
+    /// here: without a connection it has failed. It throws why it has, as its order says from then on, or why that still runs:
+    /// the gate has closed.
+    func remove(_ target: SyncDigest) async throws {
         makeRoom(for: .statement, readsItself: true)
-        do {
-            try await serialized { (turn: borrowing Turn) in try await self.remove(order, turn) }
-        } catch SyncTransportError.stalePermit {
-            // The gate closed while it waited for its turn.
-            throw SyncRemovalInterrupted()
+        try await serialized { (turn: borrowing Turn) in
+            // A fetch may have gone on with it meanwhile.
+            guard let order = try self.runningRemovals.first(where: { $0.target == target }) else { return }
+            try await self.remove(order, turn)
         }
     }
 
-    /// The same as a step of an operation that has the turn. It throws `SyncRemovalInterrupted` while it may still go on, and
-    /// anything else once nothing sends it any more. `isAgain`: nobody waits for it, so what passes by itself does not end it.
+    /// `isAgain`: nobody waits for it, so what passes by itself does not end it.
     private func remove(_ order: SyncRemovalOrder, isAgain: Bool = false, _ turn: borrowing Turn) async throws {
         do {
-            // This one's statement would take the place of another one that was interrupted.
-            if try interruptedRemoval()?.target != order.target { try await resumeRemoval(turn) }
             try await send(turn, nil)
             if pass?.chain.state.isMember(order.target) != false {
                 try await appendAfterLeaves(turn) { try $0.draft(for: order, in: self.vault) }
             }
-            // Another member was faster, and nothing else would let go of this one's.
-            if let stored = try storedAppend?.statement, stored.removes(order.target) { try drop(turn) }
         } catch {
             // Whatever the call says: another member may have removed it too, or an answer was lost.
-            if pass?.chain.state.isMember(order.target) == false { return }
-            if isAgain, let reason = error as? SyncTransportError, reason.passes, try interruptedRemoval()?.target == order.target {
-                throw SyncRemovalInterrupted(reason: reason)
-            }
-            do {
-                try turn.checked {
-                    guard let stored = try storedAppend?.statement, stored.removes(order.target) else { return }
-                    try vault.giveUpSyncAppend(binding: bindingID)
+            guard pass?.chain.state.isMember(order.target) != false else { return settleRemovals(turn) }
+            if isAgain, let reason = error as? SyncTransportError, reason.passes { throw error }
+            try turn.checked {
+                try vault.changeSyncRemovals(binding: bindingID) { orders in
+                    for index in orders.indices where orders[index].target == order.target { orders[index].phase = .failed(.init(error)) }
                 }
-            } catch { throw SyncRemovalInterrupted() }
+            }
             throw error
         }
+        settleRemovals(turn)
     }
 
-    /// The stored Remove of which nobody was told that it failed. One that replaces the recovery key ends with its flow.
-    func interruptedRemoval() throws -> SyncRemovalOrder? {
-        guard let (stored, isGivenUp) = try storedAppend, !isGivenUp,
-              case .remove(let target, let exposure, _, _, let change) = stored.body else { return nil }
-        switch change {
-        case .keep: return SyncRemovalOrder(target: target, exposure: exposure)
-        case .clear: return SyncRemovalOrder(target: target, exposure: exposure, recoveryKey: .clearSet(before: stored.position))
-        case .replace: return nil
-        }
+    private var runningRemovals: [SyncRemovalOrder] {
+        get throws { try vault.syncRemovalOrders().filter { $0.phase == .running } }
     }
 
-    /// Goes on with what a quit, a crash or a closed gate interrupted: after a complete read, and before anything else is
-    /// appended, which would take its place. So it throws why it still waits. A failure is told by its own flow
-    /// (`takeFailedRemoval`), and not by the caller, whom it does not stop.
-    func resumeRemoval(_ turn: borrowing Turn) async throws {
-        guard let order = try? interruptedRemoval() else { return }
-        do { try await remove(order, isAgain: true, turn) } catch let interrupted as SyncRemovalInterrupted {
-            throw interrupted.reason
-        } catch { failedRemoval = (order.target, error) }
+    /// Whether a stored statement is no Remove, or one that a running order signed last.
+    func isOrdered(_ statement: SyncStatement) throws -> Bool {
+        try statement.kind != .remove || runningRemovals.contains { $0.statement == statement.digest }
     }
 
-    /// Hands over the failure of one that was gone on with here, once.
-    func takeFailedRemoval() -> (target: SyncDigest, error: any Error)? {
-        defer { failedRemoval = nil }
-        return failedRemoval
+    /// After a complete read: goes on with every Remove that a quit, a crash or a closed gate interrupted, or that lost its
+    /// place on the chain to another statement. What becomes of each is in its order.
+    func resumeRemovals(_ turn: borrowing Turn) async {
+        for order in (try? runningRemovals) ?? [] { try? await remove(order, isAgain: true, turn) }
+    }
+
+    /// Ends the orders whose target is no member on the followed path, whoever has removed it. If that cannot be stored, the
+    /// next fetch ends them.
+    func settleRemovals(_ turn: borrowing Turn) {
+        guard let pass, pass.update.ended == nil, (try? vault.syncRemovalOrders().isEmpty) == false else { return }
+        try? turn.checked { try vault.changeSyncRemovals(binding: bindingID) { $0 = $0.compactMap(pass.settled) } }
     }
 }
 
@@ -104,6 +67,17 @@ private extension SyncTransportError {
         switch self {
         case .networkUnavailable, .timedOut, .rateLimited: true
         default: false
+        }
+    }
+}
+
+private extension SyncRemovalOrder.Failure {
+    init(_ error: any Error) {
+        self = switch error {
+        case SyncCoordinatorError.forkOpen: .forkOpen
+        case SyncCoordinatorError.needsNewerVersion: .needsNewerVersion
+        case let error as SyncTransportError: .transport(error)
+        default: .transport(.other)
         }
     }
 }
@@ -120,21 +94,29 @@ enum SyncLastMember: Equatable, Sendable {
 }
 
 extension SyncChainPass {
-    /// Nil when the target is no other member any more.
+    /// Nil when the target is no other member any more. The key is cleared if the chain now demands that, or if it is the one
+    /// that the person chose to clear, so that a Remove never fails over the key.
     func draft(for order: SyncRemovalOrder, in vault: Vault) throws -> SyncChainDraft? {
-        try draft(for: .remove(order.target, exposure: order.exposure, recoveryKey: keyChange(for: order)), in: vault)
+        let key = chain.state.recoveryKey, clears = key.map { $0.setter == order.target || $0.statement == order.clears } == true
+        return try draft(for: .remove(order.target, exposure: order.exposure, recoveryKey: clears ? .clear : .keep), in: vault)
     }
 
-    /// What the chain demands now, and otherwise what the person chose, so that a Remove never fails over the key.
-    private func keyChange(for order: SyncRemovalOrder) -> SyncRotation.RecoveryKey {
-        guard let key = chain.state.recoveryKey else { return .keep }
-        if key.setter == order.target { return .clear }
-        switch order.recoveryKey {
-        case .keep: return .keep
-        case .clear(let statement): return key.statement == statement ? .clear : .keep
-        case .clearSet(let position):
-            return chain.path.contains { $0.digest == key.statement && $0.position < position } ? .clear : .keep
+    /// What this chain leaves of an order: nil once its target is no member and nothing is to be said about the new recovery
+    /// key that was to come with it.
+    func settled(_ order: SyncRemovalOrder) -> SyncRemovalOrder? {
+        if chain.state.isMember(order.target) { return order }
+        switch order.phase {
+        case .removedWithoutNewKey: return order
+        case .replacingKey:
+            // This Mac's own statement brought it.
+            if chain.path.contains(where: { $0.removes(order.target) && $0.signer == update.admission && $0.body.recoveryKeysSet != nil }) {
+                return nil
+            }
+        case .running, .failed: if !order.hasLostNewKey { return nil }
         }
+        var order = order
+        order.phase = .removedWithoutNewKey(isKeySet: chain.state.recoveryKey != nil)
+        return order
     }
 
     /// Nil unless exactly one member stays once `departing` has gone. Its key goes with the Mac that set it, also with one

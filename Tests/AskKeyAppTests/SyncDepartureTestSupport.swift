@@ -36,6 +36,12 @@ extension SyncTestMac {
     }
 
     enum KeyChange { case set, replace, remove }
+
+    /// Removes another Mac as the App does, after the person has confirmed it.
+    func remove(_ order: SyncRemovalOrder) async throws {
+        try vault.orderSyncRemoval(order, binding: XCTUnwrap(vault.syncBinding()?.id))
+        try await coordinator.remove(order.target)
+    }
 }
 
 extension SyncServicesTestCase {

@@ -42,8 +42,11 @@ struct SyncRecoveryKeyChange: Sendable {
     let kind: Kind
     /// Throws why the change may not go now, before the person is asked for anything. The draft judges it again.
     let check: @Sendable (SyncCoordinator) async throws -> Void
-    /// What the consent goes on with, without the key, if the change no longer applies once it was given.
-    var otherwise: (@MainActor @Sendable () -> Void)?
+    /// What a Remove that comes with the change keeps of the consent, in the binding that it was given for, before anything is
+    /// signed. If it throws, there is none.
+    var onConsent: (@MainActor @Sendable (_ binding: Data) throws -> Void)?
+    /// The consent is over. If the change no longer applies, the Remove goes on without the key.
+    var onEnd: (@MainActor @Sendable (_ noLongerApplies: Bool) -> Void)?
 
     /// The first key of a library, or the first since one was removed.
     static func create(in vault: Vault) -> Self {
@@ -157,10 +160,7 @@ final class SyncRecoveryKeyFlow: Identifiable {
             guard phase == .working else { return }
             guard consent == nil || isSessionOpen else { return end() }
             switch error {
-            case SyncCoordinatorError.changeNoLongerApplies:
-                let hasConsent = consent != nil
-                end(.noLongerApplies)
-                if hasConsent { change.otherwise?() }
+            case SyncCoordinatorError.changeNoLongerApplies: end(.noLongerApplies)
             // Before the consent the person has cancelled. After it the grant signs nothing more, and nothing is stored.
             case DeviceIdentityError.authenticationCancelled where consent == nil: end(.cancelled)
             case DeviceIdentityError.authenticationCancelled:
@@ -190,6 +190,10 @@ final class SyncRecoveryKeyFlow: Identifiable {
             .grant([operation], in: library.id, reason: change.action.reasonKey)
         // Closed meanwhile.
         guard phase == .working else { return grant.end() }
+        do { try change.onConsent?(library.binding) } catch {
+            grant.end()
+            throw error
+        }
         consent = Consent(grant: grant, key: key, session: session, binding: library.binding)
     }
 
@@ -281,14 +285,16 @@ final class SyncRecoveryKeyFlow: Identifiable {
 
     private func end(_ end: End) {
         if case .ended = phase { return }
-        discard()
         phase = .ended(end)
+        discard(noLongerApplies: end == .noLongerApplies)
         flows.letGo(of: self)
     }
 
-    private func discard() {
+    private func discard(noLongerApplies: Bool = false) {
+        let hadConsent = consent != nil
         consent?.grant.end()
         (consent, confirmation) = (nil, "")
+        if hadConsent { change.onEnd?(noLongerApplies) }
     }
 
     private var isSessionOpen: Bool { consent.map { $0.session == flows.vault.managementSessionID } ?? false }

@@ -1,20 +1,22 @@
 import AskKeyDevices
 import AskKeyVault
+import Foundation
 
 /// The Remove that replaces the recovery key (credential-sync spec → Removal, leaving, erase and reset; Recovery key,
 /// rotation and restore). It is signed with the approval keys, so unlike any other it ends with its flow
 /// (`SyncRecoveryKeyFlow`), and what is stored of it is not sent any more.
 extension SyncRecoveryKeyChange {
-    /// Replaces the key that `statement` had set, which the person saw, as `target` is removed. `otherwise` removes it without.
+    /// Replaces the key that `statement` had set, which the person saw, as `target` is removed.
     static func replace(_ statement: SyncDigest, removing target: SyncDigest, exposure: SyncStatement.Exposure, in vault: Vault,
-                        otherwise: @escaping @MainActor @Sendable () -> Void) -> Self {
+                        onConsent: @escaping @MainActor @Sendable (_ binding: Data) throws -> Void,
+                        onEnd: @escaping @MainActor @Sendable (_ noLongerApplies: Bool) -> Void) -> Self {
         Self(action: .removeSyncMac,
              kind: .setting(operation: { .remove(target, exposure, replacingRecoveryKeyWith: $0) }, draft: { pass, key in
                  guard pass.isSet(statement, andNotBy: target) else { return nil }
                  return try pass.draft(for: .remove(target, exposure: exposure, recoveryKey: .replace(key)), in: vault)
              }),
              check: { try await $0.checkReplacing(statement, removing: target) },
-             otherwise: otherwise)
+             onConsent: onConsent, onEnd: onEnd)
     }
 }
 

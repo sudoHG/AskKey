@@ -143,7 +143,6 @@ extension SyncCoordinator {
                            _ draft: @escaping @Sendable (SyncChainPass) throws -> SyncChainDraft?) async throws {
         makeRoom(for: .statement, readsItself: true)
         try await serialized { (turn: borrowing Turn) in
-            try await self.resumeRemoval(turn)
             try await self.send(turn, grant)
             try await self.appendAfterLeaves(turn, approvedBy: grant, draft)
         }

@@ -155,7 +155,7 @@ extension SyncLeaveTests {
             try await leaving.begin()
             try await until("it has stopped: \(name)") { leaving.state == .stopped(.failed(.timedOut)) }
             c.log.onSend(nil)
-            if isRemoved { try await others[0].coordinator.remove(SyncRemovalOrder(target: c.mac.admission, exposure: .replacedOrReset)) }
+            if isRemoved { try await others[0].remove(SyncRemovalOrder(target: c.mac.admission, exposure: .replacedOrReset)) }
             c.devices.screenDidUnlockOrWake()
             try await until("the flow has ended: \(name)") { leaving.state == (isRemoved ? .idle : .left) }
             XCTAssertEqual(c.state, .ended(isRemoved ? .removed : .left), name)
@@ -291,6 +291,7 @@ extension SyncLeaveTests {
             }
             try await leaving(c).begin()
             await fulfillment(of: [isOut], timeout: 20)
+            if isSaved { try await until("CloudKit has it") { statements.count > before.count } }
             try await launchAgain(c)
             c.log.onSend(nil)
             if isSaved {
@@ -321,7 +322,7 @@ extension SyncLeaveTests {
         try await until("it may leave") { try leaving(c).way == .leave }
 
         let d = try mac("D")
-        try await fork(macs[0], { try await macs[0].add(d) }, { try await macs[1].rotate() })
+        _ = try await fork(macs[0], { try await macs[0].add(d) }, { try await macs[1].rotate() })
         c.devices.screenDidUnlockOrWake()
         try await until("the fork is here") { c.status?.freeze == .fork }
         await assertThrows(SyncLeaveObstacle.forkOpen) { try await leaving(c).begin() }

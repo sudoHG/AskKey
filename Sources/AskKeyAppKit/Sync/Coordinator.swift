@@ -81,8 +81,6 @@ actor SyncCoordinator {
     private(set) var missing: [SyncDigest: [SyncID: Date]] = [:]
     /// Since when each pending Leave waits for its final head, or for a version that one names (`Rotation.swift`).
     var leaveWaits: [SyncDigest: Date] = [:]
-    /// Why the Remove that a fetch went on with has failed, until its flow has taken it (`Removal+Chain.swift`).
-    var failedRemoval: (target: SyncDigest, error: any Error)?
     /// How many pages had been committed when a pass last processed all that was staged.
     private var processedPages = 0
 
@@ -207,7 +205,7 @@ actor SyncCoordinator {
             self.sending.offerAgain(after: number, at: self.clock.now(), isScheduled: !beforeSend)
             // What follows reads once more, which forgets them.
             let items = self.items
-            try? await self.resumeRemoval(turn)
+            await self.resumeRemovals(turn)
             do { try await self.rotateIfDue(turn) } catch {
                 _ = try items.get()
                 throw error
@@ -412,6 +410,7 @@ actor SyncCoordinator {
             last = next
         }
         pass = last
+        settleRemovals(turn)
         if last?.update.dropsAppend == true {
             for grant in grants { grant.end() }
             grants = []

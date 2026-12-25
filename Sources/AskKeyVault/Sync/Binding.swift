@@ -257,6 +257,7 @@ extension SyncTables {
 
     /// Ends the binding, if there is one, as an identity reset does. One this reader cannot read goes.
     func endBinding(_ state: SyncBindingPayload.State) throws {
+        try deleteState(.removals)
         guard var binding = try binding() else { return try deleteState(.binding) }
         guard !binding.hasEnded else { return }
         binding.end(as: state)
@@ -267,7 +268,7 @@ extension SyncTables {
     fileprivate func deleteLibraryState() throws {
         for table in [SyncTable.chain, .envelopes, .heads, .inbound] { try delete(table) }
         for key in [SyncStateKey.transport, .failing, .lastSync, .repairs, .unrecorded, .pendingPlan, .recoveryEnvelope,
-                    .goneRecoveryEnvelopes, .pendingRecoveryKey] { try deleteState(key) }
+                    .goneRecoveryEnvelopes, .pendingRecoveryKey, .removals] { try deleteState(key) }
         try deleteAppend()
     }
 
@@ -332,7 +333,7 @@ extension Vault {
             } else {
                 try tables.deleteState(.binding)
             }
-            try tables.deleteState(.enrollment)
+            for key in [SyncStateKey.enrollment, .removals] { try tables.deleteState(key) }
             try tables.deleteAppend()
         }
         try? deleteRefusedSyncWriterMark()

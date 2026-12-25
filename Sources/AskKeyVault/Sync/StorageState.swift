@@ -29,6 +29,8 @@ package enum SyncStateKey: String, CaseIterable, Sendable {
     case unrecorded
     /// The digests of the statements with which this Mac has set a recovery key that nobody has confirmed, and nothing else.
     case pendingRecoveryKey = "pending-recovery-key"
+    /// The Removes that the person confirmed (`RemovalOrders.swift`).
+    case removals
 }
 
 extension SyncTables {
