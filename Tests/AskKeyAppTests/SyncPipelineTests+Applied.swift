@@ -62,7 +62,7 @@ extension SyncPipelineTests {
         try await a.add(b)
         try b.begin()
         let joined = try await b.coordinator.join(transcript: Mac.transcript("B"), addedBy: a.card)
-        XCTAssertTrue(joined)
+        XCTAssertEqual(joined, .joined)
         try await b.coordinator.refresh()
         var isApplied = await applied(b)
         XCTAssertFalse(isApplied)

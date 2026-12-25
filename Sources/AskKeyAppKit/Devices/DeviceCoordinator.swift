@@ -149,6 +149,8 @@ package final class DeviceCoordinator {
     let sync: SyncServices?
     /// Adding another Mac from this one. Nil with `sync`.
     @ObservationIgnored private(set) var enrollment: SyncEnrollmentMember?
+    /// This Mac's join of a library, if there is one; nil like `sync`.
+    @ObservationIgnored private(set) lazy var syncJoin = sync.map { SyncEnrollmentJoin(self, sync: $0, clock: environment.backend!.clock) }
     /// The one open pairing session with another Mac, of either side (`EnrollmentPairing.swift`).
     var syncPairing: SyncEnrollmentPairing?
 
@@ -331,6 +333,7 @@ package final class DeviceCoordinator {
         vault.deviceAccess.invalidateAccount(.servicesStopped)
         sync?.close()
         services = nil
+        syncJoin?.goOn()
         hasIdentity = false
         pairing = nil
         pairingExpiresAt = nil

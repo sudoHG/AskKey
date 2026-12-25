@@ -112,11 +112,15 @@ struct SyncSignatureAuthorization {
         return SyncSignatureGrant(operations, in: libraryID) { [vault] in vault.managementSessionID == session && clock.now() < end }
     }
 
-    /// A cancelled join's one Leave. It outlives the session, and ends at the enrollment's `deadline`.
-    func cancellationGrant(in libraryID: SyncID, until deadline: Date, clock: any DeviceClock, reason: String,
-                           arguments: [String] = []) async throws -> SyncSignatureGrant {
-        _ = try await authenticatedSession(reason, arguments)
-        return SyncSignatureGrant([.leave(.joinCancelled)], in: libraryID) { clock.now() < deadline }
+    /// The consent to cancel a join. Its enrollment keeps it (`SyncEnrollment.State.cancelled`), because the one Leave that it
+    /// is good for may have to wait for the Add, for a connection and for a relaunch.
+    func consent(reason: String, arguments: [String] = []) async throws { _ = try await authenticatedSession(reason, arguments) }
+
+    /// The grant of that Leave, made again each time from what is stored. It outlives the management session, and ends with
+    /// the consent. Nil unless the join is cancelled.
+    static func cancellationGrant(for join: SyncUnfinishedJoin, clock: any DeviceClock) -> SyncSignatureGrant? {
+        guard let consentEnds = join.consentEnds else { return nil }
+        return SyncSignatureGrant([.leave(.joinCancelled)], in: join.enrollment.libraryID) { clock.now() < consentEnds }
     }
 
     /// The management session that was open before the prompt and still is after it.

@@ -197,7 +197,11 @@ extension Vault {
             var binding = binding
             (binding.admission, binding.following) = (update.admission.rawValue, update.following.rawValue)
             if let chosen = update.chosen { binding.chosen = (binding.chosen ?? []) + [chosen.rawValue] }
-            if let ended = update.ended { binding.end(as: ended) }
+            if let ended = update.ended {
+                // A member that has departed keeps the chain, which says how.
+                if !binding.isMember { return try tables.endJoin(binding, as: ended) }
+                binding.end(as: ended)
+            }
             try tables.setState(.binding, binding.encoded())
         }
     }

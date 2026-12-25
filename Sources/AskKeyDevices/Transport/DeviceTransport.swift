@@ -61,7 +61,8 @@ public final class DeviceSendPermit: @unchecked Sendable {
         }
     }
 
-    func invalidate() { access.serialized { valid = false } }
+    /// Nothing that waits with this permit is handed over any more.
+    public func invalidate() { access.serialized { valid = false } }
     public func belongs(to gate: DeviceUpgradeAccess) -> Bool { access === gate }
     public var isValid: Bool { (try? checked { true }) == true }
 

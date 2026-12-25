@@ -7942,6 +7942,22 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!add a Mac to sync!!]" } }
       }
     },
+    "join a synced library": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "join a synced library" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "加入同步凭证库" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!join a synced library!!]" } }
+      }
+    },
+    "cancel joining a synced library": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "cancel joining a synced library" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "取消加入同步凭证库" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!cancel joining a synced library!!]" } }
+      }
+    },
     "Dismiss error": {
       "extractionState": "extracted_with_value",
       "localizations": {

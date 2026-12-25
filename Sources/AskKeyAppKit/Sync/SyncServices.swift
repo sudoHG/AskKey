@@ -16,7 +16,7 @@ enum SyncServicesState: Equatable, Sendable {
     case noLibrary
     /// A founding (`Vault.unfinishedSyncFounding`) or a join has begun. A flow carries it on, or waits for the person.
     case unfinished
-    /// This Mac left the library, was removed from it, or its identity was reset.
+    /// This Mac left the library, was removed from it, or its identity was reset; or it was to join one, and was not added.
     case ended(SyncBindingPayload.State)
     /// What is stored about the library does not open, so nothing runs.
     case unreadable

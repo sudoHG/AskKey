@@ -42,6 +42,8 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
         case member
         /// Ended by this Mac's own Leave, by a Remove, or by an identity reset.
         case left, removed, reset
+        /// Ended while it was joining: the deadline has passed without an Add, or the other Mac has cancelled.
+        case notAdded
     }
 
     package let libraryID: Data
@@ -223,11 +225,23 @@ extension SyncTables {
         try setState(.binding, binding.encoded())
     }
 
-    /// What the chain, the transport and the inbound queue hold for one binding.
+    /// What the chain, the transport and the inbound queue hold for one binding, and the merge planned under it.
     fileprivate func deleteLibraryState() throws {
         for table in [SyncTable.chain, .envelopes, .heads, .inbound] { try delete(table) }
-        for key in [SyncStateKey.transport, .failing, .lastSync, .repairs] { try deleteState(key) }
+        for key in [SyncStateKey.transport, .failing, .lastSync, .repairs, .pendingPlan] { try deleteState(key) }
         try deleteAppend()
+    }
+
+    /// Ends a `binding` under which this Mac never was a member, with its enrollment and everything it read of the library,
+    /// the keys above all. What an earlier membership left stays. Without a `state` the binding goes too, and this Mac is in
+    /// no library.
+    func endJoin(_ binding: SyncBindingPayload, as state: SyncBindingPayload.State?) throws {
+        try deleteLibraryState()
+        try deleteState(.enrollment)
+        guard let state else { return try deleteState(.binding) }
+        var binding = binding
+        binding.end(as: state)
+        try setState(.binding, binding.encoded())
     }
 }
 
@@ -273,7 +287,7 @@ extension Vault {
                 throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
             }
             try tables.deleteLibraryState()
-            for key in [SyncStateKey.enrollment, .pendingPlan] { try tables.deleteState(key) }
+            try tables.deleteState(.enrollment)
             var binding = SyncBindingPayload(libraryID: libraryID)
             (binding.state, binding.id, binding.userRecordName) = (.joining, SyncID.random().rawValue, userRecordName)
             binding.founder = founder.map(SyncFounderPayload.init)

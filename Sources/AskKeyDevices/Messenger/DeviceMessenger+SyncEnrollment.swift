@@ -10,6 +10,15 @@ struct SyncEnrollmentSlot {
     var session: SyncEnrollmentSession?
 }
 
+/// What a joining Mac's kind 3 confirms, and so what its person consents to.
+public struct SyncEnrollmentConfirmationRequest: Equatable, Sendable {
+    public let libraryID: SyncID
+    /// This Mac.
+    public let joinerID: DeviceID
+    /// `T`. It is a secret of the two Macs, so it goes into no log and no view.
+    public let transcript: SyncDigest
+}
+
 /// Enrollment pairing between two Macs (credential-sync spec → Enrollment pairing). The member
 /// starts with `startSyncEnrollment`, the joining Mac pastes the link into `joinSyncEnrollment`,
 /// and both follow `syncEnrollmentPhase`. The App owns everything after kind 3: it persists the
@@ -167,20 +176,27 @@ extension DeviceMessenger {
         try syncEnrollment?.session?.giveConsent(now: clock.now())
     }
 
-    /// Joining Mac: once code 2 matched, signs kind 3 with the approval key (on a Mac, the
-    /// identity asks for system authentication) and returns the result with kind 3 sealed to the
-    /// member. Nothing is sent: persist the result, then `submitSyncEnrollmentConfirmation`.
-    /// A cancelled or failed prompt signs nothing and counts nothing; the person may confirm again.
-    public func confirmSyncEnrollment(approvalReason: String, attempt: UUID? = nil) async throws -> SyncEnrollmentResult {
+    /// Joining Mac: once code 2 matched, signs kind 3 with the approval key of the identity that
+    /// `signer` returns, and returns the result with kind 3 sealed to the member. `signer` asks the
+    /// person first. The messenger's own identity never signs here, because on a Mac it asks for
+    /// phone pairing alone. Nothing is sent: persist the result, then
+    /// `submitSyncEnrollmentConfirmation`. A cancelled or failed prompt signs nothing and counts
+    /// nothing; the person may confirm again.
+    public func confirmSyncEnrollment(approvalReason: String, attempt: UUID? = nil,
+                                      signer: @Sendable (SyncEnrollmentConfirmationRequest) async throws -> any DeviceIdentity)
+        async throws -> SyncEnrollmentResult {
         let attempt = try await currentSyncEnrollmentAfterTimers(attempt)
         guard let current = syncEnrollment?.session else { throw DeviceMessengerError.notAwaitingConfirmation }
         guard current.role == .joiner else { throw DeviceMessengerError.wrongRole }
         guard !current.confirmationPending else { throw DeviceMessengerError.confirmationInProgress }
         guard current.codeAccepted || !current.awaitsCode else { throw DeviceMessengerError.codeRequired }
-        guard let bytes = syncEnrollment?.session?.beginConfirmation() else { throw DeviceMessengerError.notAwaitingConfirmation }
+        guard let transcript = current.transcript, let bytes = syncEnrollment?.session?.beginConfirmation() else {
+            throw DeviceMessengerError.notAwaitingConfirmation
+        }
+        let request = SyncEnrollmentConfirmationRequest(libraryID: current.link.libraryID, joinerID: deviceID, transcript: transcript)
         let signature: Data
         do {
-            signature = try await identity.signWithApprovalKey(bytes, reason: approvalReason)
+            signature = try await signer(request).signWithApprovalKey(bytes, reason: approvalReason)
         } catch {
             if syncEnrollment?.attempt == attempt {
                 syncEnrollment?.session?.abandonConfirmation()

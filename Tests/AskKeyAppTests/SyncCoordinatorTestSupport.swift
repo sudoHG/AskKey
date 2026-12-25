@@ -171,7 +171,7 @@ final class SyncTestMac {
     func join(addedBy member: SyncTestMac) async throws {
         try begin()
         let joined = try await coordinator.join(transcript: Self.transcript(name), addedBy: member.card)
-        XCTAssertTrue(joined)
+        XCTAssertEqual(joined, .joined)
         try becomeMember()
         try await coordinator.refresh()
     }
