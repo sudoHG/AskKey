@@ -44,6 +44,8 @@ extension SyncFoundingTests {
         XCTAssertFalse(try offers(b.mac))
         try await rest(b, "it is said to be unsaved", made: 2) { b.status?.recoveryKey?.isUnsaved == true }
         XCTAssertEqual(b.status?.recoveryKey?.isInCloud, true)
+        // No reading of the status is on its way any more that would say it too.
+        await settle(b)
         let events = b.log.events
         await person.confirm(flow)
         XCTAssertEqual(flow.phase, .ended(.done))
