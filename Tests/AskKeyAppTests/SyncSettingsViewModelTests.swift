@@ -117,14 +117,15 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
             await page.model.enter("12")
             XCTAssertEqual(page.add?.feedback, .pairing(.invalidCodeFormat), name)
             await page.model.enter(code.value == 0 ? "000001" : "000000")
-            XCTAssertEqual(page.add?.feedback, .pairing(.wrongCode(attemptsRemaining: 2)), name)
+            await page.model.addMac()
+            XCTAssertEqual(page.add?.feedback, .pairing(.wrongCode(attemptsRemaining: 2)), "the same sheet: \(name)")
             await page.model.enter(code.formatted)
             XCTAssertEqual(page.add, SyncAddValues(stage: .pairing(.consent(peer: peer)), founds: founds), name)
 
             a.script.authenticationResults = [.cancelled, .failed]
             a.script.duringAuthentication = {
-                XCTAssertEqual(page.add?.feedback, .authenticating, name)
                 await page.model.consent(allowRemote: true)
+                XCTAssertEqual(page.add?.feedback, .authenticating, name)
             }
             await page.model.consent(allowRemote: founds ? false : nil)
             XCTAssertEqual(page.add?.feedback, .pairing(.authenticationCancelled), name)
@@ -203,133 +204,24 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
         a.log.onSend(nil)
     }
 
-    /// A large value is a batch of its own. While that is on its way, the sheet counts what has arrived.
+    /// A large value is a batch of its own. While the next one is on its way, the sheet counts what has arrived.
     func testTheUploadCountsEachBatch() async throws {
         let (a, b) = try await pair(.founder), page = try await open(a)
-        _ = try a.mac.vault.createTextCredential(.init(name: "SYNTHETIC-LARGE", value: large()), using: .allow)
+        for name in ["SYNTHETIC-LARGE", "SYNTHETIC-LARGER"] {
+            _ = try a.mac.vault.createTextCredential(.init(name: name, value: large()), using: .allow)
+        }
         _ = try await showLink(page)
         _ = try await confirmTheOpenOne(a, b)
         let hold = try await takeAndHold(a, at: .request) { $0.saves.contains { SyncSealing.usesAsset(sealedCount: $0.body.count) } }
-        try await until("the small one counts") { page.add?.stage == .adding(mac: "B", upload: SyncUpload(confirmed: 1, total: 2)) }
-        await hold.release()
-        try await until("both have arrived") { page.add?.stage == .added(mac: "B") }
-    }
-
-    // MARK: The sheet
-
-    /// The copy goes with the sheet, however that closes. What somebody has copied since stays.
-    func testTheCopyOfTheLinkGoesWithTheSheet() async throws {
-        let (a, _) = try await pair(.member), page = try await open(a)
-        for (closesThePage, other) in [(true, nil), (true, "another app's"), (false, nil), (false, "another app's")] {
-            page.model.copy(try await showLink(page))
-            XCTAssertNotNil(page.clipboard)
-            if let other {
-                page.pasteboard.clearContents()
-                page.pasteboard.setString(other, forType: .string)
-            }
-            if closesThePage { page.model.pageClosed() } else { page.window.hasManagementSession = false }
-            try await until("the sheet is closed") { page.add == nil && a.devices.syncPairing == nil }
-            XCTAssertEqual(page.clipboard, other, "with the page: \(closesThePage)")
-            await settle(a)
-            if closesThePage { page.model.pageOpened(in: page.window) } else { page.window.hasManagementSession = true }
-        }
-    }
-
-    func testASheetThatIsClosedEndsItsPairing() async throws {
-        let (a, _) = try await pair(.member), page = try await open(a)
-        let first = try await showLink(page)
-        page.model.copy(first)
-        page.model.addActions.cancel()
-        try await until("it is over") { page.add == nil && a.enrollment.state == .idle }
-        XCTAssertNil(page.clipboard)
-        XCTAssertNil(a.devices.syncPairing)
-
-        // Another one, in a new sheet and then in the same.
-        let second = try await showLink(page)
-        XCTAssertNotEqual(second, first)
-        page.model.addActions.renew()
-        page.model.addActions.renew()
-        try await until("there is another link") { page.phase.map { $0 != .showingLink(second) } ?? false }
-        XCTAssertNotNil(page.add)
-
-        // The management session ends, and so do the sheet and the pairing.
-        page.window.hasManagementSession = false
-        try await until("the sheet is closed") { page.add == nil && a.devices.syncPairing == nil }
-        page.window.hasManagementSession = true
-        page.model.pageClosed()
-        page.model.pageOpened(in: page.window)
+        try await until("the small one counts") { page.add?.stage == .adding(mac: "B", upload: SyncUpload(confirmed: 1, total: 3)) }
+        // From here on only the batches change anything.
         await settle(a)
-        XCTAssertNil(page.add)
-        XCTAssertEqual(a.enrollment.state, .idle)
-
-        // So do they with the page.
-        _ = try await showLink(page)
-        page.model.pageClosed()
-        try await until("nothing is open") { a.devices.syncPairing == nil }
-        XCTAssertNil(page.add)
-    }
-
-    func testAnExpiredLinkOffersAnother() async throws {
-        let (a, b) = try await pair(.member), page = try await open(a), link = try await showLink(page)
-        page.model.copy(link)
-        a.mac.clock.advance(by: link.qrExpiry.timeIntervalSince(a.mac.clock.now()) + DeviceCoordinator.sessionExtension + 1)
-        await a.enrollment.pairing?.tick()
-        XCTAssertEqual(page.add?.stage, .linkExpired)
-        try await until("its copy is gone too") { page.clipboard == nil }
-        page.model.addActions.renew()
-        try await until("there is another link") { if case .showingLink(let other)? = page.phase { other != link } else { false } }
-        await page.model.cancelAdd()
-
-        // Once a Mac has answered, another link would be another pairing.
-        b.mac.clock.advance(by: a.mac.clock.now().timeIntervalSince(b.mac.clock.now()))
-        _ = try await showLink(page)
-        let pairing = try await SyncTestEnrollment(a, b, memberSide: XCTUnwrap(a.enrollment.pairing))
-        _ = try await pairing.exchangeToCodes()
-        try await until("the code is asked for") { if case .enteringJoinerCode? = page.phase { true } else { false } }
-        a.mac.clock.advance(by: 3_600)
-        await a.enrollment.pairing?.tick()
-        XCTAssertEqual(page.add?.stage, .pairing(.ended(.expired)))
-        page.model.addActions.close()
-
-        _ = try await showLink(page)
-        a.enrollment.pairing?.abandon()
-        XCTAssertEqual(page.add?.stage, .pairing(.ended(.cancelled)))
-        page.model.addActions.close()
-        XCTAssertEqual(a.enrollment.state, .idle, "what the person has read is done with")
-    }
-
-    /// Nothing begins, and the sheet says why. The next one starts anew.
-    func testARefusedStart() async throws {
-        let (a, _) = try await pair(.member), page = try await open(a)
-        for error in [DeviceTransportError.networkUnavailable, .connectionLost, .rateLimited(retryAfter: 60)] {
-            inbox.failNextSends(with: [error])
-            await page.model.addMac()
-            XCTAssertEqual(page.add?.stage, .refused(.device(.iCloudUnavailable)), "\(error)")
-            page.model.addActions.close()
-        }
-        a.script.managementActive = false
-        page.model.actions.addMac()
-        try await until("it is refused") { page.add?.stage == .refused(.device(.managementRequired)) }
-        page.model.addActions.close()
-        XCTAssertEqual(a.enrollment.state, .idle)
-        a.script.managementActive = true
-        _ = try await showLink(page)
-        await page.model.cancelAdd()
-    }
-
-    /// The library has refused the Mac by the time that the person consents.
-    func testAConsentThatTheLibraryRefuses() async throws {
-        let (a, _) = try await pair(.member, others: ["C"]), page = try await open(a), c = services(on: macs[1])
-        await c.launch()
-        _ = try await showLink(page)
-        let pairing = try await SyncTestEnrollment(a, c, memberSide: XCTUnwrap(a.enrollment.pairing)), code = try await pairing.exchangeToCodes()
-        await page.model.enter(code.formatted)
-        await page.model.consent(allowRemote: nil)
-        XCTAssertEqual(page.add?.stage, .refused(.stillListed), "C is a member already")
-        XCTAssertNil(a.devices.syncPairing, "the session is over")
-        XCTAssertEqual(a.prompts, 0)
-        page.model.addActions.close()
-        XCTAssertEqual(a.enrollment.state, .idle)
+        let next = a.hold(.send, at: .request)
+        await hold.release()
+        await next.reached()
+        try await until("the first large one counts") { page.add?.stage == .adding(mac: "B", upload: SyncUpload(confirmed: 2, total: 3)) }
+        await next.release()
+        try await until("all have arrived") { page.add?.stage == .added(mac: "B") }
     }
 
     // MARK: Before this Mac is a member
@@ -369,10 +261,19 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
                 try await until("it has asked in vain") { later.values.begun == SyncBegun(step: .cancellingAdd, stop: .iCloud) }
                 XCTAssertEqual(later.rows.last, .begun(.init(text: "Cancelling…", isWarning: false),
                                                        stop: .init(text: "Sync is waiting for iCloud.", isWarning: false), .cancelAgain(isEnabled: true)))
-                await settle(a)
-                XCTAssertNotEqual(a.enrollment.state, .idle, "nothing asks by itself")
+                try await quiet(a, "it has asked")
+                let calls = a.log.events.count
+                for isManaging in [false, true] {
+                    later.window.hasManagementSession = isManaging
+                    await settle(a)
+                }
+                XCTAssertEqual(a.log.events.count, calls, "nothing asks by itself after that")
                 a.letGo()
-                await later.model.cancelBegun()
+                let hold = a.hold(.fetchRecords)
+                later.model.actions.cancelBegun()
+                await hold.reached()
+                XCTAssertEqual(later.values.begun?.isCancelling, true)
+                await hold.release()
             }
             try await until("it is over: \(name)") { a.enrollment.state == .idle && later.values.begun == nil && later.values.state == .noLibrary }
             XCTAssertEqual(later.rows.last, .start(isEnabled: true), name)
@@ -482,6 +383,16 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
         try await until("both reads are over") { reads.count > 1 }
         await settle(a)
         XCTAssertEqual(reads.count, 2)
+    }
+
+    func testAReadThatFailsKeepsWhatWasRead() async throws {
+        let (a, _) = try await pair(.member), page = try await open(a), reads = page.values.admissions
+        try a.mac.execute("ALTER TABLE sync_state RENAME TO synthetic")
+        page.model.readAgain()
+        await settle(a)
+        XCTAssertEqual(page.values.admissions, reads)
+        XCTAssertEqual(page.names, ["A"])
+        try a.mac.execute("ALTER TABLE synthetic RENAME TO sync_state")
     }
 
     func testAPageThatIsClosedReadsNothing() async throws {

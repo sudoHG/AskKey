@@ -94,11 +94,33 @@ extension SyncSettingsViewModelTests {
         XCTAssertNil(page.values.begun)
     }
 
+    /// What the library refuses for a while has no sentence in the sheet, and the group has the Add.
+    func testAnAddThatTheLibraryHoldsBackIsLeftToTheGroup() async throws {
+        let (a, b) = try await pair(.member, others: ["C"]), page = try await open(a), c = macs[1]
+        _ = try await showLink(page)
+        _ = try await confirmTheOpenOne(a, b)
+        try await c.coordinator.refresh()
+        try await c.leave()
+        try await take(a)
+        try await until("it waits for the Rotate") { a.enrollment.state == .adding("B", waitingFor: .library(.leavePending)) }
+        await settle(a)
+        XCTAssertNil(page.add)
+        XCTAssertEqual(page.values.begun, SyncBegun(step: .adding(mac: "B")))
+    }
+
     func testAnAddThatIsCancelledFromTheGroup() async throws {
         let (a, _, result) = try await stopped(stops[4], .member), page = try await open(a)
         page.model.actions.cancelBegun()
         try await until("nobody knows yet") { page.values.begun == SyncBegun(step: .cancellingAdd, stop: .iCloud) }
         XCTAssertFalse(page.rows.contains { if case .begun(_, _, let buttons) = $0 { buttons != .none } else { false } }, "a fetch asks again")
+        // So another visit does not.
+        try await quiet(a, "it has asked")
+        let calls = a.log.events.count
+        page.model.pageClosed()
+        page.model.pageOpened(in: page.window)
+        XCTAssertEqual(page.values.begun?.isCancelling, false)
+        await settle(a)
+        XCTAssertEqual(a.log.events.count, calls)
         a.letGo()
         a.devices.screenDidUnlockOrWake()
         try await until("it is over") { a.enrollment.state == .idle }
