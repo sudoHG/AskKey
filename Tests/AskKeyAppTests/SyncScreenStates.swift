@@ -44,10 +44,10 @@ enum SyncScreenStates {
     static func status(_ change: (inout SyncStatus) -> Void = { _ in }) -> SyncStatus {
         var status = SyncStatus(account: .bound, isOverQuota: false, isSlow: false, lastSync: synced, needsNewerVersion: false,
                                 newerFormatCount: 0, setAsideCount: 0, undecidedCount: 0, failing: [], failedOfferCount: 0,
-                                unreadableItems: [], unreadableHeads: [], unreadableHolds: [], isCounterMarkRefused: false,
-                                isStorageFailing: false, waitingCount: 0, repairCount: 0, repeatedRepairCount: 0, confirmedCount: 12,
-                                itemCount: 12, notSynced: [:], unreadableSendCount: 0, isBuildFailing: false,
-                                missingChanges: [])
+                                unreadableItems: [], unreadableHeads: [], unreadableHolds: [], unreadableDepartureCount: 0,
+                                isCounterMarkRefused: false, isStorageFailing: false, waitingCount: 0, repairCount: 0,
+                                repeatedRepairCount: 0, membersBehind: [], olderEpochCount: 0, confirmedCount: 12, itemCount: 12,
+                                notSynced: [:], unreadableSendCount: 0, isBuildFailing: false, missingChanges: [])
         change(&status)
         return status
     }
