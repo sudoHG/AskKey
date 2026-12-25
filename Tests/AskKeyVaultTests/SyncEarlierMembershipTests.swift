@@ -95,7 +95,7 @@ final class SyncEarlierMembershipTests: SyncConflictTestCase {
         let admission = try XCTUnwrap(macs.admissions["Here"]), sends = try vault.syncSendQueue(as: admission, under: epoch)
         XCTAssertEqual(sends.count, built.count, message)
         XCTAssertEqual(Set(sends.map(\.digest)), Set(built.map(\.digest)), "\(message): exactly these are sent")
-        XCTAssertEqual(try vault.handOverSyncVersions(sends, under: epoch), Set(built.map(\.itemID)), message)
+        XCTAssertEqual(try vault.handOverSyncVersions(sends, under: epoch, at: Date()), Set(built.map(\.itemID)), message)
         for version in built {
             XCTAssertTrue(try vault.confirmSyncVersion(itemID: version.itemID, digest: version.digest, wrapEpoch: epoch,
                                                        systemFields: nil, permit: macs.permit), message)
@@ -283,7 +283,7 @@ final class SyncEarlierMembershipTests: SyncConflictTestCase {
         let own = try library.create("SYNTHETIC-OWN", .ask)
         XCTAssertEqual(try build(library, macs).count, 1)
         let sends = try vault.syncSendQueue(as: XCTUnwrap(macs.admissions["Here"]), under: 1)
-        XCTAssertEqual(try vault.handOverSyncVersions(sends, under: 1).count, 1)
+        XCTAssertEqual(try vault.handOverSyncVersions(sends, under: 1, at: Date()).count, 1)
         _ = try vault.updateTextCredential(id: own, .init(name: "SYNTHETIC-OWN", value: "synthetic-next"), using: .allow)
         XCTAssertEqual(try build(library, macs).count, 1)
         expected["SYNTHETIC-OWN"] = false
@@ -327,7 +327,7 @@ final class SyncEarlierMembershipTests: SyncConflictTestCase {
         let ownID = try library.create("SYNTHETIC-OWN", .ask)
         XCTAssertEqual(try build(library, macs).count, 1)
         let sends = try vault.syncSendQueue(as: XCTUnwrap(macs.admissions["Here"]), under: 1)
-        XCTAssertEqual(try vault.handOverSyncVersions(sends, under: 1).count, 1)
+        XCTAssertEqual(try vault.handOverSyncVersions(sends, under: 1, at: Date()).count, 1)
         _ = try vault.updateTextCredential(id: ownID, .init(name: "SYNTHETIC-OWN-NEXT", value: "synthetic-next"), using: .allow)
         _ = try vault.updateTextCredential(id: builtID, .init(name: "SYNTHETIC-BUILT-NEXT", value: "synthetic-value"), using: .allow)
         XCTAssertEqual(try build(library, macs).count, 2)
