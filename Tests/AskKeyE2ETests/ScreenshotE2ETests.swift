@@ -490,13 +490,13 @@ final class ScreenshotE2ETests: E2EBaseCase {
     }
 
     /// The sheet over the management window, which shows the backup flows.
-    private func captureSheet(_ name: String) {
+    func captureSheet(_ name: String) {
         let sheet = app.windows["settings"].sheets.firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 8), "Missing sheet for \(name)")
         attachScreenshot(of: sheet, name)
     }
 
-    private func attachScreenshot(of element: XCUIElement, _ name: String) {
+    func attachScreenshot(of element: XCUIElement, _ name: String) {
         let attachment = XCTAttachment(screenshot: element.screenshot())
         attachment.name = name + ".png"
         attachment.lifetime = .keepAlways

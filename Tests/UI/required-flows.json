@@ -16,5 +16,6 @@
   "testClosingManagementWindowRequiresUnlockWhenReopened",
   "testAboutPanelFromAppMenuKeepsAskKeyInFront",
   "testPairADeviceOpensItsSheet",
-  "testPairedIPhoneApprovesAgentRequestsUntilRemoved"
+  "testPairedIPhoneApprovesAgentRequestsUntilRemoved",
+  "testAddAMacToSync"
 ]

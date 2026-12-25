@@ -29,12 +29,20 @@ final class DevicesE2ETests: E2EBaseCase {
                        "the removed iPhone is still listed")
         XCTAssertTrue(app.staticTexts["settings-devices-empty"].firstMatch.waitForExistence(timeout: 8), "No empty list row")
     }
+
+    /// The runner adds another Mac to sync with real clicks and pastes, as a person does (#514). The other Mac lives in the App's
+    /// process and does its part by itself (#509).
+    func testAddAMacToSync() throws {
+        let page = openDevicesSettings(language: "en", scenario: "screenshots-devices-sync")
+        try addSyntheticMac(page: page)
+        XCTAssertTrue(syntheticMac.waitForExistence(timeout: 8), "The added Mac is not in the group")
+    }
 }
 
 extension E2EBaseCase {
     /// Settings on the E2E App's fake device services (#288), Pair a Device… in view.
-    func openDevicesSettings(language: String) -> XCUIElement {
-        app.launchEnvironment["ASKKEY_E2E_SCENARIO"] = "screenshots-devices"
+    func openDevicesSettings(language: String, scenario: String = "screenshots-devices") -> XCUIElement {
+        app.launchEnvironment["ASKKEY_E2E_SCENARIO"] = scenario
         app.launchEnvironment["ASKKEY_E2E_LANGUAGE"] = language
         app.launch()
         addTeardownBlock { [app] in app?.terminate() } // a hung query must not also hang the teardown
@@ -97,5 +105,54 @@ extension E2EBaseCase {
         for _ in 0..<6 where !button.isHittable { page.scroll(byDeltaX: 0, deltaY: -300) }
         XCTAssertTrue(button.isHittable, "Control is not visible: \(identifier)", file: file, line: line)
         button.click()
+    }
+
+    // MARK: Sync
+
+    /// A command of the second Mac ends within 30 seconds, and says what it waited for if it fails.
+    var syncTimeout: TimeInterval { 35 }
+
+    /// The second Mac in the group.
+    var syntheticMac: XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "settings-sync-member").staticTexts
+            .matching(NSPredicate(format: "label == %@ OR value == %@", "Synthetic Mac", "Synthetic Mac")).firstMatch
+    }
+
+    /// From **Add a Mac to Sync…** to **Done**. The link and the other Mac's code go over the pasteboard.
+    func addSyntheticMac(page: XCUIElement, whileLinkShows: () -> Void = {}, whileAsking: () -> Void = {}) throws {
+        waitUntilEnabled("settings-sync-add") // on once the App knows that it is in no library
+        clickInPage("settings-sync-add", page: page)
+        XCTAssertTrue(app.buttons["sync-copy-link"].firstMatch.waitForExistence(timeout: 15), "No link")
+        whileLinkShows()
+        click("sync-copy-link")
+        try deviceFixture("mac-join", timeout: syncTimeout)
+        pasteIntoSheet("sync-code-entry")
+        clickWhenEnabled("sync-confirm")
+        XCTAssertTrue(app.buttons["sync-add"].firstMatch.waitForExistence(timeout: 8), "No consent")
+        whileAsking()
+        click("sync-add")
+        try deviceFixture("mac-confirm", timeout: syncTimeout)
+        click("sync-done")
+    }
+
+    /// Pastes what the other Mac has copied.
+    func pasteIntoSheet(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
+        let field = app.textFields[identifier].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 8), "Missing field: \(identifier)", file: file, line: line)
+        field.click()
+        field.typeKey("v", modifierFlags: .command)
+    }
+
+    /// A button that is off until its field is filled in.
+    func clickWhenEnabled(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
+        waitUntilEnabled(identifier, file: file, line: line)
+        click(identifier, file: file, line: line)
+    }
+
+    func waitUntilEnabled(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
+        let button = app.buttons[identifier].firstMatch
+        let isEnabled = NSPredicate { _, _ in button.exists && button.isEnabled }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: isEnabled, object: nil)], timeout: 8), .completed,
+                       "Still off: \(identifier)", file: file, line: line)
     }
 }
