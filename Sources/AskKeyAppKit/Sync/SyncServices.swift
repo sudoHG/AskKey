@@ -7,7 +7,12 @@ import Foundation
 /// `waiting`, this Mac's removal in `ended`, and, while it runs, `isOverQuota`, `needsNewerVersion` and a `fetchFailure`
 /// of `zoneMissing` or `notResponding`.
 enum SyncServicesState: Equatable, Sendable {
-    /// This Mac is in no library, or its own vault is not open.
+    /// Nobody knows yet: the App has just started, or this Mac's own vault is not open, as after a local erase.
+    case undetermined
+    /// This Mac's vault could not be prepared for sync (`askkey-0004-sync`), and works without it. The next start of the App
+    /// tries again.
+    case storageUnavailable
+    /// This Mac is in no library.
     case noLibrary
     /// A founding or a join has begun, and nothing carries it on now.
     case unfinished
@@ -16,8 +21,8 @@ enum SyncServicesState: Equatable, Sendable {
     /// What is stored about the library does not open, so nothing runs.
     case unreadable
     /// A member that does not sync now. `accountChanged`: another account than the library's is signed in. `unknown`: the
-    /// account is being checked, a call that was cut off has not returned yet, or the device services are closed
-    /// (`DeviceCoordinator.availability`).
+    /// account is being checked, a call that was cut off has not returned yet, the device services are closed
+    /// (`DeviceCoordinator.availability`), or their backend has no transport for sync.
     case waiting(DeviceAccountStatus)
     /// It syncs. The status is nil until it was read, and while it cannot be.
     case running(SyncStatus?)
@@ -49,14 +54,18 @@ final class SyncServices {
         }
     }
 
-    private(set) var state = SyncServicesState.noLibrary
+    private(set) var state = SyncServicesState.undetermined
 
     @ObservationIgnored private let vault: Vault
     @ObservationIgnored private let backend: any DeviceServicesBackend
+    @ObservationIgnored private let log: @Sendable (DeviceServicesEvent) -> Void
     /// This Mac's own identity, while the device services have it open, and the account as they know it.
-    @ObservationIgnored private(set) var identity: (any DeviceIdentity)?
+    @ObservationIgnored private var identity: (any DeviceIdentity)?
     @ObservationIgnored private var account = DeviceAccountStatus.unknown
     @ObservationIgnored private(set) var running: Running?
+    /// What CloudKit or the network asked for holds for every coordinator of the binding, or closing and opening the gate
+    /// would end the wait.
+    @ObservationIgnored private var wait: (binding: Data, wait: SyncTransportWait)?
     /// What was stopped last, until it has ended.
     @ObservationIgnored private var ending: Task<Void, Never>?
     /// Compares what runs with what may run, one time after another while `isAsked`.
@@ -64,7 +73,9 @@ final class SyncServices {
     @ObservationIgnored private var isAsked = false
     @ObservationIgnored private var isStatusOld = false
 
-    init(vault: Vault, backend: any DeviceServicesBackend) { (self.vault, self.backend) = (vault, backend) }
+    init(vault: Vault, backend: any DeviceServicesBackend, log: @escaping @Sendable (DeviceServicesEvent) -> Void) {
+        (self.vault, self.backend, self.log) = (vault, backend, log)
+    }
 
     // MARK: Starting and stopping
 
@@ -130,9 +141,14 @@ final class SyncServices {
         }
     }
 
-    /// Off the main actor, because a pass of the coordinator that runs may hold the database.
+    /// Off the main actor, because a pass of the coordinator that runs may hold the database. Opening the library again for
+    /// management replaces the connection, and a read that meets that fails, so a database error counts only if another read
+    /// a moment later fails too.
     private nonisolated static func binding(in vault: Vault) async -> Result<SyncBindingPayload?, any Error> {
-        Result { try vault.requireReadableSyncBinding() }
+        let answer = Result { try vault.requireReadableSyncBinding() }
+        guard case .failure(let error) = answer, !(error is SyncStorageError || error is VaultError) else { return answer }
+        try? await Task.sleep(for: .milliseconds(100))
+        return Result { try vault.requireReadableSyncBinding() }
     }
 
     private enum Answer {
@@ -145,8 +161,10 @@ final class SyncServices {
         do {
             guard let found = try stored.get() else { return .no(.noLibrary) }
             binding = found
-        } catch SyncStorageError.unavailable, VaultError.vaultLocked {
-            return .no(.noLibrary)
+        } catch VaultError.vaultLocked {
+            return .no(.undetermined)
+        } catch SyncStorageError.unavailable {
+            return .no(.storageUnavailable)
         } catch {
             return .no(.unreadable)
         }
@@ -163,8 +181,20 @@ final class SyncServices {
     private func start(_ binding: Data) {
         // Read first: a gate that closes from here on makes it another one.
         let generation = vault.deviceAccess.generation
-        guard let identity, let coordinator = try? SyncCoordinator(vault: vault, backend: backend, identity: identity) else {
+        guard let identity else { return }
+        let wait = if let wait, wait.binding == binding { wait.wait } else { SyncTransportWait() }
+        self.wait = (binding, wait)
+        let made: SyncCoordinator?
+        do {
+            made = try SyncCoordinator(vault: vault, backend: backend, identity: identity, wait: wait)
+        } catch {
+            log(.syncStartFailed)
             state = .unreadable
+            return
+        }
+        // Without a transport, or if the binding has ended since, which asks again.
+        guard let coordinator = made else {
+            state = .waiting(.unknown)
             return
         }
         let schedule = SyncSchedule(coordinator, vault: vault, clock: backend.clock) { [weak self] in

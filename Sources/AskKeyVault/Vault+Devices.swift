@@ -220,6 +220,14 @@ enum DeviceKeyBlobAuthentication {
 extension Vault {
     package var deviceAccess: DeviceUpgradeAccess { deviceState.access }
 
+    /// Refuses a database that changes while it is verified. Credential sync writes while management is locked, always under
+    /// the gate's lock; every other writer waits for the exclusive change, which the caller holds. The lock comes after that
+    /// one, as everywhere.
+    func openCurrentLibrary(_ paths: VaultBootstrapPaths, _ keyStore: AppKeyStore,
+                            allowsCreation: Bool) throws -> (store: VaultStore, key: SymmetricKey, created: Bool) {
+        try deviceAccess.serialized { try VaultBootstrap.openCurrent(paths: paths, keyStore: keyStore, allowsCreation: allowsCreation) }
+    }
+
     /// The reason shown with the system authentication that adds a device.
     /// The App's authentication prompt accepts only the reasons of its action
     /// catalog, so pairing uses the management reason until the Devices

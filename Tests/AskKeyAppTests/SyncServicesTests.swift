@@ -77,6 +77,7 @@ final class SyncServicesTests: SyncCoordinatorTestCase {
     /// It behaves as before there was sync: nothing makes a transport, whatever happens, and nothing of sync's is stored.
     func testAMacInNoLibraryMakesNoTransport() async throws {
         let b = try alone()
+        XCTAssertEqual(SyncServices(vault: b.mac.vault, backend: b.mac.backend) { _ in }.state, .undetermined, "before it was asked")
         _ = try b.mac.vault.createTextCredential(.init(name: "SYNTHETIC-OWN", value: "synthetic-value"), using: .allow)
         try b.mac.recycle("SYNTHETIC-OWN")
         try b.mac.expire("SYNTHETIC-OWN")
@@ -100,11 +101,49 @@ final class SyncServicesTests: SyncCoordinatorTestCase {
         XCTAssertTrue(isReset)
         try b.erase()
         await settle(b)
-        XCTAssertEqual(b.state, .noLibrary)
+        XCTAssertEqual(b.state, .undetermined)
         XCTAssertEqual(b.log.events, [])
     }
 
-    /// Nor does one whose binding stands for nothing that could sync, and the state says why.
+    /// Most Macs have never paired a phone either, and so have no identity. Nothing asks CloudKit for anything there.
+    func testAMacWithoutAnIdentityAsksCloudKitForNothing() async throws {
+        let b = services(on: try mac("B")), backend = b.mac.backend, polls = OSAllocatedUnfairLock(initialState: 0)
+        backend.beforeFetch = { polls.withLock { $0 += 1 } }
+        _ = try b.mac.vault.createTextCredential(.init(name: "SYNTHETIC-OWN", value: "synthetic-value"), using: .allow)
+        try b.mac.recycle("SYNTHETIC-OWN")
+        try b.mac.expire("SYNTHETIC-OWN")
+        let steps: [(String, () async throws -> Void)] = [
+            ("a launch", { await b.launch() }),
+            ("a hint for sync", { b.devices.handleRemoteNotification(FakeDeviceServicesBackend.syncPushHint) }),
+            ("a hint for the inbox", {
+                b.devices.handleRemoteNotification(FakeDeviceServicesBackend.pushHint(for: b.mac.identity.base.deviceID))
+            }),
+            ("a wake", { b.devices.screenDidUnlockOrWake() }),
+            ("the window", { b.devices.managementWindowDidOpen() }),
+            ("a purge", { XCTAssertEqual(try b.mac.vault.purgeExpiredRecycledCredentials().count, 1) }),
+            ("a change of the account", { backend.signalAccountChange() }),
+            ("a check", { await b.devices.devicesOpened() }),
+            ("an erase", { try b.erase() })
+        ]
+        for (name, step) in steps {
+            try await step()
+            await settle(b)
+            XCTAssertEqual(b.state, name == "an erase" ? .undetermined : .noLibrary, name)
+            XCTAssertEqual(b.log.events, [], name)
+            XCTAssertEqual(backend.accountChecks, 0, name)
+            XCTAssertEqual(polls.withLock { $0 }, 0, name)
+            XCTAssertEqual([backend.preparedInboxes, backend.removedInboxes], [[], []], name)
+            XCTAssertTrue(backend.transport.namedFetchRequests.isEmpty && backend.transport.sentEnvelopes.isEmpty, name)
+            XCTAssertEqual(b.script.pushRegistrations, 0, name)
+            XCTAssertEqual(b.mac.library.keys.deviceItems, [:], name)
+            guard name != "an erase" else { continue }
+            // Every Mac has the clocks of its Recycle Bin.
+            XCTAssertEqual(try b.mac.rows(without: ["sync_recycle"]).filter { $0.hasPrefix("sync_") }, [], name)
+        }
+    }
+
+    /// Nor does one whose binding stands for nothing that could sync, or whose vault could not be prepared for sync, and the
+    /// state says why.
     func testWhatDoesNotStart() async throws {
         let cases: [(String, SyncServicesState, (Mac) throws -> Void)] = [
             ("a founding that nothing carries on", .unfinished, {
@@ -117,6 +156,7 @@ final class SyncServicesTests: SyncCoordinatorTestCase {
                 _ = try $0.vault.beginSyncBinding(libraryID: Mac.libraryID, userRecordName: Mac.account)
                 try $0.write(#"UPDATE "sync_state" SET "sealed" = x'00'"#)
             }),
+            ("a vault that 0004 failed on", .storageUnavailable, { try $0.vault.store.syncSchema = .beforeSync }),
         ]
         for (name, expected, prepare) in cases {
             try await closeServices()
@@ -133,23 +173,39 @@ final class SyncServicesTests: SyncCoordinatorTestCase {
         }
     }
 
+    /// A member that cannot start: what it has stored for the transport does not open, which is said and logged, or the
+    /// backend has no transport for sync, which is neither. Once that is over, the next trigger starts it.
+    func testAMemberThatCannotStart() async throws {
+        for isStored in [true, false] {
+            try await closeServices()
+            try await startOver()
+            let (_, b) = try await members(), backend = b.mac.backend, make = backend.syncTransport
+            if isStored {
+                XCTAssertNotNil(try b.mac.vault.syncTransportState())
+                try b.mac.write(#"UPDATE "sync_state" SET "sealed" = x'00' WHERE "key" = 'transport'"#)
+            } else {
+                backend.syncTransport = nil
+            }
+            await b.launch()
+            await settle(b)
+            XCTAssertEqual(b.state, isStored ? .unreadable : .waiting(.unknown))
+            XCTAssertEqual(b.script.loggedEvents.contains(.syncStartFailed), isStored)
+            XCTAssertEqual(b.log.events, [])
+            if isStored { try b.mac.vault.store.writeSyncTables { try $0.deleteState(.transport) } } else { backend.syncTransport = make }
+            b.devices.screenDidUnlockOrWake()
+            try await rest(b, "it syncs")
+        }
+    }
+
     // MARK: Triggers
 
     /// A launch, a wake, an unlock, the management window and a hint each bring what is new, over the same transport.
     func testAMemberFetchesOnEachTrigger() async throws {
         let (a, b) = try await members()
-        // As the App's host is without CloudKit, which other suites expect.
-        let library = try AgentAccessPolicyTestLibrary()
-        defer {
-            DeviceServicesHost.install(DeviceCoordinator(environment: DeviceCoordinatorEnvironment(
-                vault: library.vault, backend: nil, inboxState: VaultDeviceInboxStateStore(vault: library.vault),
-                authenticate: { _, _ in .cancelled }, isManagementSessionActive: { false }, automaticPolling: false)))
-            try? library.close()
-        }
         let triggers: [(String, () async -> Void)] = [
             ("launch", {
                 await b.launch()
-                DeviceServicesHost.install(b.devices)
+                self.installHost(b.devices)
             }),
             ("wake or unlock", { DeviceServicesHost.receive(.unlockOrWake) }),
             ("window", { DeviceServicesHost.receive(.managementWindowOpened) }),

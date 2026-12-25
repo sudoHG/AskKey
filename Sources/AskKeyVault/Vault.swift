@@ -456,7 +456,7 @@ public final class Vault {
             stateLock.lock()
             let hasOpenLibrary = _store != nil && _openedLibraryURL == databaseURL
             stateLock.unlock()
-            opened = try VaultBootstrap.openCurrent(paths: paths, keyStore: keys, allowsCreation: !hasOpenLibrary)
+            opened = try openCurrentLibrary(paths, keys, allowsCreation: !hasOpenLibrary)
         } catch {
             let previous = (try? savedAgentAccessPolicyState().policy) ?? .failClosed
             applyAgentAccessPolicy(AgentAccessPolicy.failClosed.restricted(by: previous),

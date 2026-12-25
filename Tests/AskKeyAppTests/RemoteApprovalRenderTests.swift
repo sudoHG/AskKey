@@ -48,13 +48,6 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
 
     override func tearDown() async throws {
         NSApp.applicationIconImage = previousIcon
-        // This process has no CloudKit entitlement: leave a coordinator that
-        // is not configured, as the other Devices tests expect.
-        let library = try AgentAccessPolicyTestLibrary()
-        DeviceServicesHost.install(DeviceCoordinator(environment: DeviceCoordinatorEnvironment(
-            vault: library.vault, backend: nil, inboxState: VaultDeviceInboxStateStore(vault: library.vault),
-            authenticate: { _, _ in .cancelled }, isManagementSessionActive: { false }, automaticPolling: false)))
-        try? library.close()
         if !keepsRenders { try? FileManager.default.removeItem(at: directory) }
     }
 
@@ -70,7 +63,7 @@ final class RemoteApprovalRenderTests: AskKeyAppTestCase {
             defer { try? harness.close() }
             await harness.coordinator.launch()
             try await harness.pairPhone()
-            DeviceServicesHost.install(harness.coordinator)
+            installHost(harness.coordinator)
             names += try await renderDevices(harness, language: language, tag: tag)
             names += try renderPanel(tag: tag)
             names += try renderPendingList(harness, language: language, tag: tag)

@@ -200,6 +200,16 @@ final class DeviceCoordinatorHarness {
     }
 }
 
+extension XCTestCase {
+    /// Makes `coordinator` the App's own until the test ends. Then the one before it is back, or none.
+    @MainActor
+    func installHost(_ coordinator: DeviceCoordinator) {
+        let previous = DeviceServicesHost.coordinator
+        DeviceServicesHost.install(coordinator)
+        addTeardownBlock { @MainActor in DeviceServicesHost.install(previous) }
+    }
+}
+
 /// What the person and the system do while a test runs.
 @MainActor
 final class DeviceTestScript {

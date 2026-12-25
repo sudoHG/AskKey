@@ -67,7 +67,7 @@ actor SyncCoordinator {
     /// Why the last fetch failed, or what else a call found that ends sync until a fetch succeeds; nil once one has.
     private var fetchFailure: SyncTransportError?
     /// What CloudKit or the network asked every call to wait for.
-    let wait = SyncTransportWait()
+    let wait: SyncTransportWait
     /// What the send cycle keeps between two batches (`SendState.swift`).
     var sending = SyncSendState()
     /// By member, or by a Mac that left with a final head, the items its last head lists in a version that is not here, each
@@ -79,8 +79,10 @@ actor SyncCoordinator {
     private var processedPages = 0
 
     /// Nil unless a binding stands and `backend` has a sync transport. `identity` is this Mac's own, not
-    /// the one wrapped for phone pairing; its approval key is reached only through a grant.
-    init?(vault: Vault, backend: any DeviceServicesBackend, identity: any DeviceIdentity, budget: Int = SyncStagedRow.budget) throws {
+    /// the one wrapped for phone pairing; its approval key is reached only through a grant. `wait` is the binding's, which
+    /// outlives this coordinator.
+    init?(vault: Vault, backend: any DeviceServicesBackend, identity: any DeviceIdentity, wait: SyncTransportWait = SyncTransportWait(),
+          budget: Int = SyncStagedRow.budget) throws {
         guard let binding = try vault.syncBinding(), !binding.hasEnded, let id = binding.id, let account = binding.userRecordName,
               let library = SyncID(rawValue: binding.libraryID) else { return nil }
         // Before the transport, which holds it only weakly; this object keeps both.
@@ -90,6 +92,7 @@ actor SyncCoordinator {
         }
         self.vault = vault
         self.identity = identity
+        self.wait = wait
         self.transport = transport
         clock = backend.clock
         libraryID = library

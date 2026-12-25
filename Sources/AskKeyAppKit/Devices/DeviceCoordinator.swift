@@ -94,7 +94,8 @@ package struct DeviceCoordinatorEnvironment {
 final class DeviceServices {
     let deviceID: DeviceID
     let identity: PairingAuthorizingIdentity
-    /// The identity that `identity` wraps for phone pairing. Credential sync signs with this one, under its own consents.
+    /// The identity that `identity` wraps for phone pairing. It is for credential sync alone, which signs with it under
+    /// consents of its own. Never give it to the messenger: its approval key would sign without asking anybody.
     let ownIdentity: any DeviceIdentity
     let inbox: any DeviceInbox
     let registry: PairedDeviceRegistry
@@ -221,7 +222,7 @@ package final class DeviceCoordinator {
         self.environment = environment
         availability = environment.backend == nil ? .notConfigured : .loading
         launchTime = environment.launchTime ?? environment.backend?.clock.now() ?? Date()
-        sync = environment.backend.map { SyncServices(vault: environment.vault, backend: $0) }
+        sync = environment.backend.map { SyncServices(vault: environment.vault, backend: $0, log: environment.log) }
         let log = environment.log
         vault.deviceAccess.onGateChange { [weak self] change in
             switch change {
@@ -549,7 +550,7 @@ package enum DeviceServicesHost {
         }
     }
 
-    static func install(_ coordinator: DeviceCoordinator) {
+    static func install(_ coordinator: DeviceCoordinator?) {
         self.coordinator = coordinator
     }
 }

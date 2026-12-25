@@ -210,6 +210,8 @@ package enum DeviceServicesEvent: Hashable, Sendable {
     case upgradePhaseChanged(from: UpgradePhase, to: UpgradePhase)
     /// A removal's unpair notice was not sent, or a kept one was sent or given up (ADR 0014 → Revocation).
     case unpairNotice(UnpairNoticeEvent)
+    /// What a member has stored for credential sync did not open, so it does not sync.
+    case syncStartFailed
 
     package static let systemLog: @Sendable (DeviceServicesEvent) -> Void = { event in
         let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "AskKeyAppKit", category: "Devices")
