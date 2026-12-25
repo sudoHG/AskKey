@@ -34,7 +34,7 @@ extension SyncSettingsViewModelTests {
             a.log.onSend(nil)
             a.mac.clock.advance(by: SyncTransportWait.standard)
             try await d.coordinator.refresh()
-            try await d.coordinator.remove(SyncRemovalOrder(target: a.mac.admission, exposure: .replacedOrReset))
+            try await d.remove(SyncRemovalOrder(target: a.mac.admission, exposure: .replacedOrReset))
             a.devices.screenDidUnlockOrWake()
             try await until("A is told: \(name)") { page.values.state == .ended(.removed) }
             XCTAssertNil(a.sync.running, "nobody could say that the key is another one: \(name)")

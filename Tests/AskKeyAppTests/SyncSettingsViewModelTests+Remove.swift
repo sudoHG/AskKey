@@ -387,10 +387,10 @@ extension SyncSettingsViewModelTests {
                 let hold = a.hold(.send, at: .request)
                 page.removing.remove()
                 await hold.reached()
-                try await others[1].coordinator.remove(order)
+                try await others[1].remove(order)
                 await hold.release()
             } else {
-                try await others[1].coordinator.remove(order)
+                try await others[1].remove(order)
                 a.devices.screenDidUnlockOrWake()
                 try await until("A knows it: \(name)") { page.members == ["A", "D"] }
                 XCTAssertNotNil(page.remove, name)
