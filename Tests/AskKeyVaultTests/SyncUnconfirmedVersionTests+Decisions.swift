@@ -204,6 +204,62 @@ extension SyncUnconfirmedVersionTests {
         }
     }
 
+    /// B made the same edit as this Mac, and the automatic resolution of the two names no pair.
+    func testNothingGoesBeforeAnAutomaticResolution() async throws {
+        for value in [large, "synthetic-same"] {
+            let (library, macs) = try await makeMember(), (remote, id) = try remoteCredential(library, macs, Self.name, permission: .allowed)
+            try save(library, id, value: value)
+            let theirs = try fetched(macs.item("B", remote.version.itemID, ["B": 2], content: Macs.credential(Self.name, value: value)))
+            XCTAssertEqual(try receive(library, macs, theirs), [.conflict])
+            try assertNothingGoesBefore(library, macs, id, over: theirs.version, "\(value.count)")
+            XCTAssertEqual(try waiting(library).version().resolves, [])
+        }
+    }
+
+    /// CloudKit holds an earlier version of this Mac's, which got no answer and was replaced since, so the applied version
+    /// does not cover what it holds. That is no decision: a Hide goes out over both at once.
+    func testARestrictionGoesOverAnEarlierVersionOfThisMacs() async throws {
+        for (value, frozen) in [(large, false), ("synthetic-third", true)] {
+            let (library, macs) = try await makeMember(), (remote, id) = try remoteCredential(library, macs, Self.name, permission: .allowed)
+            try save(library, id, value: "synthetic-second")
+            let earlier = try XCTUnwrap(sendWithoutAnswer(library, macs).first)
+            try save(library, id, value: value)
+            let later = try XCTUnwrap(build(library, macs).first)
+            XCTAssertEqual(try receive(library, macs, fetched(arrival(earlier))), [.ignored])
+            XCTAssertEqual(try record(library, earlier.itemID)?.payload.server?.version.digest, earlier.digest.rawValue)
+
+            try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+            let hide = try XCTUnwrap(build(library, macs, frozen: frozen).first, "frozen: \(frozen)")
+            XCTAssertTrue(try waiting(library).restrictionOnly, "frozen: \(frozen)")
+            XCTAssertEqual(try object(hide.content).permission, .hidden)
+            try assertFresh(hide, over: [remote.version.vector, earlier.vector, later.vector], macs)
+        }
+    }
+
+    /// The same with a restriction that went before a decision, whose content is still to come. The next one goes out at once
+    /// too, also where CloudKit holds one that this Mac has replaced since.
+    func testARestrictionBeforeADecisionGoesOverAnEarlierOne() async throws {
+        for frozen in [false, true] {
+            let (library, macs) = try await makeMember(), (remote, id) = try remoteCredential(library, macs, Self.name, permission: .allowed)
+            let branch = try macs.item("A", Macs.id("branch"), ["A": 1, "B": 1], kind: .branch, origin: remote.version.itemID,
+                                       content: Macs.credential(Self.name, value: large, permission: .allowed))
+            XCTAssertEqual(try receive(library, macs, branch), [.conflict])
+            try resolve(library, try conflict(library), .keepTheOthers)
+            try library.vault.updateCredentialPermission(id: id, permission: .ask, using: .allow)
+            let first = try XCTUnwrap(sendWithoutAnswer(library, macs).first)
+            try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+            let second = try XCTUnwrap(build(library, macs).first)
+            XCTAssertEqual(try receive(library, macs, fetched(arrival(first))), [.ignored])
+
+            try library.vault.deleteTextCredential(id: id, using: .allow)
+            let third = try XCTUnwrap(build(library, macs, frozen: frozen).first, "frozen: \(frozen)"), content = try object(third.content)
+            XCTAssertTrue(try waiting(library).restrictionOnly, "frozen: \(frozen)")
+            try assertFresh(third, over: [branch.version.vector, first.vector, second.vector], macs)
+            XCTAssertEqual(content.permission, .hidden)
+            XCTAssertNotNil(content.deletedAt)
+        }
+    }
+
     // MARK: What a cleanup waits for
 
     /// Keep the Other's, of A's branch whose content takes an asset, and a stricter permission. The restriction that goes first
@@ -247,7 +303,7 @@ extension SyncUnconfirmedVersionTests {
     /// branch, or, where the other side has the same content, in an automatic resolution that names no pair. The branch that
     /// was decided is not closed before CloudKit has that, also when a restriction takes the place of the automatic resolution.
     func testNoCleanupGoesBeforeWhatAConflictMadeOfTheResolution() async throws {
-        for (isSame, isHidden) in [(false, false), (true, false), (true, true)] {
+        for (isSame, isHidden, isDeleted) in [(false, false, false), (true, false, false), (true, true, false), (true, true, true)] {
             let (library, macs) = try await makeMember(), (item, branch) = try decided(library, macs, restrictedTo: .ask)
             if !isSame { try sendWithoutAnswer(library, macs) }
             let other = try macs.item("B", item, ["B": 2], content: Macs.credential(Self.name, value: isSame ? large : "synthetic-b",
@@ -263,9 +319,14 @@ extension SyncUnconfirmedVersionTests {
                 let hide = try build(library, macs)
                 XCTAssertTrue(try waiting(library).restrictionOnly)
                 try confirm(library, hide)
+                if isDeleted { try delete(library, credentialID(library, item)) }
                 let content = try build(library, macs)
-                XCTAssertEqual(content.map(\.itemID), [item])
-                XCTAssertEqual(try object(content.first?.content).components.map(\.value), [.text(large)])
+                XCTAssertEqual(content.map(\.itemID), [item], "deleted: \(isDeleted)")
+                if isDeleted {
+                    XCTAssertEqual(content.first?.contentFormat, SyncItemVersion.tombstoneFormat)
+                } else {
+                    XCTAssertEqual(try object(content.first?.content).components.map(\.value), [.text(large)])
+                }
                 XCTAssertEqual(try build(library, macs), [], "CloudKit has only the restriction")
                 try confirm(library, content)
             } else {

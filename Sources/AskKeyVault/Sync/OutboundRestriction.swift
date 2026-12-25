@@ -99,8 +99,11 @@ extension SyncTables {
         guard let side = try restrictionSide(record), side.isConfirmed || rule == .undecided,
               case .credential(var object)? = try? SyncItemContent(side.source) else { return .none }
         // What goes before a decision has the content from before. Where CloudKit holds a side that this Mac never applied, it
-        // would replace that one, so the restriction goes with the decision itself.
-        if change?.resolves != nil || change?.decision != nil, !side.coversServer { return .none }
+        // would replace that one, so the restriction goes with the decision itself. An automatic resolution is one too, and
+        // names no pair, but it was built on that side. A plain change was not: over that one a restriction is always due. So it
+        // is over a restriction that awaits confirmation, which has the content from before already.
+        let isDecision = change?.resolves != nil || change?.decision != nil || !side.coversBase
+        if isDecision, !side.coversServer, side.awaited?.restrictionOnly != true { return .none }
         if rule == .beforeContent {
             // One in an asset itself would take as long.
             guard !SyncWriterCap.usesAsset(innerCount: side.source.bytes.count) else { return .none }
@@ -175,7 +178,9 @@ extension SyncTables {
         let awaited: SyncBuiltVersion?
         /// `source` is the applied version, which CloudKit has confirmed.
         let isConfirmed: Bool
-        /// The applied version is the one that CloudKit held last under the record's name, or a later one. Also if it held none.
+        /// `source` has taken in what `awaited` was built on, if anything.
+        let coversBase: Bool
+        /// `source` is the version that CloudKit held last under the record's name, if any, or a later one.
         let coversServer: Bool
     }
 
@@ -183,14 +188,11 @@ extension SyncTables {
     /// open on it. Either by its applied version, or by the one awaiting confirmation if it has no other.
     private func restrictionSide(_ record: SyncItemRecord) throws -> RestrictionSide? {
         func side(_ record: SyncItemRecord) throws -> RestrictionSide? {
-            let awaited = try awaitedVersion(record), seen = try record.payload.server?.version.vector()
-            if let applied = try record.payload.applied?.version() {
-                return RestrictionSide(source: applied, awaited: awaited, isConfirmed: true,
-                                       coversServer: seen.map(applied.vector.covers) ?? true)
-            }
-            return try awaited.map {
-                RestrictionSide(source: try $0.version(), awaited: $0, isConfirmed: false, coversServer: seen == nil)
-            }
+            let applied = try record.payload.applied?.version(), awaited = try awaitedVersion(record)
+            guard let source = try applied ?? awaited?.version() else { return nil }
+            return RestrictionSide(source: source, awaited: awaited, isConfirmed: applied != nil,
+                                   coversBase: try awaited?.baseVector().map(source.vector.covers) ?? true,
+                                   coversServer: try record.payload.server.map { source.vector.covers(try $0.version.vector()) } ?? true)
         }
         if let raw = record.payload.ownBranch, let id = SyncID(rawValue: raw), case let branch = try itemRecord(id),
            branch?.payload.closed != true {
