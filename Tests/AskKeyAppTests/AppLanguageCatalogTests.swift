@@ -135,6 +135,7 @@ final class AppLanguageCatalogTests: AppLanguageExperienceTestSupport {
         let prompts: [(ManagementAuthenticationAction, String)] = [
             (.exportBackup, "确认将全部凭证导出为备份文件"),
             (.importBackup, "确认从备份文件导入凭证"),
+            (.mergeCredentials, "确认合并这台 Mac 的凭证"),
         ]
         for (action, chinese) in prompts {
             XCTAssertTrue(ManagementAuthenticationSubprocess.accepts(reasonKey: action.reasonKey, argumentCount: 0))
@@ -145,6 +146,7 @@ final class AppLanguageCatalogTests: AppLanguageExperienceTestSupport {
         }
         XCTAssertEqual(ManagementAuthenticationAction.exportBackup.reasonKey, CredentialManagementCopy.exportBackupReason)
         XCTAssertEqual(ManagementAuthenticationAction.importBackup.reasonKey, CredentialManagementCopy.importBackupReason)
+        XCTAssertEqual(ManagementAuthenticationAction.mergeCredentials.reasonKey, SyncMergeCopy.reason)
         let suffix = VaultViewModel.backupRenameSuffix(language: "zh-Hans")
         XCTAssertEqual(suffix(1), "（来自备份）")
         XCTAssertEqual(suffix(2), "（来自备份 2）")

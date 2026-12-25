@@ -253,8 +253,29 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
             }
         }
         let joined = try await b.coordinator.join(transcript: Mac.transcript("B"), addedBy: a.card)
-        XCTAssertTrue(joined)
+        XCTAssertEqual(joined, .joined)
         XCTAssertEqual(reads.given, [600, 1_200, 2_400].map { Duration.seconds($0) })
+    }
+
+    /// A scan starts over each time, so pages that arrived before its deadline shorten the next one's as little as its end
+    /// does, and the read before a Leave gets as long. Once it is a member, a page goes back to the standard deadline.
+    func testAPageShortensNoScan() async throws {
+        let a = try await library("A")[0], b = try mac("B")
+        try await a.add(b)
+        let reads = Reads(), join = { try await b.coordinator.join(transcript: Mac.transcript("B"), addedBy: a.card) }
+        try b.begin { SyncObservedReads(base: $0, starting: { reads.note($0) }) }
+        b.transport.pageSize = 1
+        b.transport.failNext(.scanZone, with: .timedOut, after: 1)
+        await assertThrows(SyncTransportError.timedOut, join)
+        for _ in 0..<2 {
+            let answer = try await join()
+            XCTAssertEqual(answer, .joined)
+        }
+        await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await b.coordinator.append { _ in nil } }
+        XCTAssertEqual(reads.given, [600, 1_200, 1_200, 1_200].map { Duration.seconds($0) })
+        try b.becomeMember()
+        for _ in 0..<2 { try await b.coordinator.refresh() }
+        XCTAssertEqual(reads.given.suffix(2), [1_200, 600].map { Duration.seconds($0) })
     }
 
     /// A send never waits for more than the standard deadline: it does not join a fetch that was given more, and its own

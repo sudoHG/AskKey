@@ -105,8 +105,8 @@ extension SyncSendTests {
         await assertThrows(SyncTransportError.networkUnavailable, join)
         c.clock.advance(by: SyncTransportWait.standard)
         await assertThrows(SyncTransportError.other, join)
-        let hasJoined = try await join()
-        XCTAssertTrue(hasJoined)
+        let answer = try await join()
+        XCTAssertEqual(answer, .joined)
     }
 
     /// Nor does a founder ask for its zone before the wait's end.

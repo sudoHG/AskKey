@@ -290,10 +290,10 @@ final class SyncEnrollmentPairingTests: SyncEnrollmentTestCase {
         _ = try b.mac.vault.beginSyncBinding(libraryID: Mac.libraryID, userRecordName: Mac.account)
         let transcript = Mac.transcript("B"), member = a.card
         let early = try await b.sync.withCoordinator { try await $0.join(transcript: transcript, addedBy: member) }
-        XCTAssertFalse(early, "the Add is not there yet")
+        XCTAssertEqual(early, .noAdd, "the Add is not there yet")
         try await a.add(b.mac)
         let joined = try await b.sync.withCoordinator { try await $0.join(transcript: transcript, addedBy: member) }
-        XCTAssertTrue(joined)
+        XCTAssertEqual(joined, .joined)
         XCTAssertEqual(b.log.count(.made), 1, "one coordinator for every step")
         XCTAssertTrue(b.log.events.allSatisfy { [.made, .scan, .read, .returned].contains($0) }, "\(b.log.events)")
         XCTAssertNil(b.sync.running?.schedule, "no member yet")

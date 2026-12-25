@@ -362,7 +362,7 @@ extension SyncFreezeTests {
         let fork = try await forked(), d = fork.d
         try d.begin()
         let joined = try await d.coordinator.join(transcript: Mac.transcript("D"), addedBy: fork.a.card)
-        XCTAssertTrue(joined)
+        XCTAssertEqual(joined, .joined)
         try await d.coordinator.refresh()
         XCTAssertEqual(statementCount, 5)
         try d.becomeMember()

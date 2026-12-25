@@ -75,6 +75,19 @@ final class SyncApplyMacs {
         try await sign(.leave(.leaveSync, finalHead: nil), by: name, envelopes: [])
     }
 
+    /// `name` leaves with a final head that lists `versions`.
+    func leave(_ name: String, listing versions: [SyncItemVersion]) async throws -> SyncHead {
+        let state = try state, admission = try XCTUnwrap(admissions[name]), last = try XCTUnwrap(statements.last)
+        let head = try SyncHead.make(
+            libraryID: libraryID, headID: XCTUnwrap(state.admission(admission)).member.headID, memberAdmission: admission, counter: 1,
+            epoch: state.newestEpoch, chainPosition: last.position, chainDigest: last.digest,
+            writtenAt: Date(timeIntervalSince1970: 1_800_000_000),
+            versions: versions.map { .init(itemID: $0.itemID, vector: $0.vector, digest: $0.digest) }, branches: [],
+            identity: identity(name))
+        try await sign(.leave(.leaveSync, finalHead: .init(counter: head.counter, digest: head.digest)), by: name, envelopes: [])
+        return head
+    }
+
     /// A version `writer` signs under its admission, with the counters each named Mac holds, and those of `others`,
     /// device IDs of no Mac here. Nil content is a tombstone.
     func item(_ writer: String, _ itemID: SyncID, _ counters: [String: UInt64], kind: SyncItemKind = .credential,

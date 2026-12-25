@@ -134,17 +134,17 @@ extension SyncFreezeTests {
         }
     }
 
-    /// A Mac that joins skips what it cannot read, and its next scan stages it anew.
+    /// A row that does not open may be the Add, so a Mac that joins knows nothing then. Its next scan stages it anew.
     func testADamagedStatementOnlyDelaysAJoin() async throws {
         let macs = try await library("A", "B"), a = macs[0], c = try mac("C")
         try await a.add(c)
         try c.begin()
         let damage = try await damageStatements(on: c)
-        for expected in [false, true] {
-            if expected { damage.end() }
-            let joined = try await c.coordinator.join(transcript: Mac.transcript("C"), addedBy: a.card)
-            XCTAssertEqual(joined, expected)
-        }
+        let join = { try await c.coordinator.join(transcript: Mac.transcript("C"), addedBy: a.card) }
+        await assertThrows(SyncStorageError.rowRefused(table: SyncTable.inbound.rawValue), join)
+        damage.end()
+        let answer = try await join()
+        XCTAssertEqual(answer, .joined)
     }
 
     // MARK: Held versions

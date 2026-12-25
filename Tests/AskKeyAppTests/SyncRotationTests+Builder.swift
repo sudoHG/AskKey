@@ -9,7 +9,7 @@ import XCTest
 extension SyncRotationTests {
     /// Removes `target` as T13 will.
     @discardableResult
-    func remove(_ target: Mac, by mac: Mac, recoveryKey: SyncStatement.RecoveryKeyChange = .keep) async throws -> SyncStatement {
+    func remove(_ target: Mac, by mac: Mac, recoveryKey: SyncRotation.RecoveryKey = .keep) async throws -> SyncStatement {
         let vault = mac.vault, target = try target.admission
         return try await mac.coordinator.append {
             try $0.draft(for: .remove(target, exposure: .lostOrOutOfControl, recoveryKey: recoveryKey), in: vault)
@@ -195,6 +195,12 @@ extension SyncRotationTests {
             let held = try epochs(for: b, in: rotate, signedBy: a)
             XCTAssertEqual(held, Array((epoch - 254)...epoch))
         }
+        // Without a new epoch there is room for one more.
+        let secret = try SyncRecoveryKey(secret: Data(repeating: 5, count: 16), libraryID: Mac.libraryID)
+        let set = try await a.coordinator.append(approvedBy: a.grant(.setRecoveryKey(secret.publicKeys))) {
+            try $0.draft(for: .setRecoveryKey(secret), in: vault)
+        }
+        XCTAssertEqual(try epochs(for: secret, in: set, signedBy: a), Array(2...256))
         try await b.coordinator.refresh()
         let received = try await b.pass.keyring.epochKeys.keys.sorted()
         XCTAssertEqual(received, Array(1...256))
@@ -218,6 +224,83 @@ extension SyncRotationTests {
             XCTAssertEqual(state.recoveryKey == nil, setterLeaves)
             XCTAssertEqual(tip.recoveryEnvelope == nil, setterLeaves)
         }
+    }
+
+    /// The epochs in the recovery envelope that `statement` issued.
+    func epochs(for key: SyncRecoveryKey, in statement: SyncStatement, signedBy signer: Mac) throws -> [UInt32] {
+        let name = SyncRecordName.recoveryEnvelope(try XCTUnwrap(statement.recoveryEnvelope))
+        let opened = try SyncEnvelope(record: XCTUnwrap(try record(name).body), name: name).open(recoveryKey: key)
+        return try opened.accept(statement, signerCard: signer.card).epochKeys.keys.sorted()
+    }
+
+    /// The first key brings one envelope, with the epochs in use, and no epoch. Whatever ends a key brings a new epoch, with
+    /// an envelope for each member left and one for the key that comes next.
+    func testWhatAChangeOfTheRecoveryKeyBrings() async throws {
+        let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2], vault = b.vault, target = try c.admission
+        let keys = try (UInt8(1)...3).map { try SyncRecoveryKey(secret: Data(repeating: $0, count: 16), libraryID: Mac.libraryID) }
+        // Epoch 1 is in use no more.
+        try await a.rotate()
+        for mac in macs {
+            try await mac.coordinator.refresh()
+            insert(try await mac.head())
+        }
+        try await b.coordinator.refresh()
+        func append(_ rotation: SyncRotation, _ operation: SyncApprovedOperation) async throws -> SyncStatement {
+            try await b.coordinator.append(approvedBy: b.grant(operation)) { try $0.draft(for: rotation, in: vault) }
+        }
+        let set = try await append(.setRecoveryKey(keys[0]), .setRecoveryKey(keys[0].publicKeys))
+        XCTAssertEqual(set.body, .recovery(.set(keys[0].publicKeys)))
+        XCTAssertEqual(set.envelopes, [])
+        XCTAssertEqual(try epochs(for: keys[0], in: set, signedBy: b), [2])
+
+        let replaced = try await append(.replaceRecoveryKey(set.digest, with: keys[1]), .replaceRecoveryKey(keys[1].publicKeys))
+        XCTAssertEqual(replaced.body, .recovery(.replace(keys[1].publicKeys, newEpoch: 3)))
+        for mac in macs { XCTAssertEqual(try epochs(for: mac, in: replaced, signedBy: b), [2, 3], mac.name) }
+        XCTAssertEqual(try epochs(for: keys[1], in: replaced, signedBy: b), [2, 3])
+        XCTAssertThrowsError(try epochs(for: keys[0], in: replaced, signedBy: b))
+
+        let removed = try await append(.remove(target, exposure: .replacedOrReset, recoveryKey: .replace(keys[2])),
+                                       .remove(target, .replacedOrReset, replacingRecoveryKeyWith: keys[2].publicKeys))
+        XCTAssertEqual(removed.body, .remove(target: target, exposure: .replacedOrReset, newEpoch: 4, departed: [],
+                                             recoveryKey: .replace(keys[2].publicKeys)))
+        XCTAssertEqual(removed.envelopes.map(\.recipient), [try a.admission, try b.admission].sorted())
+        XCTAssertEqual(try epochs(for: keys[2], in: removed, signedBy: b), [2, 3, 4])
+
+        let last = try await append(.removeRecoveryKey(removed.digest), .removeRecoveryKey)
+        XCTAssertEqual(last.body, .recovery(.remove(newEpoch: 5)))
+        XCTAssertEqual(last.envelopes.count, 2)
+        XCTAssertNil(last.recoveryEnvelope)
+        XCTAssertNil(last.recoveryAnchor)
+    }
+
+    /// Each attempt derives it from the chain as it is then, with an epoch key of its own, and nothing once the key that the
+    /// person saw is no longer the one that is set.
+    func testAChangeOfTheRecoveryKeyIsDerivedAnew() async throws {
+        let macs = try await library("A", "B", "C"), a = macs[0], vault = a.vault, target = try macs[2].admission
+        let key = try SyncRecoveryKey(secret: Data(repeating: 1, count: 16), libraryID: Mac.libraryID)
+        let other = try SyncRecoveryKey(secret: Data(repeating: 2, count: 16), libraryID: Mac.libraryID)
+        func draft(_ rotation: SyncRotation) async throws -> SyncChainDraft? { try await a.pass.draft(for: rotation, in: vault) }
+        let elsewhere = Mac.digest("another statement")
+        for rotation in [.replaceRecoveryKey(elsewhere, with: other), .removeRecoveryKey(elsewhere),
+                         .remove(target, exposure: .replacedOrReset, recoveryKey: .replace(other))] as [SyncRotation] {
+            let none = try await draft(rotation)
+            XCTAssertNil(none, "no key is set")
+        }
+        let set = try await a.coordinator.append(approvedBy: a.grant(.setRecoveryKey(key.publicKeys))) {
+            try $0.draft(for: .setRecoveryKey(key), in: vault)
+        }
+        for rotation in [.setRecoveryKey(other), .replaceRecoveryKey(elsewhere, with: other), .removeRecoveryKey(elsewhere)] as [SyncRotation] {
+            let none = try await draft(rotation)
+            XCTAssertNil(none, "another key is set")
+        }
+        let first = try await draft(.replaceRecoveryKey(set.digest, with: other)), second = try await draft(.replaceRecoveryKey(set.digest, with: other))
+        XCTAssertEqual(first?.body, second?.body)
+        XCTAssertNotNil(first?.epochKeys[2])
+        XCTAssertNotEqual(first?.epochKeys[2], second?.epochKeys[2])
+        try await a.rotate()
+        let third = try await draft(.replaceRecoveryKey(set.digest, with: other))
+        XCTAssertEqual(third?.body, .recovery(.replace(other.publicKeys, newEpoch: 3)))
+        XCTAssertNotNil(third?.recoveryKey)
     }
 
     // MARK: No longer possible

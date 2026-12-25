@@ -8,7 +8,9 @@ enum ManagementAuthenticationAction: CaseIterable {
     case clearAccessRecords, eraseLibrary, revealFrozenFile
     case approveRead, approveWrite, permanentlyDelete, replaceImportedCredential
     case disableReadAuthentication, changeTimedAllowanceEnd, legacyRelease, legacyUnlock
-    case exportBackup, importBackup, pairDevice, addSyncMac
+    case exportBackup, importBackup, pairDevice, addSyncMac, mergeCredentials
+    case joinSync, cancelSyncJoin
+    case createRecoveryKey, replaceRecoveryKey, removeRecoveryKey
 
     var reasonKey: String {
         switch self {
@@ -31,6 +33,12 @@ enum ManagementAuthenticationAction: CaseIterable {
         case .importBackup: CredentialManagementCopy.importBackupReason
         case .pairDevice: "Pair an iPhone that can approve Agent requests"
         case .addSyncMac: "add a Mac to sync"
+        case .joinSync: "join a synced library"
+        case .cancelSyncJoin: "cancel joining a synced library"
+        case .mergeCredentials: SyncMergeCopy.reason
+        case .createRecoveryKey: "create a recovery key"
+        case .replaceRecoveryKey: "replace the recovery key"
+        case .removeRecoveryKey: "remove the recovery key"
         }
     }
 

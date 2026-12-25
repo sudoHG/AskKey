@@ -101,9 +101,26 @@ extension SyncTables {
         }
     }
 
+    /// The record is noted as missing or damaged.
+    func needsRepair(_ name: String) throws -> Bool { try memberRepairs()[name]?.isDue == true }
+
+    func hasMemberRepair(_ matches: (String) -> Bool) throws -> Bool { try memberRepairs().keys.contains(where: matches) }
+
+    /// Of records that nobody saves again.
+    func forgetMemberRepairs(_ matches: (String) -> Bool) throws {
+        try changeMemberRepairs { repairs in repairs = repairs.filter { !matches($0.key) } }
+    }
+
     /// A row that does not open says nothing, and the next change replaces it: the records are looked at again as they come.
+    /// It may have said that the recovery envelope is missing, so the one that this Mac keeps does not count as saved until it
+    /// was saved again.
     fileprivate func memberRepairs() throws -> [String: SyncMemberRepair] {
-        try ifReadable { try state(.repairs) }?.flatMap { try? PropertyListDecoder().decode([String: SyncMemberRepair].self, from: $0) } ?? [:]
+        if let row = try ifReadable({ try state(.repairs) }) {
+            guard let row else { return [:] }
+            if let repairs = try? PropertyListDecoder().decode([String: SyncMemberRepair].self, from: row) { return repairs }
+        }
+        guard let kept = try keptRecoveryEnvelope()?.digest else { return [:] }
+        return [SyncRecordName.recoveryEnvelope(kept).text: SyncMemberRepair(isDue: true)]
     }
 
     fileprivate func changeMemberRepairs(_ change: (inout [String: SyncMemberRepair]) -> Void) throws {

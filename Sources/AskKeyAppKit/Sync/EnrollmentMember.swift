@@ -88,6 +88,8 @@ final class SyncEnrollmentMember {
     }
 
     private var session: Session?
+    /// Names the `start` that waits for a cancelled join to be settled, before there is a session.
+    private var settling: UUID?
     /// The open session. Its phase says what to show, and it takes the codes.
     var pairing: SyncEnrollmentPairing? { session?.pairing }
     /// What there is to say without an enrollment and a session.
@@ -116,24 +118,30 @@ final class SyncEnrollmentMember {
     }
 
     var state: SyncEnrollmentMemberState {
-        guard let stored else { return session?.step ?? step }
+        guard let stored else { return settling == nil ? session?.step ?? step : .preparing }
         return stored.isClosed ? .ending(stored.joinerName, waitingFor: obstacle) : .adding(stored.joinerName, waitingFor: obstacle)
     }
 
     /// The person has read what became of the last one.
     func dismiss() {
         guard pairing == nil else { return }
-        session = nil
+        (session, settling) = (nil, nil)
         if step != .unreadable { step = .idle }
     }
 
     // MARK: The session
 
-    /// Shows a link, or says why none is shown. On a Mac in no library it names the one that is founded with the other Mac.
+    /// Shows a link, or says why none is shown. On a Mac in no library it names the one that is founded with the other Mac. A
+    /// join that was cancelled here is settled first.
     func start() async {
-        guard let devices, pairing == nil, stored == nil else { return }
+        guard let devices, pairing == nil, stored == nil, settling == nil else { return }
         let pairing: SyncEnrollmentPairing
-        do { pairing = try devices.beginSyncPairing() } catch {
+        do {
+            if devices.managementSessionIsOpen(), (try? vault.unfinishedSyncJoin())?.consentEnds != nil {
+                guard try await settleCancelledJoin() else { return }
+            }
+            pairing = try devices.beginSyncPairing()
+        } catch {
             (session, step) = (nil, .refused(Obstacle(error)))
             return
         }
@@ -155,6 +163,22 @@ final class SyncEnrollmentMember {
             await pairing.cancel()
         }
     }
+
+    /// CloudKit has to say that this Mac is not on the other library's list, or this Mac leaves that first. It goes on also once
+    /// the person has closed this, and then the answer, false, begins nothing.
+    private func settleCancelledJoin() async throws -> Bool {
+        let wait = UUID()
+        (session, step, settling) = (nil, .idle, wait)
+        let answer: Result<Void, any Error>
+        do { answer = .success(try await devices?.syncJoin?.settleCancelledJoin() ?? ()) } catch { answer = .failure(error) }
+        guard settling == wait else { return false }
+        settling = nil
+        try answer.get()
+        return true
+    }
+
+    /// The management session has ended. An open session hears of it from its pairing.
+    func managementSessionEnded() { settling = nil }
 
     /// This Mac's library, once it is read to its end and can take another member, or a new one.
     private func library(of session: Session, foundedBy name: String) async throws -> SyncID {
@@ -237,6 +261,7 @@ final class SyncEnrollmentMember {
     /// The person cancels. Once the other Mac has confirmed, nothing is signed or sent from here on, and `state` says whether
     /// the Add was there already. Without CloudKit's answer it stays at `ending`, and each fetch asks again.
     func cancel() async {
+        settling = nil
         if let pairing {
             (session, step) = (nil, .idle)
             return await pairing.cancel()
@@ -395,6 +420,8 @@ final class SyncEnrollmentMember {
             if enrollment != stored { (stored, obstacle) = (enrollment, enrollment.isClosed || grant?.isLive == true ? nil : .needsConsent) }
             if step == .unreadable { step = .idle }
         case .failure(SyncStorageError.rowRefused): end(as: .unreadable)
+        // The library was opened again meanwhile, say. That says nothing about the enrollment, so it and its consent stay.
+        case .failure(let error) where !(error is SyncStorageError || error is VaultError): break
         case .success(nil), .failure: forget()
         }
     }

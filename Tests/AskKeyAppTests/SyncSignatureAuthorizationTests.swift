@@ -58,14 +58,25 @@ final class SyncSignatureAuthorizationTests: SyncCoordinatorTestCase {
         assert(false, await sign(a, grant), "the session ended")
         try a.vault.beginManagementSession(using: .allow)
         assert(false, await sign(a, grant), "another session is not the one it was given in")
-        let deadline = a.clock.now().addingTimeInterval(60)
-        let cancellation = try await a.authorization.cancellationGrant(in: SyncTestMac.libraryID, until: deadline, clock: a.clock,
-                                                                       reason: "synthetic")
-        a.vault.endManagementSession()
-        assert(false, await sign(a, cancellation), "a cancelled join signs no other Leave")
-        assert(true, await sign(a, cancellation, .leave(.joinCancelled, finalHead: nil)), "it outlives the session")
-        a.clock.advance(by: 60)
-        assert(false, await sign(a, cancellation, .leave(.joinCancelled, finalHead: nil), at: 2), "and ends at the deadline")
+    }
+
+    /// The grant of a cancelled join's Leave comes from what is stored alone, so it is the same after a relaunch.
+    func testTheGrantOfACancelledJoin() async throws {
+        let a = try mac("A"), b = try mac("B")
+        try b.beginJoin(with: a)
+        XCTAssertNil(SyncSignatureAuthorization.cancellationGrant(for: try XCTUnwrap(b.vault.unfinishedSyncJoin()), clock: b.clock))
+        try b.cancelJoin(for: 60)
+        let grants = [try b.cancellationGrant(), try b.cancellationGrant()], leave = SyncStatement.Body.leave(.joinCancelled, finalHead: nil)
+        b.vault.endManagementSession()
+        for grant in grants {
+            assert(false, await sign(b, grant), "it signs no other Leave")
+            assert(false, await sign(b, grant, leave, in: .random()), "nor one of another library")
+            assert(true, await sign(b, grant, leave), "it outlives the session")
+        }
+        b.clock.advance(by: 60)
+        for grant in grants + [try b.cancellationGrant()] {
+            assert(false, await sign(b, grant, leave, at: 2), "and ends with the consent")
+        }
     }
 
     /// From its end on the grant for an Add signs nothing, and what it signed is not sent.

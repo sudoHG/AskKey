@@ -17,36 +17,33 @@ final class SyncTestEnrollment {
     let joinerSide: SyncEnrollmentPairing
     let link: SyncEnrollmentLink
 
-    /// The member shows its link, and the joining Mac has sent its request. `onConfirmation` is the member's.
-    init(_ member: SyncServicesMac, _ joiner: SyncServicesMac, libraryID: SyncID = SyncTestMac.libraryID,
+    /// The member shows its link, and the joining Mac has sent its request. `onConfirmation` is the member's. The joining Mac
+    /// takes its steps by its own flow if `isJoin`, and then `confirm` is the flow's too.
+    init(_ member: SyncServicesMac, _ joiner: SyncServicesMac, libraryID: SyncID = SyncTestMac.libraryID, isJoin: Bool = false,
          onConfirmation: @escaping Handler = { _ in }) async throws {
         (self.member, self.joiner) = (member, joiner)
         memberSide = try member.devices.beginSyncPairing()
         try await memberSide.prepare()
         link = try await Self.show(memberSide, member, libraryID: libraryID, onConfirmation: onConfirmation)
-        try Self.letItConfirm(joiner)
-        joinerSide = try joiner.devices.beginSyncPairing()
-        try await joinerSide.prepare()
-        try await Self.follow(link, joinerSide, joiner)
+        joinerSide = try await Self.begin(link, joiner, isJoin: isJoin)
     }
 
     /// The same for a session that the member's own flow has begun.
-    init(_ member: SyncServicesMac, _ joiner: SyncServicesMac, memberSide: SyncEnrollmentPairing) async throws {
+    init(_ member: SyncServicesMac, _ joiner: SyncServicesMac, memberSide: SyncEnrollmentPairing, isJoin: Bool = false) async throws {
         guard case .showingLink(let link) = memberSide.phase else { throw DeviceMessengerError.notAwaitingConfirmation }
         (self.member, self.joiner, self.memberSide, self.link) = (member, joiner, memberSide, link)
-        try Self.letItConfirm(joiner)
-        joinerSide = try joiner.devices.beginSyncPairing()
-        try await joinerSide.prepare()
-        try await Self.follow(link, joinerSide, joiner)
+        joinerSide = try await Self.begin(link, joiner, isJoin: isJoin)
     }
 
-    /// The services' messenger signs with the approval key only for phone pairing. A joining Mac's confirmation gets its own
-    /// consent with that Mac's flow (T12b), so here its key signs without one.
-    private static func letItConfirm(_ joiner: SyncServicesMac) throws {
-        let devices = joiner.devices!, services = try XCTUnwrap(devices.services)
-        services.messenger = devices.makeMessenger(
-            identity: PairingAuthorizingIdentity(base: joiner.mac.identity) { _, _ in }, registry: services.registry, inbox: services.inbox,
-            clock: joiner.mac.clock, account: services.messengerAccount)
+    private static func begin(_ link: SyncEnrollmentLink, _ joiner: SyncServicesMac, isJoin: Bool) async throws -> SyncEnrollmentPairing {
+        if isJoin {
+            try await joiner.join.join(linkText: link.text)
+            return try XCTUnwrap(joiner.devices.syncPairing)
+        }
+        let side = try joiner.devices.beginSyncPairing()
+        try await side.prepare()
+        try await follow(link, side, joiner)
+        return side
     }
 
     static func show(_ pairing: SyncEnrollmentPairing, _ member: SyncServicesMac, libraryID: SyncID = SyncTestMac.libraryID,
@@ -96,11 +93,13 @@ final class SyncTestEnrollment {
         }
     }
 
-    /// The person types code 2 on the joining Mac and confirms. Its kind 3 waits in the member's inbox.
+    /// The person types code 2 on the joining Mac and confirms. Its kind 3 waits in the member's inbox. The consent is that
+    /// Mac's flow to ask for (`SyncEnrollmentJoin`), so here its key signs without one.
     func confirm(_ consenting: (() async throws -> Void)? = nil) async throws -> SyncEnrollmentResult {
         try await joinerSide.enterCode(try await consent(consenting).formatted)
+        let identity = joiner.mac.identity
         let result = try await joinerSide.perform { messenger, _, attempt in
-            try await messenger.confirmSyncEnrollment(approvalReason: "synthetic", attempt: attempt)
+            try await messenger.confirmSyncEnrollment(approvalReason: "synthetic", attempt: attempt) { _ in identity }
         }
         guard let sealed = result.sealedConfirmation else { throw DeviceMessengerError.notAwaitingConfirmation }
         try await joinerSide.perform { messenger, permit, _ in
@@ -111,10 +110,42 @@ final class SyncTestEnrollment {
     }
 }
 
+extension SyncServicesMac {
+    var join: SyncEnrollmentJoin { devices.syncJoin! }
+}
+
 extension SyncEnrollment {
     /// What the member stores first.
     static func appending(_ result: SyncEnrollmentResult) -> SyncEnrollment {
         SyncEnrollment(result, state: .appending(.init(confirmation: result.confirmation.bytes, headID: .random())))
+    }
+}
+
+extension SyncTestMac {
+    /// Begins to join `member`'s library, as after a confirmation that CloudKit has already, with the transcript that
+    /// `member.add` uses for this Mac.
+    func beginJoin(with member: SyncTestMac, deadline: TimeInterval = SyncEnrollmentDerivation.deadlineExtension) throws {
+        let transcript = Self.transcript(name)
+        let result = SyncEnrollmentResult(
+            libraryID: Self.libraryID, memberCard: member.card, memberDisplayName: member.name, joinerCard: card, joinerDisplayName: name,
+            transcript: transcript, enrollmentTag: SyncEnrollmentDerivation.enrollmentTag(transcript: transcript),
+            deadline: clock.now().addingTimeInterval(deadline),
+            confirmation: .init(joinerID: card.deviceID, transcript: transcript, signature: Data()), sealedConfirmation: nil)
+        _ = try vault.beginSyncBinding(
+            libraryID: Self.libraryID, userRecordName: Self.account,
+            enrollment: SyncEnrollment(result, state: .awaitingAdd(.init(confirmation: nil, since: clock.now()))))
+    }
+
+    /// The person cancels, and consents to a Leave for that long.
+    func cancelJoin(for consent: TimeInterval) throws {
+        let join = try XCTUnwrap(vault.unfinishedSyncJoin())
+        try vault.updateSyncEnrollment(join.enrollment.transcript, from: join.enrollment.state,
+                                       to: .cancelled(consentEnds: clock.now().addingTimeInterval(consent)))
+    }
+
+    /// The grant of that Leave, from what is stored.
+    func cancellationGrant() throws -> SyncSignatureGrant {
+        try XCTUnwrap(SyncSignatureAuthorization.cancellationGrant(for: XCTUnwrap(vault.unfinishedSyncJoin()), clock: clock))
     }
 }
 

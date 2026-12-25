@@ -110,7 +110,14 @@ struct SyncChainPass: Sendable {
 
         let statements = stored.map(\.statement) + copies.map(\.statement)
         // This Mac's own Found or Add chose the branch it lies on at every earlier fork.
-        guard let ancestry = SyncChain.ancestry(of: admission, in: statements) else { throw SyncChainViolation.unknownStatement }
+        guard let ancestry = SyncChain.ancestry(of: admission, in: statements) else {
+            // One is missing below it. If any that is staged is newer, only an update can tell whether it is that one.
+            let hasNewer = try rows.staged.contains { row in
+                guard row.name.hasPrefix("s_"), let record = try Self.readable(row, load)?.record else { return false }
+                if case .newer? = try? open(record) { return true } else { return false }
+            }
+            throw hasNewer ? SyncCoordinatorError.needsNewerVersion : SyncChainViolation.unknownStatement
+        }
         let choices = (rows.binding.chosen ?? []).compactMap(SyncDigest.init(rawValue:)) + [child].compactMap { $0 }
         let followed = rows.binding.following.flatMap(SyncDigest.init(rawValue:)) ?? admission
         chosen = Set(ancestry + choices)
@@ -161,7 +168,7 @@ struct SyncChainPass: Sendable {
             }
         }
 
-        // This Mac needs no copy of the recovery envelope that it keeps. Any other stays staged (T14a).
+        // This Mac needs no copy of the recovery envelope that it keeps. `readRecoveryEnvelopes` reads any other, after this.
         if isLast, let own = rows.recoveryEnvelope.flatMap({ try? SyncEnvelope(bytes: $0) }) {
             for row in rows.staged where row.name == own.recoveryRecordName.text {
                 let staged = try Self.readable(row, load), record = staged?.record

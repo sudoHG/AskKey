@@ -20,6 +20,9 @@ public final class ManualDeviceClock: DeviceClock, @unchecked Sendable {
     /// Runs each time somebody asks for the time, on whatever asks.
     public func onNow(_ body: (@Sendable () -> Void)?) { lock.withLock { beforeNow = body } }
 
+    /// The time that somebody waits for next. It has passed until whoever waited goes on.
+    public var nextWake: Date? { lock.withLock { sleepers.values.map(\.0).min() } }
+
     public func sleep(for interval: TimeInterval) async throws { advance(by: interval) }
 
     public func sleep(until deadline: Date) async throws {

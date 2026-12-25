@@ -143,7 +143,8 @@ actor SyncCoordinator {
                 isBuildFailing: sending.buildFailure != nil || report?.buildFailure != nil,
                 missingChanges: isWaiting ? [] : Set(missing.filter { _, items in
                     items.values.contains { now.timeIntervalSince($0) >= SyncStatus.missingWait }
-                }.keys))
+                }.keys),
+                recoveryKey: try recoveryKey)
         }
     }
 
@@ -190,35 +191,6 @@ actor SyncCoordinator {
                 throw error
             }
             _ = try self.items.get()
-        }
-    }
-
-    /// Follows the library from this Mac's Add, by a complete scan. False while the Add is not there.
-    /// `transcript` is the enrollment's `T`, and `memberCard` the card of the Mac that adds this one.
-    func join(transcript: SyncDigest, addedBy memberCard: DeviceCard) async throws -> Bool {
-        try await serialized { (turn: borrowing Turn) in
-            try await self.read(turn, within: self.fetchLimit)
-            if self.pass != nil { return true }
-            let rows = try self.vault.syncChainRows(binding: self.bindingID)
-            let tag = SyncEnrollmentDerivation.enrollmentTag(transcript: transcript)
-            for row in rows.staged where row.name.hasPrefix("s_") {
-                // `u8(count) ‖ var(envelope) * count`, and an Add issues exactly one. The next scan stages a damaged row anew.
-                guard let record = try SyncChainPass.readable(row, self.load)?.record, record.enrollmentTag == tag.rawValue,
-                      let field = record.envelopes, field.first == 1, let envelope = try? SyncEnvelope(bytes: field.dropFirst(5)),
-                      let opened = try? envelope.open(identity: self.identity, purpose: .member, transcript: transcript,
-                                                      libraryID: self.libraryID),
-                      let name = record.recordName, let body = record.body,
-                      case .current(let add)? = try? SyncStatement.open(
-                          record: body, name: name, libraryID: self.libraryID, formatVersion: record.formatVersion, epoch: record.epoch,
-                          enrollmentTag: record.enrollmentTag, membershipRecordKey: opened.membershipRecordKey),
-                      (try? add.envelopes(fromField: field)) != nil, add.body.admitted?.card == self.identity.frozenCard,
-                      (try? opened.accept(add, signerCard: memberCard)) != nil else { continue }
-                try self.follow(turn, admission: add.digest, opening: SyncOwnEnvelope(envelope, transcript: transcript)) {
-                    $0.chain.state(after: add.digest)?.admission(add.signer)?.card == memberCard
-                }
-                return self.pass != nil
-            }
-            return false
         }
     }
 
@@ -276,8 +248,10 @@ actor SyncCoordinator {
     }
 
     /// Throws for an incomplete read, and when the chain cannot be followed. What the items meet is in `items` alone, so
-    /// that it never stops an append, which may be the Remove of a lost Mac. `limit` is the fetch's deadline; what comes
-    /// before a send never has a longer one than the standard. While a wait is on it reads nothing and ends nothing.
+    /// that it never stops an append, which may be the Remove of a lost Mac. `limit` is a member's deadline; what comes
+    /// before a send never has a longer one than the standard. A Mac that is no member yet reads the zone with a scan, which
+    /// starts over each time, so all its reads get the time that the last one showed it needs, the one before a Leave
+    /// included. While a wait is on it reads nothing and ends nothing.
     func read(_ turn: borrowing Turn, within limit: Duration = SyncTransportDeadline.standard) async throws {
         try wait.check(at: clock.now())
         (completed, items) = (nil, .success(.init()))
@@ -288,8 +262,9 @@ actor SyncCoordinator {
                     extent = try await transport.fetch(zone: libraryID, permit: turn.permit, limit: limit, sink: sink)
                 }
             } else {
+                let limit = fetchLimit
                 try turn.checked { try vault.clearSyncStage(binding: bindingID) }
-                try await fetch(within: limit) {
+                try await fetch(within: limit, isScan: true) {
                     try await transport.scanZone(zone: libraryID, permit: turn.permit.accountPermit, limit: limit, sink: sink)
                 }
             }
@@ -316,8 +291,9 @@ actor SyncCoordinator {
 
     /// Runs a fetch or scan and sets the next one's deadline: twice this one's after a timeout that committed no page, up
     /// to an hour, and the standard one after a committed page, or once all is read. Anything else says nothing about
-    /// the connection.
-    private func fetch(within limit: Duration, _ body: () async throws -> Void) async throws {
+    /// the connection. A scan reads every page again the next time, so neither the pages that arrived nor its end shorten
+    /// the next one's.
+    private func fetch(within limit: Duration, isScan: Bool = false, _ body: () async throws -> Void) async throws {
         let before = vault.deviceAccess.serialized { sink.pages }
         isFetchingSlowly = limit > SyncTransportDeadline.standard
         do {
@@ -328,7 +304,7 @@ actor SyncCoordinator {
             fetchFailure = error as? SyncTransportError ?? .other
         }
         isFetchingSlowly = false
-        if fetchFailure == nil || vault.deviceAccess.serialized({ sink.pages }) > before {
+        if !isScan, fetchFailure == nil || vault.deviceAccess.serialized({ sink.pages }) > before {
             fetchLimit = SyncTransportDeadline.standard
         } else if fetchFailure == .timedOut {
             fetchLimit = min(max(fetchLimit, limit * 2), .seconds(3_600))
@@ -352,6 +328,8 @@ actor SyncCoordinator {
     private func applyItems(_ turn: borrowing Turn, _ step: (SyncItemPass) throws -> SyncItemPass.Report?) {
         do {
             guard let pass, try vault.syncBinding()?.isMember == true else { return }
+            // Whatever fails there holds no item back.
+            try? readRecoveryEnvelopes(turn, pass, isComplete: completed != nil)
             let freeze = try SyncFreeze(vault: vault, permit: turn.permit, chain: pass, isComplete: completed != nil)
             try freeze.begin()
             let heads = SyncHeadPass(vault: vault, binding: bindingID, permit: turn.permit, chain: pass, isComplete: completed != nil,
@@ -386,7 +364,7 @@ actor SyncCoordinator {
         }
     }
 
-    private func load(_ row: SyncStagedRow) throws -> SyncStagedRecord { try vault.syncStagedRecord(row, binding: bindingID) }
+    func load(_ row: SyncStagedRow) throws -> SyncStagedRecord { try vault.syncStagedRecord(row, binding: bindingID) }
 
     /// Computes the next pass outside the gate lock, and commits it only if `isAcceptable`: one for each window of the
     /// staged statements, which is one as a rule. Only the last counts (`SyncChainPass`). `child` is a branch the person

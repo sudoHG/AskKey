@@ -17,10 +17,13 @@ package enum SyncStateKey: String, CaseIterable, Sendable {
     /// When a complete fetch was last applied.
     case lastSync = "last-sync"
     case pendingPlan = "pending-plan"
+    /// The bytes of the current recovery envelope.
     case recoveryEnvelope = "recovery-envelope"
+    /// The digests of replaced recovery envelopes whose records are gone from CloudKit.
+    case goneRecoveryEnvelopes = "gone-recovery-envelopes"
     /// The statement and recovery envelope records that are missing or damaged in CloudKit, and when each was last repaired.
     case repairs
-    /// A statement digest only.
+    /// The digests of the statements with which this Mac has set a recovery key that nobody has confirmed, and nothing else.
     case pendingRecoveryKey = "pending-recovery-key"
 }
 
@@ -68,8 +71,10 @@ extension SyncTables {
     // MARK: Identity reset
 
     /// Identity reset ends the binding, deletes this Mac's envelopes and the
-    /// engine state, and keeps credentials, the item mapping and every other sync row.
+    /// engine state, and keeps credentials, the item mapping and every other sync row. A library
+    /// that it was still founding or joining leaves nothing.
     package func deleteIdentityState() throws {
+        if let binding = try binding(), binding.state == .joining { return try endJoin(binding, as: .reset) }
         try endBinding(.reset)
         try delete(.envelopes)
         for key in [SyncStateKey.transport, .enrollment] { try deleteState(key) }

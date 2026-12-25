@@ -153,38 +153,77 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
     func testAJoiningMacCancels() async throws {
         let a = try mac("A"), b = try mac("B")
         try await a.found()
-        try b.begin()
+        try b.beginJoin(with: a)
+        try await b.relaunch()
         let early = try await b.coordinator.join(transcript: SyncTestMac.transcript("B"), addedBy: a.card)
-        XCTAssertFalse(early)
+        XCTAssertEqual(early, .noAdd)
         // An Add whose record gives its envelope another length is none.
         let add = try await a.add(b), good = try record(add.recordName)
         var bad = good
         bad.envelopes?.replaceSubrange(1..<5, with: Data(count: 4))
         insert(bad)
         let malformed = try await b.coordinator.join(transcript: SyncTestMac.transcript("B"), addedBy: a.card)
-        XCTAssertFalse(malformed)
+        XCTAssertEqual(malformed, .noAdd)
         insert(good)
-        let grant = try await b.authorization.cancellationGrant(in: SyncTestMac.libraryID, until: b.clock.now().addingTimeInterval(60),
-                                                                clock: b.clock, reason: "synthetic")
+        try b.cancelJoin(for: 60)
+        let grant = try b.cancellationGrant()
         b.vault.endManagementSession()
         // The Add of another Mac than the one this Mac enrolled with is not taken.
         let stranger = try await b.coordinator.join(transcript: SyncTestMac.transcript("B"), addedBy: b.card)
-        XCTAssertFalse(stranger)
+        XCTAssertEqual(stranger, .noAdd)
         // Nor another card of that Mac, although its keys sign for both.
         let other = try DeviceCard.make(identity: a.identity, platform: .macOS, createdAt: Date(timeIntervalSince1970: 1_700_000_000))
         let mistaken = try await b.coordinator.join(transcript: SyncTestMac.transcript("B"), addedBy: other)
-        XCTAssertFalse(mistaken)
+        XCTAssertEqual(mistaken, .noAdd)
         let joined = try await b.coordinator.join(transcript: SyncTestMac.transcript("B"), addedBy: a.card)
-        XCTAssertTrue(joined)
+        XCTAssertEqual(joined, .joined)
         let leave = try await b.coordinator.append(approvedBy: grant) { _ in
             SyncChainDraft(body: .leave(.joinCancelled, finalHead: nil))
         }
         XCTAssertEqual(try b.vault.syncBinding()?.state, .left)
-        XCTAssertNil(try b.vault.syncTransportState())
+        // Nothing of the library stays with the binding that says how it ended.
+        XCTAssertEqual(try b.rows().filter { $0.hasPrefix("sync_") && !$0.hasPrefix("sync_state") }, [])
+        XCTAssertEqual(try b.rows().count { $0.hasPrefix("sync_state") }, 1)
         try await a.coordinator.refresh()
         let path = try await a.pass.chain.path.suffix(2)
         XCTAssertEqual(path.first?.digest, leave.digest)
         XCTAssertEqual(path.last?.body, .rotate(leaves: [leave.digest], newEpoch: 2, departed: [], recoveryKey: .keep))
+    }
+
+    /// Before it has found its Add, B judges only what leads there. Any other statement that it cannot read is none of its
+    /// business, and one that is missing below the Add is no answer at all.
+    func testWhatAJoiningMacMakesOfAChainThatItCannotRead() async throws {
+        for budget in [SyncStagedRow.budget, 1] {
+            try await startOver()
+            let a = try mac("A"), b = try mac("B")
+            b.budget = budget
+            try await a.found()
+            let key = try await a.pass.keyring.membershipKey
+            let below = try await a.rotate().recordName, good = try record(below)
+            insert(try newer(good, sealed: false, membershipKey: key))
+            try b.beginJoin(with: a)
+            try await b.relaunch()
+            let join = { try await b.coordinator.join(transcript: SyncTestMac.transcript("B"), addedBy: a.card) }
+            var answer = try await join()
+            XCTAssertEqual(answer, .noAdd)
+            insert(good)
+            let add = try await a.add(b).recordName
+            for name in [below, add] {
+                let good = try record(name)
+                for sealed in [false, true] {
+                    insert(try newer(good, sealed: sealed, membershipKey: key))
+                    answer = try await join()
+                    XCTAssertEqual(answer, .needsNewerVersion, "budget \(budget), the Add: \(name == add), sealed: \(sealed)")
+                }
+                insert(good)
+            }
+            server.deleteRecord(named: good.name, in: SyncTestMac.libraryID)
+            await assertThrows(SyncChainViolation.unknownStatement, join)
+            XCTAssertNil(try b.vault.syncBinding()?.admission)
+            insert(good)
+            answer = try await join()
+            XCTAssertEqual(answer, .joined)
+        }
     }
 
     /// Whatever ends a call's authority, what it reads afterwards changes nothing, although the server

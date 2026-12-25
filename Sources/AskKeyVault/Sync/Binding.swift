@@ -42,6 +42,8 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
         case member
         /// Ended by this Mac's own Leave, by a Remove, or by an identity reset.
         case left, removed, reset
+        /// Ended while it was joining: the deadline has passed without an Add, or the other Mac has cancelled.
+        case notAdded
     }
 
     package let libraryID: Data
@@ -53,7 +55,7 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
     package internal(set) var userRecordName: String?
     /// While this Mac founds the library: only a consent to exactly this member lets the founding go on.
     package internal(set) var founder: SyncFounderPayload?
-    /// This Mac founded the library, and nobody has been offered a recovery key for it yet (T14a).
+    /// This Mac founded the library, and still offers its person a recovery key for it (`Vault.endSyncRecoveryKeyOffer`).
     package internal(set) var offersRecoveryKey: Bool?
     /// This Mac's own admission, once its Found or Add is on the chain.
     package internal(set) var admission: Data?
@@ -103,8 +105,12 @@ extension Vault {
     /// The consent behind a choice at a fork (credential-sync spec → Freeze and branch choice): the management session
     /// and fresh system authentication. Returns the session, which must still be open when the choice is stored.
     package func authorizeSyncChoice(using authenticator: ManagementAuthenticator) throws -> UInt64 {
+        try authorizeSyncSession(using: authenticator, reason: SyncChoiceCopy.reason)
+    }
+
+    func authorizeSyncSession(using authenticator: ManagementAuthenticator, reason: String) throws -> UInt64 {
         try requireManagementSession()
-        try authorizeManagement(authenticator, reason: SyncChoiceCopy.reason)
+        try authorizeManagement(authenticator, reason: reason)
         _ = try requireKey()
         guard let session = managementSessionID else { throw VaultError.managementAuthenticationRequired }
         return session
@@ -158,23 +164,29 @@ extension SyncTables {
     /// on a branch counts whatever the library, until it is confirmed: no library has it. Rows that do not open are passed
     /// over.
     func decisionsEnding(joining library: SyncID?) throws -> Int {
-        func ends(_ version: SyncItemVersion) -> Bool { library == nil || version.libraryID != library }
-        var versions = try readableRecords(kind: .credential).flatMap { try ($0.payload.conflicts ?? []).map { try $0.version() } }
-        var onlyHere = 0
-        for branch in try readableRecords(kind: .branch)
-        where branch.payload.closed != true && branch.payload.withdrawn != true && branch.payload.createdHere != true {
-            if let applied = try branch.payload.applied?.version() {
-                versions.append(applied)
-            } else if try ifReadable({ try builtVersion(branch.itemID) != nil || heldPlan(branchID: branch.itemID) != nil }) == true {
-                onlyHere += 1
+        var count = 0
+        func add(_ version: SyncItemVersion) { if library == nil || version.libraryID != library { count += 1 } }
+        for item in try recordedItems() {
+            try autoreleasepool {
+                guard let record = try ifReadable({ try itemRecord(item) }) ?? nil else { return }
+                let payload = record.payload
+                if record.kind == .credential {
+                    for conflict in payload.conflicts ?? [] { add(try conflict.version()) }
+                } else if record.kind == .branch, payload.closed != true, payload.withdrawn != true, payload.createdHere != true {
+                    if let applied = try payload.applied?.version() {
+                        add(applied)
+                    } else if try ifReadable({ try builtVersion(item) != nil || heldPlan(branchID: item) != nil }) == true {
+                        count += 1
+                    }
+                }
             }
         }
         for row in try heldRows() where !row.arrival.decided && row.reason != .newerFormat {
             let version = try row.version
             // A group is decided without the person, and nothing decides a newer format, whatever it is held for.
-            if version.kind != .group, version.meaning != .newerContent { versions.append(version) }
+            if version.kind != .group, version.meaning != .newerContent { add(version) }
         }
-        return versions.filter(ends).count + onlyHere
+        return count
     }
 
     /// Whether this Mac is a member of a library: only then does a local change record an intent. A
@@ -223,11 +235,25 @@ extension SyncTables {
         try setState(.binding, binding.encoded())
     }
 
-    /// What the chain, the transport and the inbound queue hold for one binding.
+    /// What the chain, the transport, the inbound queue and the recovery key hold for one binding, and the merge planned under it.
     fileprivate func deleteLibraryState() throws {
         for table in [SyncTable.chain, .envelopes, .heads, .inbound] { try delete(table) }
-        for key in [SyncStateKey.transport, .failing, .lastSync, .repairs] { try deleteState(key) }
+        for key in [SyncStateKey.transport, .failing, .lastSync, .repairs, .pendingPlan, .recoveryEnvelope,
+                    .goneRecoveryEnvelopes, .pendingRecoveryKey] { try deleteState(key) }
         try deleteAppend()
+    }
+
+    /// Ends a `binding` under which this Mac never was a member, with its enrollment and everything it read of the library,
+    /// the keys above all. What an earlier membership left stays, except the records set aside, which do not say whose they
+    /// are and count for nothing outside a library. Without a `state` the binding goes too, and this Mac is in no library.
+    func endJoin(_ binding: SyncBindingPayload, as state: SyncBindingPayload.State?) throws {
+        try deleteLibraryState()
+        try delete(.setAside)
+        try deleteState(.enrollment)
+        guard let state else { return try deleteState(.binding) }
+        var binding = binding
+        binding.end(as: state)
+        try setState(.binding, binding.encoded())
     }
 }
 
@@ -262,8 +288,8 @@ extension Vault {
 
     /// Starts a binding for founding or joining a library, while no other stands, and in the same transaction the
     /// `enrollment` that it belongs to, if there is one: a joining Mac's own, or that of the first Mac a founder adds. What
-    /// the chain, the transport, the inbound queue and an enrollment held for an earlier one goes, and so does a merge plan
-    /// made under it. The item mapping stays, and so do the earlier library's versions, decisions, unsent changes and
+    /// the chain, the transport, the inbound queue, the recovery key and an enrollment held for an earlier one goes, and so does
+    /// a merge plan made under it. The item mapping stays, and so do the earlier library's versions, decisions, unsent changes and
     /// intents: until this Mac is a member (`storeSyncBinding`) it can still give up, and a merge reads the mapping.
     package func beginSyncBinding(libraryID: SyncID, userRecordName: String, founder: SyncStatement.Member? = nil,
                                   enrollment: SyncEnrollment? = nil) throws -> SyncBindingPayload {
@@ -273,7 +299,7 @@ extension Vault {
                 throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
             }
             try tables.deleteLibraryState()
-            for key in [SyncStateKey.enrollment, .pendingPlan] { try tables.deleteState(key) }
+            try tables.deleteState(.enrollment)
             var binding = SyncBindingPayload(libraryID: libraryID)
             (binding.state, binding.id, binding.userRecordName) = (.joining, SyncID.random().rawValue, userRecordName)
             binding.founder = founder.map(SyncFounderPayload.init)

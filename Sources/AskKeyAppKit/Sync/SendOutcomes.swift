@@ -10,11 +10,14 @@ enum SyncSentRecord {
     /// for its hour to say, whatever the answer.
     case repair(SyncQueuedSend)
     case member(SyncRecordName)
+    /// Of a replaced recovery envelope.
+    case deletion(SyncDigest)
 
     var name: SyncRecordName {
         switch self {
         case .version(let send), .repair(let send): send.name
         case .member(let name): name
+        case .deletion(let envelope): .recoveryEnvelope(envelope)
         case .head(let head): .head(head.headID)
         }
     }
@@ -33,7 +36,7 @@ extension SyncCoordinator {
             switch outcomes[record.name] ?? .failed(.other) {
             case .saved(let fields): try confirm(record, fields, under: epoch, turn)
             case .changedOnServer(let there): met.append((record, there))
-            case .deleted: leave(record, .other)
+            case .deleted: try noteGone(record, turn)
             case .failed(let error):
                 switch error {
                 case .recordMissing: try createNext(record, turn)
@@ -84,8 +87,15 @@ extension SyncCoordinator {
             case .repair(let send):
                 try turn.checked { try vault.confirmSyncRepair(itemID: send.itemID, wrapEpoch: epoch, systemFields: systemFields) }
             case .member(let name): try turn.checked { try vault.noteSyncMemberRecord(name, .whole, binding: bindingID) }
+            case .deletion: leave(sent, .other)
             }
         }
+    }
+
+    /// CloudKit has deleted the record, which only a deletion asks for, or never had it.
+    private func noteGone(_ sent: SyncSentRecord, _ turn: borrowing Turn) throws {
+        guard case .deletion(let envelope) = sent else { return leave(sent, .other) }
+        try store(sent) { try turn.checked { try vault.noteSyncRecoveryEnvelopeGone(envelope, binding: bindingID) } }
     }
 
     /// CloudKit no longer has the record that this one was to replace, so the next save creates it.
@@ -98,6 +108,7 @@ extension SyncCoordinator {
             case .head: sending.meetHead(leaving: nil)
             case .repair(let send): try turn.checked { try vault.forgetSyncServerRecord(itemID: send.itemID) }
             case .member(let name): try turn.checked { try vault.noteSyncMemberRecord(name, .missing, binding: bindingID) }
+            case .deletion: try noteGone(sent, turn)
             }
         }
     }
@@ -109,7 +120,7 @@ extension SyncCoordinator {
         try store(sent) {
             switch sent {
             case .version(let send): try turn.checked { try vault.refuseSyncVersion(itemID: send.itemID, digest: send.digest) }
-            case .head: leave(sent, .tooLarge)
+            case .head, .deletion: leave(sent, .tooLarge)
             case .repair, .member: break
             }
         }
@@ -121,6 +132,7 @@ extension SyncCoordinator {
         switch sent {
         case .version(let send): sending.leaveUnanswered(send, error, hasYielded: hasYielded, at: clock.now())
         case .head: sending.restHead()
+        case .deletion(let envelope): sending.restDeletion(envelope)
         case .repair, .member: break
         }
     }
@@ -140,6 +152,8 @@ extension SyncCoordinator {
         for (sent, record) in met {
             switch sent {
             case .head: sending.meetHead(leaving: record.systemFields)
+            // Nothing is met over a deletion, which replaces no record.
+            case .deletion: leave(sent, .other)
             case .repair, .member: break
             case .version(let send):
                 // Counted first: whatever fails below must not let a server keep the cycle busy.

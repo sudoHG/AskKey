@@ -5,6 +5,32 @@ import XCTest
 /// Enrollment pairing between two simulated Macs (credential-sync spec → Enrollment pairing):
 /// software identities, one in-memory transport and one manual clock.
 final class SyncEnrollmentTests: XCTestCase {
+    /// Whoever asks the person learns what exactly is confirmed, once code 2 has matched, and only the identity that comes
+    /// back signs. Without one nothing is signed, and the person may confirm again.
+    func testTheConfirmationIsSignedByWhomTheAppNames() async throws {
+        struct Declined: Error, Equatable { let request: SyncEnrollmentConfirmationRequest }
+        for isOwn in [true, false] {
+            let pair = try await SyncEnrollmentPair(), messenger = pair.joiner.messenger
+            let code2 = try await pair.consentAndShowCode2(code1: try await pair.exchangeToCodes())
+            await XCTAssertThrowsAsync(try await messenger.confirmSyncEnrollment(approvalReason: "Join") { throw Declined(request: $0) },
+                                       DeviceMessengerError.codeRequired)
+            try await messenger.enterSyncEnrollmentCode(code2.formatted)
+            var declined: Declined?
+            do { _ = try await messenger.confirmSyncEnrollment(approvalReason: "Join") { throw Declined(request: $0) } } catch {
+                declined = error as? Declined
+            }
+            let identity: any DeviceIdentity = isOwn ? pair.joiner.identity : SoftwareDeviceIdentity()
+            guard isOwn else {
+                await XCTAssertThrowsAsync(try await messenger.confirmSyncEnrollment(approvalReason: "Join") { _ in identity },
+                                           DeviceIdentityError.unusable)
+                continue
+            }
+            let joined = try await messenger.confirmSyncEnrollment(approvalReason: "Join") { _ in identity }
+            XCTAssertEqual(declined?.request, .init(libraryID: SyncTestData.library, joinerID: pair.joiner.id, transcript: joined.transcript))
+            XCTAssertEqual(pair.joiner.identity.approvalReasons, ["Join"])
+        }
+    }
+
     func testTwoMacsAgreeOnTheResultAfterBothCodesAndNoListEntry() async throws {
         let pair = try await SyncEnrollmentPair()
         let link = pair.link
@@ -294,6 +320,12 @@ extension SimulatedDevice {
 }
 
 extension DeviceMessenger {
+    /// Confirms with this Mac's own identity, as once the person has consented.
+    func confirmSyncEnrollment(approvalReason: String, attempt: UUID? = nil) async throws -> SyncEnrollmentResult {
+        let identity = identity
+        return try await confirmSyncEnrollment(approvalReason: approvalReason, attempt: attempt) { _ in identity }
+    }
+
     /// The code 2 this Mac derived, read from inside the module.
     func testingSyncMemberCode() -> PairingCode? { syncEnrollment?.session?.memberCode }
 }

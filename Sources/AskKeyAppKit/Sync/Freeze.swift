@@ -71,7 +71,7 @@ extension SyncCoordinator {
             try turn.checked { try vault.replaceSyncStage(damaged, with: Array(records.values), binding: bindingID) }
         } catch { return error }
         try follow(turn, admission: admission)
-        try dropOvertakenRotate(turn, answered: records)
+        try dropOvertakenAppend(turn, answered: records)
         return nil
     }
 }

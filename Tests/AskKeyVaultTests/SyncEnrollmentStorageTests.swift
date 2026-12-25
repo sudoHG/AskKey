@@ -215,4 +215,153 @@ final class SyncEnrollmentStorageTests: SyncOutboundTestCase {
         XCTAssertTrue(enrollment.isPastDeadline(at: deadline))
         XCTAssertEqual(enrollment.enrollmentTag, SyncEnrollmentDerivation.enrollmentTag(transcript: enrollment.transcript))
     }
+
+    // MARK: A joining Mac
+
+    private static let since = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func sealed() -> DeviceEnvelope {
+        DeviceEnvelope(recordType: .quiet, recordName: "synthetic", sender: "synthetic B", recipient: "synthetic A",
+                       kind: Int64(MessageKind.pairingConfirmation.rawValue), sentAt: Self.since, expiresAt: Self.since + 600,
+                       body: Data("synthetic".utf8))
+    }
+
+    /// The states of a joining Mac, in the order in which a cancelled join takes them.
+    private var joining: [(kind: String, SyncEnrollment.State)] {
+        [("awaitingAdd", .awaitingAdd(.init(confirmation: sealed(), since: Self.since))),
+         ("awaitingAdd", .awaitingAdd(.init(confirmation: nil, since: Self.since))),
+         ("cancelled", .cancelled(consentEnds: Self.since + 86_400)),
+         ("pendingMerge", .pendingMerge)]
+    }
+
+    /// A Mac that waits in this state. With `isAdded` its Add is on the chain here.
+    private func makeJoiner(_ state: SyncEnrollment.State, isAdded: Bool = false) throws -> (SyncPermissionLibrary, SyncEnrollment) {
+        let library = try makeLibrary(), waiting = SyncEnrollment(try result(library.libraryID), state: joining[0].1)
+        _ = try library.vault.beginSyncBinding(libraryID: library.libraryID, userRecordName: "synthetic", enrollment: waiting)
+        try library.store.writeSyncTables { tables in
+            var binding = try XCTUnwrap(tables.binding())
+            binding.admission = Data(count: 32)
+            try tables.setState(.binding, binding.encoded())
+        }
+        if state != waiting.state { try library.vault.updateSyncEnrollment(waiting.transcript, from: waiting.state, to: state) }
+        if !isAdded {
+            try library.store.writeSyncTables { tables in
+                var binding = try XCTUnwrap(tables.binding())
+                binding.admission = nil
+                try tables.setState(.binding, binding.encoded())
+            }
+        }
+        var expected = waiting
+        expected.state = state
+        XCTAssertEqual(try library.vault.syncEnrollment(), expected)
+        return (library, expected)
+    }
+
+    /// Under these names and values an update finds a join that this version stored.
+    func testTheStoredJoinKeepsItsNames() throws {
+        for (index, (kind, state)) in joining.enumerated() {
+            let (library, enrollment) = try makeJoiner(state, isAdded: true)
+            let stored = try XCTUnwrap(library.store.readSyncTables { try $0.state(.enrollment) })
+            var plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: stored, format: nil) as? [String: Any])
+            for name in ["version", "binding", "libraryID", "memberCard", "memberName", "joinerCard", "joinerName", "transcript", "deadline"] {
+                XCTAssertNotNil(plist.removeValue(forKey: name), name)
+            }
+            XCTAssertEqual(plist.removeValue(forKey: "kind") as? String, kind)
+            let envelope: [String: Any] = [
+                "recordType": MessageRecordType.quiet.rawValue, "recordName": "synthetic", "sender": "synthetic B",
+                "recipient": "synthetic A", "kind": 3, "sentAt": Self.since, "expiresAt": Self.since + 600, "body": Data("synthetic".utf8),
+            ]
+            let content: [[String: Any]] = [
+                ["awaitingAdd": ["confirmation": envelope, "since": Self.since]], ["awaitingAdd": ["since": Self.since]],
+                ["consentEnds": Self.since + 86_400], [:],
+            ]
+            XCTAssertEqual(plist as NSDictionary, content[index] as NSDictionary, kind)
+            XCTAssertEqual(try library.vault.unfinishedSyncJoin(),
+                           SyncUnfinishedJoin(enrollment: enrollment, userRecordName: "synthetic", isAdded: true))
+            // Without its content the state is refused, never read as another one.
+            for name in content[index].keys {
+                var row = try XCTUnwrap(PropertyListSerialization.propertyList(from: stored, format: nil) as? [String: Any])
+                row[name] = nil
+                let damaged = try PropertyListSerialization.data(fromPropertyList: row, format: .binary, options: 0)
+                try library.store.writeSyncTables { try $0.setState(.enrollment, damaged) }
+                assertRowRefused(try library.vault.unfinishedSyncJoin(), name)
+            }
+        }
+    }
+
+    /// Only a Mac that joins has one to go on with: not a member that adds another Mac, not a founder, and not a Mac that has
+    /// become a member.
+    func testWhoseJoinIsUnfinished() throws {
+        let member = try makeMember()
+        XCTAssertNil(try member.vault.unfinishedSyncJoin())
+        try member.vault.beginSyncEnrollment(enrollment(member.libraryID))
+        XCTAssertNil(try member.vault.unfinishedSyncJoin())
+        let founder = try makeLibrary()
+        _ = try founder.vault.beginSyncFounding(libraryID: founder.libraryID, as: self.founder(), allowRemote: true,
+                                                userRecordName: "synthetic", enrollment: enrollment(founder.libraryID))
+        XCTAssertNil(try founder.vault.unfinishedSyncJoin())
+        let (joiner, _) = try makeJoiner(.pendingMerge, isAdded: true)
+        XCTAssertNotNil(try joiner.vault.unfinishedSyncJoin())
+        try joiner.bind([])
+        XCTAssertNil(try joiner.vault.unfinishedSyncJoin(), "it has merged")
+    }
+
+    /// Without an Add here nothing waits for a merge, and a state changes only from the one that is stored.
+    func testAJoinChangesOnlyFromItsState() throws {
+        for (_, state) in joining {
+            for isAdded in [false, true] where isAdded || state != .pendingMerge {
+                let (library, enrollment) = try makeJoiner(state, isAdded: isAdded), vault = library.vault
+                for (_, other) in joining where other != state {
+                    assertChanged(try vault.updateSyncEnrollment(enrollment.transcript, from: other, to: .cancelled(consentEnds: Self.since)))
+                    assertChanged(try vault.endSyncEnrollment(enrollment.transcript, from: other, libraryIsGone: true))
+                }
+                XCTAssertEqual(try vault.syncEnrollment(), enrollment)
+                guard state != .pendingMerge else { continue }
+                if isAdded { try vault.updateSyncEnrollment(enrollment.transcript, from: state, to: .pendingMerge) } else {
+                    assertChanged(try vault.updateSyncEnrollment(enrollment.transcript, from: state, to: .pendingMerge))
+                }
+            }
+        }
+    }
+
+    /// A join ends with its binding and all that this Mac read of the library. An Add that is here keeps it, unless CloudKit
+    /// has said that the library is gone, and what waits for a merge is never ended so.
+    func testAJoinEndsWithItsBinding() throws {
+        for (kind, state) in joining {
+            for (isAdded, libraryIsGone) in [(false, false), (true, false), (true, true)] where isAdded || state != .pendingMerge {
+                let name = "\(kind), added: \(isAdded), gone: \(libraryIsGone)"
+                let (library, enrollment) = try makeJoiner(state, isAdded: isAdded), vault = library.vault, store = try library.store
+                let end = { try vault.endSyncEnrollment(enrollment.transcript, from: state, libraryIsGone: libraryIsGone) }
+                guard state != .pendingMerge, !isAdded || libraryIsGone else {
+                    assertChanged(try end(), name)
+                    XCTAssertEqual(try vault.syncEnrollment(), enrollment, name)
+                    continue
+                }
+                try end()
+                XCTAssertNil(try store.readSyncTables { try $0.state(.enrollment) }, name)
+                let binding = try vault.syncBinding()
+                if case .cancelled = state { XCTAssertNil(binding, name) } else {
+                    XCTAssertEqual(binding?.state, .notAdded, name)
+                    XCTAssertEqual(binding?.hasEnded, true, name)
+                }
+                // Another one can begin.
+                _ = try vault.beginSyncBinding(libraryID: library.libraryID, userRecordName: "synthetic")
+            }
+        }
+    }
+
+    /// So does an identity reset, and with a founding too. What a member has read stays.
+    func testAResetBeforeThisMacIsAMember() throws {
+        let (joiner, _) = try makeJoiner(.pendingMerge, isAdded: true), founder = try makeLibrary(), member = try makeMember()
+        _ = try founder.vault.beginSyncFounding(libraryID: founder.libraryID, as: self.founder(), allowRemote: true,
+                                                userRecordName: "synthetic", enrollment: enrollment(founder.libraryID))
+        for (library, count) in [(joiner, 0), (founder, 0), (member, 1)] {
+            let vault = library.vault, store = try library.store, id = try XCTUnwrap(vault.syncBinding()?.id)
+            try vault.stageSyncPage(.init(records: [], deletions: ["tip"]), binding: id)
+            try store.writeSyncTables { try $0.deleteIdentityState() }
+            XCTAssertEqual(try vault.syncBinding()?.state, .reset)
+            XCTAssertNil(try store.readSyncTables { try $0.state(.enrollment) })
+            XCTAssertEqual(try store.readSyncTables { try $0.rows(.inbound).count }, count)
+        }
+    }
 }

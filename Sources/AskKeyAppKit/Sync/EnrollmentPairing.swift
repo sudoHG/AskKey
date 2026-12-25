@@ -12,6 +12,8 @@ enum SyncEnrollmentRefusal: Error, Equatable, Sendable {
     case unfinished
     /// What is stored about the library or the enrollment does not open.
     case unreadable
+    /// This Mac is a member of a library, so it joins no other one.
+    case inLibrary
 }
 
 /// One pairing session with another Mac, as the App drives it on either side (credential-sync spec → Enrollment pairing). The

@@ -29,12 +29,15 @@ extension SyncCoordinator {
             // Also one that rests is an upload still to come. A repair is none: it saves again what a head lists already.
             let head = sendsAll ? try self.headDue(pass, uploads: own.contains { !self.sending.isLate($0) }) : nil
             let member = sendsAll ? try self.memberRepairDue(pass) : nil
-            guard head != nil || member != nil || !queue.isEmpty || sendsAll && self.sending.looksForUnnamed else { return false }
+            let replaced = sendsAll ? try self.recoveryEnvelopesToDelete(pass) : []
+            guard head != nil || member != nil || !queue.isEmpty || !replaced.isEmpty || sendsAll && self.sending.looksForUnnamed else {
+                return false
+            }
             // Something is due. If a wait ends the cycle here or in this turn, the next one starts at the wait's end.
             self.sending.next = now
             if self.isWaiting { return false }
             do {
-                let goesOn = try await self.turn(queue, head, member, pass, turn)
+                let goesOn = try await self.turn(queue, head, member, replaced, pass, turn)
                 self.sending.next = nil
                 return goesOn
             } catch {
@@ -44,8 +47,10 @@ extension SyncCoordinator {
         }
     }
 
-    private func turn(_ queue: [SyncQueuedSend], _ head: SyncDueHead?, _ member: SyncOutboundRecord?, _ pass: SyncChainPass,
-                      _ turn: borrowing Turn) async throws -> Bool {
+    private func turn(_ queue: [SyncQueuedSend], _ head: SyncDueHead?, _ member: SyncOutboundRecord?, _ replaced: [SyncDigest],
+                      _ pass: SyncChainPass, _ turn: borrowing Turn) async throws -> Bool {
+        // The first of the restrictions, so only a head that a statement waits for goes before them.
+        if !replaced.isEmpty, head?.awaitedBy == nil { return try await delete(replaced, turn) }
         // A Mac that joins needs every statement before it can read anything else.
         if let member, head?.awaitedBy == nil, queue.first?.restricts != true { return try await repair(member, turn) }
         // A head that an Add waits for goes before the uploads that are late, and there are no others. Any other is of the
