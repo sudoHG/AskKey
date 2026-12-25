@@ -1,4 +1,6 @@
-
+<p align="center">
+  <a href="https://askkey.sudohg.com/"><img src="assets/readme/website-en.jpg" width="720" alt="Ask Key: No key leaves without your seal. The Mac key manager for AI."></a>
+</p>
 
 # Ask Key
 
