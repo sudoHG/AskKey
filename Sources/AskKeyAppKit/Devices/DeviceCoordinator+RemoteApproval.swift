@@ -176,6 +176,7 @@ extension DeviceCoordinator {
     /// again (#376) and fetches the known records at once.
     package func screenDidUnlockOrWake() {
         recheckAccountIfUnavailable()
+        sync?.macWoke()
         guard !remoteRequests.isEmpty else { return }
         nextKnownRecordFetch = nil
         Task { [weak self] in await self?.remoteApprovalTick() }

@@ -16,6 +16,9 @@ actor SyncSchedule {
     let coordinator: SyncCoordinator
     private let vault: Vault
     let clock: any DeviceClock
+    /// Called when the coordinator may have another status to give: after each fetch that ran, whether or not it threw, after
+    /// each send cycle, and after each local change. Reading the status is the listener's to do.
+    let onStatusChange: @Sendable () -> Void
 
     private typealias Fetch = (fetch: Task<Void, any Error>, isBeforeSend: Bool)
     private var running: Fetch?
@@ -38,8 +41,8 @@ actor SyncSchedule {
     var sendsAgain = false
     var hasChange = false
 
-    init(_ coordinator: SyncCoordinator, vault: Vault, clock: any DeviceClock) {
-        (self.coordinator, self.vault, self.clock) = (coordinator, vault, clock)
+    init(_ coordinator: SyncCoordinator, vault: Vault, clock: any DeviceClock, onStatusChange: @escaping @Sendable () -> Void = {}) {
+        (self.coordinator, self.vault, self.clock, self.onStatusChange) = (coordinator, vault, clock, onStatusChange)
     }
 
     // MARK: Triggers
@@ -155,12 +158,15 @@ actor SyncSchedule {
         }
         do {
             try await coordinator.refresh(beforeSend: beforeSend)
+            onStatusChange()
             startSending()
         } catch let held as SyncHeldBack {
             // It never started, so what asked for it is still to be answered.
             if beforeSend { wantedToSend = clock.now() } else { wanted = clock.now() }
             throw held.reason
         } catch {
+            // It may have read everything all the same: this can be why the items could not be applied.
+            onStatusChange()
             retryChange()
             throw error
         }

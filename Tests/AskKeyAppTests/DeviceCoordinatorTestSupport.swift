@@ -49,8 +49,8 @@ final class DeviceCoordinatorHarness {
         await coordinator.launch()
     }
 
-    private static func makeCoordinator(vault: Vault, backend: FakeDeviceServicesBackend,
-                                        script: DeviceTestScript, automaticPolling: Bool) -> DeviceCoordinator {
+    static func makeCoordinator(vault: Vault, backend: FakeDeviceServicesBackend,
+                                script: DeviceTestScript, automaticPolling: Bool) -> DeviceCoordinator {
         DeviceCoordinator(environment: DeviceCoordinatorEnvironment(
             vault: vault,
             backend: backend,

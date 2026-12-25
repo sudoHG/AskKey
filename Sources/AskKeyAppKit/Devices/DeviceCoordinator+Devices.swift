@@ -191,6 +191,9 @@ extension DeviceCoordinator {
     /// pair again. Needs the management session.
     @discardableResult
     package func resetIdentity() async -> Bool {
+        // The services have closed already, and a call of sync's that still runs ends first. Everything below asks for the
+        // state after that wait, in which another reset or an erase may have come.
+        await sync?.ended()
         guard !removingResetInbox, availability == .identityUnusable || availability == .listRefused else { return false }
         guard managementSessionIsOpen() else {
             lastIssue = .managementRequired

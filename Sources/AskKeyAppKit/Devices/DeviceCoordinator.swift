@@ -94,6 +94,8 @@ package struct DeviceCoordinatorEnvironment {
 final class DeviceServices {
     let deviceID: DeviceID
     let identity: PairingAuthorizingIdentity
+    /// The identity that `identity` wraps for phone pairing. Credential sync signs with this one, under its own consents.
+    let ownIdentity: any DeviceIdentity
     let inbox: any DeviceInbox
     let registry: PairedDeviceRegistry
     let storageGeneration: UInt64
@@ -102,10 +104,11 @@ final class DeviceServices {
     /// The account the messenger polls after the first account check.
     var messengerAccount: String?
 
-    init(identity: PairingAuthorizingIdentity, inbox: any DeviceInbox, registry: PairedDeviceRegistry,
-         messenger: DeviceMessenger, listAccount: String?, storageGeneration: UInt64) {
+    init(identity: PairingAuthorizingIdentity, ownIdentity: any DeviceIdentity, inbox: any DeviceInbox,
+         registry: PairedDeviceRegistry, messenger: DeviceMessenger, listAccount: String?, storageGeneration: UInt64) {
         deviceID = identity.deviceID
         self.identity = identity
+        self.ownIdentity = ownIdentity
         self.inbox = inbox
         self.registry = registry
         self.storageGeneration = storageGeneration
@@ -140,6 +143,9 @@ package final class DeviceCoordinator {
     package internal(set) var isAuthenticatingPairing = false
     package internal(set) var lastIssue: DeviceActionIssue?
     package internal(set) var storageFailureMessage: String?
+
+    /// Credential sync; nil in a build without CloudKit.
+    let sync: SyncServices?
 
     @ObservationIgnored let environment: DeviceCoordinatorEnvironment
     @ObservationIgnored var services: DeviceServices?
@@ -215,12 +221,14 @@ package final class DeviceCoordinator {
         self.environment = environment
         availability = environment.backend == nil ? .notConfigured : .loading
         launchTime = environment.launchTime ?? environment.backend?.clock.now() ?? Date()
+        sync = environment.backend.map { SyncServices(vault: environment.vault, backend: $0) }
         let log = environment.log
-        vault.deviceAccess.onGateChange { change in
+        vault.deviceAccess.onGateChange { [weak self] change in
             switch change {
             case .closed(let reason): log(.gateClosed(reason))
             case .reopened: log(.gateReopened)
             }
+            Task { @MainActor in self?.updateSync() }
         }
         vault.deviceAccess.onAuthenticationFailure { [weak self] epoch in
             Task { @MainActor in
@@ -256,7 +264,9 @@ package final class DeviceCoordinator {
     }
 
     func launch() async {
-        guard await openStoredServices() else { return }
+        let isOpen = await openStoredServices()
+        updateSync()
+        guard isOpen else { return }
         await refreshAccount()
         await refresh()
     }
@@ -312,6 +322,7 @@ package final class DeviceCoordinator {
         if !remoteApprovalSuspended { stopRemoteApproval() }
         stopAccountRecheck()
         vault.deviceAccess.invalidateAccount(.servicesStopped)
+        sync?.close()
         services = nil
         hasIdentity = false
         pairing = nil
@@ -337,10 +348,16 @@ package final class DeviceCoordinator {
         await refresh()
     }
 
-    /// A remote notification arrived. A hint for this Mac's inbox only makes
-    /// it fetch; nothing in the notification is trusted or shown.
+    /// A remote notification arrived. A hint for the sync library or for this
+    /// Mac's inbox only makes it fetch; nothing in the notification is
+    /// trusted or shown.
     package func handleRemoteNotification(_ userInfo: [AnyHashable: Any]) {
-        guard let backend = environment.backend, let services,
+        guard let backend = environment.backend else { return }
+        if backend.isSyncPushHint(userInfo) {
+            sync?.hintReceived()
+            return
+        }
+        guard let services,
               backend.isPushHint(userInfo, for: services.deviceID) else { return }
         nextKnownRecordFetch = nil
         Task { [weak self] in
@@ -410,8 +427,8 @@ package final class DeviceCoordinator {
             try await self.authorizePairingSignature(reason: reason)
         }
         let messenger = makeMessenger(identity: identity, registry: registry, inbox: inbox, clock: backend.clock)
-        services = DeviceServices(identity: identity, inbox: inbox, registry: registry, messenger: messenger,
-                                  listAccount: listAccount, storageGeneration: storageGeneration)
+        services = DeviceServices(identity: identity, ownIdentity: base, inbox: inbox, registry: registry,
+                                  messenger: messenger, listAccount: listAccount, storageGeneration: storageGeneration)
         lifecycle += 1
         hasIdentity = true
         availability = .ready
@@ -517,6 +534,7 @@ package enum DeviceServicesHost {
         case push([AnyHashable: Any])
         case screenLock
         case unlockOrWake
+        case managementWindowOpened
         case pendingRequestsChanged
     }
 
@@ -526,6 +544,7 @@ package enum DeviceServicesHost {
         case .push(let hint): coordinator.handleRemoteNotification(hint)
         case .screenLock: coordinator.screenDidLock()
         case .unlockOrWake: coordinator.screenDidUnlockOrWake()
+        case .managementWindowOpened: coordinator.managementWindowDidOpen()
         case .pendingRequestsChanged: coordinator.approvalRequestsChanged()
         }
     }
