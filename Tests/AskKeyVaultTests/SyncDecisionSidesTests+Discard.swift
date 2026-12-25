@@ -11,19 +11,24 @@ extension SyncDecisionSidesTests {
     @discardableResult
     private func assertDiscardPublishesTheSide(_ library: SyncPermissionLibrary, _ macs: Macs, deletes: Bool, _ message: String,
                                                line: UInt = #line) throws -> SyncItemVersion {
-        let hold = try hold(library, line: line), item = hold.originID ?? hold.itemID
+        let hold = try hold(library, line: line), item = hold.originID ?? hold.itemID, allowRemote = library.vault.syncCapture().allowRemote
+        let side = try library.store.readSyncTables { tables -> BackupSnapshot.Credential? in
+            let open = try XCTUnwrap(try library.store.openSyncHold(tables, itemID: hold.itemID, digest: hold.digest))
+            let record = try tables.itemRecord(item) ?? SyncItemRecord(itemID: item, kind: .credential)
+            return try library.store.syncDiscardSide(tables, of: open.held.version, on: record, allowRemote: allowRemote)
+        }
         let sides = try XCTUnwrap(try library.vault.revealSyncSides(of: hold, using: .allow), message, line: line)
         XCTAssertEqual(hold.discardDeletes, deletes, message, line: line)
-        XCTAssertEqual(sides.thisMac == nil, deletes, message, line: line)
+        XCTAssertEqual([side == nil, sides.thisMac == nil], [deletes, deletes], message, line: line)
         try decideHold(library, hold, .discard)
         let built = try XCTUnwrap(try build(library, macs).first { $0.itemID == item }, message, line: line)
         XCTAssertEqual(built.contentFormat == SyncItemVersion.tombstoneFormat, deletes, message, line: line)
-        guard !deletes, let side = sides.thisMac else { return built }
+        guard !deletes, let side, let shown = sides.thisMac else { return built }
         let published = try object(built.content)
-        XCTAssertEqual([side.name, side.groupName, side.value], [published.name, published.groupName, text(published)], message, line: line)
-        XCTAssertEqual(side.permission, published.permission, message, line: line)
-        XCTAssertEqual(side.expiresAt, published.expiresAt, message, line: line)
-        XCTAssertEqual(side.deletedAt, published.deletedAt, message, line: line)
+        // Encoded once more, because an object keeps less of a time than a date in memory.
+        XCTAssertEqual(try object(SyncObjectCoding.encode(side)), published, message, line: line)
+        XCTAssertEqual([shown.name, shown.value], [published.name, text(published)], message, line: line)
+        XCTAssertEqual(shown.permission, published.permission, message, line: line)
         return built
     }
 
@@ -74,23 +79,30 @@ extension SyncDecisionSidesTests {
     }
 
     /// The version before, of a Mac that is still a member, is what comes back, and with none the credential is deleted on
-    /// every Mac.
+    /// every Mac. When the Mac that wrote it is removed later, Discard comes to delete, so the hold as the person saw it
+    /// before decides nothing any more.
     func testDiscardWithoutAnEarlierVersionDeletes() async throws {
         for hasEarlier in [true, false] {
             for isWithdrawn in [true, false] {
                 let message = "earlier: \(hasEarlier), withdrawn: \(isWithdrawn)"
                 let (library, macs) = try await makeMember(adding: ["B", "C", "Here"]), item = Macs.id("earlier")
-                // C is removed as well, so its version does not count.
                 let writer = hasEarlier ? "A" : "C"
                 let earlier = try macs.item(writer, item, [writer: 1], content: Macs.credential("SYNTHETIC-EARLIER", value: "synthetic-a"))
                 let removed = try macs.item("B", item, [writer: 1, "B": 1], content: Macs.credential("SYNTHETIC-EARLIER", value: "synthetic-b"))
                 if hasEarlier || isWithdrawn { try receive(library, macs, earlier) }
                 if isWithdrawn { XCTAssertEqual(try receive(library, macs, removed), [.applied], message) }
-                try await macs.remove("C", by: "A")
                 try await macs.remove("B", by: "A")
                 try depart(library, macs)
                 if !isWithdrawn { XCTAssertEqual(try receive(library, macs, removed), [.held], message) }
-                XCTAssertEqual(try hold(library).isWithdrawn, isWithdrawn, message)
+                let seen = try hold(library)
+                XCTAssertEqual([seen.isWithdrawn, seen.discardDeletes], [isWithdrawn, !hasEarlier && !isWithdrawn], message)
+                try await macs.remove("C", by: "A")
+                try depart(library, macs)
+                if isWithdrawn, !hasEarlier {
+                    assertChanged(library, seen, message)
+                } else {
+                    XCTAssertEqual(try hold(library), seen, message)
+                }
                 try assertDiscardPublishesTheSide(library, macs, deletes: !hasEarlier, message)
                 if isWithdrawn, !hasEarlier { XCTAssertEqual(try library.vault.listRecycledTextCredentials().map(\.name), ["SYNTHETIC-EARLIER"]) }
             }

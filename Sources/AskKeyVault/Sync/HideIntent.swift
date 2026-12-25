@@ -13,6 +13,10 @@ extension SyncPermissionState {
         hasHideIntent ? .hidden : permission
     }
 
+    /// What the permission of either side of a decision comes from, for the decision's token: a Hide can change that
+    /// without a change to send.
+    var shownMark: Data { Data([UInt8(base.strictness), UInt8(synced.strictness), hasHideIntent ? 1 : 0]) }
+
     /// Fulfils the intent once a confirmed version carrying Hidden is the item's current
     /// version with no conflict, hold or collision open. That version is now the applied
     /// one, so the synced permission and the base become Hidden and the row stays Hidden.

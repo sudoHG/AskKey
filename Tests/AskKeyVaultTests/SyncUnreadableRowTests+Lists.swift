@@ -110,7 +110,7 @@ extension SyncUnreadableRowTests {
     func testADamagedEventStopsNoChange() async throws {
         let (library, macs) = try await makeMember(), vault = library.vault
         let (item, branch) = try branched(library, macs, "SYNTHETIC-EVENTS")
-        try remoteCredential(library, macs, "SYNTHETIC-KNOWN", counter: 4)
+        _ = try remoteCredential(library, macs, "SYNTHETIC-KNOWN", counter: 4)
         let before = try events(library)
         XCTAssertGreaterThan(before.count, 1)
         func sequences() throws -> [Int64] {

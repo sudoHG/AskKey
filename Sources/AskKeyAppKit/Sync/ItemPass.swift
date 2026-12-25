@@ -100,7 +100,7 @@ struct SyncItemPass {
         // The original of a staged branch may be here only now: its name sorts after the branch's, or one of the offers
         // above brought it. The branch's restrictions are due in this pass.
         try offer(stage.waiting, context, &stage)
-        let undecided = try setAsideUnexplained(stage)
+        let undecided = try setAsideUnexplained(&stage)
         // What a freeze held back has applied.
         try freeze.lift()
         let isProcessed = stage.failing.keys.allSatisfy { stage.failureCount($0) >= Self.failureLimit }
@@ -292,19 +292,23 @@ struct SyncItemPass {
     /// one that a removed Mac saved under an epoch the chain never had. It is set aside, so that the notice counts it and
     /// Ignore… reaches it, and stays staged, because its statement may come after all: then it applies, and that takes the
     /// marker away. The row of one that the person has ignored goes, and a send may save over the record. Another copy has
-    /// other system fields, and needs Ignore… again. A frozen Mac expects more of the chain, or a choice.
+    /// other system fields, and needs Ignore… again. What an earlier copy failed at ends with the rows, since nothing offers
+    /// it again. A frozen Mac expects more of the chain, or a choice.
     ///
     /// Returns how many the chain may still explain.
-    private func setAsideUnexplained(_ stage: Stage) throws -> Int {
+    private func setAsideUnexplained(_ stage: inout Stage) throws -> Int {
         guard !stage.undecided.isEmpty, !freeze.isFrozen, chain.isReadToItsEnd(afterCompleteFetch: isComplete) else {
             return stage.undecided.count
         }
         let markers = Dictionary(try vault.syncSetAsideRecords().map { ($0.recordName, $0) }) { first, _ in first }
         var settlement = SyncStageSettlement()
         for (name, copy) in stage.undecided {
-            if let marker = markers[name], marker.ignored, marker.systemFields == copy.systemFields {
+            let marker = markers[name].flatMap { $0.systemFields == copy.systemFields ? $0 : nil }
+            if marker?.ignored == true {
                 settlement.settled[name] = copy.sequence
-            } else {
+                settlement.failures[name] = 0
+                stage.failing[name] = nil
+            } else if marker == nil {
                 settlement.setAside[name] = SyncSetAsideRecord(recordName: name, systemFields: copy.systemFields)
             }
         }

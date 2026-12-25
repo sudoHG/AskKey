@@ -191,14 +191,18 @@ extension SyncTables {
     }
 
     /// The hold's decision token: the held version, and this Mac's side of its record (a branch's original), with
-    /// its newest and applied versions, pending intent and version built here.
-    fileprivate func holdToken(_ version: SyncItemVersion, record: SyncItemRecord?) throws -> Data {
+    /// its newest and applied versions, the eligible fallback, its permission, pending intent and version built here. So
+    /// where Discard leads is part of it: a later departure can take the fallback away, and Discard is a deletion then.
+    fileprivate func holdToken(_ version: SyncItemVersion, record: SyncItemRecord?, discardDeletes: Bool) throws -> Data {
         var hasher = SHA256()
         hasher.update(data: version.digest.rawValue)
+        hasher.update(data: Data([discardDeletes ? 1 : 0]))
         let none = Data(count: SyncDigest.byteCount)
         if let record {
             hasher.update(data: try ownVersion(record)?.digest.rawValue ?? none)
             hasher.update(data: try record.payload.applied?.version().digest.rawValue ?? none)
+            hasher.update(data: try eligibleFallback(record)?.version().digest.rawValue ?? none)
+            hasher.update(data: record.payload.permission?.shownMark ?? Data())
             if let pending = try pendingIntent(record.itemID)?.value {
                 hasher.update(data: try SyncOutboundPayload(intent: pending).encoded())
             }
@@ -250,6 +254,7 @@ extension VaultStore {
         }
         var name: String?
         if case .credential(let credential)? = content { name = credential.name }
+        let discardDeletes = try hasSide && withdrawal == nil && deletesOnDiscard(tables, version, record)
         return SyncHold(
             itemID: version.itemID, digest: version.digest, kind: kind, originID: version.originID,
             credentialID: record?.credentialID, name: try name ?? syncName(tables, record),
@@ -258,8 +263,8 @@ extension VaultStore {
             wasRemoved: try tables.wasRemoved(version.writerAdmission),
             isWithdrawn: try kind == .credential && record?.payload.applied?.version().digest == version.digest,
             hasWaitingSend: isWaiting, waitsFor: wait, choices: isKeepable ? [.keep, .discard] : [.discard],
-            discardDeletes: try hasSide && withdrawal == nil && deletesOnDiscard(tables, version, record),
-            token: try tables.holdToken(version, record: record))
+            discardDeletes: discardDeletes,
+            token: try tables.holdToken(version, record: record, discardDeletes: discardDeletes))
     }
 
     private func deletesOnDiscard(_ tables: SyncTables, _ held: SyncItemVersion, _ record: SyncItemRecord?) throws -> Bool {

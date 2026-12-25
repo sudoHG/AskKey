@@ -13,6 +13,8 @@ package struct SyncExposureEntry: Equatable, Sendable {
     package let component: String
     /// A version first written above the departure's last epoch changed the value it could read.
     package let replacementSaved: Bool
+    /// Changes with the values of the component that it could read.
+    let revision: Data
 }
 
 /// What one departed admission could read, and the lost-or-not answer.
@@ -43,6 +45,8 @@ struct SyncExposurePayload: Codable, Equatable {
         var revoked: Bool
         /// What *Replacement saved* showed when a later membership cleared the item's record; nil until then.
         var replaced: Bool?
+
+        var revision: Data { Data(SHA256.hash(data: Data(values.joined()))) }
     }
 
     var statement: Data
@@ -90,13 +94,15 @@ extension Vault {
     }
 
     /// Mark as Revoked for `entries` of one departure, as the list gave them, in the management session without fresh
-    /// authentication. One that is gone meanwhile needs no mark.
+    /// authentication. One that is gone meanwhile needs no mark, and one with another value since stays, because the person
+    /// has not seen that one.
     package func markSyncExposuresRevoked(admission: SyncDigest, _ entries: [SyncExposureEntry]) throws {
         try requireManagementSession()
         try store.writeSyncTables { tables in
             guard var payload = try tables.exposure(admission) else { return }
             for index in payload.entries.indices where entries.contains(where: {
                 $0.itemID.rawValue == payload.entries[index].itemID && $0.component == payload.entries[index].component
+                    && $0.revision == payload.entries[index].revision
             }) { payload.entries[index].revoked = true }
             try tables.saveExposure(payload, admission: admission)
         }
@@ -267,6 +273,11 @@ extension SyncTables {
         return departures
     }
 
+    /// How many of them are missing from that list.
+    func unreadableDepartureCount() throws -> Int {
+        try scannedRows(.exposures).count { row in row.opened.flatMap { try? Self.exposurePayload($0.payload) } == nil }
+    }
+
     private func departure(_ columns: [DatabaseValue], _ row: SyncStoredRow?, _ macs: SyncMemberList) throws -> SyncDepartureExposure {
         guard let row, case .blob(let raw) = columns[0].storage, let admission = SyncDigest(rawValue: raw),
               let statement = SyncDigest(rawValue: try Self.exposurePayload(row.payload).statement) else {
@@ -279,7 +290,7 @@ extension SyncTables {
             }
             let shown = try shown(entry, in: payload)
             return SyncExposureEntry(itemID: itemID, credentialID: entry.credentialID, name: shown.name,
-                                     component: entry.component, replacementSaved: shown.isReplaced)
+                                     component: entry.component, replacementSaved: shown.isReplaced, revision: entry.revision)
         }
         return SyncDepartureExposure(admission: admission, macName: macs.name(of: admission), statement: statement,
                                      lastEpoch: payload.lastEpoch,

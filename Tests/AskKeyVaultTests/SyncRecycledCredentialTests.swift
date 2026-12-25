@@ -60,7 +60,7 @@ final class SyncRecycledCredentialTests: SyncDecisionTestCase {
         // Without the names, and then without the event, the time stays.
         try breakRow(library, "sync_state", "key", "members")
         try assertRecycled(library, binnedID, since: there, by: (b, nil), "without the names")
-        try library.store.writeSyncTables { try $0.delete(.events) }
+        _ = try library.store.writeSyncTables { try $0.delete(.events) }
         try assertRecycled(library, binnedID, since: there, by: nil, "without its event")
         try assertRecycled(library, own, since: here, by: nil, "without its event")
         try end(library)

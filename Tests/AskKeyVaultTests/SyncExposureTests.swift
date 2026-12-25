@@ -73,6 +73,26 @@ final class SyncExposureTests: SyncConflictTestCase {
         XCTAssertEqual(try names(b), ["SYNTHETIC-THREE"])
     }
 
+    /// A value that turns up between the list and the mark is one the person has not seen, so its entry stays. The others are
+    /// marked.
+    func testMarkAsRevokedLeavesAnEntryWithAnotherValueSince() async throws {
+        let (library, macs) = try await makeMember(), one = Macs.id("one"), two = Macs.id("two")
+        XCTAssertEqual(try receive(library, macs, try macs.item("A", one, ["A": 1], content: Macs.credential("SYNTHETIC-ONE")),
+                                   try macs.item("A", two, ["A": 2], content: Macs.credential("SYNTHETIC-TWO"))), [.applied, .applied])
+        try await macs.remove("B", by: "A")
+        try library.vault.recordSyncExposures(try macs.state.exposures)
+        let admission = try XCTUnwrap(macs.admissions["B"])
+        func listed() throws -> [SyncExposureEntry] { try XCTUnwrap(try library.vault.syncCredentialsToChange().first).entries }
+        let seen = try listed()
+        XCTAssertEqual(seen.map(\.name).sorted(), ["SYNTHETIC-ONE", "SYNTHETIC-TWO"])
+        XCTAssertEqual(try receive(library, macs, try macs.item("B", one, ["B": 3], content: Macs.credential("SYNTHETIC-ONE", value: "synthetic-late"))),
+                       [.held])
+        try library.vault.markSyncExposuresRevoked(admission: admission, seen)
+        XCTAssertEqual(try listed().map(\.name), ["SYNTHETIC-ONE"])
+        try library.vault.markSyncExposuresRevoked(admission: admission, listed())
+        XCTAssertEqual(try listed(), [])
+    }
+
     func testALeaveAsksTheLostOrNotQuestionHere() async throws {
         let (library, macs) = try await makeMember()
         let item = Macs.id("left")

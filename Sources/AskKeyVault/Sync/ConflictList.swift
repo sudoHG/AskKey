@@ -159,12 +159,20 @@ extension SyncTables {
         let isBehindConflict: Bool = sides.branch != nil && sides.resolves != nil
             && record.payload.ownBranch != sides.branch?.rawValue && !(record.payload.conflicts ?? []).isEmpty
         if isBehindConflict { sides.isReady = false }
+        // The version that stands here says what this Mac's side is, so nothing shows or decides the sides before it.
+        if try withdrawalWait(on: record) != nil { sides.isReady = false }
         if !sides.isReady { sides.waitsFor = try decisionWait(on: record, besidesConflict: isBehindConflict) }
         sides.offersKeepBoth = !sides.isLocalOnly && (sides.resolves != nil || !alone)
         var hasher = SHA256()
         hasher.update(data: sides.otherVersion.digest.rawValue)
         hasher.update(data: try ownVersion(record)?.digest.rawValue ?? Data(count: SyncDigest.byteCount))
+        hasher.update(data: record.payload.permission?.shownMark ?? Data())
         if let pending { hasher.update(data: try SyncOutboundPayload(intent: pending).encoded()) }
+        // Without a library an edit changes the credential's row alone.
+        if alone, let id = record.credentialID,
+           let tag = try CredentialRecord.filter(key: id).select(Column("authentication_tag"), as: Data.self).fetchOne(db) {
+            hasher.update(data: tag)
+        }
         sides.token = Data(hasher.finalize())
         return sides
     }
@@ -216,7 +224,7 @@ extension SyncTables {
         }
         let reason = record.payload.permission?.reasons.first { $0.names(.conflict, source: source) }
         // An unsent side is decided as a local-only one then, once nothing held on the item comes before it.
-        let settlesAlone = try alone && undecidedHeld(on: record.itemID).isEmpty && withdrawalWait(on: record) == nil
+        let settlesAlone = try alone && undecidedHeld(on: record.itemID).isEmpty
         if let intent = try pendingIntent(record.itemID)?.value {
             return sides(try intent.base?.vector(), resolves: nil, localOnly: reason?.isLocalOnly == true,
                          ready: reason?.isLocalOnly == true || settlesAlone)
@@ -225,7 +233,7 @@ extension SyncTables {
         guard built == nil, let applied = try record.payload.applied?.version() else {
             return sides(alone ? built?.vector : nil, resolves: nil, ready: settlesAlone)
         }
-        return sides(applied.vector, resolves: [other.digest, applied.digest], ready: try !isUndecidedHeld(applied))
+        return sides(applied.vector, resolves: [other.digest, applied.digest])
     }
 
     /// The branch a Keep turned this Mac's waiting change into, built here and awaiting confirmation: it is shown

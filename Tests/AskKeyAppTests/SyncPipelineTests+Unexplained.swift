@@ -52,6 +52,38 @@ extension SyncPipelineTests {
         }
     }
 
+    /// An earlier copy of the record fails here. Once the later one is ignored, both go, and so does the count of the failures, so
+    /// that this Mac's change can be sent.
+    func testAnIgnoredItemEndsTheFailuresOfItsEarlierCopy() async throws {
+        let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], c = macs[2]
+        let id = try a.create("SYNTHETIC-ONE"), name = SyncRecordName.item(id).text
+        try await assertSame(macs)
+        try await a.remove(c.admission)
+        try await assertSame([a, b])
+        try b.fail(id)
+        try a.change("SYNTHETIC-ONE", to: "synthetic-a")
+        try await a.sync()
+        try await b.coordinator.refresh()
+        XCTAssertEqual(try b.vault.syncApplyFailures(), [name: 1])
+        insert(try await beyond(c, id))
+        try await b.coordinator.refresh()
+        XCTAssertEqual(try b.vault.syncApplyFailures(), [name: 2])
+        XCTAssertEqual(try b.setAside, [name])
+        XCTAssertEqual(try b.vault.ignoreSyncSetAsideRecords(using: .accepted), [name])
+        try await b.coordinator.refresh()
+        XCTAssertEqual(try b.stagedItems, [])
+        XCTAssertEqual(try b.vault.syncApplyFailures(), [:])
+        let isApplied = await b.coordinator.isApplied
+        XCTAssertTrue(isApplied)
+
+        try b.repair(id)
+        try b.change("SYNTHETIC-ONE", to: "synthetic-b")
+        try await b.sync()
+        XCTAssertTrue(try b.isIdle)
+        let saved = try await onServer(id, for: b)
+        XCTAssertEqual(saved?.writerAdmission, try b.admission)
+    }
+
     /// Its statement comes after all: the item applies, and nothing is set aside any more.
     func testAnItemWhoseStatementComesLateApplies() async throws {
         let macs = try await library("A", "B"), a = macs[0], b = macs[1], id = Mac.id("late")
@@ -65,6 +97,10 @@ extension SyncPipelineTests {
             let isApplied = await b.coordinator.isApplied
             XCTAssertTrue(isApplied)
         }
+        // A marker that says the same already is not written again.
+        try b.write(#"CREATE TRIGGER "synthetic" BEFORE INSERT ON "sync_set_aside" BEGIN SELECT RAISE(ABORT, 'synthetic'); END"#)
+        try await b.coordinator.refresh()
+        try b.write(#"DROP TRIGGER "synthetic""#)
         server.release(to: "B")
         try await b.coordinator.refresh()
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-LATE = synthetic-value, ask"])

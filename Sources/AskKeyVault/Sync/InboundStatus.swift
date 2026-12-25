@@ -49,7 +49,7 @@ extension Vault {
             status.unreadableItems = try tables.scannedRecords().refused
             status.unreadableHeads = try tables.headClaims().refused
             status.unreadableHolds = try tables.unreadableHolds()
-            status.unreadableDepartureCount = try tables.departureExposures().missingCount
+            status.unreadableDepartureCount = try tables.unreadableDepartureCount()
             return status
         }
     }

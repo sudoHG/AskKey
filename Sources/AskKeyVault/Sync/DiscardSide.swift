@@ -36,8 +36,8 @@ extension VaultStore {
         if isWithdrawn, let send = waiting { waiting = try tables.yieldingDecidedContent(send, of: record) }
         if let waiting, waiting.action == .delete { return SyncDiscard(object: nil, waiting: waiting) }
         if let waiting, waiting.revision != nil {
-            let content = try tables.encodedContent(waiting, record: record)
-            return SyncDiscard(object: try content.map(SyncObjectCoding.storedCredential), waiting: waiting)
+            let content = try tables.encodedContent(waiting, record: record).map(SyncObjectCoding.storedCredential)
+            return SyncDiscard(object: content?.taken(record.payload.permission), waiting: waiting)
         }
         guard var object = try settledContent(tables, record) else { return SyncDiscard(object: nil, waiting: waiting) }
         if let waiting {

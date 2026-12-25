@@ -44,6 +44,25 @@ class SyncDecisionTestCase: SyncConflictTestCase {
         try library.vault.decideSyncHold(hold, choice: choice, renameSuffix: { "(from B \($0))" }, using: .allow)
     }
 
+    /// Nothing takes a decision as its list gave it before what it shows changed.
+    func assertChanged(_ library: SyncPermissionLibrary, _ old: SyncHold, _ message: String = "", file: StaticString = #filePath,
+                       line: UInt = #line) {
+        assertThrows(.changed, message, file: file, line: line) { try library.vault.syncSides(of: old) }
+        assertThrows(.changed, message, file: file, line: line) { try library.vault.revealSyncSides(of: old, using: .allow) }
+        for choice in old.choices {
+            assertThrows(.changed, message, file: file, line: line) { try decideHold(library, old, choice) }
+        }
+    }
+
+    func assertChanged(_ library: SyncPermissionLibrary, _ old: SyncConflict, _ message: String = "", file: StaticString = #filePath,
+                       line: UInt = #line) {
+        assertThrows(.changed, message, file: file, line: line) { try library.vault.syncSides(of: old) }
+        assertThrows(.changed, message, file: file, line: line) { try library.vault.revealSyncSides(of: old, using: .allow) }
+        for choice in old.choices {
+            assertThrows(.changed, message, file: file, line: line) { try resolve(library, old, choice) }
+        }
+    }
+
     /// The content of a text credential named `name`, as a writer encodes it once `change` has changed it.
     static func content(_ name: String, _ change: Change = { _ in }) throws -> Data {
         var object = try SyncObjectCoding.storedCredential(try Macs.credential(name))

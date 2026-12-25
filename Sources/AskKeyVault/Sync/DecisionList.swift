@@ -58,10 +58,12 @@ extension SyncTables {
     }
 
     /// The version of the original `record` that a branch of it is decided against: this Mac's newest. Without a library, the
-    /// deletion that a Discard queued stands for it too, by the base it was to be built on, because nothing builds it.
+    /// deletion or the edit that a Discard queued stands for it too, by the base it was to be built on, because nothing
+    /// builds it.
     func branchCounterpart(of record: SyncItemRecord) throws -> SyncVersionReference? {
         if let own = try ownVersion(record) { return SyncVersionReference(own) }
-        guard try !isBound(), let pending = try pendingIntent(record.itemID)?.value, pending.action == .delete else { return nil }
+        guard try !isBound(), let pending = try pendingIntent(record.itemID)?.value,
+              pending.action == .delete || pending.revision != nil else { return nil }
         return pending.base
     }
 

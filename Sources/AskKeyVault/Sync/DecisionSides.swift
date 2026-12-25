@@ -119,6 +119,11 @@ extension Vault {
                 mine = try store.syncRowContent(tables, sides.record)
                 if let state { mine?.permission = state.synced }
             }
+            // One that is shown here alone can still be edited, without a library too, where only its row has the edit.
+            if sides.isLocalOnly, let waiting = mine, var row = try store.syncRowContent(tables, sides.record) {
+                (row.permission, row.expiresAt, row.deletedAt) = (waiting.permission, waiting.expiresAt, waiting.deletedAt)
+                mine = row
+            }
             // A side that no other Mac holds stays as it waits, with the permission it already has.
             let staysUnsent = sides.isReady && sides.resolves == nil
             mine = staysUnsent ? mine?.taken(state) : mine?.keptHere(state, allowRemote: allowRemote)
@@ -135,7 +140,7 @@ extension Vault {
                 throw SyncResolutionError.notOpen
             }
             guard open.hold.token == hold.token else { throw SyncResolutionError.changed }
-            guard hold.kind != .cleanup else { return nil }
+            guard open.hold.kind != .cleanup else { return nil }
             guard try !tables.isBehindWithdrawal(open.held.version) else { throw SyncResolutionError.notReady }
             let version = open.held.version
             let record = try (version.kind == .branch ? version.originID : version.itemID).flatMap { try tables.itemRecord($0) }
@@ -144,7 +149,7 @@ extension Vault {
             // One that a reader would refuse is only shown, and Keep is not offered for it.
             var theirs = version.contentFormat == SyncItemVersion.contentFormat
                 ? try SyncObjectCoding.storedCredential(version.content) : nil
-            if hold.kind == .branch {
+            if open.hold.kind == .branch {
                 theirs = theirs?.taken(state)
             } else {
                 let change = try tables.waitingSend(record).flatMap { tables.foldedChange($0, keeping: version.digest) }

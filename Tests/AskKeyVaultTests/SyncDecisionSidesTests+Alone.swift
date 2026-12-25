@@ -109,6 +109,46 @@ extension SyncDecisionSidesTests {
         })
     }
 
+    /// A branch of a credential whose only version a Discard gave up, for this Mac's edit of it, and that edit was never sent.
+    /// This Mac's side is the edit.
+    func testABranchOfACredentialThatADiscardLeftEditedIsDecidedWithoutALibrary() async throws {
+        func prepare(_ library: Library, _ macs: Macs, writer: String) async throws {
+            let item = Macs.id("left edited")
+            XCTAssertEqual(try receive(library, macs, try macs.item("B", item, ["B": 1], content: Macs.credential("SYNTHETIC-EDITED"))), [.applied])
+            try edit(library, credentialID(library, item), "SYNTHETIC-EDITED")
+            try await macs.remove("B", by: "A")
+            if writer == "C" { try await macs.remove("C", by: "A") }
+            try depart(library, macs)
+            XCTAssertEqual(try receive(library, macs, try macs.item(writer, Macs.id("branch"), [writer: 1], kind: .branch, origin: item,
+                                                                    content: Macs.credential("SYNTHETIC-EDITED", value: "synthetic-branch"))),
+                           [writer == "C" ? .held : .conflict])
+            try decideHold(library, try XCTUnwrap(library.vault.syncHolds().first { $0.itemID == item }), .discard)
+        }
+        func assertDecided(_ library: Library, takesBranch: Bool, _ message: String) throws {
+            let values = try library.vault.listTextCredentials().map { try self.value(library, $0.id) }
+            XCTAssertEqual(values, [takesBranch ? "synthetic-branch" : "synthetic-local"], message)
+        }
+        try await afterEachEnding([SyncResolutionChoice.keepThisMacs, .keepTheOthers], { try await prepare($0, $1, writer: "A") }, { library, choice, message in
+            let shown = try self.conflict(library)
+            XCTAssertNil(shown.waitsFor, message)
+            XCTAssertEqual(shown.kind, .edit, message)
+            let sides = try library.vault.revealSyncSides(of: shown, using: .allow)
+            XCTAssertEqual([sides.thisMac?.value, sides.other?.value], ["synthetic-local", "synthetic-branch"], message)
+            try self.resolve(library, shown, choice)
+            try assertDecided(library, takesBranch: choice == .keepTheOthers, message)
+        })
+        try await afterEachEnding([SyncHoldChoice.keep, .discard], { try await prepare($0, $1, writer: "C") }, { library, choice, message in
+            let shown = try self.hold(library)
+            XCTAssertNil(shown.waitsFor, message)
+            XCTAssertEqual(shown.choices, [.keep, .discard], message)
+            XCTAssertFalse(shown.discardDeletes, message)
+            let sides = try XCTUnwrap(library.vault.revealSyncSides(of: shown, using: .allow))
+            XCTAssertEqual([sides.thisMac?.value, sides.other?.value], ["synthetic-local", "synthetic-branch"], message)
+            try self.decideHold(library, shown, choice)
+            try assertDecided(library, takesBranch: choice == .keep, message)
+        })
+    }
+
     /// A branch of a credential whose only version a Discard has deleted, and that deletion was never sent. This Mac's side is
     /// the deletion.
     func testABranchOfADiscardedCredentialIsDecidedWithoutALibrary() async throws {

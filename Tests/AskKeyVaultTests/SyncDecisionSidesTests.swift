@@ -6,7 +6,8 @@ import XCTest
 
 /// What the person sees before a decision (credential-sync spec → Conflicts, collisions and holds): both sides, what differs,
 /// and what the credential and the other Mac are called. That a Discard publishes the side shown is in
-/// `SyncDecisionSidesTests+Discard.swift`, what no longer waits without a library in `SyncDecisionSidesTests+Alone.swift`.
+/// `SyncDecisionSidesTests+Discard.swift`, what makes a decision an old one in `SyncDecisionSidesTests+Changed.swift`, and what
+/// no longer waits without a library in `SyncDecisionSidesTests+Alone.swift`.
 /// Synthetic values only.
 final class SyncDecisionSidesTests: SyncDecisionTestCase {
     private static let file = CredentialComponentValue.file(filename: "synthetic.txt", bytes: Data("synthetic-bytes".utf8))
