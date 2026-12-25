@@ -54,9 +54,10 @@ extension SyncSettingsViewModel {
 
     /// What the group shows beside the members. Whatever has no flow yet is not among the flows, and no button is drawn for it.
     var libraryValues: SyncLibraryValues {
-        SyncLibraryValues(flows: flows == nil ? [.eraseLocalData, .remove, .leave] : [.eraseLocalData, .remove, .leave, .recoveryKey],
-                          recoveryKey: currentRecoveryKey,
-                          offersRecoveryKey: offersRecoveryKey, removals: removals, departures: departures, question: question)
+        let connected: Set<SyncGroupFlow> = [.eraseLocalData, .remove, .leave, .startOver, .deleteLibrary]
+        return SyncLibraryValues(flows: flows == nil ? connected : connected.union([.recoveryKey]), recoveryKey: currentRecoveryKey,
+                                 offersRecoveryKey: offersRecoveryKey, removals: removals, departures: departures,
+                                 undecidedCount: undecidedCount, question: question)
     }
 
     /// The one that the last status has. After a statement that is a moment old.
@@ -112,7 +113,7 @@ extension SyncSettingsViewModel {
     }
 
     /// There is one at a time.
-    private var question: SyncQuestion? { keyQuestion ?? leaveQuestion ?? departureAnswer.map(SyncQuestion.init) }
+    private var question: SyncQuestion? { keyQuestion ?? leaveQuestion ?? libraryQuestion ?? departureAnswer.map(SyncQuestion.init) }
 
     private var keyQuestion: SyncQuestion? {
         guard let step = recoveryKeyStep, step.isQuestion else { return nil }
@@ -127,6 +128,7 @@ extension SyncSettingsViewModel {
         guard sheet == nil, joinSheet == nil, removeSheet == nil, recoveryKeyStage == nil, question?.isActing != true else { return false }
         closeRecoveryKey()
         cancelLeave()
+        closeLibraryQuestion()
         departureAnswer = nil
         return true
     }
@@ -207,14 +209,16 @@ extension SyncSettingsViewModel {
         case .replaceRecoveryKey: if let key { open(.replace(key)) }
         case .removeRecoveryKey: if let key { open(.remove(key)) }
         case .declineRecoveryKey: Task { await declineRecoveryKey() }
-        case .cancel: if keyQuestion != nil { closeRecoveryKey() } else { cancelLeave() }
-        case .confirm: if keyQuestion != nil { proceed() } else { confirmLeave() }
+        case .startOver: askToStartOver()
+        case .deleteLibrary: askToDeleteLibrary()
+        case .cancel: if keyQuestion != nil { closeRecoveryKey() } else if libraryQuestion != nil { closeLibraryQuestion() } else { cancelLeave() }
+        case .confirm: if keyQuestion != nil { proceed() } else if libraryQuestion != nil { confirmLibraryQuestion() } else { confirmLeave() }
         case .remove(let mac): removeMac(mac)
         case .leave: leaveSync()
         case .leaveAnyway: leaveWithoutUnsent()
         case .leaveHereOnly: endSyncHere()
         case .answerDeparture(let mac, let exposure): answerDeparture(mac, exposure)
-        case .restore, .eraseLocalData, .startOver, .deleteLibrary, .keepOldLibrary, .deleteOldLibrary: break
+        case .restore, .eraseLocalData, .keepOldLibrary, .deleteOldLibrary: break
         }
     }
 

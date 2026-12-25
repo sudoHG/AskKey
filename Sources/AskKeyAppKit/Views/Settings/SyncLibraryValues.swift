@@ -70,6 +70,8 @@ struct SyncQuestion: Equatable {
     var isRunning = false
     /// What the last answer came to.
     var failure: SyncFailure?
+    /// Nothing has begun yet, so **Cancel** still calls it off.
+    var isAuthenticating = false
 
     /// What the person has answered has not ended. Nor has a Leave that still sends or did not get through: it goes out before
     /// whatever this Mac says next.

@@ -15,6 +15,7 @@ extension SyncFailure {
         case let error as SyncUnavailable: self.init(error.state)
         case let obstacle as SyncRemovalObstacle: self.init(obstacle)
         case let obstacle as SyncLeaveObstacle: self.init(obstacle)
+        case let obstacle as SyncLibraryObstacle: self.init(obstacle)
         case SyncStorageError.rowRefused, SyncStorageError.keychainValueRefused, SyncStorageError.writerMarkRegression:
             self = .refused(.unreadable)
         case DeviceIdentityError.authenticationCancelled: self = .authenticationCancelled
@@ -58,6 +59,15 @@ extension SyncFailure {
         case .cannotGoOn(.counterMarkRefused), .cannotGoOn(.unreadable): self = .refused(.unreadable)
         case .unavailable(let state): self.init(state)
         case .headNotSaved: self = .other
+        case .failed(let error): self.init(error)
+        }
+    }
+
+    private init?(_ obstacle: SyncLibraryObstacle) {
+        switch obstacle {
+        // The group shows the library again.
+        case .notGone: return nil
+        case .unavailable(let state): self.init(state)
         case .failed(let error): self.init(error)
         }
     }

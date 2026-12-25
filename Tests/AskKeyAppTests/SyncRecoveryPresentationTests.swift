@@ -314,7 +314,7 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
                 }
             }
             let running = buttons(values(isRunning: true)), open = buttons(values(isRunning: false))
-            // A Leave and the removal of the key can be called off while they run.
+            // A Leave and the removal of the key can be called off while they run, the others only while the system asks.
             let canCallOff = switch subject {
             case .leave, .removeRecoveryKey: true
             default: false
@@ -343,6 +343,16 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
         let leaving = buttons(States.waiting(.noAccount, .init(subject: .leave(.asked), isRunning: true)))
         XCTAssertEqual(leaving.map(\.isEnabled), [false, true, false])
         XCTAssertEqual(leaving.filter(\.hasSpinner).map(\.identifier), ["confirm-question"])
+    }
+
+    /// Nothing has begun while the system asks, so **Cancel** is the one button that is on.
+    func testAStartOverAndADeletionAreCalledOffWhileTheSystemAsks() {
+        let subjects: [(SyncQuestion.Subject, SyncStatus)] = [(.startOver, States.gone), (.deleteLibrary, Base.status())]
+        for (subject, status) in subjects {
+            let asking = buttons(States.asking(subject, isRunning: true, status: status) { $0.question?.isAuthenticating = true })
+            XCTAssertEqual(asking.filter(\.isEnabled).map(\.identifier), ["cancel-question"], "\(subject)")
+            XCTAssertEqual(asking.filter(\.hasSpinner).map(\.identifier), ["confirm-question"], "\(subject)")
+        }
     }
 
     /// Its flow goes on while iCloud is checked or a status is read, so its question neither goes nor comes back.

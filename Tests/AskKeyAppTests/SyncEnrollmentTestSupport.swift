@@ -46,6 +46,15 @@ final class SyncTestEnrollment {
         joinerSide = try XCTUnwrap(joiner.devices.syncPairing)
     }
 
+    /// The same with the link that the member's own flow shows.
+    init(_ member: SyncServicesMac, _ joiner: SyncServicesMac, memberSide: SyncEnrollmentPairing, opening open: (String) async throws -> Void)
+        async throws {
+        guard case .showingLink(let link) = memberSide.phase else { throw DeviceMessengerError.notAwaitingConfirmation }
+        (self.member, self.joiner, self.memberSide, self.link) = (member, joiner, memberSide, link)
+        try await open(link.text)
+        joinerSide = try XCTUnwrap(joiner.devices.syncPairing)
+    }
+
     private static func begin(_ link: SyncEnrollmentLink, _ joiner: SyncServicesMac, isJoin: Bool) async throws -> SyncEnrollmentPairing {
         if isJoin {
             try await joiner.join.join(linkText: link.text)

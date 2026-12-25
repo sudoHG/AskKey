@@ -7,7 +7,7 @@ import XCTest
 
 /// A founding that no Add belongs to, as the group shows it, and a Mac that is still on the list.
 extension SyncSettingsViewModelTests {
-    private static func founding(isRunning: Bool = false, _ stop: SyncStop? = nil) -> SyncBegun {
+    static func founding(isRunning: Bool = false, _ stop: SyncStop? = nil) -> SyncBegun {
         SyncBegun(step: .founding(isRunning: isRunning), stop: stop)
     }
 
@@ -147,6 +147,26 @@ extension SyncSettingsViewModelTests {
         XCTAssertEqual(page.values.begun, Self.founding())
         XCTAssertFalse(a.isRunning)
         XCTAssertEqual(a.prompts, prompts)
+    }
+
+    /// The end of the page closes the system's prompt, as **Cancel** does there, also if the system says yes at that moment.
+    func testThePageClosesWhileAFoundingAsks() async throws {
+        let (a, page) = try await leftByARelaunch()
+        var isCancelled = false
+        a.script.duringAuthentication = {
+            page.model.pageClosed()
+            isCancelled = Task.isCancelled
+        }
+        await page.model.continueBegun()
+        XCTAssertTrue(isCancelled)
+        a.script.duringAuthentication = nil
+        page.model.pageOpened(in: page.window)
+        try await until("it stands, and nothing is said") { page.values.begun == Self.founding() }
+        XCTAssertEqual(server.libraries.count, 1, "the zone was there before")
+        XCTAssertNil(page.window.errorMessage)
+        await page.model.continueBegun()
+        try await until("this Mac is a member") { a.isRunning && page.values.begun == nil }
+        XCTAssertEqual(a.prompts, 2)
     }
 
     func testAFoundingIsGivenUp() async throws {

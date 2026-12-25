@@ -36,6 +36,8 @@ final class SyncStartOver {
     @ObservationIgnored private var isGivingUp = false
     /// The consent to the Found, until the library is founded or the person closes this.
     @ObservationIgnored private var grant: SyncSignatureGrant?
+    /// The system's prompt, while it is open.
+    @ObservationIgnored private var prompt: Task<SyncSignatureGrant, any Error>?
     /// Counts the runs, because one that the person gave up says nothing any more.
     @ObservationIgnored private var runs = 0
 
@@ -94,6 +96,9 @@ final class SyncStartOver {
         }
     }
 
+    /// Closes the system's prompt, as its own **Cancel** does. Whatever comes after the prompt goes on.
+    func cancelPrompt() { prompt?.cancel() }
+
     /// The person has read how it ended, or closes this while it waits.
     func dismiss() {
         guard state != .founding else { return }
@@ -126,8 +131,20 @@ final class SyncStartOver {
     @discardableResult
     private func authorize(_ founding: SyncFounding) async throws -> SyncSignatureGrant {
         endConsent()
-        let grant = try await SyncSignatureAuthorization(vault: vault, authenticate: environment.authenticate)
-            .grant([founding.operation], in: founding.libraryID, reason: ManagementAuthenticationAction.startSyncedLibrary.reasonKey)
+        let authorization = SyncSignatureAuthorization(vault: vault, authenticate: environment.authenticate)
+        // A task of its own, because the one that waits for it goes on to CloudKit.
+        let prompt = Task {
+            try await authorization.grant([founding.operation], in: founding.libraryID,
+                                          reason: ManagementAuthenticationAction.startSyncedLibrary.reasonKey)
+        }
+        self.prompt = prompt
+        defer { self.prompt = nil }
+        let result = await prompt.result
+        guard !prompt.isCancelled else {
+            (try? result.get())?.end()
+            throw DeviceIdentityError.authenticationCancelled
+        }
+        let grant = try result.get()
         self.grant = grant
         return grant
     }

@@ -67,7 +67,7 @@ enum SyncRecoveryScreenStates {
 
     /// The group with only the buttons that the model has connected.
     private static func connected() -> [(name: String, values: SyncSettingsValues)] {
-        let flows: Set<SyncGroupFlow> = [.eraseLocalData, .remove, .recoveryKey, .leave]
+        let flows: Set<SyncGroupFlow> = [.eraseLocalData, .remove, .recoveryKey, .leave, .startOver, .deleteLibrary]
         func only(_ values: SyncSettingsValues) -> SyncSettingsValues {
             var values = values
             values.library?.flows = flows
@@ -128,7 +128,11 @@ enum SyncRecoveryScreenStates {
             ("Start Over", asking(.startOver, status: gone)),
             ("Start Over, 1 undecided", asking(.startOver, status: gone) { $0.undecidedCount = 1 }),
             ("Start Over, 3 undecided", asking(.startOver, status: gone) { $0.undecidedCount = 3 }),
-            ("starting over", asking(.startOver, isRunning: true, status: gone) { $0.undecidedCount = 3 }),
+            // From then on its founding has a row of its own.
+            ("Start Over, the system asks", asking(.startOver, isRunning: true, status: gone) {
+                $0.undecidedCount = 3
+                $0.question?.isAuthenticating = true
+            }),
             ("Start Over failed", asking(.startOver, failure: .stopped(.iCloud), status: gone)),
             ("library gone, Leave", asking(.leave(.asked), status: gone)),
             ("another account", waiting(.accountChanged)),
@@ -195,6 +199,7 @@ enum SyncRecoveryScreenStates {
             ("Leave failed", asking(.leave(.failed), failure: .stopped(.notResponding))),
             ("Leave failed, tried again", asking(.leave(.asked), isRunning: true)),
             ("delete the library", asking(.deleteLibrary)),
+            ("delete the library, the system asks", asking(.deleteLibrary, isRunning: true) { $0.question?.isAuthenticating = true }),
             ("deleting the library", asking(.deleteLibrary, isRunning: true)),
             ("library not deleted", asking(.deleteLibrary, failure: .refused(.device(.iCloudUnavailable)))),
             ("storage full", member(Base.status { ($0.isOverQuota, $0.waitingCount) = (true, 1) })),

@@ -783,9 +783,11 @@ The sentence on undecided changes is left out without any. An open Join sheet go
 |---|---|---|---|
 | Recovery key | It ends. If the chain has the statement, a new key shows as not saved, and a removed one is gone. | the same | the same |
 | Remove | goes on | goes on | goes on, once its statement was stored |
-| Remove with **Replace…** | It ends, as for the recovery key. | the same | the same |
+| Remove with **Replace…** | It ends, as for the recovery key. | the same | The same, and the Mac's row says so until **Remove…** is pressed again. |
 | Leave | It ends where the person is asked something: about changes that were not sent, or after it stopped. Otherwise it goes on, and what it then has to ask waits for the next visit. | It ends. | Nothing of it is sent again. |
 | Founding | goes on | It goes on until its next step that needs the session, the Found or the one that makes this Mac a member. Then it stands, with **Continue**. | It stands, with **Continue**. |
+| Start Over | It ends, until its founding stands. Then it is a founding. | the same | a founding, with **Continue** |
+| Delete | It goes on once the system has authenticated the person. | The same, unless it still waits for its turn: then nothing is deleted. | The next fetch says what became of it. |
 
 While the system still asks, the end of the page is **Cancel** in every row.
 

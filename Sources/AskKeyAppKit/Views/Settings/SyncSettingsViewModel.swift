@@ -30,6 +30,7 @@ final class SyncSettingsViewModel {
         /// Where each Remove and a Leave stand.
         let removals: [SyncDigest: SyncRemovalState]
         let leaving: SyncLeavingState
+        let deletion: SyncLibraryDeletionState
         let isManaging: Bool
         let canJoin: Bool?
     }
@@ -76,10 +77,10 @@ final class SyncSettingsViewModel {
     /// What the person has pressed for a Leave, and the last answer about a Mac that left (`SyncSettingsViewModel+Leave.swift`).
     var leaveStep: LeaveStep?
     var departureAnswer: DepartureAnswer?
+    /// What the person has pressed for a Start Over or a deletion of the library (`SyncSettingsViewModel+Library.swift`).
+    var libraryStep: LibraryStep?
     /// The state in which the person has confirmed a new recovery key. It still calls that one unsaved.
     var confirmedIn: SyncServicesState?
-    /// The system asks for the consent to a founding (`SyncSettingsViewModel+Founding.swift`). Its cancellation closes the prompt.
-    @ObservationIgnored var foundingPrompt: Task<SyncSignatureGrant, any Error>?
 
     /// As last read. What was read before stays until the next read has returned.
     private var reading: Reading?
@@ -191,7 +192,9 @@ final class SyncSettingsViewModel {
         leaveJoinSheet()
         closeRemoveSheet()
         leaveTheLeave()
-        foundingPrompt?.cancel()
+        closeLibraryQuestion()
+        // The founding that the group shows asks too.
+        startOver?.cancelPrompt()
         departureAnswer = nil
         join.isWatched = false
     }
@@ -203,7 +206,7 @@ final class SyncSettingsViewModel {
             Sources(state: state, enrollment: enrollment.state, phase: enrollment.pairing?.phase, join: join.state,
                     joinStage: joinValues?.stage, recoveryKey: recoveryKeyStep?.flow?.phase, offersRecoveryKey: offersRecoveryKey,
                     removals: devices.coordinator.syncRemoval?.states ?? [:], leaving: leavingState,
-                    isManaging: window?.hasManagementSession == true, canJoin: canJoinNow)
+                    deletion: deletionState, isManaging: window?.hasManagementSession == true, canJoin: canJoinNow)
         } onChange: { [weak self] in
             Task { @MainActor in self?.follow(visit) }
         }
@@ -216,8 +219,10 @@ final class SyncSettingsViewModel {
         if now.isManaging { settleRecoveryKey() } else { closeRemoveSheet() }
         if now.isManaging { settleLeave(after: before?.leaving) } else {
             cancelLeave()
-            foundingPrompt?.cancel()
+            startOver?.cancelPrompt()
         }
+        // A deletion goes on without the session, and what it came to after its end is still to be read.
+        if now.isManaging { settleLibraryQuestion() } else if before?.isManaging == true { closeLibraryQuestion() }
         // It asks more often while the person sees it wait, and reads an old plan anew when they open it.
         let isWatched = switch joining {
         case .waiting?: true

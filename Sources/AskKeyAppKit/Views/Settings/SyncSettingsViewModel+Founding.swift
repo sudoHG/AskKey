@@ -2,7 +2,8 @@ import AskKeyVault
 import Foundation
 
 /// A founding that no Add belongs to (credential-sync spec → State machines → Founding): a cancelled Add whose Found got
-/// through leaves one, and so do Start Over and a restore. It goes on only with the person there.
+/// through leaves one, and so do Start Over and a restore. It goes on only with the person there, through `SyncStartOver`,
+/// which still has their consent if it stopped in this run of the App.
 extension SyncSettingsViewModel {
     /// Nil unless one stands, or while an Add or a join has the row.
     var founding: SyncBegun? {
@@ -19,30 +20,16 @@ extension SyncSettingsViewModel {
     /// **Continue** of what the group shows as begun.
     func continueBegun() async {
         guard showsFounding else { return await continueAdd() }
-        guard mayOpen(), hasSession() else { return }
-        await act(.continueFounding) { await carryFoundingOn() }
+        guard mayOpen(), hasSession(), let startOver else { return }
+        await act(.continueFounding) { await startOver.proceed() }
     }
 
     /// **Cancel**. If CloudKit has the library already, the founding goes on.
     func cancelFounding() async {
-        guard mayOpen(), hasSession() else { return }
+        guard mayOpen(), hasSession(), let startOver else { return }
         await act(.continueFounding) {
             // Without an answer it stays, and the row says why.
-            if (try? await sync.endFounding()) == false { await carryFoundingOn() }
-        }
-    }
-
-    /// What stops it, `foundingProgress` keeps for the row.
-    private func carryFoundingOn() async {
-        let authorization = SyncSignatureAuthorization(vault: sync.vault, authenticate: devices.coordinator.environment.authenticate)
-        try? await sync.resumeFounding { founding in
-            let prompt = Task {
-                try await authorization.grant([founding.operation], in: founding.libraryID,
-                                              reason: ManagementAuthenticationAction.startSyncedLibrary.reasonKey)
-            }
-            foundingPrompt = prompt
-            defer { foundingPrompt = nil }
-            return try await prompt.value
+            if (try? await startOver.giveUp()) == false { await startOver.proceed() }
         }
     }
 }

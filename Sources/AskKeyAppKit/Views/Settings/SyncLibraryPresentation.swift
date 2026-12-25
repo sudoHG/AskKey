@@ -260,11 +260,11 @@ struct SyncLibraryPresentation {
 
     // MARK: Questions
 
-    /// A Leave and the removal of the key can be called off at any time, the others until they run.
+    /// A Leave and the removal of the key can be called off at any time, the others until the system has authenticated the person.
     private func cancel(hasSpinner: Bool = false) -> SyncGroupButton {
         let isEnabled = switch library.question?.subject {
         case .leave, .removeRecoveryKey: true
-        default: !values.isActing
+        default: !values.isActing || library.question?.isAuthenticating == true
         }
         return SyncGroupButton(title: "Cancel", "cancel-question", .cancel, isEnabled: isEnabled, hasSpinner: hasSpinner)
     }
