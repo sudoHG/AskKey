@@ -248,29 +248,35 @@ final class SyncRepairTests: SyncCoordinatorTestCase {
 
     // MARK: With this Mac's own changes
 
-    /// A credential that is edited between the fetch that shows the damage and the send goes itself, once, and is no repair.
-    func testAChangeAfterTheFetchTakesThePlaceOfTheRepair() async throws {
+    /// A credential whose repair is due is edited between two turns. Its new version goes, once, and nothing that an earlier
+    /// repair left takes it for one.
+    func testAChangeBetweenTwoTurnsTakesThePlaceOfTheRepair() async throws {
         for how in Damage.allCases {
             try await startOver()
             let subject = try await subject("A", "B"), a = subject.macs[0]
             damage(subject, how)
+            try await a.sync()
+            XCTAssertEqual(subject.sends, [1, 0], "\(how)")
+            a.clock.advance(by: 3_600)
+            damage(subject, how)
+            // A statement goes first, in a turn of its own.
+            let statement = try await a.pass.chain.path[0].recordName
+            server.deleteRecord(named: statement.text, in: Mac.libraryID)
             try await a.coordinator.refresh()
             var status = try await a.status
-            XCTAssertEqual([status.repairCount, status.waitingCount], [1, 0], "\(how)")
-            // The repair is known by now, and rests with everything else.
-            a.transport.failNext(.send, with: .rateLimited(retryAfter: 30))
-            try a.create("SYNTHETIC-OTHER", permission: .hidden)
-            try await a.send()
-            try a.change(Self.one, to: "synthetic-third")
-            a.clock.advance(by: 31)
+            XCTAssertEqual([status.repairCount, status.waitingCount], [2, 0], "\(how)")
             subject.logs[0].clear()
+            _ = try await a.coordinator.sendBatch()
+            XCTAssertEqual(subject.logs[0].batches.map { $0.saves.map(\.name) }, [[statement]], "\(how)")
+            try a.change(Self.one, to: "synthetic-third")
             try await a.send()
             XCTAssertEqual(subject.sends, [1, 0], "\(how)")
-            let there = try await onServer(subject.id, for: a)
-            XCTAssertNotEqual(there?.digest, subject.digest, "\(how)")
             status = try await a.status
             XCTAssertEqual([status.repairCount, status.waitingCount], [0, 0], "\(how)")
-            try await assertSame(subject.macs, ["\(Self.one) = synthetic-third, ask", "SYNTHETIC-OTHER = synthetic-value, hidden"])
+            a.clock.advance(by: 3_600)
+            try await a.sync()
+            XCTAssertEqual(subject.sends, [1, 0], "\(how)")
+            try await assertSame(subject.macs, ["\(Self.one) = synthetic-third, ask"])
         }
     }
 
@@ -290,5 +296,18 @@ final class SyncRepairTests: SyncCoordinatorTestCase {
         try await a.sync()
         XCTAssertEqual(log.items, [[hidden, gone, .item(new), damaged]])
         try await assertSame(macs)
+    }
+
+    /// The same for a version of this Mac's that has given way to something once.
+    func testARepairGoesAfterAVersionThatGaveWay() {
+        func send(_ name: String, restricts: Bool = false, isRepair: Bool = false) -> SyncQueuedSend {
+            SyncQueuedSend(itemID: Mac.id(name), digest: Mac.digest(name), byteCount: 10, restricts: restricts, restrictionOnly: false,
+                           target: .new, isRepair: isRepair)
+        }
+        let own = send("own"), gaveWay = send("gave way"), repair = send("repair", isRepair: true)
+        let deletion = send("deletion", restricts: true, isRepair: true)
+        var state = SyncSendState()
+        state.leaveUnanswered(gaveWay, .cancelled, hasYielded: true, at: Date())
+        XCTAssertEqual(state.ordered([gaveWay, own, repair, deletion]), [deletion, own, gaveWay, repair])
     }
 }

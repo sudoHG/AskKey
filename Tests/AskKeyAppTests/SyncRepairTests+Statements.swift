@@ -123,6 +123,40 @@ extension SyncRepairTests {
         }
     }
 
+    /// It comes before everything that this Mac has to send, but for a restriction and what goes in one batch with that.
+    func testAStatementGoesBeforeAllButARestriction() async throws {
+        for hides in [false, true] {
+            try await startOver()
+            let (macs, logs, statements) = try await chain(), a = macs[0], statement = statements[1].recordName
+            let one = SyncRecordName.item(try a.item(Self.one)), two = SyncRecordName.item(try a.create("SYNTHETIC-TWO"))
+            try await assertSame(macs)
+            logs[0].clear()
+            server.deleteRecord(named: statement.text, in: Mac.libraryID)
+            if hides { try a.set(Self.one, .hidden) }
+            try a.change("SYNTHETIC-TWO", to: "synthetic-second")
+            try await a.sync()
+            XCTAssertEqual(saves(logs[0]), hides ? [[one, two], [statement]] : [[statement], [two]])
+            try await assertSame(macs)
+        }
+    }
+
+    /// The damaged record is gone when its repair comes, so the next one creates it.
+    func testAStatementWhoseRecordIsGoneIsCreatedAfterTheHour() async throws {
+        let (macs, logs, statements) = try await chain(), a = macs[0], name = statements[1].recordName, whole = try record(name)
+        var stripped = whole
+        stripped.envelopes = nil
+        insert(stripped)
+        try await a.coordinator.refresh()
+        server.deleteRecord(named: name.text, in: Mac.libraryID)
+        for count in 1...2 {
+            for _ in 0..<2 { try await a.send() }
+            XCTAssertEqual(saves(logs[0]), Array(repeating: [name], count: count))
+            a.clock.advance(by: 3_600)
+        }
+        try await assertSaved(name, as: whole, for: a)
+        try await assertSame(macs)
+    }
+
     /// A read of the whole zone that names all but one statement.
     func testAMissingStatementIsFoundAfterAnExpiredToken() async throws {
         let (macs, logs, statements) = try await chain(), name = statements[1].recordName
@@ -186,6 +220,7 @@ extension SyncRepairTests {
         for _ in 0..<2 { for mac in macs { try await mac.sync() } }
         XCTAssertEqual(logs.map(saves), [[[ofA.recordName]], []])
         XCTAssertFalse(server.records(in: Mac.libraryID).contains { $0.name == ofB.recordName.text })
+        for mac in macs { let count = try await mac.status.repairCount; XCTAssertEqual(count, 0) }
     }
 
     /// The Mac that keeps the recovery envelope saves it again; the others have none to save.
@@ -273,20 +308,22 @@ extension SyncRepairTests {
         }
     }
 
-    /// B never got the envelopes of a statement, so it has nothing to save. A has.
+    /// B joins over a Found that has lost its envelopes. They are none of B's, but it has nothing whole to save. A has.
     func testAMacWhoseOwnCopyIsNotWholeLeavesTheRepairToAnother() async throws {
-        let (macs, logs, _) = try await chain(), statement = try await macs[0].rotate(), whole = try record(statement.recordName)
+        let a = try mac("A"), b = try mac("B")
+        try await a.found()
+        let name = try await a.pass.chain.path[0].recordName, whole = try record(name)
+        try await a.add(b)
         var stripped = whole
         stripped.envelopes = nil
         insert(stripped)
-        for log in logs { log.clear() }
-        try await macs[1].sync()
-        XCTAssertEqual(saves(logs[1]), [])
-        try await macs[0].sync()
-        XCTAssertEqual(saves(logs[0]), [[statement.recordName]])
-        try await assertSaved(statement.recordName, as: whole, for: macs[0])
-        try await assertSame(macs)
-        XCTAssertEqual(saves(logs[1]), [])
+        let before = try record(name)
+        try await b.join(addedBy: a)
+        for _ in 0..<2 { try await b.sync() }
+        XCTAssertEqual(try record(name), before)
+        try await a.sync()
+        try await assertSaved(name, as: whole, for: a)
+        try await assertSame([a, b])
     }
 
     /// What is to be repaired is of one library, and ends with its binding.

@@ -204,6 +204,7 @@ extension SyncRepairTests {
                 a.transport.failNext(.send, with: .timedOut, after: isSaved ? 1 : 0)
                 try await a.send()
                 damage(subject, how)
+                try await a.coordinator.refresh()
                 let status = try await a.status
                 XCTAssertEqual([status.waitingCount, status.repairCount], [1, 0], what)
                 for _ in 0..<3 { try await a.sync() }

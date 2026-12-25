@@ -25,6 +25,9 @@ extension SyncRepairTests {
                 var status = try await a.status
                 XCTAssertEqual([status.repairCount, status.waitingCount, status.repeatedRepairCount], [1, 0, 0], what)
                 a.clock.advance(by: 600)
+                // Nobody has damaged it again.
+                status = try await a.status
+                XCTAssertEqual(status.repeatedRepairCount, 0, what)
                 for _ in 0..<3 {
                     try await a.sync()
                     a.clock.advance(by: 3_600)
@@ -85,6 +88,13 @@ extension SyncRepairTests {
                 try await a.sync()
                 XCTAssertEqual(try inUse(), [2], "saved: \(isSaved)")
                 try await assertSame(macs)
+                // Nothing keeps the second one once the record is under the third.
+                try await a.rotate()
+                try await assertSame(macs)
+                let there = try await onServer(id, for: a)
+                insert(try await a.sealed(try XCTUnwrap(there), epoch: 3))
+                try await assertSame(macs)
+                XCTAssertEqual(try inUse(), [3], "saved: \(isSaved)")
             }
         }
     }
@@ -95,7 +105,9 @@ extension SyncRepairTests {
         damage(subject, .rolledBack)
         try await a.coordinator.refresh()
         damage(subject, .deleted)
+        XCTAssertNotNil(try a.vault.syncServerRecord(itemID: subject.id))
         try await a.send()
+        XCTAssertNil(try a.vault.syncServerRecord(itemID: subject.id))
         XCTAssertEqual(subject.sends, [1, 0])
         try await a.sync()
         XCTAssertEqual(subject.sends, [1, 0])
