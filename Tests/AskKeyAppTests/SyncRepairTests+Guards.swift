@@ -37,7 +37,8 @@ extension SyncRepairTests {
             XCTAssertEqual(status.repairCount, 0, "\(how)")
 
             for mac in [a, b] {
-                try mac.vault.decideSyncHold(try XCTUnwrap(mac.vault.syncHolds().first), choice: .discard, renameSuffix: { "(\($0))" }, using: .accepted)
+                try mac.vault.decideSyncHolds([try XCTUnwrap(mac.vault.syncHolds().first)], choice: .discard,
+                                              renameSuffix: { _, number in "(\(number))" }, using: .accepted)
             }
             try await assertSame([a, b], Self.shown, "\(how)")
         }

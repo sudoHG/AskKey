@@ -106,6 +106,8 @@ struct CredentialManagementView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.windowBackground)
         .environment(\.locale, vault.appLocale)
+        .modifier(SyncWorkspaceUpdates(route: route))
+        .onChange(of: selectedCredentialID) { _, _ in vault.syncDecisions.refresh() }
         .onAppear {
             if !previewMode { vault.reloadCredentials() }
             if let id = previewCredentialDeleteConfirmationID {

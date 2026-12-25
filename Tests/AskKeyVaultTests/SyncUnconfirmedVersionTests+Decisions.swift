@@ -198,8 +198,8 @@ extension SyncUnconfirmedVersionTests {
             let held = try fetched(macs.item("B", item, ["A": 1, "B": 1], content: Macs.credential(Self.name, value: value)))
             try await macs.remove("B", by: "A")
             XCTAssertEqual(try receive(library, macs, held), [.held])
-            try library.vault.decideSyncHold(try XCTUnwrap(library.vault.syncHolds().first), choice: .keep, renameSuffix: { "\($0)" },
-                                             using: .allow)
+            try library.vault.decideSyncHolds([try XCTUnwrap(library.vault.syncHolds().first)], choice: .keep,
+                                              renameSuffix: { _, number in "\(number)" }, using: .allow)
             try assertNothingGoesBefore(library, macs, credentialID(library, item), over: held.version, "\(value.count)")
         }
     }
@@ -218,8 +218,8 @@ extension SyncUnconfirmedVersionTests {
             let held = try fetched(macs.item("B", item, ["A": 1, "B": 1], content: Macs.credential(Self.name, value: "synthetic-b")))
             try await macs.remove("B", by: "A")
             XCTAssertEqual(try receive(library, macs, held), [.held])
-            try library.vault.decideSyncHold(try XCTUnwrap(library.vault.syncHolds().first), choice: choice, renameSuffix: { "\($0)" },
-                                             using: .allow)
+            try library.vault.decideSyncHolds([try XCTUnwrap(library.vault.syncHolds().first)], choice: choice,
+                                              renameSuffix: { _, number in "\(number)" }, using: .allow)
             if choice == .keep { try save(library, id, value: large, .hidden) }
             XCTAssertNil(try intent(library, credential: id).decision, what)
 
@@ -369,8 +369,8 @@ extension SyncUnconfirmedVersionTests {
                                              content: isDeletion ? nil : Macs.credential(Self.name, value: "synthetic-c")))
             try await macs.remove("C", by: "A")
             XCTAssertEqual(try receive(library, macs, held), [.held], what)
-            try library.vault.decideSyncHold(try XCTUnwrap(library.vault.syncHolds().first), choice: .keep, renameSuffix: { "\($0)" },
-                                             using: .allow)
+            try library.vault.decideSyncHolds([try XCTUnwrap(library.vault.syncHolds().first)], choice: .keep,
+                                              renameSuffix: { _, number in "\(number)" }, using: .allow)
             XCTAssertEqual(try intents(library).map(\.resolves), [nil], what)
 
             let built = try build(library, macs)

@@ -56,7 +56,8 @@ extension SyncUnreadableRowTests {
             try withdraw(library, macs)
             XCTAssertEqual(try library.vault.syncHolds(), holds)
             XCTAssertEqual(try withdraw(library, macs), [], "a held row that opens is not written again")
-            try library.vault.decideSyncHold(try XCTUnwrap(holds.first), choice: .discard, renameSuffix: { "\($0)" }, using: .allow)
+            try library.vault.decideSyncHolds([try XCTUnwrap(holds.first)], choice: .discard,
+                                              renameSuffix: { _, number in "\(number)" }, using: .allow)
             // Decided, it is not asked about again.
             try withdraw(library, macs)
             XCTAssertEqual(try library.vault.syncHolds(), [])
@@ -82,7 +83,8 @@ extension SyncUnreadableRowTests {
                 try await macs.remove("B", by: "A")
                 XCTAssertEqual(try receive(library, macs, theirs), [.held])
                 let hold = try XCTUnwrap(library.vault.syncHolds().first { $0.digest == theirs.version.digest })
-                try library.vault.decideSyncHold(hold, choice: .keep, renameSuffix: { "\($0)" }, using: .allow)
+                try library.vault.decideSyncHolds([hold], choice: .keep, renameSuffix: { _, number in "\(number)" },
+                                                  using: .allow)
             } else {
                 XCTAssertEqual(try receive(library, macs, theirs), [.conflict])
             }

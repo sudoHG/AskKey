@@ -17,7 +17,7 @@ extension SyncRecoveryEnvelopeTests {
 
     /// A replaces the key while B rotates. Each keeps the envelope of its own branch, C that from before, and while the fork
     /// is open nobody deletes any. The choice brings every Mac the one of the branch it chose. On B's branch the first key is
-    /// back, which A says is unsaved if nobody has seen it, whatever A has shown and confirmed since.
+    /// back, and A says that it is unsaved, whether somebody has saved it or not: they may have only the later one.
     func testAForkAndTheBranchThatIsChosen() async throws {
         for (takesReplace, isShown) in [(true, true), (false, true), (false, false)] {
             try await startOver()
@@ -55,9 +55,9 @@ extension SyncRecoveryEnvelopeTests {
             }
             let key = try await person.key()
             XCTAssertEqual(key.statement, takesReplace ? ofA.digest : set.digest, what)
-            XCTAssertEqual(key.isUnsaved, !takesReplace && !isShown, what)
+            XCTAssertEqual(key.isUnsaved, !takesReplace, what)
             try await assertRecovery(macs, what, opening: takesReplace ? nil : first)
-            // What A has shown last opens no more than what its own branch had: whoever makes the choice has to say so (T16c).
+            // What A has shown last opens no more than what its own branch had.
             let shown = try opened(by: XCTUnwrap(written))
             XCTAssertNotEqual(written, first, what)
             XCTAssertEqual(shown?.envelopeDigest, ofA.recoveryEnvelope, what)

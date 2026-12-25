@@ -3,7 +3,7 @@ import AskKeyVault
 import Foundation
 
 /// Why a member adds no Mac now, or not this one.
-enum SyncAddRefusal: Error, Equatable, Sendable {
+package enum SyncAddRefusal: Error, Equatable, Sendable {
     /// Another member runs a newer version of the App.
     case needsNewerVersion
     /// The person has to choose a branch first.
@@ -23,7 +23,7 @@ enum SyncAddRefusal: Error, Equatable, Sendable {
 }
 
 /// A Mac that the member has added.
-struct SyncAddedMac: Equatable, Sendable {
+package struct SyncAddedMac: Equatable, Sendable {
     let name: String
     /// What a Remove names.
     let admission: SyncDigest
@@ -124,7 +124,7 @@ extension SyncCoordinator {
                 if let refusal = try refusal(pass, adding: enrollment.joinerCard) { return .refused(refusal) }
                 return stored.isClosed || enrollment.isInLastHour(at: clock.now()) ? .refused(.tooLate) : .ready
             }
-            guard try end(enrollment, turn) else { continue }
+            guard try end(enrollment, turn, added: add.digest) else { continue }
             // Told here, so to nobody else (`finishAppend`).
             if settled?.digest == add.digest { settled = nil }
             return .added(SyncAddedMac(name: enrollment.joinerName, admission: add.digest, offersRemoval: stored.isClosed))
@@ -134,9 +134,9 @@ extension SyncCoordinator {
 
     /// False if a cancel has closed it since it was read.
     @discardableResult
-    private func end(_ enrollment: SyncEnrollment, _ turn: borrowing Turn) throws -> Bool {
+    private func end(_ enrollment: SyncEnrollment, _ turn: borrowing Turn, added: SyncDigest? = nil) throws -> Bool {
         do {
-            try turn.checked { try vault.endSyncEnrollment(enrollment.transcript, from: enrollment.state) }
+            try turn.checked { try vault.endSyncEnrollment(enrollment.transcript, from: enrollment.state, added: added) }
             return true
         } catch is SyncEnrollmentChanged { return false }
     }

@@ -32,7 +32,7 @@ extension SyncUnreadableRowTests {
                 let held = try macs.item("C", kept, ["A": 1, "C": 1], content: Macs.credential("SYNTHETIC-DAMAGED", value: "synthetic-c"))
                 XCTAssertEqual(try receive(library, macs, held), [.held])
                 let hold = try XCTUnwrap(vault.syncHolds().first { $0.digest == held.version.digest })
-                try vault.decideSyncHold(hold, choice: .keep, renameSuffix: { "\($0)" }, using: .allow)
+                try vault.decideSyncHolds([hold], choice: .keep, renameSuffix: { _, number in "\(number)" }, using: .allow)
                 let built = try XCTUnwrap(build(library, macs).first { $0.kind == .branch })
                 XCTAssertEqual(Set(try vault.syncConflicts().map(\.itemID)), [item, other, kept])
                 try breakRow(library, "sync_outbound", "record_name", SyncRecordName.item(built.itemID).text)

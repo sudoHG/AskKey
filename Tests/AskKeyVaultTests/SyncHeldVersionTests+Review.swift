@@ -28,9 +28,8 @@ extension SyncHeldVersionTests {
             let arrived = try XCTUnwrap(holds.first { $0.digest == later.version.digest })
             XCTAssertTrue(applied.isReady)
             XCTAssertFalse(arrived.isReady, "the withdrawn version is decided first")
-            XCTAssertThrowsError(try decide(library, arrived, .discard)) {
-                XCTAssertEqual($0 as? SyncResolutionError, .notReady)
-            }
+            try decide(library, arrived, .discard)
+            XCTAssertEqual(try library.vault.syncHolds(), holds)
             try decide(library, applied, first)
             try decide(library, try onlyHold(library), second)
             let expected = second == .keep ? "synthetic-h" : first == .keep ? "synthetic-w" : "synthetic-a"
@@ -68,8 +67,8 @@ extension SyncHeldVersionTests {
         XCTAssertEqual(try object(edit.first?.content).components.first?.value, .text("synthetic-edit"))
     }
 
-    /// A R1-1: a held cleanup tombstone offers only Discard, which decides it against its branch alone.
-    func testAHeldCleanupOffersOnlyDiscardAndLeavesTheOriginalLive() async throws {
+    /// A cleanup offers only Discard. Even under Keep it closes against its branch alone.
+    func testKeepDiscardsAHeldCleanupAndLeavesTheOriginalLive() async throws {
         let (library, macs) = try await makeMember()
         let item = Macs.id("cleaned origin"), branchID = Macs.id("cleaned branch")
         let origin = try macs.item("A", item, ["A": 3], content: Macs.credential("SYNTHETIC-CLEANED", value: "synthetic-a"))
@@ -84,10 +83,9 @@ extension SyncHeldVersionTests {
         let hold = try onlyHold(library)
         XCTAssertEqual(hold.kind, .cleanup)
         XCTAssertEqual(hold.choices, [.discard])
-        XCTAssertThrowsError(try decide(library, hold, .keep)) {
-            XCTAssertEqual($0 as? SyncResolutionError, .choiceNotOffered)
-        }
-        try decide(library, hold, .discard)
+        try decide(library, hold, .keep)
+        XCTAssertEqual(try library.store.readSyncTables { try $0.heldRow(itemID: branchID, digest: hold.digest)?.arrival.decision },
+                       .discard)
         XCTAssertEqual(try library.vault.syncHolds(), [])
         XCTAssertNil(try stored(library, id).deletedAt, "the original stays live")
         XCTAssertEqual(try value(library, id), "synthetic-a")

@@ -48,12 +48,12 @@ struct BackupImportPreviewContent: View {
                              isWarning: false)
             }
             GroupedList {
-                countRow(appLocalized("Will be added"),
-                         BackupImportCopy.additionSummary(added: plan.additions.count, renamed: plan.renamed.count),
-                         isEmpty: plan.additions.isEmpty)
+                BackupCountRow(title: appLocalized("Will be added"),
+                               value: BackupImportCopy.additionSummary(added: plan.additions.count, renamed: plan.renamed.count),
+                               isEmpty: plan.additions.isEmpty)
                 GroupedListSeparator()
                 let skipped = BackupImportCopy.skippedCount(plan)
-                countRow(appLocalized("Will be skipped"), BackupImportCopy.credentials(skipped), isEmpty: skipped == 0)
+                BackupCountRow(title: appLocalized("Will be skipped"), value: BackupImportCopy.credentials(skipped), isEmpty: skipped == 0)
             }
             BackupNameLists(lists: lists)
             Text(appLocalized("Nothing in this library is deleted or overwritten. Credentials set to Allow arrive as Ask every time, and Hidden ones stay Hidden."))
@@ -91,8 +91,15 @@ struct BackupImportPreviewContent: View {
             BackupNameList(id: "groups", title: appLocalized("New groups:"), names: plan.createdGroups),
         ]).filter { !$0.names.isEmpty }
     }
+}
 
-    private func countRow(_ title: String, _ value: String, isEmpty: Bool) -> some View {
+/// A number of credentials after what becomes of them.
+struct BackupCountRow: View {
+    let title: String
+    let value: String
+    let isEmpty: Bool
+
+    var body: some View {
         HStack {
             Text(title)
                 .font(Theme.Fonts.body)
@@ -124,9 +131,10 @@ struct BackupImportResultContent: View {
     }
 }
 
-struct BackupNameList: Identifiable {
+struct BackupNameList: Identifiable, Equatable {
     let id: String
-    let title: String
+    /// Nil where the names follow a sentence of their own.
+    let title: String?
     let names: [String]
 }
 
@@ -134,12 +142,21 @@ struct BackupNameList: Identifiable {
 /// sheet stays within the window.
 struct BackupNameLists: View {
     let lists: [BackupNameList]
+    /// The list grows with its names up to the height from which they scroll. Otherwise it has that height at once.
+    var hugsContent = false
     private static let unscrolledRowLimit = 6
 
     var body: some View {
         if lists.map(\.names.count).reduce(0, +) > Self.unscrolledRowLimit {
-            ScrollView { content }
-                .frame(height: BackupSheetMetrics.listMaxHeight)
+            if hugsContent {
+                ScrollView { content }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: BackupSheetMetrics.listMaxHeight)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ScrollView { content }
+                    .frame(height: BackupSheetMetrics.listMaxHeight)
+            }
         } else if !lists.isEmpty {
             content
         }
@@ -149,10 +166,12 @@ struct BackupNameLists: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.md) {
             ForEach(lists) { list in
                 VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                    Text(list.title)
-                        .font(Theme.Fonts.secondary.weight(.semibold))
-                        .foregroundStyle(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if let title = list.title {
+                        Text(title)
+                            .font(Theme.Fonts.secondary.weight(.semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     ForEach(Array(list.names.enumerated()), id: \.offset) { _, name in
                         Text(name)
                             .font(Theme.Fonts.body)

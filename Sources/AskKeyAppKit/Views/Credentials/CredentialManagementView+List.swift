@@ -255,11 +255,13 @@ extension CredentialManagementView {
             Button(appLocalized("Edit")) {
                 route = .editor(template: .custom, credentialID: credential.id)
             }
+            .disabled(!vault.syncDecisions.decisions.allowsEditing(credential.id))
             .accessibilityIdentifier("credential-list-edit-\(credential.id)")
             Button(appLocalized("Delete"), role: .destructive) {
                 selectedCredentialID = credential.id
                 deletingCredential = credential
             }
+            .disabled(!vault.syncDecisions.decisions.allowsDeleting(credential.id))
             .accessibilityIdentifier("credential-list-delete-\(credential.id)")
         }
     }

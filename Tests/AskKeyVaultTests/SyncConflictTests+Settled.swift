@@ -161,8 +161,8 @@ extension SyncConflictTests {
         XCTAssertNil(try library.state(id).restricted)
         try await macs.remove("B", by: "A")
         try library.vault.withdrawSyncVersions(context: macs.context(excluded: try library.vault.syncHeldDigests(), here: "Here"))
-        try library.vault.decideSyncHold(try XCTUnwrap(try library.vault.syncHolds().first), choice: .discard,
-                                         renameSuffix: { "(from B \($0))" }, using: .allow)
+        try library.vault.decideSyncHolds([try XCTUnwrap(try library.vault.syncHolds().first)], choice: .discard,
+                                          renameSuffix: { _, number in "(from B \(number))" }, using: .allow)
         XCTAssertEqual(try library.state(id).restricted, .ask)
         XCTAssertNil(try record(library, item)?.payload.restrictedBy)
     }

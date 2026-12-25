@@ -226,6 +226,8 @@ extension SyncTables {
         if case .appending = enrollment.state { return try deleteState(.enrollment) }
         guard enrollment.state != .pendingMerge, binding.admission == nil || libraryIsGone else { throw SyncEnrollmentChanged() }
         if case .cancelled = enrollment.state { return try endJoin(binding, as: nil) }
+        var binding = binding
+        binding.declinedBy = enrollment.memberName
         try endJoin(binding, as: .notAdded)
     }
 
@@ -270,8 +272,13 @@ extension Vault {
 
     /// This side has nothing more to wait for, so the row goes, and a join goes with all that belongs to it: its binding says
     /// `notAdded`, or goes too once the person has cancelled. `libraryIsGone` says that CloudKit no longer has the zone, or
-    /// that another account than the join's is signed in, which has no such library.
-    package func endSyncEnrollment(_ transcript: SyncDigest, from state: SyncEnrollment.State, libraryIsGone: Bool = false) throws {
-        try writeSyncTables { try $0.changeEnrollment(transcript, from: state, to: nil, libraryIsGone: libraryIsGone) }
+    /// that another account than the join's is signed in, which has no such library. `added` is the Add that is on the chain:
+    /// if the enrollment was closed, nobody expects it any more, and nothing else will say so.
+    package func endSyncEnrollment(_ transcript: SyncDigest, from state: SyncEnrollment.State, libraryIsGone: Bool = false,
+                                   added: SyncDigest? = nil) throws {
+        try writeSyncTables { tables in
+            try tables.changeEnrollment(transcript, from: state, to: nil, libraryIsGone: libraryIsGone)
+            if let added, case .appending(let ended) = state, ended.isClosed { try tables.noteLateCancel(of: added) }
+        }
     }
 }

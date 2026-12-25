@@ -43,6 +43,7 @@ struct CredentialWorkspaceMutations {
     var storedCredentialCount: () throws -> Int
     var accessRecords: CredentialAccessRecordMutations
     var componentMetadataIssue: () -> ComponentMetadataUpgradeError? = { nil }
+    var syncDecisions = SyncDecisionCalls.none
 
     func counting(_ count: @escaping () throws -> Int) -> CredentialWorkspaceMutations {
         var copy = self
@@ -116,7 +117,8 @@ struct CredentialWorkspaceMutations {
         activeTimedAllowances: { Vault.shared.approvalRequests.activeTimedAllowances() },
         storedCredentialCount: { try Vault.shared.storedCredentialCount() },
         accessRecords: .live,
-        componentMetadataIssue: { Vault.shared.componentMetadataIssue }
+        componentMetadataIssue: { Vault.shared.componentMetadataIssue },
+        syncDecisions: .live
     )
 
     static func readOnly(

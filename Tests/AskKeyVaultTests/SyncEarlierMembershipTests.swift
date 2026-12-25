@@ -202,7 +202,8 @@ final class SyncEarlierMembershipTests: SyncConflictTestCase {
         try resolve(library, own, .keepThisMacs)
         try assertEnding(1, "a decided conflict")
         func decide(_ choice: SyncHoldChoice) throws {
-            try vault.decideSyncHold(XCTUnwrap(vault.syncHolds().first), choice: choice, renameSuffix: { "(\($0))" }, using: .allow)
+            try vault.decideSyncHolds([XCTUnwrap(vault.syncHolds().first)], choice: choice,
+                                      renameSuffix: { _, number in "(\(number))" }, using: .allow)
         }
         try decide(.discard)
         try assertEnding(0, "a decided hold")

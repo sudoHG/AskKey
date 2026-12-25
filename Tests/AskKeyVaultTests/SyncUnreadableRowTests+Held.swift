@@ -43,7 +43,8 @@ extension SyncUnreadableRowTests {
             XCTAssertEqual(try library.row(id), isDecided ? .ask : .hidden)
             XCTAssertEqual(try value(library, id), isDecided ? "synthetic-a" : "synthetic-b")
             for hold in holds {
-                try library.vault.decideSyncHold(hold, choice: .discard, renameSuffix: { "\($0)" }, using: .allow)
+                try library.vault.decideSyncHolds([hold], choice: .discard, renameSuffix: { _, number in "\(number)" },
+                                                  using: .allow)
             }
         }
     }

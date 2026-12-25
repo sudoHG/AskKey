@@ -26,6 +26,7 @@ final class SyncMemberNoticeTests: SyncCoordinatorTestCase {
             case .recoveryKeyChanged(let member, _): "\(name(member)) changed the key"
             case .restoredFromOlderCopy: "an older copy"
             case .ended: "ended"
+            case .declined: "declined"
             }
         }
     }

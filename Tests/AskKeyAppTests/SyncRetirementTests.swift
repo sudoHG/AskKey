@@ -256,7 +256,8 @@ final class SyncRetirementTests: SyncCoordinatorTestCase {
             XCTAssertEqual(try mac.vault.syncHolds().map(\.itemID), [Mac.id("late")], mac.name)
             try await assertHolds([1, 2], mac)
         }
-        try a.vault.decideSyncHold(try XCTUnwrap(a.vault.syncHolds().first), choice: .keep, renameSuffix: { "\($0)" }, using: .allow)
+        try a.vault.decideSyncHolds([try XCTUnwrap(a.vault.syncHolds().first)], choice: .keep,
+                                    renameSuffix: { _, number in "\(number)" }, using: .allow)
         try await settle([a, b], ["SYNTHETIC-LATE = synthetic-value, ask"])
         XCTAssertEqual(try record(.item(Mac.id("late"))).epoch, 2)
         for mac in [a, b] { try await assertHolds([2], mac) }
@@ -271,7 +272,8 @@ final class SyncRetirementTests: SyncCoordinatorTestCase {
         insert(version)
         try await settle([a, b], [])
         for mac in [a, b] {
-            try mac.vault.decideSyncHold(try XCTUnwrap(mac.vault.syncHolds().first), choice: .discard, renameSuffix: { "\($0)" }, using: .allow)
+            try mac.vault.decideSyncHolds([try XCTUnwrap(mac.vault.syncHolds().first)], choice: .discard,
+                                          renameSuffix: { _, number in "\(number)" }, using: .allow)
         }
         for _ in 0..<2 { for mac in [a, b] { try await mac.sync() } }
         let there = try await onServer(late, for: a)

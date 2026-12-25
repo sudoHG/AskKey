@@ -148,11 +148,11 @@ package final class DeviceCoordinator {
     package internal(set) var storageFailureMessage: String?
 
     /// Credential sync; nil in a build without CloudKit.
-    let sync: SyncServices?
+    package let sync: SyncServices?
     /// Adding another Mac from this one. Nil with `sync`.
-    @ObservationIgnored private(set) var enrollment: SyncEnrollmentMember?
+    @ObservationIgnored package private(set) var enrollment: SyncEnrollmentMember?
     /// This Mac's join of a library, if there is one; nil like `sync`.
-    @ObservationIgnored private(set) lazy var syncJoin = sync.map { SyncEnrollmentJoin(self, sync: $0, clock: environment.backend!.clock) }
+    @ObservationIgnored package private(set) lazy var syncJoin = sync.map { SyncEnrollmentJoin(self, sync: $0, clock: environment.backend!.clock) }
     /// Removing another Mac, and leaving the library. Nil like `sync`.
     @ObservationIgnored private(set) var syncRemoval: SyncRemoval?
     @ObservationIgnored private(set) var syncLeaving: SyncLeaving?
@@ -163,7 +163,7 @@ package final class DeviceCoordinator {
     /// `sync`, and without a management window.
     @ObservationIgnored private(set) var syncRecoveryKeys: SyncRecoveryKeyFlows?
     /// The one open pairing session with another Mac, of either side (`EnrollmentPairing.swift`).
-    var syncPairing: SyncEnrollmentPairing?
+    package internal(set) var syncPairing: SyncEnrollmentPairing?
     /// The one open restore from iCloud (`RestoreFlow.swift`).
     var syncRestore: SyncRestoreFlow?
 
@@ -372,7 +372,8 @@ package final class DeviceCoordinator {
     package func devicesOpened() async {
         guard environment.backend != nil else { return }
         if services == nil, availability != .identityUnusable { _ = await openStoredServices() }
-        guard services != nil else { return }
+        // The library may have been opened since the launch, for the first time ever.
+        guard services != nil else { return updateSync() }
         await refreshAccount()
         await refresh()
     }
@@ -557,7 +558,15 @@ package final class DeviceCoordinator {
 /// installs it at launch; it is nil in processes without device services.
 @MainActor
 package enum DeviceServicesHost {
-    package private(set) static var coordinator: DeviceCoordinator?
+    /// Views follow it, because the management window may be there first.
+    @Observable
+    @MainActor
+    fileprivate final class Installed {
+        var coordinator: DeviceCoordinator?
+    }
+
+    private static let installed = Installed()
+    package static var coordinator: DeviceCoordinator? { installed.coordinator }
 
     enum Event {
         case push([AnyHashable: Any])
@@ -579,6 +588,6 @@ package enum DeviceServicesHost {
     }
 
     static func install(_ coordinator: DeviceCoordinator?) {
-        self.coordinator = coordinator
+        installed.coordinator = coordinator
     }
 }

@@ -83,42 +83,144 @@ extension Vault {
         return try store.readSyncTables { try store.syncHolds($0) }
     }
 
-    /// Decides `hold` as the person saw it. `renameSuffix` gives the suffix for a candidate number, as for a
-    /// conflict's choices: a held branch kept as an edit of a credential deleted here becomes a new credential,
-    /// under the first free `<name> <suffix>` while the deleted copy still holds its name.
-    package func decideSyncHold(_ hold: SyncHold, choice: SyncHoldChoice, renameSuffix: (Int) -> String,
-                                using authenticator: ManagementAuthenticator) throws {
-        let itemID = hold.itemID, digest = hold.digest
-        try requireManagementSession()
-        try authorizeManagement(authenticator, reason: SyncResolutionCopy.resolveReason)
+    /// One authentication for the checked changes. Compare all of them in one read before writing any.
+    package func decideSyncHolds(_ holds: [SyncHold], choice: SyncHoldChoice, renameSuffix: (SyncHold, Int) -> String,
+                                 using authenticator: ManagementAuthenticator) throws {
+        let session = try authorizeSyncSession(using: authenticator, reason: SyncResolutionCopy.resolveReason)
         let key = try requireKey()
         let store = try store
-        guard let open = try store.readSyncTables({ try store.openSyncHold($0, itemID: itemID, digest: digest) }) else {
-            throw SyncResolutionError.notOpen
+        let checked = try store.readSyncTables { tables in
+            let steps = try holds.compactMap { hold -> SyncHoldStep? in
+                guard let open = try store.openSyncHold(tables, itemID: hold.itemID, digest: hold.digest) else { return nil }
+                guard open.hold.token == hold.token else { throw SyncResolutionError.changed }
+                return SyncHoldStep(hold: open.hold, vector: open.held.version.vector)
+            }
+            // The order of the list, in which what is not checked has its place too.
+            return SyncHoldStep.grouped(steps, in: steps.count > 1 ? try store.syncHolds(tables).elements : [])
         }
-        guard open.hold.token == hold.token else { throw SyncResolutionError.changed }
-        guard open.hold.isReady else { throw SyncResolutionError.notReady }
-        guard open.hold.choices.contains(choice) else { throw SyncResolutionError.choiceNotOffered }
-        let prepared = try store.readSyncTables { try $0.holdPreparation(open, choice: choice) }
+        guard !checked.isEmpty else { throw SyncResolutionError.notOpen }
+        var taken: VaultError?, refused: SyncResolutionError?, isDecided = false
+        for group in checked {
+            var remaining = group[...]
+            var kept: [SyncHoldStep] = []
+            while let step = remaining.popFirst() {
+                guard managementSessionID == session else { throw VaultError.managementAuthenticationRequired }
+                let hold = step.hold
+                let action = hold.kind == .cleanup ? SyncHoldChoice.discard : choice
+                guard hold.isReady, step.offered.contains(action), hold.choices.contains(action) else { continue }
+                let covering = kept.first { $0.dominates(step) }
+                do {
+                    remaining = try decide(hold, choice: action, coveredBy: covering, following: remaining,
+                                           renameSuffix: { renameSuffix(hold, $0) }, key: key, session: session)
+                    if action == .keep, hold.kind == .credential, covering == nil { kept.append(step) }
+                    isDecided = true
+                } catch VaultError.credentialNameConflict(let name) {
+                    taken = taken ?? .credentialNameConflict(name)
+                } catch let error as SyncResolutionError {
+                    // A change since the initial read affects only this decision.
+                    refused = refused ?? error
+                }
+            }
+        }
+        if let taken { throw taken }
+        if let refused, !isDecided { throw refused }
+    }
+
+    /// Decide one hold and return what remains of the selection on this credential.
+    private func decide(_ hold: SyncHold, choice: SyncHoldChoice, coveredBy covering: SyncHoldStep?,
+                        following: ArraySlice<SyncHoldStep>, renameSuffix: (Int) -> String, key: SymmetricKey,
+                        session: UInt64) throws -> ArraySlice<SyncHoldStep> {
+        let store = try store
+        let prepared = try store.readSyncTables { tables in
+            guard let open = try store.openSyncHold(tables, itemID: hold.itemID, digest: hold.digest),
+                  open.hold == hold else { throw SyncResolutionError.changed }
+            return try tables.holdPreparation(open, choice: choice)
+        }
         var rows = SyncResolutionRows(allowRemote: syncCapture().allowRemote, now: currentDate)
-        if var content = prepared.content {
+        if covering == nil, var content = prepared.content {
             if prepared.isNewItem, try isSyncNameTaken(content.name, key: key) {
                 content.name = try freeSyncName(for: content.name, renameSuffix: renameSuffix, key: key)
             }
             rows.otherName = content.name
             rows.other = try syncAppliedRecord(content, key: key)
         }
-        try withSyncBackgroundChange(gate: .management) { store in
-            try store.writeSyncTables { tables in
-                guard let current = try store.openSyncHold(tables, itemID: itemID, digest: digest) else {
-                    throw SyncResolutionError.notOpen
-                }
-                guard current.hold == open.hold, try tables.holdPreparation(current, choice: choice) == prepared else {
+        return try withSyncBackgroundChange(gate: .management) { store in
+            guard managementSessionID == session else { throw VaultError.managementAuthenticationRequired }
+            return try store.writeSyncTables { tables in
+                guard let current = try store.openSyncHold(tables, itemID: hold.itemID, digest: hold.digest),
+                      current.hold == hold, try tables.holdPreparation(current, choice: choice) == prepared else {
                     throw SyncResolutionError.changed
                 }
-                return ((), try store.decideSyncHold(tables, open, choice: choice, prepared: prepared, rows: rows))
+                let changed: [String]
+                if let covering {
+                    let base = SyncVersionReference(digest: covering.hold.digest, vector: covering.vector)
+                    changed = try store.closeCoveredSyncHold(tables, hold, by: base)
+                } else {
+                    changed = try store.decideSyncHold(tables, current, choice: choice, prepared: prepared, rows: rows)
+                }
+                // Read our own changes before another writer can intervene. A branch needs the original as shown.
+                let next = try following.compactMap { step -> SyncHoldStep? in
+                    let later = step.hold
+                    guard later.kind != .branch || hold.kind == .cleanup,
+                          let open = try store.openSyncHold(tables, itemID: later.itemID, digest: later.digest) else { return nil }
+                    return SyncHoldStep(hold: open.hold, vector: step.vector, offered: step.offered)
+                }
+                return (next[...], changed)
             }
         }
+    }
+}
+
+/// Keep the vectors for ordering, without keeping the credentials' contents.
+private struct SyncHoldStep: Equatable, Sendable {
+    let hold: SyncHold
+    let vector: SyncVersionVector
+    /// The choices when the person looked at it. What an earlier decision makes possible is not theirs yet.
+    let offered: [SyncHoldChoice]
+
+    init(hold: SyncHold, vector: SyncVersionVector, offered: [SyncHoldChoice]? = nil) {
+        (self.hold, self.vector, self.offered) = (hold, vector, offered ?? hold.choices)
+    }
+
+    /// By credential, and those of one as they stand in `list`.
+    static func grouped(_ steps: [Self], in list: [SyncHold]) -> [[Self]] {
+        let places = Dictionary(list.enumerated().map { ($1.digest, $0) }, uniquingKeysWith: min)
+        return grouped(steps).map { group in
+            group.sorted { places[$0.hold.digest, default: .max] < places[$1.hold.digest, default: .max] }
+        }
+    }
+
+    private static func grouped(_ steps: [Self]) -> [[Self]] {
+        var groups = Dictionary(grouping: steps) { $0.hold.originID ?? $0.hold.itemID }
+        return steps.compactMap { groups.removeValue(forKey: $0.hold.originID ?? $0.hold.itemID) }
+    }
+
+    static func ordered(_ steps: [Self]) -> [[Self]] {
+        grouped(steps).map { group in
+            guard group.count > 1 else { return group }
+            // Dominance is a partial order. Take the lowest digest with no older version left.
+            let sorted = group.sorted {
+                if $0.hold.isWithdrawn != $1.hold.isWithdrawn { return $0.hold.isWithdrawn }
+                if ($0.hold.kind == .credential) != ($1.hold.kind == .credential) { return $0.hold.kind == .credential }
+                return $0.hold.digest < $1.hold.digest
+            }
+            var older = sorted.map { step in
+                step.hold.isWithdrawn ? 0 : sorted.count { step.dominates($0) }
+            }
+            var result: [Self] = []
+            while let first = older.firstIndex(of: 0) {
+                result.append(sorted[first])
+                older[first] = -1
+                for index in sorted.indices where older[index] > 0 && sorted[index].dominates(sorted[first]) {
+                    older[index] -= 1
+                }
+            }
+            return result
+        }
+    }
+
+    func dominates(_ other: Self) -> Bool {
+        hold.itemID == other.hold.itemID && vector.compare(other.vector) == .dominates
     }
 }
 
@@ -141,17 +243,23 @@ struct SyncHoldPreparation: Equatable {
 extension VaultStore {
     func syncHolds(_ tables: SyncTables) throws -> SyncDecisionList<SyncHold> {
         let macs = try tables.memberList()
-        var holds = SyncDecisionList<SyncHold>(missingCount: try tables.unreadableHeldCount(reason: .endedAdmission))
+        var holds = SyncDecisionList<SyncHoldStep>(missingCount: try tables.unreadableHeldCount(reason: .endedAdmission))
         for row in try tables.heldRows(reason: .endedAdmission) where !row.arrival.decided {
-            try holds.add(tables) { try syncHold(tables, row, macs) }
+            try holds.add(tables) {
+                let version = try row.version
+                guard let hold = try syncHold(tables, version, macs) else { return nil }
+                return SyncHoldStep(hold: hold, vector: version.vector)
+            }
         }
-        return holds
+        return SyncDecisionList(SyncHoldStep.ordered(holds.elements).flatMap { $0.map(\.hold) }, missingCount: holds.missingCount)
     }
 
     func openSyncHold(_ tables: SyncTables, itemID: SyncID, digest: SyncDigest) throws -> SyncOpenHold? {
         guard let row = try tables.heldRow(itemID: itemID, digest: digest), row.reason == .endedAdmission,
-              !row.arrival.decided, let hold = try syncHold(tables, row, tables.memberList()) else { return nil }
-        return SyncOpenHold(hold: hold, held: try row.item)
+              !row.arrival.decided else { return nil }
+        let item = try row.item
+        guard let hold = try syncHold(tables, item.version, tables.memberList()) else { return nil }
+        return SyncOpenHold(hold: hold, held: item)
     }
 }
 
@@ -193,10 +301,12 @@ extension SyncTables {
     /// The hold's decision token: the held version, and this Mac's side of its record (a branch's original), with
     /// its newest and applied versions, the eligible fallback, its permission, pending intent and version built here. So
     /// where Discard leads is part of it: a later departure can take the fallback away, and Discard is a deletion then.
-    fileprivate func holdToken(_ version: SyncItemVersion, record: SyncItemRecord?, discardDeletes: Bool) throws -> Data {
+    /// What can be chosen is too: a conflict that goes makes Keep possible, and changes nothing else here.
+    fileprivate func holdToken(_ version: SyncItemVersion, record: SyncItemRecord?, discardDeletes: Bool, isKeepable: Bool,
+                               isReady: Bool) throws -> Data {
         var hasher = SHA256()
         hasher.update(data: version.digest.rawValue)
-        hasher.update(data: Data([discardDeletes ? 1 : 0]))
+        hasher.update(data: Data([discardDeletes, isKeepable, isReady].map { $0 ? 1 : 0 }))
         let none = Data(count: SyncDigest.byteCount)
         if let record {
             hasher.update(data: try ownVersion(record)?.digest.rawValue ?? none)
@@ -213,8 +323,7 @@ extension SyncTables {
 }
 
 extension VaultStore {
-    private func syncHold(_ tables: SyncTables, _ row: SyncHeldRow, _ macs: SyncMemberList) throws -> SyncHold? {
-        let version = try row.version
+    private func syncHold(_ tables: SyncTables, _ version: SyncItemVersion, _ macs: SyncMemberList) throws -> SyncHold? {
         guard version.kind != .group, version.meaning != .newerContent else { return nil }
         let content = try? SyncItemContent(version)
         let kind: SyncHold.Kind = version.meaning == .cleanup ? .cleanup : version.kind == .branch ? .branch : .credential
@@ -247,9 +356,11 @@ extension VaultStore {
         case .credential:
             if isWaiting, let record {
                 // A waiting change a conflict on the original also meets has one branch coming already, and one that
-                // cannot build would be parked out of sight: Keep is not offered then, Discard is.
+                // cannot build would be parked out of sight: Keep is not offered then, Discard is. An earlier decision
+                // that waits becomes no branch, since the next Keep folds it in.
                 let builds = try tables.waitingChangeBuilds(record) && (hasLibrary || !tables.hasWaitingContent(record))
-                if !builds || !(record.payload.conflicts ?? []).isEmpty { isKeepable = false }
+                let isChange = try tables.waitingSend(record)?.decision == nil
+                if !builds || isChange && !(record.payload.conflicts ?? []).isEmpty { isKeepable = false }
             }
         }
         var name: String?
@@ -264,7 +375,8 @@ extension VaultStore {
             isWithdrawn: try kind == .credential && record?.payload.applied?.version().digest == version.digest,
             hasWaitingSend: isWaiting, waitsFor: wait, choices: isKeepable ? [.keep, .discard] : [.discard],
             discardDeletes: discardDeletes,
-            token: try tables.holdToken(version, record: record, discardDeletes: discardDeletes))
+            token: try tables.holdToken(version, record: record, discardDeletes: discardDeletes, isKeepable: isKeepable,
+                                        isReady: wait == nil))
     }
 
     private func deletesOnDiscard(_ tables: SyncTables, _ held: SyncItemVersion, _ record: SyncItemRecord?) throws -> Bool {

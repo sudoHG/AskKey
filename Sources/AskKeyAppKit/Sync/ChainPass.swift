@@ -214,7 +214,12 @@ struct SyncChainPass: Sendable {
         let claims = rows.heads.merging(update.heads) { $1 }.compactMapValues { $0.claim.flatMap { SyncDigest(rawValue: $0.digest) } }
         update.chain = .init(chain, astray: Set(claims.filter { rejected.contains($0.value, on: chain) }.keys))
         update.chosen = child
-        if child != nil { update.leavesEpochsAbove = chain.sharedState(with: followed)?.newestEpoch }
+        if child != nil {
+            update.leavesEpochsAbove = chain.sharedState(with: followed)?.newestEpoch
+            if let left = last?.chain.state.recoveryKey, chain.branch(of: left.statement) != .followed {
+                update.broughtRecoveryKey = chain.state.recoveryKey?.statement
+            }
+        }
         switch chain.state.admission(admission)?.departure?.cause {
         case .left: update.ended = .left
         case .removed: update.ended = .removed

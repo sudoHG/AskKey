@@ -100,7 +100,7 @@ public final class Vault {
 
     /// Dependency injection for an explicitly owned library and key store.
     /// Opening still uses the production bootstrap and adoption path.
-    init(
+    package init(
         paths: VaultBootstrapPaths,
         keyStore: AppKeyStore,
         approvalRequests: BrokerApprovalStateMachine = BrokerApprovalStateMachine(),

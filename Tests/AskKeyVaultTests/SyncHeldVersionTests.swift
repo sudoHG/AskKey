@@ -8,6 +8,164 @@ import XCTest
 /// and branches, covering vectors, covered holds in either order, replay, and the waiting state of a send. A
 /// member library ("Here") with A and B; B is the Mac removed. Synthetic values only.
 final class SyncHeldVersionTests: SyncConflictTestCase {
+    // MARK: Several checked changes
+
+    func testOneAuthenticationChecksEveryOpenHoldBeforeWriting() async throws {
+        let (library, macs) = try await makeMember(), vault = library.vault
+        for name in ["SYNTHETIC-ONE", "SYNTHETIC-TWO", "SYNTHETIC-THREE"] {
+            _ = try remoteCredential(library, macs, name)
+        }
+        try await macs.remove("B", by: "A")
+        try withdraw(library, macs)
+        let shown = try vault.syncHolds().elements
+        XCTAssertEqual(shown.count, 3)
+        let before = try storedRows(library)
+        assertRefused(try decide(library, shown, .keep, using: .deny), "denied", as: .managementAuthenticationRequired)
+        XCTAssertEqual(try storedRows(library), before)
+
+        let last = try XCTUnwrap(shown.last?.credentialID)
+        try vault.updateCredentialPermission(id: last, permission: .hidden, using: .allow)
+        let changed = try storedRows(library)
+        XCTAssertThrowsError(try decide(library, shown, .discard)) { XCTAssertEqual($0 as? SyncResolutionError, .changed) }
+        XCTAssertEqual(try storedRows(library), changed, "even the first hold is untouched")
+
+        let current = try vault.syncHolds().elements
+        try decide(library, try XCTUnwrap(current.first), .discard)
+        let reasons = AuthenticationReasons()
+        try decide(library, current, .discard, using: .init { reasons.append($0); return true })
+        XCTAssertEqual(reasons.values, [SyncResolutionCopy.resolveReason])
+        XCTAssertEqual(try vault.syncHolds(), [])
+        XCTAssertEqual(try intents(library).count, 3)
+        XCTAssertThrowsError(try decide(library, current, .discard)) { XCTAssertEqual($0 as? SyncResolutionError, .notOpen) }
+    }
+
+    func testKeepOrdersWithdrawnAndOlderVersionsAndClosesOnlyTheCheckedReplayAsCovered() async throws {
+        let (library, macs) = try await makeMember(), item = Macs.id("ordered")
+        func version(_ counter: UInt64) throws -> SyncInboundItem {
+            try macs.item("B", item, ["B": counter], content: Macs.credential("SYNTHETIC-ORDER", value: "synthetic-\(counter)"))
+        }
+        let withdrawn = try version(3), older = try version(4), latest = try version(5)
+        let replay = try version(1), unchecked = try version(2)
+        XCTAssertEqual(try receive(library, macs, withdrawn), [.applied])
+        let id = try credentialID(library, item)
+        try await macs.remove("B", by: "A")
+        try withdraw(library, macs)
+        XCTAssertEqual(try receive(library, macs, latest, replay, older, unchecked), [.held, .held, .held, .held])
+        let shown = try library.vault.syncHolds()
+        XCTAssertEqual(shown.map(\.digest), [withdrawn, replay, unchecked, older, latest].map(\.version.digest))
+        let checked = shown.reversed().filter { $0.digest != unchecked.version.digest }
+        try decide(library, checked, .keep)
+        XCTAssertEqual(try onlyHold(library).digest, unchecked.version.digest)
+        XCTAssertEqual(try library.state(id).holds, [unchecked.version.digest.rawValue])
+        let rows = try library.store.readSyncTables { try $0.heldRows(on: item) }
+        let covered = try XCTUnwrap(rows.first { try $0.version.digest == replay.version.digest })
+        XCTAssertEqual(covered.arrival.decision, .covered)
+        XCTAssertEqual(covered.arrival.covering?.digest, withdrawn.version.digest.rawValue)
+        XCTAssertEqual(rows.count { $0.arrival.decision == .keep }, 3)
+        XCTAssertEqual(try value(library, id), "synthetic-5")
+        XCTAssertEqual(try object(intent(library, credential: id).revision).components.first?.value, .text("synthetic-5"))
+        try decide(library, try onlyHold(library), .discard)
+        let built = try build(library, macs)
+        XCTAssertEqual(built.map(\.itemID), [item])
+        try assertFresh(try XCTUnwrap(built.first), over: [latest.version.vector], macs)
+    }
+
+    func testConcurrentHoldsUseDigestOrderAndTheLastKeepStays() async throws {
+        let (library, macs) = try await makeMember(), item = Macs.id("concurrent")
+        try await macs.remove("B", by: "A")
+        let one = try macs.item("B", item, ["B": 2], content: Macs.credential("SYNTHETIC-ONE"))
+        let two = try macs.item("B", item, ["A": 1, "B": 1], content: Macs.credential("SYNTHETIC-TWO"))
+        XCTAssertEqual(try receive(library, macs, one, two), [.held, .held])
+        let shown = try library.vault.syncHolds()
+        XCTAssertEqual(shown.map(\.digest), [one.version.digest, two.version.digest].sorted())
+        try decide(library, shown.reversed(), .keep)
+        let built = try build(library, macs)
+        XCTAssertEqual(built.map(\.itemID), [item])
+        XCTAssertEqual(try object(built.first?.content).name, shown.last?.name)
+        try assertFresh(try XCTUnwrap(built.first), over: [one.version.vector, two.version.vector], macs)
+    }
+
+    func testATakenNameAndWaitingOrChangedBranchesLeaveTheOtherDecisionsStanding() async throws {
+        let (library, macs) = try await makeMember(), item = Macs.id("origin")
+        let origin = try macs.item("A", item, ["A": 1], content: Macs.credential("SYNTHETIC-ORIGIN"))
+        XCTAssertEqual(try receive(library, macs, origin), [.applied])
+        let id = try credentialID(library, item)
+        try await macs.remove("B", by: "A")
+        let taken = try macs.item("B", Macs.id("taken"), ["B": 1], content: Macs.credential("SYNTHETIC-ORIGIN"))
+        let change = try macs.item("B", item, ["B": 2], content: Macs.credential("SYNTHETIC-ORIGIN", value: "synthetic-kept"))
+        let branch = try macs.item("B", Macs.id("branch"), ["B": 3], kind: .branch, origin: item,
+                                   content: Macs.credential("SYNTHETIC-ORIGIN", value: "synthetic-branch"))
+        let waiting = try macs.item("B", Macs.id("waiting"), ["B": 4], kind: .branch, origin: Macs.id("absent"),
+                                    content: Macs.credential("SYNTHETIC-WAITING"))
+        let other = try macs.item("B", Macs.id("other"), ["B": 5], content: Macs.credential("SYNTHETIC-OTHER"))
+        XCTAssertEqual(try receive(library, macs, taken, change, branch, waiting, other), [.held, .held, .held, .held, .held])
+        let shown = try library.vault.syncHolds()
+        let selected = try [taken, waiting, branch, change, other].map { item in
+            try XCTUnwrap(shown.first { $0.digest == item.version.digest })
+        }
+        XCTAssertTrue(selected[2].isReady, "the branch could be decided on its own")
+        assertRefused(try decide(library, selected, .keep), "name", as: .credentialNameConflict("SYNTHETIC-ORIGIN"))
+        let left = try library.vault.syncHolds()
+        XCTAssertEqual(Set(left.map(\.digest)), Set([taken, branch, waiting].map(\.version.digest)))
+        XCTAssertEqual(left.first { $0.itemID == waiting.version.itemID }?.waitsFor, .original)
+        XCTAssertEqual(try value(library, id), "synthetic-kept")
+        XCTAssertEqual(Set(try intents(library).map { try $0.item }), [item, other.version.itemID])
+    }
+
+    func testATakenNameBetweenKeepsRollsBackOnlyItsOwnDecision() async throws {
+        let (library, macs) = try await makeMember(), item = Macs.id("renamed")
+        let holder = try library.create("SYNTHETIC-TAKEN", .ask)
+        try await macs.remove("B", by: "A")
+        let first = try macs.item("B", item, ["B": 1], content: Macs.credential("SYNTHETIC-FIRST"))
+        let taken = try macs.item("B", item, ["B": 2], content: Macs.credential("SYNTHETIC-TAKEN"))
+        let last = try macs.item("B", item, ["B": 3], content: Macs.credential("SYNTHETIC-LAST"))
+        XCTAssertEqual(try receive(library, macs, first, taken, last), [.held, .held, .held])
+        let shown = try library.vault.syncHolds().elements
+        assertRefused(try decide(library, shown, .keep), "name", as: .credentialNameConflict("SYNTHETIC-TAKEN"))
+        let id = try credentialID(library, item)
+        XCTAssertNotEqual(id, holder)
+        XCTAssertEqual(try onlyHold(library).digest, taken.version.digest)
+        XCTAssertEqual(try library.state(id).holds, [taken.version.digest.rawValue])
+        XCTAssertEqual(try object(intent(library, credential: id).revision).name, "SYNTHETIC-LAST")
+    }
+
+    func testAnotherWriteBetweenKeepsOnTheSameCredentialLeavesThatHoldOpen() async throws {
+        let (library, macs) = try await makeMember(), item = Macs.id("changed"), vault = library.vault
+        let original = try macs.item("A", item, ["A": 1], content: Macs.credential("SYNTHETIC-CHANGED"))
+        XCTAssertEqual(try receive(library, macs, original), [.applied])
+        let id = try credentialID(library, item)
+        try await macs.remove("B", by: "A")
+        let first = try macs.item("B", item, ["B": 1], content: Macs.credential("SYNTHETIC-CHANGED", value: "synthetic-first"))
+        let next = try macs.item("B", item, ["B": 2], content: Macs.credential("SYNTHETIC-CHANGED", value: "synthetic-next"))
+        let other = try macs.item("B", Macs.id("other"), ["B": 3], content: Macs.credential("SYNTHETIC-OTHER"))
+        XCTAssertEqual(try receive(library, macs, first, next, other), [.held, .held, .held])
+        let shown = try vault.syncHolds()
+        vault.onSyncChange {
+            vault.onSyncChange {}
+            do { try library.applyRemote(id, .hidden, allowRemote: true) } catch { XCTFail("\(error)") }
+        }
+        defer { vault.onSyncChange {} }
+        try decide(library, shown.filter { $0.itemID == item } + shown.filter { $0.itemID != item }, .keep)
+        XCTAssertEqual(try onlyHold(library).digest, next.version.digest)
+        XCTAssertEqual(try library.row(id), .hidden)
+        XCTAssertEqual(try value(library, id), "synthetic-first")
+        XCTAssertEqual(Set(try intents(library).map { try $0.item }), [item, other.version.itemID])
+    }
+
+    func testEndingTheSessionAfterOneCommitStopsTheRemainingDecisions() async throws {
+        let (library, macs) = try await makeMember(), vault = library.vault
+        try await macs.remove("B", by: "A")
+        for name in ["SYNTHETIC-ONE", "SYNTHETIC-TWO", "SYNTHETIC-THREE"] {
+            let item = try macs.item("B", Macs.id(name), ["B": 1], content: Macs.credential(name))
+            XCTAssertEqual(try receive(library, macs, item), [.held])
+        }
+        let shown = try vault.syncHolds().elements
+        vault.onSyncChange { [weak vault] in vault?.endManagementSession() }
+        assertRefused(try decide(library, shown, .keep), "session ended", as: .managementAuthenticationRequired)
+        XCTAssertEqual(try vault.syncHolds().elements, Array(shown.dropFirst()))
+        XCTAssertEqual(try intents(library).map { try $0.item }, [try XCTUnwrap(shown.first).itemID])
+    }
+
     // MARK: Withdrawal, Keep and Discard
 
     func testAWithdrawnCredentialIsHiddenUntilKeptAndItsKeptVersionCoversTheHeldOne() async throws {
@@ -259,9 +417,8 @@ final class SyncHeldVersionTests: SyncConflictTestCase {
         XCTAssertEqual(try receive(library, macs, keptHeld, droppedHeld), [.held, .held])
         let waiting = try library.vault.syncHolds()
         XCTAssertEqual(waiting.map(\.waitsFor), [.original, .original])
-        XCTAssertThrowsError(try decide(library, try XCTUnwrap(waiting.first), .keep)) {
-            XCTAssertEqual($0 as? SyncResolutionError, .notReady)
-        }
+        try decide(library, try XCTUnwrap(waiting.first), .keep)
+        XCTAssertEqual(try library.vault.syncHolds(), waiting)
 
         let keptOrigin = try macs.item("A", kept, ["A": 3], content: Macs.credential("SYNTHETIC-KEPT", value: "synthetic-a"))
         let droppedOrigin = try macs.item("A", dropped, ["A": 2], content: Macs.credential("SYNTHETIC-DROPPED", value: "a"))
@@ -316,7 +473,13 @@ final class SyncHeldVersionTests: SyncConflictTestCase {
 
     func decide(_ library: SyncPermissionLibrary, _ hold: SyncHold, _ choice: SyncHoldChoice,
                         using authenticator: ManagementAuthenticator = .allow) throws {
-        try library.vault.decideSyncHold(hold, choice: choice, renameSuffix: { $0 == 1 ? "(from B)" : "(from B \($0))" },
-                                         using: authenticator)
+        try decide(library, [hold], choice, using: authenticator)
+    }
+
+    func decide(_ library: SyncPermissionLibrary, _ holds: [SyncHold], _ choice: SyncHoldChoice,
+                using authenticator: ManagementAuthenticator = .allow) throws {
+        try library.vault.decideSyncHolds(holds, choice: choice,
+                                          renameSuffix: { _, number in number == 1 ? "(from B)" : "(from B \(number))" },
+                                          using: authenticator)
     }
 }

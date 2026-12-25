@@ -105,10 +105,23 @@ struct SettingsView: View {
                     navigation.section = .agentAccess
                     navigation.route = .agentAccess
                     vault.unlock()
-                }
+                },
+                onJoinLibrary: joinLibrary,
+                onRestoreFromICloud: restoreFromICloud
             )
             .environment(vault)
         }
+    }
+
+    /// Only where the page has the sync group, and nobody is in a library.
+    private var joinLibrary: (() -> Void)? {
+        guard #available(macOS 26, *), let model = VaultViewModel.syncSettingsModel, model.isOfferedAtFirstRun else { return nil }
+        return { Task { await model.joinFromFirstRun(in: vault, navigation) } }
+    }
+
+    private var restoreFromICloud: (() -> Void)? {
+        guard #available(macOS 26, *), let model = VaultViewModel.syncSettingsModel, model.offersRestoreAtFirstRun else { return nil }
+        return { Task { await model.restoreFromFirstRun(in: vault, navigation) } }
     }
 
     private func prototypeShell<Content: View>(

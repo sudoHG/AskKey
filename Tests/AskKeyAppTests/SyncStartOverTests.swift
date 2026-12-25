@@ -253,6 +253,35 @@ final class SyncStartOverTests: SyncMergeFlowTestCase {
         XCTAssertNil(try a.mac.vault.syncBinding())
     }
 
+    /// The prompt is closed for the person: as if they had cancelled it there, also if the system says yes at that moment. After
+    /// it nothing is cancelled any more.
+    func testThePromptIsClosed() async throws {
+        try await startWithoutTheLibrary()
+        let start = try startingOver(a), own = try a.mac.credentials, before = try binding(a)
+        a.script.duringAuthentication = { start.cancelPrompt() }
+        await assertThrows(DeviceIdentityError.authenticationCancelled) { try await start.begin() }
+        XCTAssertEqual(start.state, .idle)
+        XCTAssertEqual(try binding(a), before)
+
+        // One that has begun waits for the person.
+        a.script.duringAuthentication = nil
+        a.prepare { $0.failNext(.createZone, with: .other) }
+        try await start.begin()
+        XCTAssertEqual(start.state, .stopped(.failed(.other)))
+        start.dismiss()
+        a.script.duringAuthentication = { start.cancelPrompt() }
+        await start.proceed()
+        XCTAssertEqual(start.state, .stopped(nil))
+
+        a.script.duringAuthentication = nil
+        let hold = a.hold(.send, at: .request), proceed = Task { await start.proceed() }
+        await hold.reached()
+        start.cancelPrompt()
+        await hold.release()
+        await proceed.value
+        try await assertItHasStartedOver(a, own, prompts: 4)
+    }
+
     /// Without an answer nobody knows whether the Found is there, so it stays as it is. Giving it up while it runs stops it.
     func testGivingUpWhileItRunsOrWithoutAnAnswer() async throws {
         try await startWithoutTheLibrary()

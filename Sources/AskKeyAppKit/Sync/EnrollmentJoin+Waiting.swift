@@ -146,7 +146,7 @@ extension SyncEnrollmentJoin {
                 if await submit(unsent, of: join, to: services.messenger) { return clock.now() }
                 next = clock.now().addingTimeInterval(Self.submissionInterval)
             }
-            show(join)
+            if !isAsked { show(join) }
             // Until CloudKit has the confirmation, no Add can come of it.
             return min(max(next, submissionWait.end ?? next), unsent.expiresAt)
         }
@@ -165,7 +165,7 @@ extension SyncEnrollmentJoin {
         return clock.now()
     }
 
-    private func show(_ join: SyncUnfinishedJoin) {
+    func show(_ join: SyncUnfinishedJoin) {
         let name = join.enrollment.memberName, obstacle = reading.unanswered ?? reading.obstacle
         let shown = switch join.enrollment.state {
         case .awaitingAdd(let waiting): SyncJoinState(memberName: name, step: .waiting(since: waiting.since), obstacle: obstacle)

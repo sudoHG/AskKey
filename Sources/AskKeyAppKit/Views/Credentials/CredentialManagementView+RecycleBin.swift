@@ -27,6 +27,7 @@ extension CredentialManagementView {
                 ScrollView {
                     LazyVStack(spacing: Theme.Spacing.sm) {
                     ForEach(vault.recycledCredentials) { credential in
+                    let recycling = vault.syncDecisions.decisions.recycled[credential.id]
                     HStack(spacing: Theme.Spacing.md) {
                         Text(RecycleBinPresentation.credentialMarker(name: credential.name))
                             .font(Theme.Fonts.body.bold())
@@ -38,34 +39,39 @@ extension CredentialManagementView {
                             HStack(spacing: 6) {
                                 credentialTag(CredentialListPresentation.componentCountTitle(credential))
                                 credentialTag(RecycleBinPresentation.remainingDaysCopy(
-                                    deletedAt: credential.deletedAt,
+                                    deletedAt: recycling?.since ?? credential.deletedAt,
                                     now: Date()
                                 ), accent: true)
+                                if let mac = recycling?.macName { credentialTag(SyncDecisionText.deleted(on: mac)) }
                             }
                         }
                         Spacer()
-                        Button(appLocalized("Restore")) {
-                            vault.restoreRecycledCredential(credential)
-                        }
-                        .accessibilityIdentifier("credential-restore-\(credential.id)")
-                        if permanentlyDeletingCredentialID == credential.id {
-                            Button(
-                                FrozenDangerActions.permanentCredentialConfirmationTitle,
-                                role: .destructive
-                            ) {
-                                permanentlyDeletingCredentialID = nil
-                                Task { await vault.permanentlyDeleteRecycledCredential(credential) }
-                            }
-                            .buttonStyle(FrozenDangerButtonStyle())
-                            .accessibilityIdentifier("credential-permanent-delete-confirm-\(credential.id)")
-                            Button(appLocalized("Keep")) { permanentlyDeletingCredentialID = nil }
+                        if let row = vault.syncDecisions.decisions.row(for: credential.id) {
+                            SyncDecisionButton(row: row, open: vault.syncDecisions.open)
                         } else {
-                            Button(appLocalized("Delete Permanently…"), role: .destructive) {
-                                permanentlyDeletingCredentialID = credential.id
+                            Button(appLocalized("Restore")) {
+                                vault.restoreRecycledCredential(credential)
                             }
-                            .foregroundStyle(Theme.warning)
-                            .tint(Theme.warning)
-                            .accessibilityIdentifier("credential-permanent-delete-\(credential.id)")
+                            .accessibilityIdentifier("credential-restore-\(credential.id)")
+                            if permanentlyDeletingCredentialID == credential.id {
+                                Button(
+                                    FrozenDangerActions.permanentCredentialConfirmationTitle,
+                                    role: .destructive
+                                ) {
+                                    permanentlyDeletingCredentialID = nil
+                                    Task { await vault.permanentlyDeleteRecycledCredential(credential) }
+                                }
+                                .buttonStyle(FrozenDangerButtonStyle())
+                                .accessibilityIdentifier("credential-permanent-delete-confirm-\(credential.id)")
+                                Button(appLocalized("Keep")) { permanentlyDeletingCredentialID = nil }
+                            } else {
+                                Button(appLocalized("Delete Permanently…"), role: .destructive) {
+                                    permanentlyDeletingCredentialID = credential.id
+                                }
+                                .foregroundStyle(Theme.warning)
+                                .tint(Theme.warning)
+                                .accessibilityIdentifier("credential-permanent-delete-\(credential.id)")
+                            }
                         }
                     }
                     .padding(Theme.Spacing.md)
