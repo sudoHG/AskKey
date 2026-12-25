@@ -84,6 +84,8 @@ public actor DeviceMessenger {
     var session: PairingSession?
     /// The sync enrollment pairing, beside any phone pairing (`DeviceMessenger+SyncEnrollment.swift`).
     var syncEnrollment: SyncEnrollmentSlot?
+    /// Counts what starts one, so that a start that had to wait can tell whether it is still the newest.
+    var syncEnrollmentStarts = 0
     var expiredPhase: PairingPhase?
     var recoveredUndoRecords: (epoch: UInt64, names: Set<String>)?
     /// Changes whenever `session` is replaced, so work that awaited can tell.

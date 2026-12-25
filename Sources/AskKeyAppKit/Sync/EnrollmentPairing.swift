@@ -99,8 +99,7 @@ final class SyncEnrollmentPairing {
 
     /// The person cancels, or closes the sheet. Before kind 3 the other Mac is told.
     func cancel() async {
-        guard end() else { return }
-        if phase != nil { phase = .ended(.cancelled) }
+        guard end(as: .cancelled) else { return }
         await messenger?.cancelSyncEnrollment(attempt: attempt)
     }
 
@@ -109,17 +108,16 @@ final class SyncEnrollmentPairing {
     func finish() { end() }
 
     /// The device services close, or the gate has: nothing can be sent.
-    func abandon() {
-        guard end() else { return }
-        phase = .ended(.cancelled)
-    }
+    func abandon() { end(as: .cancelled) }
 
     func managementSessionEnded() { Task { await cancel() } }
 
+    /// `reason` is what the phase says from here on, also to `onEnd`, if a session had begun.
     @discardableResult
-    private func end() -> Bool {
+    private func end(as reason: PairingEndReason? = nil) -> Bool {
         guard isOpen else { return false }
         isOpen = false
+        if let reason, phase != nil { phase = .ended(reason) }
         hold?.release()
         if devices?.syncPairing === self { devices?.syncPairing = nil }
         onEnd?()
@@ -179,9 +177,9 @@ extension DeviceCoordinator {
     }
 
     fileprivate func openServices(for pairing: SyncEnrollmentPairing) async throws -> (DeviceMessenger, DeviceSendPermit) {
-        if let failure = await storedServicesFailure() { throw SyncEnrollmentRefusal.devices(failure) }
         var failure: PairingStartFailure?
         do {
+            if let failure = await storedServicesFailure() { throw SyncEnrollmentRefusal.devices(failure) }
             guard try await openServicesCreatingIdentity(while: { pairing.isOpen }, orFail: { failure = $0 }), let services else {
                 throw SyncEnrollmentRefusal.devices(failure ?? .accountUnavailable(account))
             }
@@ -193,10 +191,12 @@ extension DeviceCoordinator {
                 throw SyncEnrollmentRefusal.devices(.iCloudUnavailable)
             }
             return (services.messenger, permit)
+        } catch where !pairing.isOpen {
+            // Closed meanwhile, whatever that made of the step.
+            throw DeviceMessengerError.sessionEnded
         } catch let refusal as SyncEnrollmentRefusal {
             throw refusal
         } catch {
-            guard pairing.isOpen else { throw DeviceMessengerError.sessionEnded }
             throw SyncEnrollmentRefusal.devices(startFailure(for: error))
         }
     }

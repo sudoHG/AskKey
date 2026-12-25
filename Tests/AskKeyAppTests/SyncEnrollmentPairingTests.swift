@@ -50,7 +50,7 @@ final class SyncEnrollmentPairingTests: SyncEnrollmentTestCase {
                 await side.tick()
             }),
             ("the device services close", false, .cancelled, { a, _ in a.devices.stopServices() }),
-            ("the account may have changed", false, .cancelled, { a, _ in a.devices.accountInvalidated() }),
+            ("the account may have changed", false, .cancelled, { a, _ in await a.devices.accountMayHaveChanged() }),
             ("the gate closes unnoticed", false, .cancelled, { a, side in
                 a.mac.reopenGate()
                 await side.tick()
@@ -64,15 +64,18 @@ final class SyncEnrollmentPairingTests: SyncEnrollmentTestCase {
         for (name, tellsTheOther, reason, end) in ends {
             let a = try await idle("A"), b = try await idle("B")
             let enrollment = try await SyncTestEnrollment(a, b), side = enrollment.memberSide
-            var ended = 0
-            side.onEnd = { ended += 1 }
+            var ended: [SyncEnrollmentPhase?] = []
+            side.onEnd = { ended.append(side.phase) }
             _ = try await enrollment.exchangeToCodes()
+            let messenger = try XCTUnwrap(a.devices.services?.messenger)
             try await end(a, side)
-            XCTAssertEqual(ended, 1, name)
+            XCTAssertEqual(ended, [.ended(reason)], name)
             await assertItIsOver(enrollment.memberSide, reason, on: a, name, heldElsewhere: true)
             await side.cancel()
             await side.tick()
-            XCTAssertEqual(ended, 1, "once: \(name)")
+            XCTAssertEqual(ended.count, 1, "once: \(name)")
+            let phase = await messenger.syncEnrollmentPhase
+            XCTAssertEqual(phase, .ended(reason), "the messenger's session too: \(name)")
             try await until("what was cancelled is sent: \(name)") { self.sent(.pairingCancellation) == (tellsTheOther ? 1 : 0) }
             await enrollment.joinerSide.tick()
             XCTAssertEqual(enrollment.joinerSide.isOpen, !tellsTheOther, name)
@@ -130,6 +133,12 @@ final class SyncEnrollmentPairingTests: SyncEnrollmentTestCase {
         pairing = try a.devices.beginSyncPairing()
         try await pairing.prepare()
         await pairing.cancel()
+
+        // The gate closes before a session has begun.
+        pairing = try a.devices.beginSyncPairing()
+        a.devices.accountInvalidated()
+        await assertItIsOver(pairing, nil, on: a)
+        XCTAssertNil(pairing.phase)
     }
 
     /// The first thing a new Mac does with others may be to join a library.
@@ -156,6 +165,25 @@ final class SyncEnrollmentPairingTests: SyncEnrollmentTestCase {
         guard case .waitingForJoiner = shown.phase else { return XCTFail("the request has arrived") }
         await pairing.cancel()
         await shown.cancel()
+    }
+
+    /// The person closes the sheet while the account is asked for, before the new identity is stored.
+    func testACancelWhileTheIdentityIsCreated() async throws {
+        let mac = try mac("B"), b = services(on: mac), checking = SyncGate()
+        await b.launch()
+        mac.backend.accountAnswerGate = { await checking.pass() }
+        let pairing = try b.devices.beginSyncPairing(), preparing = Task { try await pairing.prepare() }
+        await checking.arrived()
+        await pairing.cancel()
+        mac.backend.accountAnswerGate = nil
+        await checking.open()
+        await assertThrows(DeviceMessengerError.sessionEnded) { try await preparing.value }
+        await assertItIsOver(pairing, nil, on: b)
+        XCTAssertFalse(b.devices.hasIdentity)
+        let next = try b.devices.beginSyncPairing()
+        try await next.prepare()
+        XCTAssertTrue(b.devices.hasIdentity)
+        await next.cancel()
     }
 
     /// The person closes the sheet while a step is out, and opens another. Nothing of the first one is in the second.

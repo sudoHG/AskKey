@@ -18,7 +18,8 @@ struct SyncEnrollmentSlot {
 ///
 /// There is one session at a time, and an `attempt` names it. Every call acts on the one that it
 /// was made for, or without a name on the one that was open then, also after it has waited: one
-/// that has begun meanwhile is left alone.
+/// that has begun meanwhile is left alone. Of two starts, the one that was called last gets the
+/// place, and the other throws `sessionEnded`.
 extension DeviceMessenger {
     /// The current or last enrollment's phase, or nil before any.
     public var syncEnrollmentPhase: SyncEnrollmentPhase? {
@@ -38,6 +39,11 @@ extension DeviceMessenger {
     /// `onConfirmation` gets the result of the verified kind 3 and stores it. Only then does the
     /// message count as processed, and leave the inbox. If it throws, the message stays and is
     /// tried again while the session is open. It may be called more than once with one result.
+    ///
+    /// It runs inside the poll that fetched kind 3, so it never waits for a poll. The session has
+    /// the result only after it, so a cancel meanwhile would still tell the peer (kind 4). The App
+    /// therefore looks whether its pairing is open, stores the result and ends the pairing in one
+    /// turn of its actor: a kind 4 means that nothing was stored.
     public func startSyncEnrollment(libraryID: SyncID, displayName: String, permit initialPermit: DeviceSendPermit? = nil,
                                     attempt: UUID = UUID(),
                                     onConfirmation: (@Sendable (SyncEnrollmentResult) async throws -> Void)? = nil)
@@ -46,7 +52,7 @@ extension DeviceMessenger {
         guard platform == .macOS else { throw DeviceMessengerError.wrongRole }
         let permit = try initialPermit ?? upgradeAccess.permit()
         guard permit.access === upgradeAccess, permit.isValid else { throw DeviceMessengerError.sessionEnded }
-        await endSyncEnrollment()
+        try await endSyncEnrollment()
         let slot = SyncEnrollmentSlot(attempt: attempt, permit: permit, onConfirmation: onConfirmation)
         syncEnrollment = slot
         while syncEnrollment?.attempt == slot.attempt, permit.isValid {
@@ -105,7 +111,7 @@ extension DeviceMessenger {
         guard platform == .macOS else { throw DeviceMessengerError.wrongRole }
         guard clock.now() < link.qrExpiry else { throw PairingQRPayloadError.expired }
         guard let named = transport as? any NamedInboxFetching else { throw DeviceMessengerError.namedFetchUnavailable }
-        await endSyncEnrollment()
+        try await endSyncEnrollment()
         let slot = SyncEnrollmentSlot(attempt: attempt, permit: permit)
         syncEnrollment = slot
         do {
@@ -328,10 +334,14 @@ extension DeviceMessenger {
 
     // MARK: Helpers
 
-    /// Ends an open enrollment before another starts, telling the peer before kind 3.
-    private func endSyncEnrollment() async {
+    /// Ends an open enrollment before another starts, telling the peer before kind 3. Of several starts that wait here, only
+    /// the newest goes on, in whatever order they come back.
+    private func endSyncEnrollment() async throws {
+        syncEnrollmentStarts += 1
+        let start = syncEnrollmentStarts
         while let attempt = syncEnrollment?.attempt {
             await cancelSyncEnrollment(attempt: attempt)
+            guard start == syncEnrollmentStarts else { throw DeviceMessengerError.sessionEnded }
             if syncEnrollment?.attempt == attempt { syncEnrollment = nil }
         }
     }

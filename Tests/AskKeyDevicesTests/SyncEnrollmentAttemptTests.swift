@@ -38,6 +38,54 @@ final class SyncEnrollmentAttemptTests: XCTestCase {
         await XCTAssertEqualAsync(await messenger.syncEnrollmentPhase(of: new), .ended(.cancelled))
     }
 
+    /// Two starts wait while the enrollment before them ends. The one that was called last gets the place, whichever of them
+    /// comes back first, and the other leaves it alone.
+    func testOfTwoStartsTheNewestGoesOn() async throws {
+        for joins in [false, true] {
+            for isFirstBackFirst in [false, true] {
+                let pair = try await SyncEnrollmentPair(), harness = pair.harness, name = "joins: \(joins), \(isFirstBackFirst)"
+                _ = try await pair.exchangeToCodes()
+                let mac = joins ? pair.joiner : pair.member, messenger = mac.messenger, old = UUID(), new = UUID()
+                let other = try await SyncEnrollmentPair(harness).link.text
+                // Each start tells the other Mac that the open one is cancelled, and waits there.
+                let waits = [Wait(), Wait()], next = Counter()
+                harness.transport.beforeSubmission = { envelope in
+                    guard envelope.sender == mac.id.text, let wait = next.take(from: waits) else { return }
+                    await wait.entered.open()
+                    await wait.goOn.wait()
+                }
+                @Sendable func start(_ attempt: UUID) async throws {
+                    if joins {
+                        try await messenger.joinSyncEnrollment(linkText: other, displayName: "Desk Mac", attempt: attempt)
+                    } else {
+                        _ = try await messenger.startSyncEnrollment(libraryID: SyncTestData.library, displayName: "Studio Mac", attempt: attempt)
+                    }
+                }
+                let first = Task { try await start(old) }
+                await waits[0].entered.wait()
+                let second = Task { try await start(new) }
+                await waits[1].entered.wait()
+                if isFirstBackFirst {
+                    await waits[0].goOn.open()
+                    await XCTAssertThrowsAsync(try await first.value, DeviceMessengerError.sessionEnded, name)
+                    await waits[1].goOn.open()
+                    try await second.value
+                } else {
+                    await waits[1].goOn.open()
+                    try await second.value
+                    await waits[0].goOn.open()
+                    await XCTAssertThrowsAsync(try await first.value, DeviceMessengerError.sessionEnded, name)
+                }
+                await XCTAssertNilAsync(await messenger.syncEnrollmentPhase(of: old), name)
+                switch await messenger.syncEnrollmentPhase(of: new) {
+                case .showingLink?: XCTAssertFalse(joins, name)
+                case .waitingForChallenge?: XCTAssertTrue(joins, name)
+                case let phase: XCTFail("\(String(describing: phase)): \(name)")
+                }
+            }
+        }
+    }
+
     /// The person types a code while something of the session is still being sent. By the time that returns, another session
     /// has come as far, and the code was not meant for it.
     func testACodeEnteredBeforeAnotherSessionBeganIsNotCheckedAgainstThatOne() async throws {
@@ -115,7 +163,8 @@ final class SyncEnrollmentAttemptTests: XCTestCase {
         XCTAssertFalse(pair.harness.transport.records(in: pair.member.id).contains(sealed))
     }
 
-    /// The session ends while the result is being stored. What is stored stays, and the message is done with.
+    /// The session ends while the result is being stored. What is stored stays, and the message is done with. The App never ends
+    /// its session from inside the callback: there the peer would still be told (`startSyncEnrollment`).
     func testASessionThatEndsWhileTheResultIsStored() async throws {
         let stored = StoredResults(), harness = DeviceHarness(), member = try harness.makeDevice(.macOS)
         let messenger = member.messenger
@@ -141,12 +190,23 @@ final class SyncEnrollmentAttemptTests: XCTestCase {
         XCTAssertFalse(permit.isValid)
         XCTAssertThrowsError(try access.permit(boundTo: "synthetic"))
 
-        let pair = try await SyncEnrollmentPair()
+        let pair = try await SyncEnrollmentPair(), joiner = pair.joiner.messenger, own = joiner.upgradeAccess
+        own.finishRecheck(own.beginRecheck(), account: "synthetic") { true }
         let code2 = try await pair.consentAndShowCode2(code1: try await pair.exchangeToCodes())
-        try await pair.joiner.messenger.enterSyncEnrollmentCode(code2.formatted)
-        let joined = try await pair.joiner.messenger.confirmSyncEnrollment(approvalReason: "Join")
-        await XCTAssertThrowsAsync(try await pair.joiner.messenger.submitSyncEnrollmentConfirmation(
-            try XCTUnwrap(joined.sealedConfirmation), permit: access.permit(boundTo: "another")), DeviceMessengerError.sessionEnded)
+        try await joiner.enterSyncEnrollmentCode(code2.formatted)
+        let joined = try await joiner.confirmSyncEnrollment(approvalReason: "Join"), sealed = try XCTUnwrap(joined.sealedConfirmation)
+        func submissions() -> Int { pair.harness.transport.sentEnvelopes.count { $0 == sealed } }
+        await XCTAssertThrowsAsync(try await joiner.submitSyncEnrollmentConfirmation(sealed, permit: access.permit(boundTo: "another")),
+                                   DeviceMessengerError.sessionEnded, "another gate's permit")
+        let before = try own.permit(boundTo: "synthetic")
+        own.finishRecheck(own.beginRecheck(), account: "another") { true }
+        await XCTAssertThrowsAsync(try await joiner.submitSyncEnrollmentConfirmation(sealed, permit: before),
+                                   DeviceMessageRefusal.bindingMismatch, "the account has changed since")
+        XCTAssertThrowsError(try own.permit(boundTo: "synthetic"))
+        XCTAssertEqual(submissions(), 0)
+        own.finishRecheck(own.beginRecheck(), account: "synthetic") { true }
+        try await joiner.submitSyncEnrollmentConfirmation(sealed, permit: own.permit(boundTo: "synthetic"))
+        XCTAssertEqual(submissions(), 1)
     }
 
     /// The member starts no Add from an hour before the time at which the joining Mac gives up.
@@ -174,6 +234,24 @@ private final class StoredResults: @unchecked Sendable {
         try lock.withLock {
             if refuses { throw Refused() }
             stored.append(result)
+        }
+    }
+}
+
+/// A call that is held: `entered` once it is there, until `goOn`.
+private struct Wait {
+    let entered = AsyncGate(), goOn = AsyncGate()
+}
+
+/// Hands out one after another, and then nil.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func take<T>(from values: [T]) -> T? {
+        lock.withLock {
+            defer { count += 1 }
+            return count < values.count ? values[count] : nil
         }
     }
 }

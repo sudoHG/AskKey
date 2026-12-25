@@ -65,8 +65,8 @@ final class SyncEnrollmentStorageTests: SyncOutboundTestCase {
         assertRowRefused(try vault.beginSyncEnrollment(first), "not even the same one")
         XCTAssertEqual(try vault.syncEnrollment(), first)
 
-        // Only the enrollment that a caller means is changed and ended.
-        var closed = SyncEnrollment.Appending(confirmation: Data([1]), headID: .random())
+        // Only the enrollment that a caller means is changed and ended. A cancel changes nothing else of the state.
+        guard case .appending(var closed) = first.state else { return XCTFail("the member's") }
         closed.isClosed = true
         assertChanged(try vault.updateSyncEnrollment(second.transcript, from: first.state, to: .appending(closed)))
         assertChanged(try vault.endSyncEnrollment(second.transcript, from: first.state))
