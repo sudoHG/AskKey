@@ -127,10 +127,12 @@ extension SyncTables {
 
     /// Whether something that CloudKit has not confirmed may carry a decision about the original: a resolution, whichever
     /// pair it names, because a later one replaces the first and takes its decision along; any other version with content,
-    /// because an automatic resolution names no pair; or this Mac's branch, if a conflict turned the resolution into it.
+    /// because an automatic resolution names no pair; the change that such a one went back into when a restriction replaced
+    /// it; or this Mac's branch, if a conflict turned the resolution into it.
     /// None of them waits for a cleanup.
     private func hasUnconfirmedDecision(_ record: SyncItemRecord) throws -> Bool {
-        if try pendingIntent(record.itemID)?.value.resolves != nil { return true }
+        if let waiting = try pendingIntent(record.itemID)?.value,
+           waiting.resolves != nil || waiting.revision != nil || waiting.action == .delete { return true }
         if try awaitedVersion(record)?.restrictionOnly == false { return true }
         guard let own = record.payload.ownBranch.flatMap(SyncID.init(rawValue:)), let branch = try itemRecord(own),
               branch.payload.closed != true, branch.payload.applied == nil else { return false }

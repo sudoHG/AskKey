@@ -98,6 +98,9 @@ extension SyncTables {
         if let other = try localOnlySide(record) { return try localOnlyHide(record, over: other, change: change, hidden: hidden) }
         guard let side = try restrictionSide(record), side.isConfirmed || rule == .undecided,
               case .credential(var object)? = try? SyncItemContent(side.source) else { return .none }
+        // What goes before a decision has the content from before. Where CloudKit holds a side that this Mac never applied, it
+        // would replace that one, so the restriction goes with the decision itself.
+        if change?.resolves != nil || change?.decision != nil, !side.coversServer { return .none }
         if rule == .beforeContent {
             // One in an asset itself would take as long.
             guard !SyncWriterCap.usesAsset(innerCount: side.source.bytes.count) else { return .none }
@@ -172,17 +175,22 @@ extension SyncTables {
         let awaited: SyncBuiltVersion?
         /// `source` is the applied version, which CloudKit has confirmed.
         let isConfirmed: Bool
+        /// The applied version is the one that CloudKit held last under the record's name, or a later one. Also if it held none.
+        let coversServer: Bool
     }
 
     /// The branch this Mac built for its side of a conflict on the original; else the original itself while no conflict is
     /// open on it. Either by its applied version, or by the one awaiting confirmation if it has no other.
     private func restrictionSide(_ record: SyncItemRecord) throws -> RestrictionSide? {
         func side(_ record: SyncItemRecord) throws -> RestrictionSide? {
-            let awaited = try awaitedVersion(record)
+            let awaited = try awaitedVersion(record), seen = try record.payload.server?.version.vector()
             if let applied = try record.payload.applied?.version() {
-                return RestrictionSide(source: applied, awaited: awaited, isConfirmed: true)
+                return RestrictionSide(source: applied, awaited: awaited, isConfirmed: true,
+                                       coversServer: seen.map(applied.vector.covers) ?? true)
             }
-            return try awaited.map { RestrictionSide(source: try $0.version(), awaited: $0, isConfirmed: false) }
+            return try awaited.map {
+                RestrictionSide(source: try $0.version(), awaited: $0, isConfirmed: false, coversServer: seen == nil)
+            }
         }
         if let raw = record.payload.ownBranch, let id = SyncID(rawValue: raw), case let branch = try itemRecord(id),
            branch?.payload.closed != true {

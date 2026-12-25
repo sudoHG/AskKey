@@ -23,11 +23,11 @@ extension SyncUnconfirmedVersionTests {
             default: try save(library, id, value: "synthetic-second", expiresAt: later)
             }
             let loosened = try XCTUnwrap(sendWithoutAnswer(library, macs).first)
-            XCTAssertFalse(try vault.hasRestrictionToBuild(as: here(macs), frozen: true), what)
             XCTAssertEqual(try build(library, macs, frozen: true), [], what)
             XCTAssertEqual(try waiting(library).version(), loosened, what)
 
             try save(library, id, value: large, expiresAt: expiry.map { _ in later })
+            for frozen in [true, false] { XCTAssertFalse(try vault.hasRestrictionToBuild(as: here(macs), frozen: frozen), what) }
             XCTAssertEqual(try build(library, macs, frozen: true), [], what)
             let next = try XCTUnwrap(build(library, macs).first), content = try object(next.content)
             XCTAssertFalse(try waiting(library).restrictionOnly, what)
@@ -64,6 +64,21 @@ extension SyncUnconfirmedVersionTests {
         }
     }
 
+    /// A deletion that got no answer goes out as a recycling once the Mac is frozen. That says no more of the permission and
+    /// the expiry than CloudKit has confirmed.
+    func testAFrozenMacRecyclesWhatItDeleted() async throws {
+        let (library, macs) = try await makeMember(), (remote, id) = try remoteCredential(library, macs, Self.name, permission: .allowed)
+        try delete(library, id)
+        let deletion = try XCTUnwrap(sendWithoutAnswer(library, macs).first)
+        XCTAssertEqual(deletion.contentFormat, SyncItemVersion.tombstoneFormat)
+        let recycling = try XCTUnwrap(build(library, macs, frozen: true).first), content = try object(recycling.content)
+        XCTAssertTrue(try waiting(library).restrictionOnly)
+        try assertFresh(recycling, over: [remote.version.vector, deletion.vector], macs)
+        XCTAssertNotNil(content.deletedAt)
+        XCTAssertEqual(content.permission, .allowed)
+        XCTAssertNil(content.expiresAt)
+    }
+
     /// CloudKit may have a recycling, or a shorter expiry, that the person has taken back since. A Hide from a frozen Mac
     /// dominates it, and does not tell that it was taken back, which loosens. That goes after the thaw.
     func testAFrozenHideLoosensNothing() async throws {
@@ -89,7 +104,9 @@ extension SyncUnconfirmedVersionTests {
             XCTAssertEqual(content.expiresAt, expires ? soon : nil, step)
             XCTAssertEqual(try build(library, macs, frozen: true), [], "once, \(step)")
             try confirm(library, [hide])
-            for next in try build(library, macs) {
+            let after = try build(library, macs)
+            XCTAssertEqual(after.count, step == "recycling built" ? 0 : 1, step)
+            for next in after {
                 let content = try object(next.content)
                 XCTAssertEqual(content.permission, .hidden, step)
                 XCTAssertNil(content.deletedAt, step)
@@ -102,8 +119,8 @@ extension SyncUnconfirmedVersionTests {
         }
     }
 
-    /// What goes before new content says what the person wants now. CloudKit may have a recycling or a shorter expiry that was
-    /// taken back since, and it does not last until the content is uploaded.
+    /// What goes before new content says what the person wants now. A recycling or a shorter expiry that CloudKit may have, but
+    /// never confirmed, and that was taken back since, does not last until the content is uploaded.
     func testWhatGoesBeforeContentTakesARestrictionBack() async throws {
         let soon = Date(timeIntervalSince1970: 1_900_000_000), later = soon + 1_000
         for expires in [false, true] {
@@ -123,17 +140,82 @@ extension SyncUnconfirmedVersionTests {
         }
     }
 
+    // MARK: What goes before a decision
+
+    /// The version as a fetch brings it, so that this Mac knows what CloudKit holds under its name.
+    private func fetched(_ item: SyncInboundItem) -> SyncInboundItem {
+        SyncInboundItem(version: item.version, wrapEpoch: item.wrapEpoch, systemFields: Data([7]))
+    }
+
+    /// `decided` was built to publish the other side, `theirs`, which CloudKit holds and this Mac never applied. The first build
+    /// is that decision itself, and no restriction of the content from before replaces `theirs`: not from a frozen Mac, and
+    /// not for a Hide after it, which goes with the decision.
+    private func assertNothingGoesBefore(_ library: SyncPermissionLibrary, _ macs: Macs, _ id: String, over theirs: SyncItemVersion,
+                                         _ what: String, line: UInt = #line) throws {
+        let chosen = try object(theirs.content)
+        func assertDecides(_ version: SyncItemVersion, _ permission: CredentialPermission) throws {
+            XCTAssertEqual(version.itemID, theirs.itemID, what, line: line)
+            XCTAssertFalse(try waiting(library).restrictionOnly, what, line: line)
+            XCTAssertEqual(version.vector.compare(theirs.vector), .dominates, what, line: line)
+            XCTAssertEqual(try object(version.content).components.map(\.value), chosen.components.map(\.value), what, line: line)
+            XCTAssertEqual(try object(version.content).permission, permission, what, line: line)
+        }
+        let decided = try XCTUnwrap(sendWithoutAnswer(library, macs).first, what, line: line)
+        try assertDecides(decided, .ask)
+        XCTAssertEqual(try build(library, macs, frozen: true), [], what, line: line)
+        // It is what a Mac that is not frozen any more sends.
+        XCTAssertEqual(try build(library, macs), [], what, line: line)
+        XCTAssertEqual(try queue(library, macs).map(\.digest), [decided.digest], what, line: line)
+
+        try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+        XCTAssertEqual(try build(library, macs, frozen: true), [], what, line: line)
+        let hidden = try XCTUnwrap(build(library, macs).first, what, line: line)
+        try assertDecides(hidden, .hidden)
+        XCTAssertEqual(hidden.resolves, decided.resolves, what, line: line)
+        XCTAssertEqual(try queue(library, macs).map(\.restricts), [true], what, line: line)
+    }
+
+    /// This Mac's side of a conflict is its own branch, and the person keeps the other one, which is stricter than the version
+    /// that both were made from.
+    func testNothingGoesBeforeAResolutionOverTheOtherSide() async throws {
+        for value in [large, "synthetic-b"] {
+            let (library, macs) = try await makeMember(), (remote, id) = try remoteCredential(library, macs, Self.name, permission: .allowed)
+            try save(library, id, value: "synthetic-local")
+            let theirs = try fetched(macs.item("B", remote.version.itemID, ["B": 2], content: Macs.credential(Self.name, value: value)))
+            XCTAssertEqual(try receive(library, macs, theirs), [.conflict])
+            XCTAssertEqual(try send(library, macs).map(\.kind), [.branch])
+            try resolve(library, try conflict(library), .keepTheOthers)
+            try assertNothingGoesBefore(library, macs, id, over: theirs.version, "\(value.count)")
+        }
+    }
+
+    /// The person keeps the version of a Mac that was removed.
+    func testNothingGoesBeforeAKeptVersion() async throws {
+        for value in [large, "synthetic-b"] {
+            let (library, macs) = try await makeMember(), item = Macs.id("held")
+            let first = try macs.item("A", item, ["A": 1], content: Macs.credential(Self.name, value: "synthetic-a", permission: .allowed))
+            XCTAssertEqual(try receive(library, macs, first), [.applied])
+            let held = try fetched(macs.item("B", item, ["A": 1, "B": 1], content: Macs.credential(Self.name, value: value)))
+            try await macs.remove("B", by: "A")
+            XCTAssertEqual(try receive(library, macs, held), [.held])
+            try library.vault.decideSyncHold(try XCTUnwrap(library.vault.syncHolds().first), choice: .keep, renameSuffix: { "\($0)" },
+                                             using: .allow)
+            try assertNothingGoesBefore(library, macs, credentialID(library, item), over: held.version, "\(value.count)")
+        }
+    }
+
     // MARK: What a cleanup waits for
 
-    /// Keep the Other's, of A's branch whose content takes an asset, and a Hide. The restriction that goes first is confirmed,
-    /// and covers both sides without the content that was chosen.
-    private func decidedWithAHide(_ library: SyncPermissionLibrary, _ macs: Macs) throws -> (item: SyncID, branch: SyncInboundItem) {
+    /// Keep the Other's, of A's branch whose content takes an asset, and a stricter permission. The restriction that goes first
+    /// is confirmed, and covers both sides without the content that was chosen.
+    private func decided(_ library: SyncPermissionLibrary, _ macs: Macs,
+                         restrictedTo permission: CredentialPermission = .hidden) throws -> (item: SyncID, branch: SyncInboundItem) {
         let (remote, id) = try remoteCredential(library, macs, Self.name, permission: .allowed)
         let branch = try macs.item("A", Macs.id("branch"), ["A": 1, "B": 1], kind: .branch, origin: remote.version.itemID,
                                    content: Macs.credential(Self.name, value: large, permission: .allowed))
         XCTAssertEqual(try receive(library, macs, branch), [.conflict])
         try resolve(library, try conflict(library), .keepTheOthers)
-        try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+        try library.vault.updateCredentialPermission(id: id, permission: permission, using: .allow)
         let restriction = try build(library, macs)
         XCTAssertTrue(try waiting(library).restrictionOnly)
         try confirm(library, restriction)
@@ -143,7 +225,7 @@ extension SyncUnconfirmedVersionTests {
     /// A second decision replaces the first one's resolution, which nobody confirmed, and takes that decision along under a
     /// pair of its own. Neither branch is closed before CloudKit has it.
     func testNoCleanupGoesBeforeASecondResolution() async throws {
-        let (library, macs) = try await makeMember(), (item, first) = try decidedWithAHide(library, macs)
+        let (library, macs) = try await makeMember(), (item, first) = try decided(library, macs)
         let second = try macs.item("B", Macs.id("second branch"), ["B": 2], kind: .branch, origin: item,
                                    content: Macs.credential(Self.name, value: "synthetic-b", permission: .allowed))
         XCTAssertEqual(try receive(library, macs, second), [.conflict])
@@ -163,10 +245,10 @@ extension SyncUnconfirmedVersionTests {
 
     /// Another Mac's change of the original meets the resolution before CloudKit has it. What was chosen goes on as this Mac's
     /// branch, or, where the other side has the same content, in an automatic resolution that names no pair. The branch that
-    /// was decided is not closed before CloudKit has that.
+    /// was decided is not closed before CloudKit has that, also when a restriction takes the place of the automatic resolution.
     func testNoCleanupGoesBeforeWhatAConflictMadeOfTheResolution() async throws {
-        for isSame in [false, true] {
-            let (library, macs) = try await makeMember(), (item, branch) = try decidedWithAHide(library, macs)
+        for (isSame, isHidden) in [(false, false), (true, false), (true, true)] {
+            let (library, macs) = try await makeMember(), (item, branch) = try decided(library, macs, restrictedTo: .ask)
             if !isSame { try sendWithoutAnswer(library, macs) }
             let other = try macs.item("B", item, ["B": 2], content: Macs.credential(Self.name, value: isSame ? large : "synthetic-b",
                                                                                  permission: .allowed))
@@ -176,8 +258,20 @@ extension SyncUnconfirmedVersionTests {
             XCTAssertEqual(mine.resolves, [])
             XCTAssertEqual(try object(mine.content).components.map(\.value), [.text(large)])
             XCTAssertEqual(try build(library, macs), [], "same: \(isSame)")
-            try confirm(library, [mine])
-            XCTAssertEqual(try build(library, macs).map(\.itemID), [branch.version.itemID], "same: \(isSame)")
+            if isHidden {
+                try library.vault.updateCredentialPermission(id: credentialID(library, item), permission: .hidden, using: .allow)
+                let hide = try build(library, macs)
+                XCTAssertTrue(try waiting(library).restrictionOnly)
+                try confirm(library, hide)
+                let content = try build(library, macs)
+                XCTAssertEqual(content.map(\.itemID), [item])
+                XCTAssertEqual(try object(content.first?.content).components.map(\.value), [.text(large)])
+                XCTAssertEqual(try build(library, macs), [], "CloudKit has only the restriction")
+                try confirm(library, content)
+            } else {
+                try confirm(library, [mine])
+            }
+            XCTAssertEqual(try build(library, macs).map(\.itemID), [branch.version.itemID], "same: \(isSame), hidden: \(isHidden)")
         }
     }
 
