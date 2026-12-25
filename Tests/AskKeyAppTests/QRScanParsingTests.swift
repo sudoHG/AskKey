@@ -12,8 +12,10 @@ final class QRScanParsingTests: AskKeyAppTestCase {
     }
 
     func testASyncLinkIsFoundBesideAnotherCode() throws {
+        // Vision reports this one before the link, and the link first in the other frames.
+        let longAddress = QRScanFrames.webAddress + "?" + String(repeating: "q7", count: 250)
         for codes in [[QRScanFrames.link, QRScanFrames.webAddress], [QRScanFrames.webAddress, QRScanFrames.link],
-                      [try QRScanFrames.phoneLink, QRScanFrames.link]] {
+                      [try QRScanFrames.phoneLink, QRScanFrames.link], [QRScanFrames.link, longAddress]] {
             XCTAssertEqual(QRScanReader.read(try QRScanFrames.frame(codes.map { Data($0.utf8) })), .link(QRScanFrames.link))
         }
     }
