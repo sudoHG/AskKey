@@ -685,7 +685,7 @@ The Devices section gains a Sync group, and the first-run page gains **Join a Sy
 | title | Review the Merge | 确认合并 |
 | counts | %lld credentials will be added to this Mac. · %lld from this Mac will join the library. · %lld are already the same. | 本机将新增 %lld 份凭证。· 本机的 %lld 份凭证将加入凭证库。· %lld 份内容相同。 |
 | lists | Renamed · Different settings; after the merge: · the sentences of *not synced* | 改名 · 设置不同，合并后： · 同“未同步”各句 |
-| toggle | Use Allow from other Macs, with the note from Devices → Sync | 采用其他 Mac 上的“允许”，附“设备 → 同步”中的说明 |
+| toggle | Use Allow from other Macs, with the note from Devices → Sync. On at first; the choice outlives the sheet and a changed plan, and the permissions listed are those it brings | 采用其他 Mac 上的“允许”，附“设备 → 同步”中的说明 |
 | buttons | Merge · Close | 合并 · 关闭 |
 | auth: merge | merge this Mac's credentials | 合并本机凭证 |
 | settings | the permission, the expiry and the group in the App's words · Recycle Bin · Out of the Recycle Bin | 权限、到期时间和分组用应用已有的说法 · 回收站 · 移出回收站 |

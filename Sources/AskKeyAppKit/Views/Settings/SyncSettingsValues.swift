@@ -16,6 +16,8 @@ struct SyncSettingsValues: Equatable {
     var admissions: [SyncAdmission] = []
     /// This Mac's own admission, once it has one.
     var ownAdmission: SyncDigest?
+    /// The other members of which the last head stands at an earlier position than the end of this Mac's chain.
+    var behind: Set<SyncDigest> = []
     var allowRemote = SyncAllowRemoteValue.missing
     /// What the credentials are called that the status knows by their ID.
     var credentials: [String: SyncCredentialLabel] = [:]
@@ -55,7 +57,7 @@ struct SyncBegun: Equatable {
     }
 
     var step: Step
-    /// Why nothing carries it on now. A member's own state says the same above its members.
+    /// Why nothing carries it on now. The line above a member's Macs may have said it already.
     var stop: SyncStop?
 }
 

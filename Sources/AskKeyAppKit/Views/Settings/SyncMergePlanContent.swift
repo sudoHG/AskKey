@@ -8,6 +8,7 @@ struct SyncMergePlanContent: View {
     /// The lists scroll from here on, so that the sheet stays within the window.
     private static let unscrolledRows = 9
     private static let listHeight: CGFloat = 220
+    private static let nameWidth: CGFloat = 180
 
     var body: some View {
         let _ = AppLanguage.store.resolved
@@ -56,15 +57,20 @@ struct SyncMergePlanContent: View {
         if !plan.changed.isEmpty {
             list(appLocalized("Different settings; after the merge:"), id: "changed") {
                 ForEach(Array(plan.changed.enumerated()), id: \.offset) { _, changed in
+                    let summary = changed.summary(usesAllowRemote: usesAllowRemote)
                     HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.lg) {
-                        name(changed.name)
+                        // A long summary leaves the name enough room to be told from the others.
+                        name(changed.name).frame(minWidth: Self.nameWidth, alignment: .leading)
                         Spacer(minLength: 0)
-                        Text(changed.summary)
+                        Text(summary)
                             .font(Theme.Fonts.secondary)
                             .foregroundStyle(Theme.textSecondary)
                             .multilineTextAlignment(.trailing)
+                            .lineLimit(2)
+                            .truncationMode(.tail)
                             .fixedSize(horizontal: false, vertical: true)
                             .layoutPriority(1)
+                            .help(summary)
                     }
                 }
             }

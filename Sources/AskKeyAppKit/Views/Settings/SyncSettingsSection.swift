@@ -59,10 +59,10 @@ struct SyncSettingsSection: View {
             .modifier(SyncRow())
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("settings-sync-member")
-        case .begun(let text, let stop, let buttons):
+        case .begun(let line, let stop, let buttons):
             HStack(alignment: .center, spacing: Theme.Spacing.sm) {
                 VStack(alignment: .leading, spacing: 2) {
-                    primary(text)
+                    primary(line.text, isWarning: line.isWarning)
                     if let stop { secondary(stop.text, isWarning: stop.isWarning) }
                 }
                 Spacer(minLength: Theme.Spacing.sm)
@@ -74,13 +74,15 @@ struct SyncSettingsSection: View {
         case .text(let text):
             line(text) {}
         case .notSynced(let lists):
-            BackupNameLists(lists: lists).modifier(SyncRow())
+            BackupNameLists(lists: lists, hugsContent: true).modifier(SyncRow())
         case .setAside(let text):
             line(text, isWarning: true) { button("Ignore…", "ignore", actions.ignoreSetAside) }
         case .unreadable(let text, let names):
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                 primary(text)
-                if !names.isEmpty { BackupNameLists(lists: [BackupNameList(id: "unreadable", title: nil, names: names)]) }
+                if !names.isEmpty {
+                    BackupNameLists(lists: [BackupNameList(id: "unreadable", title: nil, names: names)], hugsContent: true)
+                }
             }
             .modifier(SyncRow())
         case .allowRemote(let presentation):

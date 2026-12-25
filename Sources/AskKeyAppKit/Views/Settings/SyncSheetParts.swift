@@ -46,8 +46,8 @@ extension SyncSheetPresentation {
     /// The screens on which the person does something that can fail or takes a while.
     fileprivate var keepsFeedbackLine: Bool {
         switch content {
-        case .linkEntry, .codeEntry, .codeThenEntry, .consent, .confirmation: true
-        case .none, .link, .linkExpired, .waiting, .progress, .code, .plan: false
+        case .linkEntry, .codeEntry, .codeThenEntry, .consent, .confirmation, .plan: true
+        case .none, .link, .linkExpired, .waiting, .progress, .code: false
         }
     }
 }

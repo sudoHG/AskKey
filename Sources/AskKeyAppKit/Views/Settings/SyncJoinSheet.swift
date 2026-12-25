@@ -9,8 +9,6 @@ struct SyncJoinSheet: View {
     let actions: SyncJoinActions
     @State private var link: String
     @State private var entry: String
-    /// On at first, and kept while an authentication is tried again or the plan changes.
-    @State private var usesAllowRemote = true
     @FocusState private var isLinkFocused: Bool
 
     init(values: SyncJoinValues, actions: SyncJoinActions, link: String = "", entry: String = "") {
@@ -59,7 +57,8 @@ struct SyncJoinSheet: View {
                 }
             }
         case .plan(let plan, let isChanged):
-            SyncMergePlanContent(plan: plan, isChanged: isChanged, usesAllowRemote: $usesAllowRemote)
+            SyncMergePlanContent(plan: plan, isChanged: isChanged,
+                                 usesAllowRemote: Binding { values.usesAllowRemote } set: { actions.setAllowRemote($0) })
                 .disabled(sheet.isBusy)
         case .none, .confirmation, .link, .linkExpired, .progress, .codeEntry, .code, .consent:
             EmptyView()
@@ -79,9 +78,9 @@ struct SyncJoinSheet: View {
                 .disabled(isBusy || !SyncSheetPresentation.isCode(entry))
         case .confirm:
             SyncSheetButton(title: "Confirm", identifier: "confirm", role: .primary, action: actions.confirm).disabled(isBusy)
-        case .merge:
-            SyncSheetButton(title: "Merge", identifier: "merge", role: .primary) { actions.merge(usesAllowRemote) }
-                .disabled(isBusy)
+        case .merge(let isEnabled):
+            SyncSheetButton(title: "Merge", identifier: "merge", role: .primary, action: actions.merge)
+                .disabled(isBusy || !isEnabled)
         case .scan, .copyLink, .add: EmptyView()
         }
     }

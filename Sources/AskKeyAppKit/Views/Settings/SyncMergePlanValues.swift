@@ -16,7 +16,8 @@ struct SyncMergePlanValues: Equatable {
     }
 
     enum Setting: Equatable {
-        case permission(CredentialPermission)
+        /// With Use Allow from other Macs on and off.
+        case permission(on: CredentialPermission, off: CredentialPermission)
         case expires(Date)
         /// Nil for no group.
         case group(String?)
@@ -58,8 +59,8 @@ extension SyncMergePlanValues {
 
 extension SyncMergePlanValues.Changed {
     /// In one order for every credential, whatever order the plan has them in.
-    var summary: String {
-        settings.sorted { $0.rank < $1.rank }.map(\.text).joined(separator: " · ")
+    func summary(usesAllowRemote: Bool) -> String {
+        settings.sorted { $0.rank < $1.rank }.map { $0.text(usesAllowRemote: usesAllowRemote) }.joined(separator: " · ")
     }
 }
 
@@ -73,9 +74,9 @@ extension SyncMergePlanValues.Setting {
         }
     }
 
-    var text: String {
+    func text(usesAllowRemote: Bool) -> String {
         switch self {
-        case .permission(let permission): permission.editorTitle
+        case .permission(let on, let off): (usesAllowRemote ? on : off).editorTitle
         // The day as the editor writes it.
         case .expires(let date): appLocalized("Expires") + " " + FrozenEditorMoreSettingsPresentation.expiryText(from: date)
         case .group(let name?): appLocalizedFormat("In the group %@", ApprovalCopy.quoted(name))

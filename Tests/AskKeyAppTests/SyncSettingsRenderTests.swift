@@ -100,7 +100,8 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         for steps in [["link, empty", "link, not a sync link", "link, expired", "waiting for code 1", "authenticating",
                        "authentication cancelled", "waiting for the Add", "getting the library", "library, waiting for iCloud",
                        "changes missing", "merging"],
-                      ["both codes", "code 2, wrong"]] {
+                      ["both codes", "code 2, wrong"],
+                      ["plan", "plan, without Allow", "plan, authenticating", "plan, authentication cancelled", "plan, waiting for iCloud"]] {
             XCTAssertEqual(Set(try steps.map(height(join:))).count, 1, "\(language) \(steps)")
         }
     }
@@ -147,11 +148,39 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         for (name, texts) in read {
             for code in codes { XCTAssertFalse(texts.contains { $0.contains(code) }, "\(name): \(texts)") }
         }
-        // The tree was read: it names the Mac on which each code belongs or is shown.
+        // The tree was read: it names the Mac on which each code belongs.
         XCTAssertEqual(read["add: code 2"]?.contains("Enter this code on “MacBook Air”."), true)
-        XCTAssertEqual(read["add: code 1, typed"]?.contains("Enter the code shown on “MacBook Air”."), true)
         XCTAssertEqual(read["join: both codes"]?.contains("Enter this code on “Mac Studio”."), true)
-        XCTAssertEqual(read["join: code 2, typed"]?.contains("Enter the code shown on “Mac Studio”."), true)
+    }
+
+    /// The field itself says which Mac shows its code. One of the sheets has that sentence nowhere else.
+    func testTheFieldForACodeNamesTheMacThatShowsIt() throws {
+        let add = try XCTUnwrap(SyncScreenStates.addScreens().first { $0.name == "code 1, typed" })
+        let join = try XCTUnwrap(SyncScreenStates.joinScreens().first { $0.name == "code 2, typed" })
+        for (view, mac) in [(Self.host(SyncAddSheet(values: add.values, actions: .none, entry: add.entry)), SyncScreenStates.air),
+                            (Self.host(SyncJoinSheet(values: join.values, actions: .none, entry: join.entry)), SyncScreenStates.studio)] {
+            Self.withAccessibilityElements(of: view) { elements in
+                let fields = elements.filter { Self.accessibility($0, "Identifier") as? String == "sync-code-entry" }
+                XCTAssertFalse(fields.isEmpty)
+                for field in fields {
+                    XCTAssertEqual(Self.accessibility(field, "Label") as? String, "Enter the code shown on “\(mac)”.")
+                }
+            }
+        }
+    }
+
+    /// The names that do not sync take their own height in the group, and scroll from the height of the backup's lists on.
+    func testTheGroupGrowsWithItsNamesUpToALimit() {
+        func height(_ count: Int, hugsContent: Bool) -> CGFloat {
+            let names = SyncScreenStates.names(count).values.map(\.name).sorted()
+            return Self.host(BackupNameLists(lists: [.init(id: "names", title: nil, names: names)], hugsContent: hugsContent)
+                .frame(width: Self.groupWidth)).bounds.height
+        }
+        let row = (height(6, hugsContent: true) - height(3, hugsContent: true)) / 3
+        XCTAssertEqual(height(8, hugsContent: true), height(6, hugsContent: true) + 2 * row, accuracy: 1)
+        XCTAssertLessThan(height(8, hugsContent: true), BackupSheetMetrics.listMaxHeight)
+        XCTAssertEqual(height(40, hugsContent: true), BackupSheetMetrics.listMaxHeight)
+        XCTAssertEqual(height(8, hugsContent: false), BackupSheetMetrics.listMaxHeight, "a backup's sheet stays as it was")
     }
 
     /// Return and the button may both arrive for one entry, which counts once: the entry is gone when it has been sent.
@@ -168,6 +197,23 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
             }
         }
         XCTAssertEqual(sent, ["add " + addState.entry, "join " + joinState.entry])
+    }
+
+    /// The sheet keeps no choice of its own, so a plan that is opened again has the switch as the person left it, and with it
+    /// the permissions that Merge brings.
+    func testTheSwitchOfTheMergePlanIsKeptOutsideTheSheet() throws {
+        var chosen: [Bool] = []
+        for (isOn, permission) in [(true, "Allow"), (false, "Ask every time")] {
+            let values = SyncScreenStates.join(.plan(SyncScreenStates.plan, isChanged: false), usesAllowRemote: isOn)
+            let view = Self.host(SyncJoinSheet(values: values, actions: .choosing { chosen.append($0) }))
+            XCTAssertTrue(Self.accessibilityTexts(in: view).contains(permission))
+            try Self.withAccessibilityElements(of: view) { elements in
+                let toggle = try XCTUnwrap(elements.first { Self.accessibility($0, "Identifier") as? String == "sync-allow-remote" })
+                XCTAssertEqual((Self.accessibility(toggle, "Value") as? NSNumber)?.boolValue, isOn)
+                toggle.perform(NSSelectorFromString("accessibilityPerformPress"))
+            }
+        }
+        XCTAssertEqual(chosen, [false, true])
     }
 
     /// What VoiceOver can read of a view: every label, value, title, help, placeholder and identifier.
@@ -316,6 +362,10 @@ extension SyncJoinActions {
     static var none: Self { entering { _ in } }
 
     static func entering(_ enter: @escaping (String) -> Void) -> Self {
-        Self(scan: {}, open: { _ in }, enter: enter, confirm: {}, merge: { _ in }, cancel: {}, close: {})
+        Self(scan: {}, open: { _ in }, enter: enter, confirm: {}, setAllowRemote: { _ in }, merge: {}, cancel: {}, close: {})
+    }
+
+    static func choosing(_ setAllowRemote: @escaping (Bool) -> Void) -> Self {
+        Self(scan: {}, open: { _ in }, enter: { _ in }, confirm: {}, setAllowRemote: setAllowRemote, merge: {}, cancel: {}, close: {})
     }
 }

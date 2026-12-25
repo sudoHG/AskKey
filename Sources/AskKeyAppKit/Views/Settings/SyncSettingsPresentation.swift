@@ -14,7 +14,7 @@ struct SyncSettingsPresentation: Equatable {
         /// What stops sync, then how far it is. `add` is **Add a Mac to Sync…**, and nil where the group has no such button.
         case status([Line], add: AddButton?)
         case member(Member)
-        case begun(String, stop: Line?, BegunButtons)
+        case begun(Line, stop: Line?, BegunButtons)
         case notice(String, SyncSettingsActions.Dismissal)
         case text(String)
         case notSynced([BackupNameList])
@@ -58,7 +58,7 @@ struct SyncSettingsPresentation: Equatable {
         case .unreadable: [.status([Self.warning("This Mac's sync data couldn't be read.")], add: nil)]
         case .noLibrary, .unfinished, .ended: Self.outsideLibrary(values)
         case .waiting(let account): Self.waiting(account, values)
-        case .running(nil): Self.members(values) + Self.unfinishedAdd(values, isStopped: false)
+        case .running(nil): Self.membership(values, isStopped: false, isReasonSaid: false)
         case .running(let status?): Self.running(status, values)
         }
     }
@@ -109,22 +109,22 @@ struct SyncSettingsPresentation: Equatable {
         case .unknown, .available:
             values.availability == .ready || values.availability == .loading ? nil : warning("Sync has stopped.")
         }
-        return (line.map { [.status([$0], add: nil)] } ?? []) + members(values) + unfinishedAdd(values, isStopped: true)
+        return (line.map { [.status([$0], add: nil)] } ?? []) + membership(values, isStopped: true, isReasonSaid: line != nil)
     }
 
     private static func running(_ status: SyncStatus, _ values: SyncSettingsValues) -> [Row] {
-        let members = members(values, notUpdated: Set(status.unreadableHeads))
-        let isFull = members.count >= SyncChainState.memberLimit
+        let isFull = values.admissions.filter(\.isCurrent).count >= SyncChainState.memberLimit
         let attention = attention(status)
-        var lines = attention.flatMap { text($0) }.map { [Line(text: $0, isWarning: true)] } ?? []
+        let reason = attention.flatMap { text($0) }
+        var lines = reason.map { [Line(text: $0, isWarning: true)] } ?? []
         lines += statusLines(status, listed: notSynced(status, values)).map { Line(text: $0, isWarning: false) }
         if isFull { lines.append(Line(text: appLocalized("Sync already has 8 Macs."), isWarning: false)) }
         // The first fetch. A freeze has its own words (T16a).
         if lines.isEmpty, status.freeze == nil { lines.append(Line(text: text(of: .library), isWarning: false)) }
         // This Mac keeps one enrollment at a time.
         let canAdd = attention == nil && !isFull && values.begun == nil
-        return [.status(lines, add: AddButton(isEnabled: canAdd))] + members
-            + unfinishedAdd(values, isStopped: attention != nil) + details(status, values)
+        return [.status(lines, add: AddButton(isEnabled: canAdd))]
+            + membership(values, status, isStopped: attention != nil, isReasonSaid: reason != nil) + details(status, values)
             + [.allowRemote(SyncAllowRemotePresentation(values.allowRemote))]
     }
 
@@ -168,8 +168,18 @@ struct SyncSettingsPresentation: Equatable {
         return lines
     }
 
+    /// The members, then what this Mac has begun and what it is told until it dismisses it. Without the members none of it
+    /// shows: a row with a button would be the group's only one (#299).
+    private static func membership(_ values: SyncSettingsValues, _ status: SyncStatus? = nil, isStopped: Bool,
+                                   isReasonSaid: Bool) -> [Row] {
+        let members = members(values, notUpdated: values.behind.union(status?.unreadableHeads ?? []))
+        guard !members.isEmpty else { return [] }
+        return members + unfinishedAdd(values, isStopped: isStopped, isReasonSaid: isReasonSaid)
+            + values.notices.compactMap { notice in text(notice, values).map { .notice($0, .notice(notice)) } }
+    }
+
     /// The founder first, then in the order of their Adds, as on every Mac.
-    private static func members(_ values: SyncSettingsValues, notUpdated: Set<SyncDigest> = []) -> [Row] {
+    private static func members(_ values: SyncSettingsValues, notUpdated: Set<SyncDigest>) -> [Row] {
         values.admissions.filter(\.isCurrent).sorted { $0.position < $1.position }.map { admission in
             var details: [String] = []
             if admission.digest == values.ownAdmission { details.append(appLocalized("This Mac")) }
@@ -183,10 +193,9 @@ struct SyncSettingsPresentation: Equatable {
         }
     }
 
-    /// What stands below the members, in the order of the specification.
+    /// What only a status says, in the order of the specification.
     private static func details(_ status: SyncStatus, _ values: SyncSettingsValues) -> [Row] {
-        var rows: [Row] = values.notices.compactMap { notice in text(notice, values).map { .notice($0, .notice(notice)) } }
-        rows += values.admissions.filter { status.missingChanges.contains($0.digest) }.sorted { $0.position < $1.position }
+        var rows: [Row] = values.admissions.filter { status.missingChanges.contains($0.digest) }.sorted { $0.position < $1.position }
             .map { .text(text(of: .changes(from: $0.member.displayName))) }
         if status.newerFormatCount > 0 {
             rows.append(.text(AppLanguage.localizedCount("%lld changes need a newer Ask Key.",
@@ -232,26 +241,25 @@ struct SyncSettingsPresentation: Equatable {
 
     // MARK: What has begun
 
-    /// A member has no join, so only an Add can stand below the members.
-    private static func unfinishedAdd(_ values: SyncSettingsValues, isStopped: Bool) -> [Row] {
+    /// A member has no join, so only an Add can stand below the members. It gives its own reason unless a line above the
+    /// members has said why: that it is stopped is not enough.
+    private static func unfinishedAdd(_ values: SyncSettingsValues, isStopped: Bool, isReasonSaid: Bool) -> [Row] {
         guard var begun = values.begun, case .adding = begun.step else { return [] }
         let stops = isStopped || begun.stop != nil
-        // The line above the members has said why.
-        if isStopped { begun.stop = nil }
+        if isReasonSaid { begun.stop = nil }
         return [row(begun, isStopped: stops)]
     }
 
     private static func row(_ begun: SyncBegun, isStopped: Bool) -> Row {
         let (text, buttons): (String, BegunButtons) = switch begun.step {
         case .adding(let mac): (appLocalizedFormat("“%@” isn't added yet.", mac), .continueAdd(isEnabled: !isStopped))
-        // The merge is one transaction, which nothing takes back once it runs.
-        case .joining(.waiting(.merge)): (self.text(of: .merge), .none)
         case .joining(.waiting(let wait)): (self.text(of: wait), .cancel)
         case .joining(.planReady(let mac)): (appLocalizedFormat("“%@” added this Mac.", mac), .reviewMerge)
         case .joining(.cancelled), .joining(.leaving): (appLocalized("Cancelling…"), .none)
         case .joining(.leaveFailed): (appLocalized("Couldn't leave. Remove this Mac from another Mac."), .none)
         }
-        return .begun(text, stop: begun.stop.map(line(of:)), buttons)
+        // Only the person can end this one, on another Mac.
+        return .begun(Line(text: text, isWarning: begun.step == .joining(.leaveFailed)), stop: begun.stop.map(line(of:)), buttons)
     }
 
     // MARK: Sentences that the sheets share

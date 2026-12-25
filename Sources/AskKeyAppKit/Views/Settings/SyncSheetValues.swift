@@ -43,6 +43,9 @@ struct SyncJoinValues: Equatable {
     }
 
     var stage: Stage
+    /// What the person chose for Use Allow from other Macs, on at first. It outlives the sheet: whoever has turned it off
+    /// finds it off when the plan is there again.
+    var usesAllowRemote = true
     var feedback: SyncSheetFeedback?
     var stop: SyncStop?
 }
@@ -74,6 +77,8 @@ enum SyncSheetFeedback: Equatable {
     case failed
 }
 
+/// A button may be pressed twice before the next values are drawn. The model answers only the first press, as
+/// `DevicesSettingsModel` does for an iPhone.
 struct SyncAddActions {
     let copy: (SyncEnrollmentLink) -> Void
     /// **New QR Code**: another link, in the same sheet.
@@ -87,14 +92,17 @@ struct SyncAddActions {
     let close: () -> Void
 }
 
+/// A button may be pressed twice before the next values are drawn. The model answers only the first press, as
+/// `DevicesSettingsModel` does for an iPhone.
 struct SyncJoinActions {
     let scan: () -> Void
     let open: (String) -> Void
     let enter: (String) -> Void
     /// **Confirm** once more, after a cancelled or failed authentication.
     let confirm: () -> Void
-    /// **Merge**, with what the person chose for Use Allow from other Macs.
-    let merge: (Bool) -> Void
+    let setAllowRemote: (Bool) -> Void
+    /// **Merge**, with `usesAllowRemote` as it stands.
+    let merge: () -> Void
     /// Ends the pairing.
     let cancel: () -> Void
     /// Ends nothing.

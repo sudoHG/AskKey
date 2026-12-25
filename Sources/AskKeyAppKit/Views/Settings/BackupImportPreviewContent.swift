@@ -135,12 +135,21 @@ struct BackupNameList: Identifiable, Equatable {
 /// sheet stays within the window.
 struct BackupNameLists: View {
     let lists: [BackupNameList]
+    /// The list grows with its names up to the height from which they scroll. Otherwise it has that height at once.
+    var hugsContent = false
     private static let unscrolledRowLimit = 6
 
     var body: some View {
         if lists.map(\.names.count).reduce(0, +) > Self.unscrolledRowLimit {
-            ScrollView { content }
-                .frame(height: BackupSheetMetrics.listMaxHeight)
+            if hugsContent {
+                ScrollView { content }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: BackupSheetMetrics.listMaxHeight)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ScrollView { content }
+                    .frame(height: BackupSheetMetrics.listMaxHeight)
+            }
         } else if !lists.isEmpty {
             content
         }

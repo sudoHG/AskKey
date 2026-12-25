@@ -30,7 +30,9 @@ struct SyncSheetPresentation: Equatable {
     enum Button: Equatable {
         case scan, cancel, close, done
         case copyLink(SyncEnrollmentLink)
-        case open, enter, confirm, add, merge
+        case open, enter, confirm, add
+        /// Off while something stops the join.
+        case merge(isEnabled: Bool)
     }
 
     let title: String
@@ -116,7 +118,8 @@ struct SyncSheetPresentation: Equatable {
         case .pairing(.confirmed): wait(.add, .close)
         case .waiting(let what): wait(what, .close)
         case .plan(let plan, let isChanged):
-            screen(nil, .plan(plan, isChanged: isChanged), [.close, .merge], title: appLocalized("Review the Merge"))
+            screen(nil, .plan(plan, isChanged: isChanged), [.close, .merge(isEnabled: values.stop == nil)],
+                   title: appLocalized("Review the Merge"))
         case .joined: screen(appLocalized("This Mac joined sync."), .none, [.done])
         case .declined(let mac): screen(appLocalizedFormat("“%@” didn't add this Mac.", mac), .none, [.close])
         case .pairing(.ended(let reason)): screen(Self.text(reason), .none, [.close])
@@ -174,14 +177,24 @@ struct SyncSheetPresentation: Equatable {
         switch refusal {
         case .needsNewerVersion: SyncSettingsPresentation.text(of: .needsNewerVersion)
         case .full: appLocalized("Sync already has 8 Macs.")
-        case .device(.iCloudUnavailable), .device(.accountUnavailable(.temporarilyUnavailable)):
-            appLocalized("Ask Key can't reach iCloud right now; check the connection.")
-        // The phone's sentences speak of the iPhone here, and of pairing again.
-        case .device(.accountUnavailable(.noAccount)):
-            appLocalized("iCloud is signed out. Sign in with the same Apple Account as your other Mac.")
-        case .device(.identityUnusable): PairingSheetPresentation.endMessage(.identityUnusable)
-        case .device(let failure): PairingSheetPresentation.startFailureMessage(failure)
+        case .device(let failure): text(failure)
         case .other: failure
+        }
+    }
+
+    /// In the phone's words, except where those speak of pairing a device, of the iPhone or of the paired devices.
+    private static func text(_ failure: PairingStartFailure) -> String {
+        switch failure {
+        case .managementRequired: appLocalized("Credential management is locked. Unlock it, then try again.")
+        case .accountUnavailable(.accountChanged): SyncSettingsPresentation.text(of: .otherAccount)
+        case .accountUnavailable(.noAccount):
+            appLocalized("iCloud is signed out. Sign in with the same Apple Account as your other Mac.")
+        case .accountUnavailable(.temporarilyUnavailable), .accountUnavailable(.unknown), .accountUnavailable(.available),
+             .iCloudUnavailable:
+            appLocalized("Ask Key can't reach iCloud right now; check the connection.")
+        case .identityUnusable: PairingSheetPresentation.endMessage(.identityUnusable)
+        case .accountUnavailable(.restricted), .secureEnclaveUnavailable, .storageUnavailable, .keyCreationFailed:
+            PairingSheetPresentation.startFailureMessage(failure)
         }
     }
 

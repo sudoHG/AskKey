@@ -80,6 +80,15 @@ enum SyncScreenStates {
         ["a": .invalid, "b": .tooLarge, "c": .refused, "d": .timedOut, "e": .awaitsDecision]
     }
 
+    /// More names than the group lists without scrolling them.
+    static func names(_ count: Int) -> [String: SyncCredentialLabel] {
+        Dictionary(uniqueKeysWithValues: (1...count).map { ("\($0)", .init(name: String(format: "Synthetic Archive %02d", $0))) })
+    }
+
+    static func refused(_ count: Int) -> SyncStatus {
+        status { $0.notSynced = names(count).mapValues { _ in .refused } }
+    }
+
     static func group() -> [(name: String, values: SyncSettingsValues)] {
         [
             ("no library", values(.noLibrary)),
@@ -106,7 +115,7 @@ enum SyncScreenStates {
             ("join taken back, no Add", joining(.cancelled)),
             ("join taken back, leaving", joining(.leaving)),
             ("join taken back, can't leave", joining(.leaveFailed)),
-            ("waiting, another account", waiting(.accountChanged)),
+            ("waiting, another account", waiting(.accountChanged) { $0.notices = [.recoveryKeyChanged(by: digest(1))] }),
             ("waiting for iCloud", waiting(.noAccount)),
             ("waiting for a moment", waiting(.unknown)),
             ("stopped for good", waiting(.unknown) { $0.availability = .identityUnusable }),
@@ -121,7 +130,7 @@ enum SyncScreenStates {
             ("storage failing", member(status { $0.isStorageFailing = true })),
             ("counter unreadable", member(status { $0.isCounterMarkRefused = true })),
             ("frozen", member(status { ($0.freeze, $0.waitingCount) = (.fork, 2) })),
-            ("not updated yet", member(status { $0.unreadableHeads = [digest(2)] })),
+            ("not updated yet", member(status { $0.unreadableHeads = [digest(2)] }) { $0.behind = [digest(1)] }),
             ("Add not ended", member(status()) { $0.begun = SyncBegun(step: .adding(mac: "iMac")) }),
             ("every notice at once", member(status { status in
                 (status.waitingCount, status.isSlow, status.notSynced) = (9, true, notSynced)
@@ -132,6 +141,9 @@ enum SyncScreenStates {
                 $0.begun = SyncBegun(step: .adding(mac: "iMac"))
                 $0.notices = [.joined(digest(2)), .recoveryKeyChanged(by: digest(1)), .restoredFromOlderCopy]
             }),
+            ("8 names not synced", member(refused(8)) { $0.credentials = names(8) }),
+            ("40 names not synced", member(refused(40)) { $0.credentials = names(40) }),
+            ("Allow turned off", member(status()) { $0.allowRemote = .off }),
             ("Allow setting unreadable", member(status()) { $0.allowRemote = .refused }),
             ("eight members", member(status()) {
                 $0.admissions = admissions([studio, air, mini, "iMac", "Mac Pro", "Office Mac", "Travel Mac", "Test Mac"])
@@ -201,6 +213,13 @@ enum SyncScreenStates {
             ("can't start: 8 Macs", add(.refused(.full)), ""),
             ("can't start: keys", add(.refused(.device(.identityUnusable))), ""),
             ("can't start: no account", add(.refused(.device(.accountUnavailable(.noAccount)))), ""),
+            ("can't start: another account", add(.refused(.device(.accountUnavailable(.accountChanged)))), ""),
+            ("can't start: restricted", add(.refused(.device(.accountUnavailable(.restricted)))), ""),
+            ("can't start: locked", add(.refused(.device(.managementRequired))), ""),
+            ("can't start: no Secure Enclave", add(.refused(.device(.secureEnclaveUnavailable))), ""),
+            ("can't start: keys not saved", add(.refused(.device(.storageUnavailable))), ""),
+            ("can't start: keys not made", add(.refused(.device(.keyCreationFailed))), ""),
+            ("can't start: anything else", add(.refused(.other)), ""),
             ("ended: cancelled", add(.pairing(.ended(.cancelled))), ""),
             ("ended: three wrong codes", add(.pairing(.ended(.codeMismatch))), ""),
             ("ended: expired", add(.pairing(.ended(.expired))), ""),
@@ -210,8 +229,9 @@ enum SyncScreenStates {
 
     // MARK: Join
 
-    static func join(_ stage: SyncJoinValues.Stage, _ feedback: SyncSheetFeedback? = nil, stop: SyncStop? = nil) -> SyncJoinValues {
-        SyncJoinValues(stage: stage, feedback: feedback, stop: stop)
+    static func join(_ stage: SyncJoinValues.Stage, _ feedback: SyncSheetFeedback? = nil, stop: SyncStop? = nil,
+                     usesAllowRemote: Bool = true) -> SyncJoinValues {
+        SyncJoinValues(stage: stage, usesAllowRemote: usesAllowRemote, feedback: feedback, stop: stop)
     }
 
     /// A Mac with 9 credentials that joins a library of 14.
@@ -219,7 +239,7 @@ enum SyncScreenStates {
         added: 11, joining: 6, same: 3,
         renamed: [.init(old: "OpenAI API", new: "OpenAI API (MacBook Air)"), .init(old: "NAS", new: "NAS (MacBook Air)")],
         changed: [
-            .init(name: "Cloudflare Token", settings: [.permission(.ask)]),
+            .init(name: "Cloudflare Token", settings: [.permission(on: .allowed, off: .ask)]),
             .init(name: "Staging Database", settings: [.group("Servers"), .expires(Date(timeIntervalSince1970: 1_798_761_600))]),
         ],
         notSynced: [.init(name: "Deploy Key", reason: .invalid, deniedMapping: "DYLD_INSERT_LIBRARIES")])
@@ -230,7 +250,17 @@ enum SyncScreenStates {
             + [.init(old: "Synthetic credential with a very long name that says exactly what it opens and where",
                      new: "Synthetic credential with a very long name that says exactly what it opens and where (MacBook Air)")],
         changed: [.init(name: "Synthetic credential with a very long name that says exactly what it opens and where",
-                        settings: [.permission(.hidden), .expires(synced), .group("Synthetic Production Servers"), .recycled])])
+                        settings: [.permission(on: .hidden, off: .hidden), .expires(synced), .group("Synthetic Production Servers"), .recycled])])
+
+    static let longGroup = SyncMergePlanValues(
+        added: 11, joining: 6, same: 3,
+        changed: [
+            .init(name: "Cloudflare Token", settings: [.permission(on: .allowed, off: .ask)]),
+            .init(name: "Staging Database with a name that is long too", settings: [
+                .permission(on: .allowed, off: .ask), .expires(synced),
+                .group("Synthetic Production Servers of the Payment and Settlement Services in the Second Data Center"),
+            ]),
+        ])
 
     /// `link` is what is typed on the first screen.
     static func joinScreens() -> [(name: String, values: SyncJoinValues, link: String, entry: String)] {
@@ -244,7 +274,8 @@ enum SyncScreenStates {
             ("waiting for code 1", join(.pairing(.waitingForChallenge)), "", ""),
             ("both codes", join(codes), "", ""),
             ("code 2, typed", join(codes), "", "205 159"),
-            ("code 2, wrong", join(codes, .pairing(.wrongCode(attemptsRemaining: 1))), "", ""),
+            ("code 2, wrong", join(.pairing(.showingJoinerCode(joinerCode, peer: peer(studio), attemptsRemaining: 1)),
+                                   .pairing(.wrongCode(attemptsRemaining: 1))), "", ""),
             ("authenticating", join(.pairing(.memberCodeAccepted(peer: peer(studio))), .authenticating), "", ""),
             ("authentication cancelled",
              join(.pairing(.memberCodeAccepted(peer: peer(studio))), .pairing(.authenticationCancelled)), "", ""),
@@ -253,8 +284,12 @@ enum SyncScreenStates {
             ("changes missing", join(.waiting(.changes(from: studio))), "", ""),
             ("library, waiting for iCloud", join(.waiting(.library), stop: .iCloud), "", ""),
             ("plan", join(.plan(plan, isChanged: false)), "", ""),
+            ("plan, without Allow", join(.plan(plan, isChanged: false), usesAllowRemote: false), "", ""),
             ("plan, changed", join(.plan(plan, isChanged: true)), "", ""),
+            ("plan, authenticating", join(.plan(plan, isChanged: false), .authenticating), "", ""),
             ("plan, authentication cancelled", join(.plan(plan, isChanged: false), .pairing(.authenticationCancelled)), "", ""),
+            ("plan, waiting for iCloud", join(.plan(plan, isChanged: false), stop: .iCloud), "", ""),
+            ("plan, a long group name", join(.plan(longGroup, isChanged: false)), "", ""),
             ("plan, nothing to list", join(.plan(SyncMergePlanValues(added: 12), isChanged: false)), "", ""),
             ("plan, one credential", join(.plan(SyncMergePlanValues(added: 1, joining: 1, same: 1), isChanged: false)), "", ""),
             ("plan, many", join(.plan(manyRenamed, isChanged: true)), "", ""),
@@ -262,6 +297,9 @@ enum SyncScreenStates {
             ("joined", join(.joined), "", ""),
             ("both codes, 64 characters",
              join(.pairing(.showingJoinerCode(joinerCode, peer: peer(longName), attemptsRemaining: 3))), "", ""),
+            ("can't start: iCloud", join(.refused(.device(.iCloudUnavailable))), "", ""),
+            ("can't start: another account", join(.refused(.device(.accountUnavailable(.accountChanged)))), "", ""),
+            ("can't start: locked", join(.refused(.device(.managementRequired))), "", ""),
             ("not added", join(.declined(by: studio)), "", ""),
             ("ended: cancelled", join(.pairing(.ended(.cancelledByPeer))), "", ""),
             ("ended: 8 Macs", join(.pairing(.ended(.deviceLimitReached))), "", ""),
