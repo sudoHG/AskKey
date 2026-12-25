@@ -237,7 +237,7 @@ ADR 0015's pairing, with a Mac responder, a sync link and transcript, and a seco
   | cancelled | joining Mac | the grant for one Leave (reason 2) that the authenticated Cancel recorded | its Add found before the deadline → that Leave appended and its envelopes deleted; found after it → Cancel is offered again, with fresh system authentication, and otherwise a member removes this Mac. The deadline, with no Add found → deleted |
   | pending merge | joining Mac | the plan's digests once ready; no deadline (ADR 0017 → step 8) | Merge commits, and `T` stays while it is a member, to reopen its Add envelope. Cancel takes fresh system authentication, a grant independent of the old deadline, and appends a Leave (reason 2) |
 
-  In the run that verifies kind 3, the member's consent authentication covers Found and Add. After a relaunch, resuming needs the management session, and fresh system authentication only for a Found or an Add that is not on the chain yet: once CloudKit has it, nothing is left to sign or to send.
+  In the run that verifies kind 3, the member's consent authentication covers Found and Add. After a relaunch, resuming needs the management session, and fresh system authentication only for a Found or an Add that is not on the chain yet: once CloudKit has it, nothing is left to sign or to send. A cancel, or the deadline's last hour, closes the member's state for good: from then on no Add is signed or sent, also not one that is signed already, and a clock that is set back does not open it again.
 - **Platform.** Both cards must have platform 1 (Mac). Neither Mac adds a paired-device entry.
 
 ### CloudKit layout

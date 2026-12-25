@@ -147,6 +147,8 @@ package final class DeviceCoordinator {
 
     /// Credential sync; nil in a build without CloudKit.
     let sync: SyncServices?
+    /// Adding another Mac from this one. Nil with `sync`.
+    @ObservationIgnored private(set) var enrollment: SyncEnrollmentMember?
     /// The one open pairing session with another Mac, of either side (`EnrollmentPairing.swift`).
     var syncPairing: SyncEnrollmentPairing?
 
@@ -225,6 +227,7 @@ package final class DeviceCoordinator {
         availability = environment.backend == nil ? .notConfigured : .loading
         launchTime = environment.launchTime ?? environment.backend?.clock.now() ?? Date()
         sync = environment.backend.map { SyncServices(vault: environment.vault, backend: $0, log: environment.log) }
+        enrollment = sync.map { SyncEnrollmentMember(self, sync: $0) }
         let log = environment.log
         vault.deviceAccess.onGateChange { [weak self] change in
             switch change {

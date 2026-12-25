@@ -112,7 +112,7 @@ extension SyncCoordinator {
         grants = [grant].compactMap { $0 }
     }
 
-    private func drop(_ turn: borrowing Turn) throws {
+    func drop(_ turn: borrowing Turn) throws {
         try turn.checked { try vault.storeSyncAppend(nil, binding: bindingID) }
         grants = []
     }

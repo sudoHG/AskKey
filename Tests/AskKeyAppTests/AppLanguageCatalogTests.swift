@@ -160,6 +160,13 @@ final class AppLanguageCatalogTests: AppLanguageExperienceTestSupport {
         XCTAssertEqual(AppLanguage.localized("Restore from Backup…", language: "zh-Hans"), "从备份恢复…")
     }
 
+    func testThePromptThatAddsAMacFollowsTheSelectedLanguage() {
+        let key = ManagementAuthenticationAction.addSyncMac.reasonKey
+        XCTAssertTrue(ManagementAuthenticationSubprocess.accepts(reasonKey: key, argumentCount: 0))
+        XCTAssertEqual(ManagementAuthenticationPresentation(reasonKey: key, language: "en").reason, "add a Mac to sync")
+        XCTAssertEqual(ManagementAuthenticationPresentation(reasonKey: key, language: "zh-Hans").reason, "将一台 Mac 添加到同步")
+    }
+
     func testBundleDisplayNameMatchesBrandInBothLanguages() throws {
         let resources = repoRoot().appendingPathComponent("Sources/AskKeyAppKit/Resources")
         let english = NSDictionary(

@@ -30,6 +30,16 @@ final class SyncTestEnrollment {
         try await Self.follow(link, joinerSide, joiner)
     }
 
+    /// The same for a session that the member's own flow has begun.
+    init(_ member: SyncServicesMac, _ joiner: SyncServicesMac, memberSide: SyncEnrollmentPairing) async throws {
+        guard case .showingLink(let link) = memberSide.phase else { throw DeviceMessengerError.notAwaitingConfirmation }
+        (self.member, self.joiner, self.memberSide, self.link) = (member, joiner, memberSide, link)
+        try Self.letItConfirm(joiner)
+        joinerSide = try joiner.devices.beginSyncPairing()
+        try await joinerSide.prepare()
+        try await Self.follow(link, joinerSide, joiner)
+    }
+
     /// The services' messenger signs with the approval key only for phone pairing. A joining Mac's confirmation gets its own
     /// consent with that Mac's flow (T12b), so here its key signs without one.
     private static func letItConfirm(_ joiner: SyncServicesMac) throws {
@@ -64,22 +74,31 @@ final class SyncTestEnrollment {
         return code
     }
 
-    /// The person types code 1 on the member and consents to the Mac that it names. Returns code 2.
-    func consent() async throws -> PairingCode {
+    /// The person types code 1 on the member and consents to the Mac that it names, through the member's flow if `consenting` is
+    /// that. Returns code 2.
+    func consent(_ consenting: (() async throws -> Void)? = nil) async throws -> PairingCode {
         let code = try await exchangeToCodes()
         try await memberSide.enterCode(code.formatted)
-        try await memberSide.perform { messenger, _, _ in
-            guard let joiner = await messenger.syncEnrollmentJoiner else { throw DeviceMessengerError.codeRequired }
-            XCTAssertEqual(joiner.card, self.joiner.mac.card)
-            try await messenger.acceptSyncEnrollmentConsent(toAdd: joiner)
+        if let consenting {
+            try await consenting()
+        } else {
+            try await consentToTheJoiner()
         }
         guard case .showingMemberCode(let code2, _) = memberSide.phase else { throw DeviceMessengerError.notAwaitingConfirmation }
         return code2
     }
 
+    private func consentToTheJoiner() async throws {
+        try await memberSide.perform { messenger, _, _ in
+            guard let joiner = await messenger.syncEnrollmentJoiner else { throw DeviceMessengerError.codeRequired }
+            XCTAssertEqual(joiner.card, self.joiner.mac.card)
+            try await messenger.acceptSyncEnrollmentConsent(toAdd: joiner)
+        }
+    }
+
     /// The person types code 2 on the joining Mac and confirms. Its kind 3 waits in the member's inbox.
-    func confirm() async throws -> SyncEnrollmentResult {
-        try await joinerSide.enterCode(try await consent().formatted)
+    func confirm(_ consenting: (() async throws -> Void)? = nil) async throws -> SyncEnrollmentResult {
+        try await joinerSide.enterCode(try await consent(consenting).formatted)
         let result = try await joinerSide.perform { messenger, _, attempt in
             try await messenger.confirmSyncEnrollment(approvalReason: "synthetic", attempt: attempt)
         }

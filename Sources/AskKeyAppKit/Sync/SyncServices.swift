@@ -86,6 +86,10 @@ final class SyncServices {
     @ObservationIgnored var foundingGrants: [SyncSignatureGrant] = []
     /// How often a founding was given up. A consent that was still being given by then counts for nothing.
     @ObservationIgnored var foundingEnds = 0
+    /// For the enrollment of another Mac (`EnrollmentMember.swift`): after each comparison, and when a fetch or a send of the
+    /// schedule may have changed what is known.
+    @ObservationIgnored var onCompare: (() async -> Void)?
+    @ObservationIgnored var onStatusChange: (() -> Void)?
     /// What was stopped last, until it has ended.
     @ObservationIgnored private var ending: Task<Void, Never>?
     /// Compares what runs with what may run, one time after another while `isAsked`.
@@ -160,6 +164,7 @@ final class SyncServices {
             while isAsked {
                 isAsked = false
                 await compareOnce()
+                await onCompare?()
             }
             comparison = nil
         }
@@ -269,6 +274,7 @@ final class SyncServices {
     private func statusChanged() {
         isStatusOld = true
         compare()
+        onStatusChange?()
     }
 
     private func readStatus(of running: Running) async {

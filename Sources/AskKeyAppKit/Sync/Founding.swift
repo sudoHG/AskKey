@@ -35,10 +35,15 @@ extension SyncServices {
     /// Founds it, while this Mac is in no library and no other founding or join stands. `grant` covers its `operation`.
     /// What stops it leaves the founding for `resumeFounding`.
     func found(_ founding: SyncFounding, allowRemote: Bool, approvedBy grant: SyncSignatureGrant) async throws {
+        try begin(founding, allowRemote: allowRemote)
+        try await resumeFounding { _ in grant }
+    }
+
+    /// The first step alone, with the `enrollment` of the first other Mac if it is founded for one. `resumeFounding` goes on.
+    func begin(_ founding: SyncFounding, allowRemote: Bool, enrollment: SyncEnrollment? = nil) throws {
         if let problem = accountProblem(founding.userRecordName) { throw SyncUnavailable(state: .waiting(problem)) }
         _ = try vault.beginSyncFounding(libraryID: founding.libraryID, as: founding.founder, allowRemote: allowRemote,
-                                        userRecordName: founding.userRecordName)
-        try await resumeFounding { _ in grant }
+                                        userRecordName: founding.userRecordName, enrollment: enrollment)
     }
 
     /// Goes on with the founding that stands, from the step at which it stopped, in the management session. `consent` is
