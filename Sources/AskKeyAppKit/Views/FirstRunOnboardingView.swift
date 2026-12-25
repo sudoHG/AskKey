@@ -6,6 +6,9 @@ struct FirstRunOnboardingView: View {
     var onImportCredential: () -> Void
     /// Called after onboarding completes through "Connect an Agent".
     var onConnectAgent: () -> Void
+    /// **Join a Synced Library…** and **Restore from iCloud…**. Each is there only while it can work on this Mac.
+    var onJoinLibrary: (() -> Void)?
+    var onRestoreFromICloud: (() -> Void)?
 
     @Environment(VaultViewModel.self) private var vault
     @State private var launchAtLoginEnabled = true
@@ -16,12 +19,16 @@ struct FirstRunOnboardingView: View {
         onCreateCredential: @escaping () -> Void,
         onImportCredential: @escaping () -> Void,
         onConnectAgent: @escaping () -> Void = {},
+        onJoinLibrary: (() -> Void)? = nil,
+        onRestoreFromICloud: (() -> Void)? = nil,
         initialLaunchAtLoginEnabled: Bool? = nil
     ) {
         self.hasExplicitLoginChoice = initialLaunchAtLoginEnabled != nil
         self.onCreateCredential = onCreateCredential
         self.onImportCredential = onImportCredential
         self.onConnectAgent = onConnectAgent
+        self.onJoinLibrary = onJoinLibrary
+        self.onRestoreFromICloud = onRestoreFromICloud
         _launchAtLoginEnabled = State(initialValue: initialLaunchAtLoginEnabled ?? true)
     }
 
@@ -137,13 +144,7 @@ struct FirstRunOnboardingView: View {
                     }
                     .accessibilityIdentifier("welcome-import-credential")
                 }
-                // A new Mac restores the whole library from a backup without
-                // creating a credential first (ADR 0012).
-                Button(appLocalized("Restore from Backup…"), action: restoreFromBackup)
-                    .buttonStyle(.plain)
-                    .font(Theme.Fonts.secondary)
-                    .foregroundStyle(Theme.accent)
-                    .accessibilityIdentifier("welcome-restore-backup")
+                wholeLibraryLinks
             }
         } else if number == 2 {
             HStack(spacing: Theme.Spacing.lg) {
@@ -162,6 +163,41 @@ struct FirstRunOnboardingView: View {
                 .accessibilityIdentifier("welcome-later")
             }
         }
+    }
+
+    /// A new Mac gets the whole library from a backup (ADR 0012), another Mac
+    /// or iCloud (ADR 0017) without creating a credential first.
+    @ViewBuilder
+    private var wholeLibraryLinks: some View {
+        if onJoinLibrary == nil, onRestoreFromICloud == nil {
+            backupLink
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Theme.Spacing.lg) { backupLink; syncLinks }
+                VStack(alignment: .leading, spacing: Theme.Spacing.sm) { backupLink; syncLinks }
+            }
+        }
+    }
+
+    private var backupLink: some View {
+        link(appLocalized("Restore from Backup…"), "welcome-restore-backup", restoreFromBackup)
+    }
+
+    private var syncLinks: some View {
+        HStack(spacing: Theme.Spacing.lg) {
+            if let onJoinLibrary { link(appLocalized("Join a Synced Library…"), "welcome-join-library", onJoinLibrary) }
+            if let onRestoreFromICloud {
+                link(appLocalized("Restore from iCloud…"), "welcome-restore-icloud", onRestoreFromICloud)
+            }
+        }
+    }
+
+    private func link(_ title: String, _ identifier: String, _ action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.plain)
+            .font(Theme.Fonts.secondary)
+            .foregroundStyle(Theme.accent)
+            .accessibilityIdentifier(identifier)
     }
 
     private func restoreFromBackup() {

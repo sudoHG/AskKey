@@ -1,0 +1,90 @@
+import SwiftUI
+
+/// **Restore from iCloud…** (credential-sync spec → Recovery key, rotation and restore): the key, the library that it opens,
+/// what a restore would do, and the restore. Until it replaces something, **Cancel** ends it; from then on the sheet can only
+/// be closed.
+struct SyncRestoreSheet: View {
+    let values: SyncRestoreValues
+    let actions: SyncRestoreActions
+    @State private var key: String
+
+    init(values: SyncRestoreValues, actions: SyncRestoreActions, key: String = "") {
+        (self.values, self.actions, _key) = (values, actions, State(initialValue: key))
+    }
+
+    var body: some View {
+        let _ = AppLanguage.store.resolved
+        Group {
+            if case .recoveryKey(let stage) = values.stage {
+                SyncRecoveryKeySheet(stage: stage, afterRestore: true, actions: actions.recoveryKey)
+            } else {
+                let sheet = SyncRecoverySheetPresentation(values)
+                SyncRecoverySheetFrame(sheet: sheet, perform: perform, isReady: !typedKey.isEmpty) { content(sheet) }
+            }
+        }
+        // The key stays in the field only until it has opened something.
+        .onChange(of: values.stage) { if !isBeforeTheLibrary { key = "" } }
+    }
+
+    @ViewBuilder
+    private func content(_ sheet: SyncRecoverySheetPresentation) -> some View {
+        switch sheet.content {
+        case .keyEntry: RecoveryKeyField(entry: $key, submit: open)
+        case .working: SyncWait(mac: nil)
+        case .library(let macs, let lastActive):
+            VStack(alignment: .leading, spacing: Theme.Spacing.md) {
+                BackupNameLists(lists: macs, hugsContent: true)
+                line(lastActive)
+            }
+        case .preview(let preview, let isChanged):
+            VStack(alignment: .leading, spacing: Theme.Spacing.md) {
+                if isChanged {
+                    BackupNotice(text: appLocalized("Something changed. Review it again."), isWarning: false)
+                        .accessibilityIdentifier("sync-restore-changed")
+                }
+                GroupedList {
+                    BackupCountRow(title: appLocalized("Will be added"), value: preview.added, isEmpty: preview.addsNothing)
+                }
+                if !preview.lines.isEmpty {
+                    VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                        ForEach(preview.lines, id: \.self) { line($0) }
+                    }
+                }
+            }
+        case .none, .newKey, .removal: EmptyView()
+        }
+    }
+
+    private func line(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.Fonts.body)
+            .foregroundStyle(Theme.text)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var typedKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var isBeforeTheLibrary: Bool {
+        switch values.stage {
+        case .key, .reading: true
+        case .library, .preview, .replacing, .foundingStopped, .recoveryKey: false
+        }
+    }
+
+    private func open() {
+        guard !typedKey.isEmpty else { return }
+        actions.open(typedKey)
+    }
+
+    private func perform(_ button: SyncRecoverySheetPresentation.Button) {
+        switch button {
+        case .open: open()
+        case .review: actions.review()
+        case .exportBackup: actions.exportBackup()
+        case .restore: actions.restore()
+        case .cancel: actions.cancel()
+        case .close: actions.close()
+        case .back, .later, .lost, .notLost, .remove, .create, .tryAgain, .done: break
+        }
+    }
+}

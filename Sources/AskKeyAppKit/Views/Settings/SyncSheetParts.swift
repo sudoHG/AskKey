@@ -14,14 +14,7 @@ struct SyncSheetFrame<Content: View, Actions: View>: View {
             if sheet.content != .none {
                 VStack(alignment: .leading, spacing: Theme.Spacing.md) {
                     content
-                    if sheet.keepsFeedbackLine || sheet.feedback != nil {
-                        Text(sheet.feedback?.text ?? " ")
-                            .font(Theme.Fonts.secondary)
-                            .foregroundStyle(sheet.feedback?.isWarning == true ? Theme.warning : Theme.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityHidden(sheet.feedback == nil)
-                            .accessibilityIdentifier("sync-feedback")
-                    }
+                    if sheet.keepsFeedbackLine || sheet.feedback != nil { SyncFeedbackLine(feedback: sheet.feedback) }
                 }
                 .frame(maxWidth: .infinity, minHeight: SyncSheetMetrics.stepHeight, alignment: .topLeading)
             }
@@ -30,6 +23,20 @@ struct SyncSheetFrame<Content: View, Actions: View>: View {
         }
         .controlSize(.large)
         .interactiveDismissDisabled()
+    }
+}
+
+/// What the last action came to. Nil keeps the line's place.
+struct SyncFeedbackLine: View {
+    let feedback: DevicesPresentation.Notice?
+
+    var body: some View {
+        Text(feedback?.text ?? " ")
+            .font(Theme.Fonts.secondary)
+            .foregroundStyle(feedback?.isWarning == true ? Theme.warning : Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityHidden(feedback == nil)
+            .accessibilityIdentifier("sync-feedback")
     }
 }
 
@@ -152,24 +159,27 @@ struct SyncAllowRemoteControl: View {
 }
 
 /// The buttons of the sheets, each with its place in the keyboard: **Cancel** and **Close** on Escape, the primary action on
-/// Return.
+/// Return, and a dangerous one on neither.
 struct SyncSheetButton: View {
     enum Role {
-        case plain, cancel, primary
+        case plain, cancel, primary, danger
     }
 
     let title: String
     let identifier: String
     let role: Role
     let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         let _ = AppLanguage.store.resolved
-        let button = Button(appLocalized(title), action: action).accessibilityIdentifier("sync-\(identifier)")
+        let button = Button(appLocalized(title), role: role == .danger ? .destructive : nil, action: action)
+            .accessibilityIdentifier("sync-\(identifier)")
         switch role {
         case .plain: button
         case .cancel: button.keyboardShortcut(.cancelAction)
         case .primary: button.buttonStyle(.borderedProminent).tint(Theme.accent).keyboardShortcut(.defaultAction)
+        case .danger: button.buttonStyle(FrozenDangerButtonStyle()).opacity(isEnabled ? 1 : 0.45)
         }
     }
 }

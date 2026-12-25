@@ -4,7 +4,7 @@ import SwiftUI
 /// values. Without rows there is no group.
 ///
 /// No group here with a button or a switch has a single row: on macOS 26 the button got no clicks then (#299). The members
-/// or, in no library, the intro stand beside it, and the intro is as tall as the row that restored the click.
+/// or, in no library, the intro stand beside it. One row alone beside it is as tall as the row that restored the click.
 struct SyncSettingsSection: View {
     let values: SyncSettingsValues
     let actions: SyncSettingsActions
@@ -13,32 +13,48 @@ struct SyncSettingsSection: View {
         // A separate view keeps its body across the parent's redraw, so it subscribes to the language itself.
         let _ = AppLanguage.store.resolved
         let rows = SyncSettingsPresentation(values).rows
+        // An open question changes no height above it.
+        let isAlone = rows.filter { if case .question = $0 { false } else { true } }.count == 2
         if !rows.isEmpty {
             GroupedList(header: appLocalized("Sync")) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                     if index > 0 { GroupedListSeparator() }
-                    content(row)
+                    content(row, minHeight: isAlone && index == 0 ? SyncRow.besideAButton : Theme.rowHeight)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func content(_ row: SyncSettingsPresentation.Row) -> some View {
+    private func content(_ row: SyncSettingsPresentation.Row, minHeight: CGFloat) -> some View {
         switch row {
         case .intro(let text):
             HStack { secondary(text) }
-                .modifier(SyncRow(minHeight: 72))
+                .modifier(SyncRow(minHeight: SyncRow.besideAButton))
                 .accessibilityIdentifier("settings-sync-intro")
-        case .start(let isEnabled):
+        case .start(let isEnabled, let beside):
             HStack(spacing: Theme.Spacing.sm) {
                 Spacer(minLength: 0)
+                SyncGroupButtons(buttons: beside, perform: actions.perform)
                 if let join = actions.joinLibrary { button("Join a Synced Library…", "join", join).dimmedAndDisabled(!isEnabled) }
                 button("Add a Mac to Sync…", "add", actions.addMac).dimmedAndDisabled(!isEnabled)
             }
             .modifier(SyncRow())
         case .status(let lines, let add):
-            status(lines, add)
+            status(lines, minHeight: minHeight) {
+                if let add {
+                    button("Add a Mac to Sync…", "add", actions.addMac).dimmedAndDisabled(!add.isEnabled)
+                }
+            }
+        case .libraryGone(let lines, let startOver):
+            status(lines, minHeight: minHeight) {
+                HStack(spacing: Theme.Spacing.sm) {
+                    SyncGroupButtons(buttons: [startOver], perform: actions.perform)
+                    if let join = actions.joinLibrary {
+                        button("Join a Synced Library…", "join", join).dimmedAndDisabled(!startOver.isEnabled)
+                    }
+                }
+            }
         case .member(let member):
             HStack(alignment: .center, spacing: Theme.Spacing.md) {
                 Image(systemName: DevicesPresentation.platformSymbol(.macOS))
@@ -53,8 +69,14 @@ struct SyncSettingsSection: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if let detail = member.detail { secondary(detail) }
+                    if let failure = member.failure { secondary(failure.text, isWarning: failure.isWarning) }
                 }
                 Spacer(minLength: 0)
+                switch member.removal {
+                case .button(let button): SyncGroupButtons(buttons: [button], perform: actions.perform)
+                case .running: ProgressView().controlSize(.small)
+                case nil: EmptyView()
+                }
             }
             .modifier(SyncRow())
             .accessibilityElement(children: .contain)
@@ -69,8 +91,13 @@ struct SyncSettingsSection: View {
                 begun(buttons)
             }
             .modifier(SyncRow())
-        case .notice(let text, let dismissal):
-            line(text) { button("Dismiss", "dismiss") { actions.dismiss(dismissal) } }
+        case .notice(let text, let dismissal, let beside):
+            line(text) {
+                HStack(spacing: Theme.Spacing.sm) {
+                    SyncGroupButtons(buttons: beside, perform: actions.perform)
+                    button("Dismiss", "dismiss") { actions.dismiss(dismissal) }
+                }
+            }
         case .text(let text):
             line(text) {}
         case .notSynced(let lists):
@@ -90,11 +117,34 @@ struct SyncSettingsSection: View {
                 // Drawn anew when it begins and when it ends, so that the switch goes back to what is stored.
                 .disabled(values.isSettingAllowRemote)
                 .modifier(SyncRow())
+        case .question(let text, let buttons):
+            DevicesConfirmationRow(warning: text) { SyncGroupButtons(buttons: buttons, perform: actions.perform) }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("settings-sync-question")
+        case .recoveryKey(let title, let lines, let buttons):
+            HStack(alignment: .center, spacing: Theme.Spacing.lg) {
+                VStack(alignment: .leading, spacing: 2) {
+                    primary(title)
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in secondary(line.text, isWarning: line.isWarning) }
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: Theme.Spacing.sm) { SyncGroupButtons(buttons: buttons, perform: actions.perform) }
+            }
+            .modifier(SyncRow())
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("settings-sync-recovery-key")
+        case .library(let buttons):
+            HStack(spacing: Theme.Spacing.sm) {
+                Spacer(minLength: 0)
+                SyncGroupButtons(buttons: buttons, perform: actions.perform)
+            }
+            .modifier(SyncRow())
         }
     }
 
     /// The first line is the row's own, the others explain it.
-    private func status(_ lines: [SyncSettingsPresentation.Line], _ add: SyncSettingsPresentation.AddButton?) -> some View {
+    private func status(_ lines: [SyncSettingsPresentation.Line], minHeight: CGFloat,
+                        @ViewBuilder control: () -> some View) -> some View {
         HStack(alignment: .center, spacing: Theme.Spacing.lg) {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
@@ -104,21 +154,22 @@ struct SyncSettingsSection: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("settings-sync-status")
             Spacer(minLength: Theme.Spacing.md)
-            if let add {
-                button("Add a Mac to Sync…", "add", actions.addMac).dimmedAndDisabled(!add.isEnabled)
-            }
+            control()
         }
-        .modifier(SyncRow())
+        .modifier(SyncRow(minHeight: minHeight))
     }
 
     /// **Cancel** stands left of the action, as in the App's other rows.
     @ViewBuilder
     private func begun(_ buttons: SyncSettingsPresentation.BegunButtons) -> some View {
-        if buttons != .none {
+        switch buttons {
+        case .none: EmptyView()
+        case .working: ProgressView().controlSize(.small)
+        case .cancel, .cancelAgain, .continueAdd, .reviewMerge:
             button("Cancel", "cancel", actions.cancelBegun).dimmedAndDisabled(buttons == .cancelAgain(isEnabled: false))
         }
         switch buttons {
-        case .none, .cancel, .cancelAgain: EmptyView()
+        case .none, .working, .cancel, .cancelAgain: EmptyView()
         case .continueAdd(let isEnabled): button("Continue", "continue", actions.continueAdd).dimmedAndDisabled(!isEnabled)
         case .reviewMerge: if let review = actions.reviewMerge { button("Review the Merge…", "review-merge", review) }
         }
@@ -157,6 +208,7 @@ struct SyncSettingsSection: View {
 
 /// The insets of a row in Settings.
 private struct SyncRow: ViewModifier {
+    static let besideAButton: CGFloat = 72
     var minHeight: CGFloat = Theme.rowHeight
 
     func body(content: Content) -> some View {

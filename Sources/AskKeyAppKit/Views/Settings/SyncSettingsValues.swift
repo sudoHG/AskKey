@@ -32,6 +32,8 @@ struct SyncSettingsValues: Equatable {
     var declinedBy: String?
     /// The oldest first, without those the person dismissed.
     var notices: [SyncMemberNotice] = []
+    /// The recovery key and the ways out of a library. Nil until they are connected: then nothing of them is drawn.
+    var library: SyncLibraryValues?
 
     func name(_ admission: SyncDigest) -> String? {
         admissions.first { $0.admission == admission }?.name
@@ -52,6 +54,8 @@ struct SyncBegun: Equatable {
         /// The same, taken back. Nobody knows yet whether that came in time, and before this Mac is a member only another
         /// **Cancel** asks again.
         case cancellingAdd
+        /// A founding without an Add, after a Start Over or a restore.
+        case founding(isRunning: Bool)
         case joining(SyncJoinStep)
     }
 
@@ -114,4 +118,6 @@ struct SyncSettingsActions {
     let dismiss: (Dismissal) -> Void
     let ignoreSetAside: (() -> Void)?
     let setAllowRemote: (Bool) -> Void
+    /// What `SyncSettingsValues.library` adds.
+    var perform: (SyncGroupAction) -> Void = { _ in }
 }

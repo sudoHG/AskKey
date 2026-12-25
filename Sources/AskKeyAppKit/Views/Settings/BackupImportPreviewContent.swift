@@ -48,12 +48,12 @@ struct BackupImportPreviewContent: View {
                              isWarning: false)
             }
             GroupedList {
-                countRow(appLocalized("Will be added"),
-                         BackupImportCopy.additionSummary(added: plan.additions.count, renamed: plan.renamed.count),
-                         isEmpty: plan.additions.isEmpty)
+                BackupCountRow(title: appLocalized("Will be added"),
+                               value: BackupImportCopy.additionSummary(added: plan.additions.count, renamed: plan.renamed.count),
+                               isEmpty: plan.additions.isEmpty)
                 GroupedListSeparator()
                 let skipped = BackupImportCopy.skippedCount(plan)
-                countRow(appLocalized("Will be skipped"), BackupImportCopy.credentials(skipped), isEmpty: skipped == 0)
+                BackupCountRow(title: appLocalized("Will be skipped"), value: BackupImportCopy.credentials(skipped), isEmpty: skipped == 0)
             }
             BackupNameLists(lists: lists)
             Text(appLocalized("Nothing in this library is deleted or overwritten. Credentials set to Allow arrive as Ask every time, and Hidden ones stay Hidden."))
@@ -91,8 +91,15 @@ struct BackupImportPreviewContent: View {
             BackupNameList(id: "groups", title: appLocalized("New groups:"), names: plan.createdGroups),
         ]).filter { !$0.names.isEmpty }
     }
+}
 
-    private func countRow(_ title: String, _ value: String, isEmpty: Bool) -> some View {
+/// A number of credentials after what becomes of them.
+struct BackupCountRow: View {
+    let title: String
+    let value: String
+    let isEmpty: Bool
+
+    var body: some View {
         HStack {
             Text(title)
                 .font(Theme.Fonts.body)

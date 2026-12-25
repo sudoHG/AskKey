@@ -449,6 +449,8 @@ final class SyncPresentationTests: AskKeyAppTestCase {
             }
         }
         XCTAssertGreaterThan(keys.count, 70)
+        // It has no word to translate.
+        keys.remove("List separator")
         for key in keys {
             XCTAssertNotEqual(chinese[key] ?? key, key, key)
             XCTAssertEqual(pseudo[key], "[!!\(key)!!]")
@@ -488,15 +490,7 @@ final class SyncPresentationTests: AskKeyAppTestCase {
         var withControls = 0
         for (name, values) in States.group() {
             let shown = rows(values)
-            let hasControl = shown.contains { row in
-                switch row {
-                case .start, .notice, .setAside, .allowRemote: true
-                case .status(_, let add): add != nil
-                case .begun(_, _, let buttons): buttons != .none
-                case .intro, .member, .text, .notSynced, .unreadable: false
-                }
-            }
-            guard hasControl else { continue }
+            guard shown.contains(where: \.hasControl) else { continue }
             withControls += 1
             XCTAssertGreaterThan(shown.count, 1, name)
         }

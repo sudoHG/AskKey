@@ -1,0 +1,321 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import AskKeyAppKit
+@testable import AskKeyVault
+
+/// Draws every state of the recovery key and of the ways out of a library off screen (#513): in the sync group, in the sheets
+/// that remove a Mac, make a key and restore, and on the first-run page. As `SyncSettingsRenderTests`, into the same folder.
+@MainActor
+final class SyncRecoveryRenderTests: AppLanguageExperienceTestSupport {
+    private typealias States = SyncRecoveryScreenStates
+    private typealias Renders = SyncSettingsRenderTests
+    private typealias Screen = SyncSettingsRenderTests.Screen
+
+    func testEveryStateIsDrawnInBothLanguagesAndAppearances() throws {
+        let vault = welcomeModel()
+        try Renders.draw(parts() + [firstRunPages(vault)]) { language in
+            AppLanguage.apply(mode: language)
+            // The first-run page has a language of its own.
+            vault.languageMode = language
+        }
+    }
+
+    /// Nothing moves while the person reads what a choice does, authenticates, waits or is told why it failed.
+    func testASheetKeepsItsHeightWhileAStepWaits() {
+        let remove = Dictionary(uniqueKeysWithValues: States.removeScreens().map { ($0.name, $0.values) })
+        let key = Dictionary(uniqueKeysWithValues: States.keyScreens().map { ($0.name, $0.stage) })
+        let restore = Dictionary(uniqueKeysWithValues: States.restoreScreens().map { ($0.name, $0.values) })
+        func check(_ names: [String], _ language: String, _ view: (String) -> some View) {
+            let heights = names.map { Renders.host(view($0)).bounds.height }
+            XCTAssertEqual(Set(heights).count, 1, "\(language) \(Array(zip(names, heights)))")
+        }
+        defer { AppLanguage.apply(mode: "en") }
+        for language in ["en", "zh-Hans"] {
+            AppLanguage.apply(mode: language)
+            for names in [["confirm, keep the key", "confirm, clear the key", "confirm, replace the key", "authenticating",
+                           "authentication cancelled", "failed"],
+                          ["one Mac stays, keep the key", "one Mac stays, clear the key"]] {
+                check(names, language) { SyncRemoveSheet(values: remove[$0]!, actions: .none) }
+            }
+            check(["new key", "new key, another group typed", "new key, last group typed", "new key, not saved"], language) {
+                SyncRecoveryKeySheet(stage: key[$0]!, actions: .none)
+            }
+            for names in [["key", "key, opens nothing", "key, replaced", "key, failed", "reading"],
+                          ["preview", "preview, authenticating", "preview, authentication cancelled", "preview, failed"]] {
+                check(names, language) { SyncRestoreSheet(values: restore[$0]!, actions: .none) }
+            }
+        }
+    }
+
+    /// Each view that is drawn on its own subscribes to the language, so a switch reaches all of it (#266).
+    func testALanguageSwitchReachesTheGroupAndEachSheet() throws {
+        defer { AppLanguage.apply(mode: "en") }
+        // A spinner turns on between two drawings, so no state with one is here.
+        let names: Set<String> = [
+            "Start Over, 3 undecided", "Leave failed", "delete the library", "remove the key failed", "a Mac left", "after a restore",
+            "no key, offered", "removed by a Mac", "lost or not", "confirm, its key", "one Mac stays, clear the key",
+            "it added six Macs", "failed", "new key", "failed for good", "key, typo", "library", "preview, changed",
+            "founding stopped", "restored, offer",
+        ]
+        var compared = Set<String>()
+        for part in parts() {
+            for screen in part.screens where names.contains(screen.name) {
+                func open() -> NSView {
+                    Renders.host(screen.view.frame(width: 760, height: 1_400, alignment: .top))
+                }
+                AppLanguage.apply(mode: "zh-Hans")
+                let switched = open(), chinese = try Renders.png(RemoteApprovalRenderTests.render(switched))
+                AppLanguage.apply(mode: "en")
+                let english = try Renders.png(RemoteApprovalRenderTests.render(switched))
+                XCTAssertNotEqual(chinese, english, "\(part.name) \(screen.name) kept the language")
+                XCTAssertEqual(english, try Renders.png(RemoteApprovalRenderTests.render(open())),
+                               "a part of \(part.name) \(screen.name) kept the language")
+                compared.insert(screen.name)
+            }
+        }
+        XCTAssertEqual(compared, names)
+    }
+
+    // MARK: The key is a secret
+
+    /// VoiceOver reads the key where it is shown and where it was typed, and no other element has any part of it.
+    func testOnlyTheElementsThatShowTheKeyHaveIt() {
+        let key = States.key.groupedText
+        let parts = [key.replacingOccurrences(of: "-", with: "")] + key.split(separator: "-").map(String.init)
+        /// The identifiers of the elements that have a part of the key in what VoiceOver can read.
+        func holders(_ view: some View) -> Set<String> {
+            Renders.withAccessibilityElements(of: Renders.host(view)) { elements in
+                XCTAssertGreaterThan(elements.count, 2)
+                return Set(elements.filter { element in
+                    let texts = ["Label", "Value", "ValueDescription", "Title", "Help", "PlaceholderValue", "Identifier"]
+                        .compactMap { Renders.accessibility(element, $0) }.map { "\($0)" }
+                    return texts.contains { text in parts.contains { text.contains($0) } }
+                }.map { (Renders.accessibility($0, "Identifier") as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "none" })
+            }
+        }
+        let shown = "backup-recovery-key", lastGroup = "backup-confirm-last-group", field = "backup-import-recovery-key"
+        for state in States.keyScreens() {
+            let isKey = state.name.hasPrefix("new key")
+            XCTAssertEqual(holders(SyncRecoveryKeySheet(stage: state.stage, actions: .none, lastGroup: state.entry)),
+                           Set((isKey ? [shown] : []) + (state.entry.isEmpty ? [] : [lastGroup])), "key: \(state.name)")
+        }
+        for state in States.removeScreens() {
+            XCTAssertEqual(holders(SyncRemoveSheet(values: state.values, actions: .none)),
+                           state.name == "new key" ? [shown] : [], "remove: \(state.name)")
+        }
+        for state in States.restoreScreens() {
+            let isField = state.name.hasPrefix("key") && !state.key.isEmpty
+            XCTAssertEqual(holders(SyncRestoreSheet(values: state.values, actions: .none, key: state.key)),
+                           state.name == "restored, new key" ? [shown] : isField ? [field] : [], "restore: \(state.name)")
+        }
+        for state in States.group() {
+            XCTAssertEqual(holders(SyncSettingsSection(values: state.values, actions: .none)), [], "group: \(state.name)")
+        }
+    }
+
+    /// The typed key stays only until it has opened something, also when the sheet comes back to its first screen.
+    func testTheTypedKeyLeavesItsFieldOnceItHasOpenedTheLibrary() {
+        final class Model: ObservableObject {
+            @Published var stage = SyncRestoreValues.Stage.key(nil)
+        }
+        struct Host: View {
+            @ObservedObject var model: Model
+
+            var body: some View {
+                SyncRestoreSheet(values: SyncRestoreValues(stage: model.stage), actions: .none, key: States.key.groupedText)
+                    .frame(width: 560, height: 620)
+            }
+        }
+        func hasKey(after stages: [SyncRestoreValues.Stage]) -> Bool {
+            let model = Model()
+            let view = Renders.host(Host(model: model))
+            for stage in stages {
+                model.stage = stage
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                view.layoutSubtreeIfNeeded()
+            }
+            return Renders.accessibilityTexts(in: view).contains { $0.contains(States.key.groupedText) }
+        }
+        XCTAssertTrue(hasKey(after: []))
+        XCTAssertTrue(hasKey(after: [.reading, .key(.typo)]), "the person corrects it")
+        XCTAssertFalse(hasKey(after: [.reading, .library(.init(macs: [], lastActive: SyncScreenStates.synced)), .key(nil)]))
+    }
+
+    /// Where one row alone stands beside the one with the button, it is as tall as the row that restored the click (#299), and
+    /// an open question below them changes nothing about that.
+    func testOneRowAloneBesideAButtonIsTall() throws {
+        func height(_ name: String) throws -> CGFloat {
+            let values = try XCTUnwrap(States.group().first { $0.name == name }).values
+            return Renders.host(SyncSettingsSection(values: values, actions: .none).frame(width: Renders.groupWidth)).bounds.height
+        }
+        let intro = try height("no library")
+        XCTAssertEqual(try height("unreadable"), intro, accuracy: 1)
+        XCTAssertGreaterThan(try height("unreadable, Leave"), intro + 40)
+    }
+
+    // MARK: What the buttons do
+
+    /// Each button of the group reaches its own action, with the Mac it is about.
+    func testTheButtonsOfTheGroupReachTheirActions() {
+        var performed: [SyncGroupAction] = []
+        var actions = SyncSettingsActions.none
+        actions.perform = { performed.append($0) }
+        for (name, values) in States.group() {
+            let buttons = SyncSettingsPresentation(values).rows.flatMap(\.libraryButtons)
+            let view = Renders.host(SyncSettingsSection(values: values, actions: actions))
+            performed = []
+            Renders.withAccessibilityElements(of: view) { elements in
+                let shown = elements.filter { element in
+                    let identifier = Renders.accessibility(element, "Identifier") as? String
+                    return buttons.contains { "settings-sync-\($0.identifier)" == identifier }
+                }
+                for element in shown { element.perform(NSSelectorFromString("accessibilityPerformPress")) }
+            }
+            XCTAssertEqual(performed.map { "\($0)" }.sorted(), buttons.filter(\.isEnabled).map { "\($0.action)" }.sorted(), name)
+        }
+    }
+
+    /// Every button of every sheet, in the order in which it stands there. One that is off does nothing.
+    func testTheButtonsOfTheSheetsReachTheirActions() throws {
+        typealias Case = (name: String, identifiers: [String], actions: [String])
+        var performed: [String] = []
+        func press(_ identifiers: [String], in view: some View) throws -> [String] {
+            performed = []
+            try Renders.withAccessibilityElements(of: Renders.host(view)) { elements in
+                for identifier in identifiers {
+                    let button = try XCTUnwrap(elements.first { Renders.accessibility($0, "Identifier") as? String == identifier },
+                                               identifier)
+                    button.perform(NSSelectorFromString("accessibilityPerformPress"))
+                }
+            }
+            return performed
+        }
+        let copy = "backup-copy-recovery-key"
+        let keyCases: [Case] = [
+            ("offer", ["sync-later", "sync-create-key"], ["later", "create"]), ("at work", ["sync-close"], ["close"]),
+            ("failed", ["sync-close", "sync-try-again"], ["close", "try again"]), ("new key", ["sync-done", copy], ["copy"]),
+            ("key overtaken", ["sync-close"], ["close"]),
+            ("new key, last group typed", ["sync-close", "sync-done", copy], ["close", "done", "copy"]),
+        ]
+        for (name, identifiers, actions) in keyCases {
+            let stage = try XCTUnwrap(States.keyScreens().first { $0.name == name }).stage
+            let key = SyncRecoveryKeySheet(stage: stage, actions: .recording { performed.append($0) })
+            XCTAssertEqual(try press(identifiers, in: key), actions, name)
+            let remove = SyncRemoveSheet(values: States.remove(.recoveryKey(stage)), actions: .recording { performed.append($0) })
+            XCTAssertEqual(try press(identifiers, in: remove), actions, "remove: \(name)")
+            let restore = SyncRestoreSheet(values: States.restore(.recoveryKey(stage)), actions: .recording { performed.append($0) })
+            XCTAssertEqual(try press(identifiers, in: restore), actions, "restore: \(name)")
+        }
+        let removeCases: [Case] = [
+            ("lost or not", ["sync-cancel", "sync-lost", "sync-not-lost"], ["cancel", "answer true", "answer false"]),
+            ("confirm", ["sync-back", "sync-cancel", "sync-remove"], ["back", "cancel", "remove"]),
+            ("authenticating", ["sync-back", "sync-cancel", "sync-remove"], ["cancel"]),
+            ("removing", ["sync-close"], ["close"]), ("removing, new key", ["sync-cancel"], ["cancel"]),
+        ]
+        for (name, identifiers, actions) in removeCases {
+            let values = try XCTUnwrap(States.removeScreens().first { $0.name == name }).values
+            let sheet = SyncRemoveSheet(values: values, actions: .recording { performed.append($0) })
+            XCTAssertEqual(try press(identifiers, in: sheet), actions, "remove: \(name)")
+        }
+        let preview = ["sync-export-backup", "sync-cancel", "sync-restore"]
+        let restoreCases: [Case] = [
+            ("key", ["sync-cancel", "sync-continue"], ["cancel"]),
+            ("key, typed", ["sync-cancel", "sync-continue"], ["cancel", "open " + States.key.groupedText]),
+            ("reading", ["sync-cancel"], ["cancel"]), ("library", ["sync-cancel", "sync-continue"], ["cancel", "review"]),
+            ("preview", preview, ["export", "cancel", "restore"]), ("preview, adds nothing", preview, ["export", "cancel"]),
+            ("preview, authenticating", preview, ["cancel"]), ("replacing", ["sync-close"], ["close"]),
+            ("founding stopped", ["sync-close"], ["close"]),
+        ]
+        for (name, identifiers, actions) in restoreCases {
+            let state = try XCTUnwrap(States.restoreScreens().first { $0.name == name })
+            let sheet = SyncRestoreSheet(values: state.values, actions: .recording { performed.append($0) }, key: state.key)
+            XCTAssertEqual(try press(identifiers, in: sheet), actions, "restore: \(name)")
+        }
+    }
+
+    // MARK: The first-run page
+
+    /// Both links are there only for a Mac on which they work, and none by default.
+    func testTheFirstRunPageOffersOnlyWhatItIsGiven() {
+        let vault = welcomeModel()
+        func links(_ view: FirstRunOnboardingView) -> [String] {
+            let page = view.environment(vault).frame(width: 776, height: 620)
+            return Renders.withAccessibilityElements(of: Renders.host(page)) { elements in
+                let identifiers = elements.compactMap { Renders.accessibility($0, "Identifier") as? String }
+                return ["welcome-restore-backup", "welcome-join-library", "welcome-restore-icloud"].filter(identifiers.contains)
+            }
+        }
+        XCTAssertEqual(links(firstRunPage(joins: false, restores: false)), ["welcome-restore-backup"])
+        XCTAssertEqual(links(FirstRunOnboardingView(onCreateCredential: {}, onImportCredential: {})), ["welcome-restore-backup"])
+        XCTAssertEqual(links(firstRunPage(joins: true, restores: false)), ["welcome-restore-backup", "welcome-join-library"])
+        XCTAssertEqual(links(firstRunPage(joins: false, restores: true)), ["welcome-restore-backup", "welcome-restore-icloud"])
+        XCTAssertEqual(links(firstRunPage(joins: true, restores: true)),
+                       ["welcome-restore-backup", "welcome-join-library", "welcome-restore-icloud"])
+    }
+
+    private func welcomeModel() -> VaultViewModel {
+        makeViewModel(preferences: AppPreferences(defaults: defaults), login: LoginItemProbe())
+    }
+
+    private func firstRunPage(joins: Bool, restores: Bool) -> FirstRunOnboardingView {
+        FirstRunOnboardingView(onCreateCredential: {}, onImportCredential: {}, onJoinLibrary: joins ? {} : nil,
+                               onRestoreFromICloud: restores ? {} : nil, initialLaunchAtLoginEnabled: true)
+    }
+
+    private func firstRunPages(_ vault: VaultViewModel) -> Renders.Part {
+        ("first-run", [("as before", false, false), ("join", true, false), ("restore", false, true), ("both", true, true)]
+            .map { name, joins, restores in
+                Screen(name: name, view: AnyView(firstRunPage(joins: joins, restores: restores).environment(vault)
+                    .frame(width: 776, height: 620)))
+            }, false)
+    }
+
+    // MARK: Parts
+
+    private func parts() -> [Renders.Part] {
+        [
+            ("ways-out", States.group().map { state in
+                Screen(name: state.name, view: AnyView(SyncSettingsSection(values: state.values, actions: .none)
+                    .frame(width: Renders.groupWidth).padding(Theme.Spacing.lg).background(Theme.windowBackground)))
+            }, false),
+            ("remove", States.removeScreens().map { state in
+                Screen(name: state.name, view: AnyView(SyncRemoveSheet(values: state.values, actions: .none)))
+            }, true),
+            ("recovery-key", States.keyScreens().map { state in
+                Screen(name: state.name,
+                       view: AnyView(SyncRecoveryKeySheet(stage: state.stage, actions: .none, lastGroup: state.entry)))
+            }, true),
+            ("restore", States.restoreScreens().map { state in
+                Screen(name: state.name, view: AnyView(SyncRestoreSheet(values: state.values, actions: .none, key: state.key)))
+            }, true),
+        ]
+    }
+}
+
+extension SyncRecoveryKeyActions {
+    static var none: Self { recording { _ in } }
+
+    static func recording(_ record: @escaping (String) -> Void) -> Self {
+        Self(create: { record("create") }, later: { record("later") }, tryAgain: { record("try again") }, copy: { record("copy") },
+             type: { _ in record("type") }, done: { record("done") }, close: { record("close") })
+    }
+}
+
+extension SyncRemoveActions {
+    static var none: Self { recording { _ in } }
+
+    static func recording(_ record: @escaping (String) -> Void) -> Self {
+        Self(answer: { record("answer \($0)") }, back: { record("back") }, choose: { record("choose \($0)") },
+             remove: { record("remove") }, cancel: { record("cancel") }, close: { record("close") }, recoveryKey: .recording(record))
+    }
+}
+
+extension SyncRestoreActions {
+    static var none: Self { recording { _ in } }
+
+    static func recording(_ record: @escaping (String) -> Void) -> Self {
+        Self(open: { record("open \($0)") }, review: { record("review") }, exportBackup: { record("export") },
+             restore: { record("restore") }, cancel: { record("cancel") }, close: { record("close") }, recoveryKey: .recording(record))
+    }
+}

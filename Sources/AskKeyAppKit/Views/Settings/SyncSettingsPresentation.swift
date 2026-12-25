@@ -10,18 +10,24 @@ struct SyncSettingsPresentation: Equatable {
     enum Row: Equatable {
         case intro(String)
         /// **Add a Mac to Sync…** and **Join a Synced Library…** of a Mac in no library.
-        case start(isEnabled: Bool)
+        case start(isEnabled: Bool, beside: [SyncGroupButton] = [])
         /// What stops sync, then how far it is. `add` is **Add a Mac to Sync…**, and nil where the group has no such button.
         case status([Line], add: AddButton?)
         case member(Member)
         case begun(Line, stop: Line?, BegunButtons)
-        case notice(String, SyncSettingsActions.Dismissal)
+        case notice(String, SyncSettingsActions.Dismissal, beside: [SyncGroupButton] = [])
         case text(String)
         case notSynced([BackupNameList])
         case setAside(String)
         /// What does not open or apply, with the names that are known.
         case unreadable(String, names: [String])
         case allowRemote(SyncAllowRemotePresentation)
+        /// The status of a library that is gone. **Join a Synced Library…** stands beside **Start Over…**, on and off with it.
+        case libraryGone([Line], startOver: SyncGroupButton)
+        case question(String, [SyncGroupButton])
+        case recoveryKey(String, [Line], [SyncGroupButton])
+        /// The ways out of the library, in the last row.
+        case library([SyncGroupButton])
     }
 
     struct AddButton: Equatable {
@@ -33,10 +39,15 @@ struct SyncSettingsPresentation: Equatable {
         let name: String
         /// Nil for a founder that is neither this Mac nor out of date.
         let detail: String?
+        var removal: SyncMemberRemoval?
+        /// Why its Remove did not get through.
+        var failure: Line?
     }
 
     enum BegunButtons: Equatable {
         case none
+        /// A small spinner.
+        case working
         case cancel
         /// Of what is being cancelled already.
         case cancelAgain(isEnabled: Bool)
@@ -57,7 +68,8 @@ struct SyncSettingsPresentation: Equatable {
         rows = switch values.state {
         case .undetermined: []
         case .storageUnavailable: [.status([Self.warning("Sync is unavailable: the library couldn't be updated.")], add: nil)]
-        case .unreadable: [.status([Self.warning("This Mac's sync data couldn't be read.")], add: nil)]
+        case .unreadable:
+            [.status([Self.warning("This Mac's sync data couldn't be read.")], add: nil)] + (SyncLibraryPresentation(values)?.leave() ?? [])
         case .noLibrary, .unfinished, .ended: Self.outsideLibrary(values)
         case .waiting(let account): Self.waiting(account, values)
         case .running(nil): Self.membership(values, isStopped: false, isReasonSaid: false)
@@ -76,7 +88,10 @@ struct SyncSettingsPresentation: Equatable {
         // What has begun is still being read, so nothing says yet that this Mac may begin something else.
         if values.state == .unfinished, values.begun == nil { return [] }
         var rows: [Row] = []
-        if let end = endNotice(values) { rows.append(.notice(end, .end)) }
+        let library = SyncLibraryPresentation(values)
+        if let end = endNotice(values) {
+            rows.append(.notice(end, .end, beside: values.state == .ended(.removed) ? library?.erase() ?? [] : []))
+        }
         // What the others had done by then is still news.
         if values.state == .ended(.removed) { rows += notices(values, hasCaughtUp: false) }
         if let mac = values.declinedBy {
@@ -85,7 +100,7 @@ struct SyncSettingsPresentation: Equatable {
         // The limit of paired devices is the phones' own.
         let canStart = DevicesPresentation.canPair(availability: values.availability, account: values.account,
                                                    deviceCount: 0, isPairing: values.isPairing)
-        return rows + [intro, .start(isEnabled: canStart)]
+        return rows + [intro, .start(isEnabled: canStart, beside: library?.restore(isEnabled: canStart) ?? [])]
     }
 
     private static func endNotice(_ values: SyncSettingsValues) -> String? {
@@ -108,7 +123,10 @@ struct SyncSettingsPresentation: Equatable {
 
     private static func waiting(_ account: DeviceAccountStatus, _ values: SyncSettingsValues) -> [Row] {
         let line = line(account, values.availability)
+        // Another account, or none, may last, and a restriction or a check does not.
+        let leave = account == .accountChanged || account == .noAccount ? SyncLibraryPresentation(values)?.leave() : nil
         return (line.map { [.status([$0], add: nil)] } ?? []) + membership(values, isStopped: true, isReasonSaid: line != nil)
+            + (leave ?? [])
     }
 
     private static func line(_ account: DeviceAccountStatus, _ availability: DeviceServicesAvailability) -> Line? {
@@ -140,11 +158,13 @@ struct SyncSettingsPresentation: Equatable {
         // The first fetch. A freeze has its own words (T16a).
         if lines.isEmpty, status.freeze == nil { lines.append(Line(text: text(of: .library), isWarning: false)) }
         // This Mac keeps one enrollment at a time.
-        let canAdd = attention == nil && !isFull && values.begun == nil
-        return [.status(lines, add: AddButton(isEnabled: canAdd))]
+        let canAdd = attention == nil && !isFull && values.begun == nil && !values.isActing
+        let library = SyncLibraryPresentation(values, status)
+        return (library?.startOver(below: lines) ?? [.status(lines, add: AddButton(isEnabled: canAdd))])
             + membership(values, status, isStopped: attention != nil,
                          isReasonSaid: reason != nil || isFull && values.begun?.stop == .full) + details(status, values)
             + (values.allowRemote.map { [.allowRemote(SyncAllowRemotePresentation($0))] } ?? [])
+            + (library.map { $0.recoveryKey() + $0.deleteAndLeave() } ?? [])
     }
 
     static func attention(_ status: SyncStatus) -> Attention? {
@@ -191,9 +211,12 @@ struct SyncSettingsPresentation: Equatable {
     /// shows: a row with a button would be the group's only one (#299).
     private static func membership(_ values: SyncSettingsValues, _ status: SyncStatus? = nil, isStopped: Bool,
                                    isReasonSaid: Bool) -> [Row] {
-        let members = members(values, notUpdated: values.behind.union(status?.unreadableHeads ?? []))
+        // A member gains its buttons and questions only while it syncs.
+        let library = status.flatMap { SyncLibraryPresentation(values, $0) }
+        let members = members(values, library, notUpdated: values.behind.union(status?.unreadableHeads ?? []))
         guard !members.isEmpty else { return [] }
-        return members + unfinishedAdd(values, isStopped: isStopped, isReasonSaid: isReasonSaid)
+        return members + (library.map { $0.departures() + $0.oldLibrary() } ?? [])
+            + unfinishedAdd(values, isStopped: isStopped, isReasonSaid: isReasonSaid)
             + notices(values, hasCaughtUp: status.map(hasCaughtUp) == true)
     }
 
@@ -208,7 +231,8 @@ struct SyncSettingsPresentation: Equatable {
     }
 
     /// The founder first, then in the order of their Adds, as on every Mac.
-    private static func members(_ values: SyncSettingsValues, notUpdated: Set<SyncDigest>) -> [Row] {
+    private static func members(_ values: SyncSettingsValues, _ library: SyncLibraryPresentation?,
+                                notUpdated: Set<SyncDigest>) -> [Row] {
         values.admissions.filter { $0.departure == nil }.sorted { $0.position < $1.position }.map { entry in
             var details: [String] = []
             if entry.admission == values.ownAdmission { details.append(appLocalized("This Mac")) }
@@ -218,7 +242,8 @@ struct SyncSettingsPresentation: Equatable {
             }
             if notUpdated.contains(entry.admission) { details.append(appLocalized("Not updated yet")) }
             return .member(Member(id: entry.admission, name: entry.name,
-                                  detail: details.isEmpty ? nil : details.joined(separator: " · ")))
+                                  detail: details.isEmpty ? nil : details.joined(separator: " · "),
+                                  removal: library?.removal(of: entry.admission), failure: library?.failure(of: entry.admission)))
         }
     }
 
@@ -285,6 +310,8 @@ struct SyncSettingsPresentation: Equatable {
     private static func row(_ begun: SyncBegun, isMember: Bool, isStopped: Bool) -> Row {
         let (text, buttons): (String, BegunButtons) = switch begun.step {
         case .adding(let mac): (appLocalizedFormat("“%@” isn't added yet.", mac), .continueAdd(isEnabled: !isStopped))
+        // Nothing asks CloudKit again by itself before this Mac is a member, so **Continue** is on whatever has stopped it.
+        case .founding(let isRunning): (foundingText, isRunning ? .working : .continueAdd(isEnabled: true))
         case .joining(.waiting(let wait)): (self.text(of: wait), .cancel)
         case .joining(.planReady(let mac)): (appLocalizedFormat("“%@” added this Mac.", mac), .reviewMerge)
         case .cancellingAdd: (appLocalized("Cancelling…"), isMember ? .none : .cancelAgain(isEnabled: !begun.isCancelling))
@@ -294,6 +321,8 @@ struct SyncSettingsPresentation: Equatable {
     }
 
     // MARK: Sentences that the sheets share
+
+    static var foundingText: String { appLocalized("The synced library isn't in iCloud yet.") }
 
     static func text(of wait: SyncJoinWait) -> String {
         switch wait {

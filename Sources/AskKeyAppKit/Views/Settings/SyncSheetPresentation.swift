@@ -87,8 +87,7 @@ struct SyncSheetPresentation: Equatable {
     }
 
     private static func undecided(_ count: Int) -> [String] {
-        count == 0 ? [] : [AppLanguage.localizedCount("%lld undecided changes will be lost.", oneKey: "%lld undecided change will be lost.",
-                                                      count: count, language: AppLanguage.current)]
+        [SyncLibraryPresentation.undecided(count)].compactMap { $0 }
     }
 
     /// The upload is said only while there is something left to send before the Add.

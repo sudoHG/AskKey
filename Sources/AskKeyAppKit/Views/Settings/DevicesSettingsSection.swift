@@ -254,7 +254,7 @@ private struct DevicesSettingRow<Control: View>: View {
 
 /// The inline confirmation used across Settings: a warning glyph, the
 /// consequence, and the actions on the subtle warning surface.
-private struct DevicesConfirmationRow<Actions: View>: View {
+struct DevicesConfirmationRow<Actions: View>: View {
     let warning: String
     @ViewBuilder let actions: Actions
 

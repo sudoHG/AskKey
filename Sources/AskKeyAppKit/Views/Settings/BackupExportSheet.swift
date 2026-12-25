@@ -5,7 +5,6 @@ import SwiftUI
 struct BackupExportSheet: View {
     @Bindable var flow: BackupExportFlow
     let onClose: () -> Void
-    @FocusState private var confirmationFocused: Bool
 
     var body: some View {
         BackupSheetLayout(
@@ -13,18 +12,9 @@ struct BackupExportSheet: View {
             message: appLocalized("This key opens the backup file. Ask Key doesn't keep it and can't recover it. If you lose it, nobody can open this backup, not even you.")
         ) {
             VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
-                recoveryKey
+                NewRecoveryKeyView(key: flow.recoveryKey ?? "") { flow.copyRecoveryKey() }
                 BackupNotice(text: appLocalized("Store the key in a password manager or on paper, apart from the backup file. Anyone with both can read every credential in it, including Hidden ones and private notes."))
-                CredentialFormField(appLocalized("Type the last group of the key to confirm you saved it")) {
-                    TextField(appLocalized("Last group"), text: $flow.confirmation)
-                        .textFieldStyle(.roundedBorder)
-                        .font(Theme.Fonts.mono)
-                        .autocorrectionDisabled()
-                        .frame(width: 120)
-                        .focused($confirmationFocused)
-                        .onSubmit(save)
-                        .accessibilityIdentifier("backup-confirm-last-group")
-                }
+                RecoveryKeyLastGroupField(entry: $flow.confirmation, submit: save)
                 if let error = flow.errorMessage {
                     BackupErrorText(text: error)
                 }
@@ -46,26 +36,6 @@ struct BackupExportSheet: View {
         }
         .controlSize(.large)
         .onChange(of: flow.confirmation) { _, _ in flow.noteActivity() }
-        .onAppear { confirmationFocused = true }
-    }
-
-    private var recoveryKey: some View {
-        HStack(alignment: .center, spacing: Theme.Spacing.md) {
-            Text(flow.recoveryKey ?? "")
-                .font(Theme.Fonts.title.monospaced())
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .accessibilityLabel(flow.recoveryKey ?? "")
-                .accessibilityIdentifier("backup-recovery-key")
-            Spacer(minLength: 0)
-            Button(appLocalized("Copy")) { flow.copyRecoveryKey() }
-                .buttonStyle(.secondaryAction)
-                .accessibilityIdentifier("backup-copy-recovery-key")
-        }
-        .padding(Theme.Spacing.lg)
-        .background(Theme.surface, in: .rect(cornerRadius: Theme.Radius.group))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.group).stroke(Theme.separator))
     }
 
     private func save() {

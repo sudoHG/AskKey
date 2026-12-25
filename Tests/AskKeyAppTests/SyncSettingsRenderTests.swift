@@ -10,21 +10,25 @@ import XCTest
 /// language and appearance with all of its states and their names.
 @MainActor
 final class SyncSettingsRenderTests: AskKeyAppTestCase {
-    private struct Screen {
+    struct Screen {
         let name: String
         let view: AnyView
     }
+    typealias Part = (name: String, screens: [Screen], isSheet: Bool)
 
-    private static let groupWidth = WorkspaceVisualContract.windowWidth - WorkspaceVisualContract.sidebarWidth
+    static let groupWidth = WorkspaceVisualContract.windowWidth - WorkspaceVisualContract.sidebarWidth
         - 2 * Theme.Spacing.xxl
 
-    func testEveryStateIsDrawnInBothLanguagesAndAppearances() throws {
+    func testEveryStateIsDrawnInBothLanguagesAndAppearances() throws { try Self.draw(Self.parts()) }
+
+    /// For the parts of `SyncRecoveryRenderTests` too.
+    static func draw(_ parts: [Part], setLanguage: @MainActor (String) -> Void = { AppLanguage.apply(mode: $0) }) throws {
         let previous = AppLanguage.current
         defer { AppLanguage.apply(mode: previous) }
         let directory = try outputDirectory()
-        for (part, screens, isSheet) in Self.parts() {
+        for (part, screens, isSheet) in parts {
             for (language, tag) in [("en", "en"), ("zh-Hans", "zh")] {
-                AppLanguage.apply(mode: language)
+                setLanguage(language)
                 try keep(part, screens.map(\.name), light: draw(screens, .aqua, isSheet: isSheet),
                          dark: draw(screens, .darkAqua, isSheet: isSheet), tag, in: directory)
             }
@@ -36,14 +40,14 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
     func testTheScannerIsDrawnInBothLanguagesAndAppearances() async throws {
         let previous = AppLanguage.current
         defer { AppLanguage.apply(mode: previous) }
-        let directory = try outputDirectory()
+        let directory = try Self.outputDirectory()
         for (language, tag) in [("en", "en"), ("zh-Hans", "zh")] {
             AppLanguage.apply(mode: language)
             let light = try await drawScanner(.aqua), dark = try await drawScanner(.darkAqua)
             let heights = light.map(\.image.size.height)
             XCTAssertEqual(Set(heights[0...2]).count, 1, "\(tag): the scanner keeps its height")
             XCTAssertEqual(Set(heights[3...4]).count, 1, "\(tag): the field keeps its height")
-            try keep("scan", light.map(\.name), light: light.map(\.image), dark: dark.map(\.image), tag, in: directory)
+            try Self.keep("scan", light.map(\.name), light: light.map(\.image), dark: dark.map(\.image), tag, in: directory)
         }
     }
 
@@ -96,7 +100,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
     }
 
     /// Both appearances of a part's screens in one language, which have to differ, as files.
-    private func keep(_ part: String, _ names: [String], light: [NSBitmapImageRep], dark: [NSBitmapImageRep], _ tag: String,
+    private static func keep(_ part: String, _ names: [String], light: [NSBitmapImageRep], dark: [NSBitmapImageRep], _ tag: String,
                       in directory: URL?) throws {
         for (index, name) in names.enumerated() {
             XCTAssertEqual(light[index].size, dark[index].size, "\(part) \(name)")
@@ -105,7 +109,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         guard let directory else { return }
         for (images, appearance) in [(light, "light"), (dark, "dark")] {
             for (index, name) in names.enumerated() {
-                let file = String(format: "%@-%02d-%@-%@-%@", part, index + 1, Self.fileName(name), tag, appearance)
+                let file = String(format: "%@-%02d-%@-%@-%@", part, index + 1, fileName(name), tag, appearance)
                 try png(images[index]).write(to: directory.appendingPathComponent(file + ".png"), options: .atomic)
             }
             let sheet = try overview(zip(names, images).map { ($0, $1) }, isDark: appearance == "dark")
@@ -117,7 +121,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
     func testTheGroupStandsBelowThePairedDevices() async throws {
         let previous = AppLanguage.current
         defer { AppLanguage.apply(mode: previous) }
-        let directory = try outputDirectory()
+        let directory = try Self.outputDirectory()
         let harness = try DeviceCoordinatorHarness()
         defer { try? harness.close() }
         await harness.coordinator.launch()
@@ -135,7 +139,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
                 }.padding(Theme.Spacing.xxl).frame(width: width).background(Theme.windowBackground))
                 let alone = Self.host(devices.padding(Theme.Spacing.xxl).frame(width: width))
                 XCTAssertGreaterThan(page.bounds.height, alone.bounds.height + 100, "\(name) \(tag)")
-                let image = try png(RemoteApprovalRenderTests.render(page))
+                let image = try Self.png(RemoteApprovalRenderTests.render(page))
                 try directory.map { try image.write(to: $0.appendingPathComponent("page-\(name)-\(tag)-light.png"), options: .atomic) }
             }
         }
@@ -189,11 +193,11 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
                     Self.host(screen.view.frame(width: 760, height: 1_400, alignment: .top))
                 }
                 AppLanguage.apply(mode: "zh-Hans")
-                let switched = open(), chinese = try png(RemoteApprovalRenderTests.render(switched))
+                let switched = open(), chinese = try Self.png(RemoteApprovalRenderTests.render(switched))
                 AppLanguage.apply(mode: "en")
-                let english = try png(RemoteApprovalRenderTests.render(switched))
+                let english = try Self.png(RemoteApprovalRenderTests.render(switched))
                 XCTAssertNotEqual(chinese, english, "\(part.name) \(screen.name) kept the language")
-                XCTAssertEqual(english, try png(RemoteApprovalRenderTests.render(open())),
+                XCTAssertEqual(english, try Self.png(RemoteApprovalRenderTests.render(open())),
                                "a part of \(part.name) \(screen.name) kept the language")
                 compared.insert(screen.name)
             }
@@ -339,7 +343,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
 
     // MARK: Parts
 
-    private static func parts() -> [(name: String, screens: [Screen], isSheet: Bool)] {
+    private static func parts() -> [Part] {
         [
             ("group", SyncScreenStates.group().map { state in
                 Screen(name: state.name, view: AnyView(SyncSettingsSection(values: state.values, actions: .none)
@@ -362,7 +366,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
             .split(separator: "-").joined(separator: "-")
     }
 
-    private func outputDirectory() throws -> URL? {
+    private static func outputDirectory() throws -> URL? {
         guard let path = ProcessInfo.processInfo.environment["REMOTE_APPROVAL_RENDER_DIRECTORY"] else { return nil }
         let directory = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent("sync", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -371,10 +375,10 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
 
     // MARK: Drawing
 
-    private func draw(_ screens: [Screen], _ appearance: NSAppearance.Name, isSheet: Bool) throws -> [NSBitmapImageRep] {
+    private static func draw(_ screens: [Screen], _ appearance: NSAppearance.Name, isSheet: Bool) throws -> [NSBitmapImageRep] {
         try screens.map { screen in
             try autoreleasepool {
-                let hosting = Self.host(screen.view, appearance)
+                let hosting = host(screen.view, appearance)
                 XCTAssertGreaterThan(hosting.bounds.height, 60, screen.name)
                 if isSheet {
                     XCTAssertEqual(hosting.bounds.width, BackupSheetMetrics.width, screen.name)
@@ -394,12 +398,12 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         return hosting
     }
 
-    private func png(_ bitmap: NSBitmapImageRep) throws -> Data {
+    static func png(_ bitmap: NSBitmapImageRep) throws -> Data {
         try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
     }
 
     /// All states of a part on one image, row by row, each under its number and name.
-    private func overview(_ states: [(name: String, image: NSBitmapImageRep)], isDark: Bool) throws -> NSBitmapImageRep {
+    private static func overview(_ states: [(name: String, image: NSBitmapImageRep)], isDark: Bool) throws -> NSBitmapImageRep {
         let columns = 3, gap: CGFloat = 32, caption: CGFloat = 28
         let width = states.map(\.image.size.width).max() ?? 0
         let rows = stride(from: 0, to: states.count, by: columns).map { Array(states[$0..<min($0 + columns, states.count)]) }
