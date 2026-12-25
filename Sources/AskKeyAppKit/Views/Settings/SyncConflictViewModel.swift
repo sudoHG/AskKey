@@ -232,8 +232,9 @@ final class SyncConflictViewModel {
         guard visit == self.visit else { return }
         switch result {
         case .success(let contents?):
-            let isTheSame = sheet?.show(contents) ?? true
-            sheet?.feedback = isTheSame ? feedback ?? contents.failure.map(Self.feedback) : Self.changed
+            let change = sheet?.show(contents)
+            let known = feedback ?? contents.failure.map(Self.feedback)
+            sheet?.feedback = change == .subject ? Self.changed : known ?? (change == .checked ? Self.changed : nil)
         case .success(nil):
             close()
         case .failure(let error):

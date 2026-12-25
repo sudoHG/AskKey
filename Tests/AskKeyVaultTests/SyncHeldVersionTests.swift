@@ -476,8 +476,8 @@ final class SyncHeldVersionTests: SyncConflictTestCase {
         try decide(library, [hold], choice, using: authenticator)
     }
 
-    private func decide(_ library: SyncPermissionLibrary, _ holds: [SyncHold], _ choice: SyncHoldChoice,
-                        using authenticator: ManagementAuthenticator = .allow) throws {
+    func decide(_ library: SyncPermissionLibrary, _ holds: [SyncHold], _ choice: SyncHoldChoice,
+                using authenticator: ManagementAuthenticator = .allow) throws {
         try library.vault.decideSyncHolds(holds, choice: choice,
                                           renameSuffix: { _, number in number == 1 ? "(from B)" : "(from B \(number))" },
                                           using: authenticator)

@@ -90,36 +90,40 @@ extension Vault {
         let key = try requireKey()
         let store = try store
         let checked = try store.readSyncTables { tables in
-            try holds.compactMap { hold -> SyncHoldStep? in
+            let steps = try holds.compactMap { hold -> SyncHoldStep? in
                 guard let open = try store.openSyncHold(tables, itemID: hold.itemID, digest: hold.digest) else { return nil }
                 guard open.hold.token == hold.token else { throw SyncResolutionError.changed }
                 return SyncHoldStep(hold: open.hold, vector: open.held.version.vector)
             }
+            // The order of the list, in which what is not checked has its place too.
+            return SyncHoldStep.grouped(steps, in: steps.count > 1 ? try store.syncHolds(tables).elements : [])
         }
         guard !checked.isEmpty else { throw SyncResolutionError.notOpen }
-        var taken: VaultError?
-        for group in SyncHoldStep.ordered(checked) {
+        var taken: VaultError?, refused: SyncResolutionError?, isDecided = false
+        for group in checked {
             var remaining = group[...]
             var kept: [SyncHoldStep] = []
             while let step = remaining.popFirst() {
                 guard managementSessionID == session else { throw VaultError.managementAuthenticationRequired }
                 let hold = step.hold
                 let action = hold.kind == .cleanup ? SyncHoldChoice.discard : choice
-                guard hold.isReady, hold.choices.contains(action) else { continue }
+                guard hold.isReady, step.offered.contains(action), hold.choices.contains(action) else { continue }
                 let covering = kept.first { $0.dominates(step) }
                 do {
                     remaining = try decide(hold, choice: action, coveredBy: covering, following: remaining,
                                            renameSuffix: { renameSuffix(hold, $0) }, key: key, session: session)
                     if action == .keep, hold.kind == .credential, covering == nil { kept.append(step) }
+                    isDecided = true
                 } catch VaultError.credentialNameConflict(let name) {
                     taken = taken ?? .credentialNameConflict(name)
-                } catch is SyncResolutionError {
+                } catch let error as SyncResolutionError {
                     // A change since the initial read affects only this decision.
-                    continue
+                    refused = refused ?? error
                 }
             }
         }
         if let taken { throw taken }
+        if let refused, !isDecided { throw refused }
     }
 
     /// Decide one hold and return what remains of the selection on this credential.
@@ -159,7 +163,7 @@ extension Vault {
                     let later = step.hold
                     guard later.kind != .branch || hold.kind == .cleanup,
                           let open = try store.openSyncHold(tables, itemID: later.itemID, digest: later.digest) else { return nil }
-                    return SyncHoldStep(hold: open.hold, vector: step.vector)
+                    return SyncHoldStep(hold: open.hold, vector: step.vector, offered: step.offered)
                 }
                 return (next[...], changed)
             }
@@ -171,11 +175,28 @@ extension Vault {
 private struct SyncHoldStep: Equatable, Sendable {
     let hold: SyncHold
     let vector: SyncVersionVector
+    /// The choices when the person looked at it. What an earlier decision makes possible is not theirs yet.
+    let offered: [SyncHoldChoice]
+
+    init(hold: SyncHold, vector: SyncVersionVector, offered: [SyncHoldChoice]? = nil) {
+        (self.hold, self.vector, self.offered) = (hold, vector, offered ?? hold.choices)
+    }
+
+    /// By credential, and those of one as they stand in `list`.
+    static func grouped(_ steps: [Self], in list: [SyncHold]) -> [[Self]] {
+        let places = Dictionary(list.enumerated().map { ($1.digest, $0) }, uniquingKeysWith: min)
+        return grouped(steps).map { group in
+            group.sorted { places[$0.hold.digest, default: .max] < places[$1.hold.digest, default: .max] }
+        }
+    }
+
+    private static func grouped(_ steps: [Self]) -> [[Self]] {
+        var groups = Dictionary(grouping: steps) { $0.hold.originID ?? $0.hold.itemID }
+        return steps.compactMap { groups.removeValue(forKey: $0.hold.originID ?? $0.hold.itemID) }
+    }
 
     static func ordered(_ steps: [Self]) -> [[Self]] {
-        var groups = Dictionary(grouping: steps) { $0.hold.originID ?? $0.hold.itemID }
-        return steps.compactMap { step in
-            guard let group = groups.removeValue(forKey: step.hold.originID ?? step.hold.itemID) else { return nil }
+        grouped(steps).map { group in
             guard group.count > 1 else { return group }
             // Dominance is a partial order. Take the lowest digest with no older version left.
             let sorted = group.sorted {
@@ -280,10 +301,12 @@ extension SyncTables {
     /// The hold's decision token: the held version, and this Mac's side of its record (a branch's original), with
     /// its newest and applied versions, the eligible fallback, its permission, pending intent and version built here. So
     /// where Discard leads is part of it: a later departure can take the fallback away, and Discard is a deletion then.
-    fileprivate func holdToken(_ version: SyncItemVersion, record: SyncItemRecord?, discardDeletes: Bool) throws -> Data {
+    /// What can be chosen is too: a conflict that goes makes Keep possible, and changes nothing else here.
+    fileprivate func holdToken(_ version: SyncItemVersion, record: SyncItemRecord?, discardDeletes: Bool, isKeepable: Bool,
+                               isReady: Bool) throws -> Data {
         var hasher = SHA256()
         hasher.update(data: version.digest.rawValue)
-        hasher.update(data: Data([discardDeletes ? 1 : 0]))
+        hasher.update(data: Data([discardDeletes, isKeepable, isReady].map { $0 ? 1 : 0 }))
         let none = Data(count: SyncDigest.byteCount)
         if let record {
             hasher.update(data: try ownVersion(record)?.digest.rawValue ?? none)
@@ -333,9 +356,11 @@ extension VaultStore {
         case .credential:
             if isWaiting, let record {
                 // A waiting change a conflict on the original also meets has one branch coming already, and one that
-                // cannot build would be parked out of sight: Keep is not offered then, Discard is.
+                // cannot build would be parked out of sight: Keep is not offered then, Discard is. An earlier decision
+                // that waits becomes no branch, since the next Keep folds it in.
                 let builds = try tables.waitingChangeBuilds(record) && (hasLibrary || !tables.hasWaitingContent(record))
-                if !builds || !(record.payload.conflicts ?? []).isEmpty { isKeepable = false }
+                let isChange = try tables.waitingSend(record)?.decision == nil
+                if !builds || isChange && !(record.payload.conflicts ?? []).isEmpty { isKeepable = false }
             }
         }
         var name: String?
@@ -350,7 +375,8 @@ extension VaultStore {
             isWithdrawn: try kind == .credential && record?.payload.applied?.version().digest == version.digest,
             hasWaitingSend: isWaiting, waitsFor: wait, choices: isKeepable ? [.keep, .discard] : [.discard],
             discardDeletes: discardDeletes,
-            token: try tables.holdToken(version, record: record, discardDeletes: discardDeletes))
+            token: try tables.holdToken(version, record: record, discardDeletes: discardDeletes, isKeepable: isKeepable,
+                                        isReady: wait == nil))
     }
 
     private func deletesOnDiscard(_ tables: SyncTables, _ held: SyncItemVersion, _ record: SyncItemRecord?) throws -> Bool {

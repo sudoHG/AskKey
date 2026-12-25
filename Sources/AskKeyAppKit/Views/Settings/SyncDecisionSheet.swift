@@ -32,19 +32,29 @@ struct SyncDecisionSheet: Equatable {
     var unchecked: Set<SyncDigest> = []
     var opened: SyncDigest?
 
-    /// What the sheet reads anew keeps the person's own state as far as it still applies. False if it is about something else
-    /// than what they looked at.
-    mutating func show(_ contents: Contents) -> Bool {
-        let isFirst = work == .reading, isTheSame = isFirst || contents.subject.isSame(as: subject), checked = Set(self.checked.map(\.digest))
+    /// What has changed for the person since they looked.
+    enum Change {
+        case none
+        /// A held change that they had checked. It is not checked any more.
+        case checked
+        /// The sheet is about something else.
+        case subject
+    }
+
+    /// What the sheet reads anew keeps the person's own state as far as it still applies.
+    mutating func show(_ contents: Contents) -> Change {
+        let isFirst = work == .reading, isTheSame = isFirst || contents.subject.isSame(as: subject)
+        let checked = isFirst ? [] : self.checked
         (subject, isInLibrary, sides) = (contents.subject, contents.isInLibrary, contents.sides)
         if !isTheSame { (revealed, name) = (nil, "") }
-        // Nothing is checked that the person did not see checked.
-        if !isFirst { unchecked = Set(holds.map(\.digest)).subtracting(checked) }
+        // Nothing is checked that the person did not see checked, as it is now.
+        let seen = Set(checked.map(\.token))
+        if !isFirst { unchecked = Set(holds.filter { !seen.contains($0.token) }.map(\.digest)) }
         if let free = contents.freeName, name.isEmpty { name = free }
         if let revealed, sides[revealed.token] == nil { self.revealed = nil }
         if let opened, !holds.contains(where: { $0.digest == opened }) { self.opened = nil }
         work = nil
-        return isTheSame
+        return !isTheSame ? .subject : unchecked.isDisjoint(with: checked.map(\.digest)) ? .none : .checked
     }
 
     struct Contents {

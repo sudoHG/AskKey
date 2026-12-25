@@ -23,17 +23,17 @@ extension SyncScreenStates {
                       otherWriter: card.deviceID, macName: mac, waitsFor: waitsFor)
     }
 
-    /// Of the Mac that `writer` numbers.
-    static func hold(_ index: Int, _ kind: SyncHold.Kind = .credential, name: String? = "Deploy Key", writer: Int = 1,
+    /// Of the Mac that `writer` numbers, about the item that `original` numbers. With another `version` it has changed since.
+    static func hold(_ index: Int, _ kind: SyncHold.Kind = .credential, on original: Int? = nil, version: Int? = nil, name: String? = "Deploy Key", writer: Int = 1,
                      mac: String? = air, wasRemoved: Bool = true, origin: Int? = nil, credential: String? = nil,
                      isOnThisMac: Bool = true, isDeletion: Bool = false, isWithdrawn: Bool = false, discardDeletes: Bool = false,
                      choices: [SyncHoldChoice]? = nil, waitsFor: SyncDecisionWait? = nil) -> SyncHold {
         // The Vault calls a cleanup a deletion too.
-        SyncHold(itemID: item(index), digest: digest(index), kind: kind, originID: origin.map(item),
+        SyncHold(itemID: item(original ?? index), digest: digest(index), kind: kind, originID: origin.map(item),
                  credentialID: isOnThisMac ? credential ?? "hold-\(index)" : nil, name: name, isDeletion: isDeletion || kind == .cleanup,
                  otherWriter: card.deviceID, writerAdmission: digest(writer), macName: mac, wasRemoved: wasRemoved, isWithdrawn: isWithdrawn,
                  hasWaitingSend: false, waitsFor: waitsFor, choices: choices ?? (kind == .cleanup ? [.discard] : [.keep, .discard]),
-                 discardDeletes: discardDeletes, token: token(index))
+                 discardDeletes: discardDeletes, token: token(version ?? index))
     }
 
     // MARK: Sides
