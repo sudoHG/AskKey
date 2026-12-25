@@ -77,6 +77,8 @@ struct SyncSettingsPresentation: Equatable {
         if values.state == .unfinished, values.begun == nil { return [] }
         var rows: [Row] = []
         if let end = endNotice(values) { rows.append(.notice(end, .end)) }
+        // What the others had done by then is still news.
+        if values.state == .ended(.removed) { rows += notices(values, hasCaughtUp: false) }
         if let mac = values.declinedBy {
             rows.append(.notice(appLocalizedFormat("“%@” didn't add this Mac.", mac), .declined))
         }
@@ -191,10 +193,13 @@ struct SyncSettingsPresentation: Equatable {
                                    isReasonSaid: Bool) -> [Row] {
         let members = members(values, notUpdated: values.behind.union(status?.unreadableHeads ?? []))
         guard !members.isEmpty else { return [] }
-        let hasCaughtUp = status.map(hasCaughtUp) == true
-        let notices = values.notices.filter { $0 != .restoredFromOlderCopy || hasCaughtUp }
         return members + unfinishedAdd(values, isStopped: isStopped, isReasonSaid: isReasonSaid)
-            + notices.compactMap { notice in text(notice, values).map { .notice($0, .notice(notice)) } }
+            + notices(values, hasCaughtUp: status.map(hasCaughtUp) == true)
+    }
+
+    private static func notices(_ values: SyncSettingsValues, hasCaughtUp: Bool) -> [Row] {
+        values.notices.filter { $0 != .restoredFromOlderCopy || hasCaughtUp }
+            .compactMap { notice in text(notice, values).map { .notice($0, .notice(notice)) } }
     }
 
     /// The last fetch was complete, and nothing holds back what it brought.

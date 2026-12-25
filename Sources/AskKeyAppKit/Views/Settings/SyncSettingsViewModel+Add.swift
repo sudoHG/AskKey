@@ -18,10 +18,9 @@ extension SyncSettingsViewModel {
         fileprivate(set) var refusal: SyncStartRefusal?
         /// From the button until the enrollment has a link or a refusal.
         fileprivate(set) var isStarting = false
-        /// **Continue** has not returned.
-        fileprivate(set) var isResuming = false
-        /// Everything that this Mac had to upload is in CloudKit. What it changes later is no part of it.
-        fileprivate(set) var isUploaded = false
+        /// It has said that the Mac is added. What this Mac changes later is no part of the upload, and sync that goes on
+        /// after a stop takes nothing back.
+        fileprivate(set) var hasSaidAdded = false
         /// A code is being checked, or the consent asked for.
         fileprivate var isAsking = false
         /// The session showed its link last. No phase of one that has ended says it, and a phase may hold a code.
@@ -63,14 +62,12 @@ extension SyncSettingsViewModel {
         case .sessionEnded(let reason): return sheet.stage(after: reason)
         case .refused(let obstacle): return .refused(SyncStartRefusal(obstacle))
         // The group has **Continue**.
-        case .adding(_, waitingFor: let obstacle?) where !sheet.isResuming && obstacle.isLeftToTheGroup: return nil
+        case .adding(_, waitingFor: let obstacle?) where !isResuming && obstacle.isLeftToTheGroup: return nil
         case .adding(let mac, _): return .adding(mac: mac, upload: nil)
         case .added(let mac):
             // The other Mac can merge only once it can read the whole library.
-            return switch upload(of: sheet) {
-            case .running(let upload): .adding(mac: mac.name, upload: upload)
-            case .ended, .stopped: .added(mac: mac.name)
-            }
+            if !sheet.hasSaidAdded, case .running(let upload) = upload { return .adding(mac: mac.name, upload: upload) }
+            return .added(mac: mac.name)
         case .idle, .ending, .notAdded, .unreadable: return nil
         }
     }
@@ -78,16 +75,14 @@ extension SyncSettingsViewModel {
     private enum Upload {
         /// Nil until it is known how far it is.
         case running(SyncUpload?)
+        /// Everything is in CloudKit, or sync has stopped for a reason that the group shows.
         case ended
-        /// For a reason that the group shows.
-        case stopped
     }
 
-    private func upload(of sheet: AddSheet) -> Upload {
-        if sheet.isUploaded { return .ended }
-        if SyncSettingsPresentation.isStopped(sync.state, availability: devices.availability) { return .stopped }
+    private var upload: Upload {
+        if SyncSettingsPresentation.isStopped(sync.state, availability: devices.availability) { return .ended }
         guard case .running(let status?) = sync.state else { return .running(nil) }
-        let total = status.itemCount - status.notSynced.count
+        let total = status.itemCount - status.notSynced.values.count(where: \.isLasting)
         return status.confirmedCount >= total ? .ended : .running(SyncUpload(confirmed: status.confirmedCount, total: total))
     }
 
@@ -137,14 +132,16 @@ extension SyncSettingsViewModel {
         settleSheet()
     }
 
-    /// **Continue**, with a consent that has ended or an Add that waits.
+    /// **Continue**, with a consent that has ended or an Add that waits. While an earlier one goes on, it shows that.
     func continueAdd() async {
         guard sheet == nil else { return }
-        let sheet = AddSheet(founds: false)
-        sheet.isResuming = true
-        self.sheet = sheet
+        // A long run keeps the window open past the end of the vault's session. Unlocking opens both.
+        guard devices.coordinator.managementSessionIsOpen() else { window?.endManagementSession(); return }
+        sheet = AddSheet(founds: false)
+        guard !isResuming else { return }
+        isResuming = true
         await enrollment.resume()
-        sheet.isResuming = false
+        isResuming = false
         settleSheet()
     }
 
@@ -177,10 +174,9 @@ extension SyncSettingsViewModel {
         }
         if let sheet {
             guard let stage = stage(of: sheet) else { return closeSheet() }
-            if case .added = stage, case .ended = upload(of: sheet) { sheet.isUploaded = true }
+            if case .added = stage { sheet.hasSaidAdded = true }
         } else {
             switch enrollment.state {
-            case .added(let mac) where mac.offersRemoval: Task { await keepLateCancel(of: mac.admission) }
             case .sessionEnded, .refused, .added, .notAdded: enrollment.dismiss()
             case .idle, .preparing, .pairing, .adding, .ending, .unreadable: break
             }
@@ -231,6 +227,16 @@ extension SyncSheetFeedback {
         case DeviceIdentityError.authenticationCancelled: .pairing(.authenticationCancelled)
         case DeviceIdentityError.authenticationFailed, DeviceIdentityError.authenticationUnavailable: .pairing(.authenticationFailed)
         default: .failed
+        }
+    }
+}
+
+private extension SyncNotSyncedReason {
+    /// Nothing that this Mac does sends it. One that has timed out is sent again.
+    var isLasting: Bool {
+        switch self {
+        case .tooLarge, .invalid, .refused: true
+        case .awaitsDecision, .timedOut: false
         }
     }
 }

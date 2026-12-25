@@ -17,7 +17,7 @@ actor SyncSchedule {
     private let vault: Vault
     let clock: any DeviceClock
     /// Called when the coordinator may have another status to give: after each fetch that ran, whether or not it threw, after
-    /// each send cycle, and after each local change. Reading the status is the listener's to do.
+    /// each batch and each send cycle, and after each local change. Reading the status is the listener's to do.
     let onStatusChange: @Sendable () -> Void
 
     private typealias Fetch = (fetch: Task<Void, any Error>, isBeforeSend: Bool)

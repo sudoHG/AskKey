@@ -105,6 +105,10 @@ enum SyncScreenStates {
             ("removed by a Mac", values(.ended(.removed)) {
                 ($0.admissions, $0.ownAdmission) = (removed(admissions([studio, air]), 1, by: 0), digest(1))
             }),
+            ("removed, with other notices", values(.ended(.removed)) {
+                ($0.admissions, $0.ownAdmission) = (removed(admissions([studio, air, mini]), 1, by: 0), digest(1))
+                $0.notices = [.joined(digest(2)), recoveryKeyChanged(by: 0), .restoredFromOlderCopy]
+            }),
             ("removed, dismissed", values(.ended(.removed)) { $0.isEndDismissed = true }),
             ("identity reset", values(.ended(.reset))),
             ("the Add never came", values(.noLibrary) { $0.declinedBy = studio }),

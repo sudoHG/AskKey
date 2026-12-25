@@ -87,6 +87,23 @@ final class SyncPresentationTests: AskKeyAppTestCase {
                        [.notice("“Mac Studio” didn't add this Mac.", .declined)] + start)
     }
 
+    /// Each has a **Dismiss** of its own.
+    func testAfterARemovalTheOthersNoticesStay() {
+        var removed = States.group().first { $0.name == "removed, with other notices" }!.values
+        let start = rows(States.values(.noLibrary))
+        let others: [Row] = [.notice("“Mac mini” joined sync.", .notice(.joined(States.digest(2)))),
+                             .notice("“Mac Studio” changed the recovery key.", .notice(States.recoveryKeyChanged(by: 0)))]
+        XCTAssertEqual(rows(removed), [.notice("“Mac Studio” removed this Mac from sync.", .end)] + others + start)
+        removed.isEndDismissed = true
+        XCTAssertEqual(rows(removed), others + start)
+        removed.notices.removeFirst()
+        XCTAssertEqual(rows(removed), others.dropFirst() + start)
+        for state in [SyncServicesState.ended(.left), .ended(.reset), .noLibrary] {
+            removed.state = state
+            XCTAssertEqual(rows(removed), start, "\(state)")
+        }
+    }
+
     func testWhatCannotBeReadStandsAlone() {
         XCTAssertEqual(rows(States.values(.storageUnavailable)),
                        [.status([.init(text: "Sync is unavailable: the library couldn't be updated.", isWarning: true)], add: nil)])

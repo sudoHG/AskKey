@@ -56,15 +56,6 @@ extension Vault {
         }
     }
 
-    /// A **Cancel** came too late for this Mac's own Add with that admission.
-    package func noteLateSyncCancel(of admission: SyncDigest) throws {
-        try writeSyncTables { tables in
-            guard var binding = try tables.binding() else { return }
-            binding.lateCancels = (binding.lateCancels ?? []).filter { $0 != admission.rawValue } + [admission.rawValue]
-            try tables.setState(.binding, binding.encoded())
-        }
-    }
-
     /// **Dismiss** below a notice, also once the binding has ended. It lasts as long as the binding.
     package func dismissSyncNotice(_ notice: SyncMemberNotice) throws {
         try requireManagementSession()
@@ -82,6 +73,15 @@ extension Vault {
             }
             try tables.setState(.binding, binding.encoded())
         }
+    }
+}
+
+extension SyncTables {
+    /// A **Cancel** came too late for this Mac's own Add with that admission.
+    func noteLateCancel(of admission: SyncDigest) throws {
+        guard var binding = try binding() else { return }
+        binding.lateCancels = (binding.lateCancels ?? []) + [admission.rawValue]
+        try setState(.binding, binding.encoded())
     }
 }
 

@@ -13,13 +13,17 @@ struct SyncSettingsGroup: View {
 }
 
 /// The visit that the model reads for, and the sheet. Both belong to the page: without rows the group is an empty view, which
-/// gets no `onAppear` and would close a sheet.
+/// gets no `onAppear` and would close a sheet. Where the page has no group, nothing reads for it.
 struct SyncSettingsVisit: ViewModifier {
     @Environment(VaultViewModel.self) private var vault
 
     func body(content: Content) -> some View {
+        if #available(macOS 26, *) { visited(content) } else { content }
+    }
+
+    private func visited(_ content: Content) -> some View {
         let model = VaultViewModel.syncSettingsModel, isPresented = model?.addValues != nil
-        content
+        return content
             .onAppear { model?.pageOpened(in: vault) }
             .onDisappear { model?.pageClosed() }
             // Only the model closes it: a dismissal that SwiftUI alone reports ends no pairing.

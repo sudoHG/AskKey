@@ -124,7 +124,7 @@ extension SyncCoordinator {
                 if let refusal = try refusal(pass, adding: enrollment.joinerCard) { return .refused(refusal) }
                 return stored.isClosed || enrollment.isInLastHour(at: clock.now()) ? .refused(.tooLate) : .ready
             }
-            guard try end(enrollment, turn) else { continue }
+            guard try end(enrollment, turn, added: add.digest) else { continue }
             // Told here, so to nobody else (`finishAppend`).
             if settled?.digest == add.digest { settled = nil }
             return .added(SyncAddedMac(name: enrollment.joinerName, admission: add.digest, offersRemoval: stored.isClosed))
@@ -134,9 +134,9 @@ extension SyncCoordinator {
 
     /// False if a cancel has closed it since it was read.
     @discardableResult
-    private func end(_ enrollment: SyncEnrollment, _ turn: borrowing Turn) throws -> Bool {
+    private func end(_ enrollment: SyncEnrollment, _ turn: borrowing Turn, added: SyncDigest? = nil) throws -> Bool {
         do {
-            try turn.checked { try vault.endSyncEnrollment(enrollment.transcript, from: enrollment.state) }
+            try turn.checked { try vault.endSyncEnrollment(enrollment.transcript, from: enrollment.state, added: added) }
             return true
         } catch is SyncEnrollmentChanged { return false }
     }

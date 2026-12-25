@@ -38,7 +38,7 @@ class SyncEnrollmentMemberTestCase: SyncEnrollmentTestCase {
     /// Whether A founds the library with this enrollment.
     enum Side: String, CaseIterable { case member, founder }
 
-    private var heldAdd: InMemorySyncTransport.Hold?
+    private var heldSend: InMemorySyncTransport.Hold?
 
     /// A and B, both launched. A has a credential, and nothing left to send. `others` are in A's library already.
     func pair(_ side: Side, others: [String] = []) async throws -> (a: SyncServicesMac, b: SyncServicesMac) {
@@ -99,20 +99,26 @@ class SyncEnrollmentMemberTestCase: SyncEnrollmentTestCase {
     /// The same, and its Add is held before or after CloudKit has it.
     func takeAndHoldTheAdd(_ a: SyncServicesMac, at point: InMemorySyncTransport.Hold.Point, line: UInt = #line) async throws
         -> InMemorySyncTransport.Hold {
-        heldAdd = nil
+        try await takeAndHold(a, at: point, line: line) { $0.isAdd }
+    }
+
+    /// The same for the first batch that `isHeld`.
+    func takeAndHold(_ a: SyncServicesMac, at point: InMemorySyncTransport.Hold.Point, line: UInt = #line,
+                     _ isHeld: @escaping @Sendable (SyncOutboundBatch) -> Bool) async throws -> InMemorySyncTransport.Hold {
+        heldSend = nil
         a.log.onSend { batch in
-            if batch.isAdd { await self.holdTheAdd(a, at: point) }
+            if isHeld(batch) { await self.holdTheSend(a, at: point) }
             return nil
         }
         try await take(a, line: line)
-        try await until("the Add is sent", line: line) { heldAdd != nil }
-        let hold = try XCTUnwrap(heldAdd, line: line)
+        try await until("it is sent", line: line) { heldSend != nil }
+        let hold = try XCTUnwrap(heldSend, line: line)
         await hold.reached()
         return hold
     }
 
-    private func holdTheAdd(_ a: SyncServicesMac, at point: InMemorySyncTransport.Hold.Point) {
-        if heldAdd == nil { heldAdd = a.hold(.send, at: point) }
+    private func holdTheSend(_ a: SyncServicesMac, at point: InMemorySyncTransport.Hold.Point) {
+        if heldSend == nil { heldSend = a.hold(.send, at: point) }
     }
 
     func assertItEnds(_ a: SyncServicesMac, _ expected: SyncEnrollmentMemberState, _ message: String = "", line: UInt = #line) async throws {
@@ -135,6 +141,7 @@ class SyncEnrollmentMemberTestCase: SyncEnrollmentTestCase {
         let add = try XCTUnwrap(adds.first, message, line: line), admission = try a.mac.admission
         XCTAssertEqual(adds.count, 1, message, line: line)
         try await assertItEnds(a, .added(SyncAddedMac(name: "B", admission: add.digest, offersRemoval: offersRemoval)), message, line: line)
+        XCTAssertEqual(try a.mac.vault.syncBinding()?.lateCancels, offersRemoval ? [add.digest.rawValue] : nil, message, line: line)
         guard case .add(let member, let tag, let counter) = add.body, let founder = path.first?.body, case .found(let own) = founder else {
             return XCTFail(message, line: line)
         }

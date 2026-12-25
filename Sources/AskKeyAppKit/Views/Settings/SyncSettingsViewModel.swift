@@ -40,6 +40,8 @@ final class SyncSettingsViewModel {
 
     /// **Add a Mac to Sync**, while it is open (`SyncSettingsViewModel+Add.swift`).
     var sheet: AddSheet?
+    /// **Continue** has not returned, also after its sheet was closed.
+    var isResuming = false
     @ObservationIgnored var copied: CopiedLink?
 
     /// As last read. What was read before stays until the next read has returned.
@@ -180,14 +182,6 @@ final class SyncSettingsViewModel {
         await act(.dismiss(dismissal)) { [vault = sync.vault] in
             try await Self.offMain { try vault.dismissSyncNotice(notice) }
         }
-    }
-
-    /// A **Cancel** came too late. The enrollment forgets whom it has added, so the binding keeps it, as a notice.
-    func keepLateCancel(of admission: SyncDigest) async {
-        let vault = sync.vault
-        // Without it the enrollment says it still, and the next visit tries again.
-        guard (try? await Self.offMain { try vault.noteLateSyncCancel(of: admission) }) != nil else { return }
-        if sheet == nil, case .added(let mac) = enrollment.state, mac.admission == admission { enrollment.dismiss() }
     }
 
     /// **Use Allow from other Macs**. The switch shows the stored value until this has ended.

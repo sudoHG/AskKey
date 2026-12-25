@@ -474,6 +474,9 @@ private extension SyncEnrollmentMember.Obstacle {
         case SyncCoordinatorError.needsNewerVersion: .library(.needsNewerVersion)
         case SyncCoordinatorError.epochKeyMissing: .library(.keyMissing)
         case let error as SyncTransportError: .failed(error)
+        // The link goes through the inbox.
+        case DeviceTransportError.networkUnavailable, DeviceTransportError.connectionLost: .failed(.networkUnavailable)
+        case DeviceTransportError.rateLimited(let wait): .failed(.rateLimited(retryAfter: wait))
         // The prompt was cancelled or did not succeed, the consent covers nothing more, or the management session has ended.
         case DeviceIdentityError.authenticationCancelled, DeviceIdentityError.authenticationFailed,
              VaultError.managementAuthenticationRequired: .needsConsent
