@@ -39,7 +39,7 @@ struct SyncSheetPresentation: Equatable {
     /// Nil where the title and the content say it.
     let message: String?
     let content: Content
-    let feedback: DevicesPresentation.Notice?
+    var feedback: DevicesPresentation.Notice?
     /// The primary one last. **Cancel** ends the pairing and is there until the confirmation (kind 3), and **Close** only from
     /// then on, because the work goes on.
     let buttons: [Button]

@@ -99,7 +99,6 @@ struct SyncAddActions {
 /// A button may be pressed twice before the next values are drawn. The model answers only the first press, as
 /// `DevicesSettingsModel` does for an iPhone.
 struct SyncJoinActions {
-    let scan: () -> Void
     let open: (String) -> Void
     let enter: (String) -> Void
     /// **Confirm** once more, after a cancelled or failed authentication.

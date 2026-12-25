@@ -39,7 +39,7 @@ class SigningError(Exception):
 
 
 def expected_entitlements(team):
-    """The entitlements the App is signed with, as listed in #281 and ADR 0013."""
+    """The entitlements the App is signed with: those of #281 and ADR 0013, and the camera's for the hardened runtime (#512)."""
     return {
         "com.apple.application-identifier": f"{team}.{BUNDLE_ID}",
         "com.apple.developer.team-identifier": team,
@@ -47,6 +47,7 @@ def expected_entitlements(team):
         "com.apple.developer.icloud-container-identifiers": [CONTAINER],
         "com.apple.developer.icloud-container-environment": "Production",
         "com.apple.developer.aps-environment": "production",
+        "com.apple.security.device.camera": True,
     }
 
 

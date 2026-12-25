@@ -25,22 +25,91 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         for (part, screens, isSheet) in Self.parts() {
             for (language, tag) in [("en", "en"), ("zh-Hans", "zh")] {
                 AppLanguage.apply(mode: language)
-                let light = try draw(screens, .aqua, isSheet: isSheet), dark = try draw(screens, .darkAqua, isSheet: isSheet)
-                for (index, screen) in screens.enumerated() {
-                    XCTAssertEqual(light[index].size, dark[index].size, "\(part) \(screen.name)")
-                    XCTAssertNotEqual(try png(light[index]), try png(dark[index]), "\(part) \(screen.name) has one appearance")
-                }
-                guard let directory else { continue }
-                for (images, appearance) in [(light, "light"), (dark, "dark")] {
-                    for (index, screen) in screens.enumerated() {
-                        let file = String(format: "%@-%02d-%@-%@-%@", part, index + 1, Self.fileName(screen.name), tag, appearance)
-                        try png(images[index]).write(to: directory.appendingPathComponent(file + ".png"), options: .atomic)
-                    }
-                    let sheet = try overview(zip(screens, images).map { ($0.name, $1) }, isDark: appearance == "dark")
-                    try png(sheet).write(to: directory.appendingPathComponent("overview-\(part)-\(tag)-\(appearance).png"),
-                                         options: .atomic)
-                }
+                try keep(part, screens.map(\.name), light: draw(screens, .aqua, isSheet: isSheet),
+                         dark: draw(screens, .darkAqua, isSheet: isSheet), tag, in: directory)
             }
+        }
+    }
+
+    /// The scanner of the Join sheet, and the field without a camera and after its failure (#512). The camera is the tests' own
+    /// and shows a drawn picture.
+    func testTheScannerIsDrawnInBothLanguagesAndAppearances() async throws {
+        let previous = AppLanguage.current
+        defer { AppLanguage.apply(mode: previous) }
+        let directory = try outputDirectory()
+        for (language, tag) in [("en", "en"), ("zh-Hans", "zh")] {
+            AppLanguage.apply(mode: language)
+            let light = try await drawScanner(.aqua), dark = try await drawScanner(.darkAqua)
+            let heights = light.map(\.image.size.height)
+            XCTAssertEqual(Set(heights[0...2]).count, 1, "\(tag): the scanner keeps its height")
+            XCTAssertEqual(Set(heights[3...4]).count, 1, "\(tag): the field keeps its height")
+            try keep("scan", light.map(\.name), light: light.map(\.image), dark: dark.map(\.image), tag, in: directory)
+        }
+    }
+
+    private func drawScanner(_ appearance: NSAppearance.Name) async throws -> [(name: String, image: NSBitmapImageRep)] {
+        var drawn: [(name: String, image: NSBitmapImageRep)] = []
+        func draw(_ name: String, _ sheet: QRScanTestSheet) throws {
+            sheet.settle()
+            XCTAssertEqual(sheet.view.bounds.width, BackupSheetMetrics.width, name)
+            XCTAssertLessThanOrEqual(sheet.view.bounds.height, WorkspaceVisualContract.windowHeight, name)
+            drawn.append((name, try RemoteApprovalRenderTests.render(sheet.view)))
+        }
+        for (name, picture, code) in [("scanner, no frame yet", nil, nil), ("scanner", QRScanFrames.link, nil),
+                                      ("scanner, not a sync link", QRScanFrames.webAddress, QRScanFrames.webAddress)] {
+            let image = try picture.map(Self.pictureOfAnotherMac)
+            let sheet = QRScanTestSheet(camera: QRScanTestCamera(picture: image), appearance: appearance)
+            sheet.press("sync-scan")
+            if let code { await sheet.camera.deliver(try QRScanFrames.frame(code)) }
+            XCTAssertEqual(sheet.buttons, ["sync-back", "sync-cancel"], name)
+            try draw(name, sheet)
+        }
+        try draw("no camera", QRScanTestSheet(camera: QRScanTestCamera(isPresent: false), appearance: appearance))
+        let failed = QRScanTestSheet(camera: QRScanTestCamera(opens: false), appearance: appearance)
+        failed.press("sync-scan")
+        try draw("the camera failed", failed)
+        return drawn
+    }
+
+    /// What a camera sees of the other Mac: a window with `text` as its QR code, a little turned, in a dim room.
+    private static func pictureOfAnotherMac(_ text: String) throws -> NSImage {
+        let code = try XCTUnwrap(DevicesSettingsModel.makeQRImage(text))
+        return NSImage(size: CGSize(width: 1920, height: 1080), flipped: false) { area in
+            NSGradient(starting: NSColor(red: 0.42, green: 0.38, blue: 0.34, alpha: 1),
+                       ending: NSColor(red: 0.20, green: 0.19, blue: 0.20, alpha: 1))?.draw(in: area, angle: -70)
+            let turn = NSAffineTransform()
+            turn.translateX(by: area.midX + 40, yBy: area.midY - 20)
+            turn.rotate(byDegrees: 4)
+            turn.concat()
+            func box(_ width: CGFloat, _ height: CGFloat, _ radius: CGFloat, _ color: NSColor) {
+                color.setFill()
+                let box = CGRect(x: -width / 2, y: -height / 2, width: width, height: height)
+                NSBezierPath(roundedRect: box, xRadius: radius, yRadius: radius).fill()
+            }
+            box(1400, 900, 36, NSColor(white: 0.05, alpha: 1))
+            box(1340, 840, 12, NSColor(red: 0.45, green: 0.56, blue: 0.68, alpha: 1))
+            box(640, 720, 18, NSColor(white: 0.96, alpha: 1))
+            NSGraphicsContext.current?.imageInterpolation = .none
+            code.draw(in: CGRect(x: -260, y: -260, width: 520, height: 520))
+            return true
+        }
+    }
+
+    /// Both appearances of a part's screens in one language, which have to differ, as files.
+    private func keep(_ part: String, _ names: [String], light: [NSBitmapImageRep], dark: [NSBitmapImageRep], _ tag: String,
+                      in directory: URL?) throws {
+        for (index, name) in names.enumerated() {
+            XCTAssertEqual(light[index].size, dark[index].size, "\(part) \(name)")
+            XCTAssertNotEqual(try png(light[index]), try png(dark[index]), "\(part) \(name) has one appearance")
+        }
+        guard let directory else { return }
+        for (images, appearance) in [(light, "light"), (dark, "dark")] {
+            for (index, name) in names.enumerated() {
+                let file = String(format: "%@-%02d-%@-%@-%@", part, index + 1, Self.fileName(name), tag, appearance)
+                try png(images[index]).write(to: directory.appendingPathComponent(file + ".png"), options: .atomic)
+            }
+            let sheet = try overview(zip(names, images).map { ($0, $1) }, isDark: appearance == "dark")
+            try png(sheet).write(to: directory.appendingPathComponent("overview-\(part)-\(tag)-\(appearance).png"), options: .atomic)
         }
     }
 
@@ -89,7 +158,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
             Self.host(SyncAddSheet(values: try XCTUnwrap(add[name], name), actions: .none)).bounds.height
         }
         func height(join name: String) throws -> CGFloat {
-            Self.host(SyncJoinSheet(values: try XCTUnwrap(join[name], name), actions: .none)).bounds.height
+            Self.host(SyncJoinSheet(values: try XCTUnwrap(join[name], name), actions: .none, camera: QRScanTestCamera())).bounds.height
         }
         for steps in [["preparing", "link", "link expired"],
                       ["waiting", "code 1, empty", "code 1, wrong", "code 2", "uploading", "adding", "adding, waiting for iCloud"],
@@ -143,7 +212,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
             read["add: " + state.name] = texts(SyncAddSheet(values: state.values, actions: .none, entry: state.entry))
         }
         for state in SyncScreenStates.joinScreens() where state.name.contains("code") {
-            read["join: " + state.name] = texts(SyncJoinSheet(values: state.values, actions: .none, link: "", entry: state.entry))
+            read["join: " + state.name] = texts(SyncJoinSheet(values: state.values, actions: .none, camera: QRScanTestCamera(), entry: state.entry))
         }
         for (name, texts) in read {
             for code in codes { XCTAssertFalse(texts.contains { $0.contains(code) }, "\(name): \(texts)") }
@@ -158,7 +227,8 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         let add = try XCTUnwrap(SyncScreenStates.addScreens().first { $0.name == "code 1, typed" })
         let join = try XCTUnwrap(SyncScreenStates.joinScreens().first { $0.name == "code 2, typed" })
         for (view, mac) in [(Self.host(SyncAddSheet(values: add.values, actions: .none, entry: add.entry)), SyncScreenStates.air),
-                            (Self.host(SyncJoinSheet(values: join.values, actions: .none, entry: join.entry)), SyncScreenStates.studio)] {
+                            (Self.host(SyncJoinSheet(values: join.values, actions: .none, camera: QRScanTestCamera(), entry: join.entry)),
+                             SyncScreenStates.studio)] {
             Self.withAccessibilityElements(of: view) { elements in
                 let fields = elements.filter { Self.accessibility($0, "Identifier") as? String == "sync-code-entry" }
                 XCTAssertFalse(fields.isEmpty)
@@ -207,7 +277,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         let addState = try XCTUnwrap(SyncScreenStates.addScreens().first { $0.name == "code 1, typed" })
         let joinState = try XCTUnwrap(SyncScreenStates.joinScreens().first { $0.name == "code 2, typed" })
         for view in [Self.host(SyncAddSheet(values: addState.values, actions: add, entry: addState.entry)),
-                     Self.host(SyncJoinSheet(values: joinState.values, actions: join, entry: joinState.entry))] {
+                     Self.host(SyncJoinSheet(values: joinState.values, actions: join, camera: QRScanTestCamera(), entry: joinState.entry))] {
             try Self.withAccessibilityElements(of: view) { elements in
                 let confirm = try XCTUnwrap(elements.first { Self.accessibility($0, "Identifier") as? String == "sync-confirm" })
                 for _ in 1...2 { confirm.perform(NSSelectorFromString("accessibilityPerformPress")) }
@@ -222,7 +292,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         var chosen: [Bool] = []
         for (isOn, permission) in [(true, "Allow"), (false, "Ask every time")] {
             let values = SyncScreenStates.join(.plan(SyncScreenStates.plan, isChanged: false), usesAllowRemote: isOn)
-            let view = Self.host(SyncJoinSheet(values: values, actions: .choosing { chosen.append($0) }))
+            let view = Self.host(SyncJoinSheet(values: values, actions: .choosing { chosen.append($0) }, camera: QRScanTestCamera()))
             XCTAssertTrue(Self.accessibilityTexts(in: view).contains(permission))
             try Self.withAccessibilityElements(of: view) { elements in
                 let toggle = try XCTUnwrap(elements.first { Self.accessibility($0, "Identifier") as? String == "sync-allow-remote" })
@@ -244,13 +314,14 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
     }
 
     /// SwiftUI builds its elements only while an assistive application is there, and for a view in a window. This process
-    /// says for that time that there is one, and the window is never shown.
-    private static func withAccessibilityElements<Result>(of view: NSView, _ use: ([NSObject]) throws -> Result) rethrows -> Result {
+    /// says for that time that there is one, and the window is never shown. `window` already has the view.
+    static func withAccessibilityElements<Result>(of view: NSView, in window: NSWindow? = nil,
+                                                  _ use: ([NSObject]) throws -> Result) rethrows -> Result {
         NSApp.setValue(true, forKey: "accessibilityEnhancedUserInterface")
         defer { NSApp.setValue(false, forKey: "accessibilityEnhancedUserInterface") }
-        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: true)
+        let window = window ?? NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        window.contentView = view
+        if window.contentView !== view { window.contentView = view }
         view.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         var elements: [NSObject] = [], open: [NSObject] = [view]
@@ -262,7 +333,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
     }
 
     /// The elements of SwiftUI answer to the accessibility methods without declaring the protocol.
-    private static func accessibility(_ element: NSObject, _ name: String) -> Any? {
+    static func accessibility(_ element: NSObject, _ name: String) -> Any? {
         let name = "accessibility" + name
         return element.responds(to: NSSelectorFromString(name)) ? element.value(forKey: name) : nil
     }
@@ -281,7 +352,8 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
             }, true),
             ("join", SyncScreenStates.joinScreens().map { state in
                 Screen(name: state.name,
-                       view: AnyView(SyncJoinSheet(values: state.values, actions: .none, link: state.link, entry: state.entry)))
+                       view: AnyView(SyncJoinSheet(values: state.values, actions: .none, camera: QRScanTestCamera(),
+                                                 link: state.link, entry: state.entry)))
             }, true),
         ]
     }
@@ -385,10 +457,10 @@ extension SyncJoinActions {
     static var none: Self { entering { _ in } }
 
     static func entering(_ enter: @escaping (String) -> Void) -> Self {
-        Self(scan: {}, open: { _ in }, enter: enter, confirm: {}, setAllowRemote: { _ in }, merge: {}, cancel: {}, close: {})
+        Self(open: { _ in }, enter: enter, confirm: {}, setAllowRemote: { _ in }, merge: {}, cancel: {}, close: {})
     }
 
     static func choosing(_ setAllowRemote: @escaping (Bool) -> Void) -> Self {
-        Self(scan: {}, open: { _ in }, enter: { _ in }, confirm: {}, setAllowRemote: setAllowRemote, merge: {}, cancel: {}, close: {})
+        Self(open: { _ in }, enter: { _ in }, confirm: {}, setAllowRemote: setAllowRemote, merge: {}, cancel: {}, close: {})
     }
 }

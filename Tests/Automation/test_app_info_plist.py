@@ -1,4 +1,4 @@
-"""Validate the app's display-name plist without invoking the build script."""
+"""Validate the app's Info.plist text without invoking the build script."""
 
 from pathlib import Path
 import plistlib
@@ -9,10 +9,13 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/build-app.sh"
+SPECIFICATION = ROOT / "docs/specs/credential-sync.md"
+RESOURCES = ROOT / "Sources/AskKeyAppKit/Resources"
 
 
 class AppInfoPlistTests(unittest.TestCase):
-    def test_generated_plist_enables_localized_display_names(self):
+    def properties(self):
+        """What the script writes in every mode, before a mode adds its own keys."""
         source = SCRIPT.read_text(encoding="utf-8")
         matches = re.findall(
             r'^cat > "\$APP/Contents/Info\.plist" <<PLIST\n(.*?)^PLIST$',
@@ -29,12 +32,31 @@ class AppInfoPlistTests(unittest.TestCase):
                 text=True, capture_output=True
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return plistlib.loads(contents)
 
-        properties = plistlib.loads(contents)
+    def localized(self, language):
+        result = subprocess.run(
+            ["plutil", "-convert", "xml1", "-o", "-", str(RESOURCES / f"{language}.lproj/InfoPlist.strings")],
+            capture_output=True, check=True
+        )
+        return plistlib.loads(result.stdout)
+
+    def test_generated_plist_enables_localized_display_names(self):
+        properties = self.properties()
         self.assertEqual(properties["CFBundleName"], "Ask Key")
         self.assertEqual(properties["CFBundleDisplayName"], "Ask Key")
         self.assertIs(properties["LSHasLocalizedDisplayName"], True)
         self.assertEqual(properties["CFBundleDevelopmentRegion"], "en")
+
+    def test_the_camera_sentences_are_those_of_the_copy_table(self):
+        # Without this key macOS ends an App that asks for the camera (#512).
+        rows = re.findall(r"^\| camera use \(Info\.plist\) \| (.+?) \| (.+?) \|$",
+                          SPECIFICATION.read_text(encoding="utf-8"), re.MULTILINE)
+        self.assertEqual(len(rows), 1, "Expected one row for the camera's sentence")
+        english, chinese = rows[0]
+        self.assertEqual(self.properties()["NSCameraUsageDescription"], english)
+        self.assertNotIn("NSCameraUsageDescription", self.localized("en"))
+        self.assertEqual(self.localized("zh-Hans")["NSCameraUsageDescription"], chinese)
 
 
 if __name__ == "__main__":

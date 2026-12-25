@@ -9,22 +9,24 @@ struct SyncJoinSheet: View {
     let actions: SyncJoinActions
     @State private var link: String
     @State private var entry: String
+    @State private var scanner: QRScanner
     @FocusState private var isLinkFocused: Bool
 
-    init(values: SyncJoinValues, actions: SyncJoinActions, link: String = "", entry: String = "") {
+    init(values: SyncJoinValues, actions: SyncJoinActions, camera: any QRScanCamera, link: String = "", entry: String = "") {
         (self.values, self.actions) = (values, actions)
         (_link, _entry) = (State(initialValue: link), State(initialValue: entry))
+        _scanner = State(initialValue: QRScanner(camera: camera))
     }
 
     var body: some View {
         let _ = AppLanguage.store.resolved
-        let sheet = SyncSheetPresentation(values)
+        let sheet = self.sheet
         SyncSheetFrame(sheet: sheet) {
             content(sheet)
         } actions: {
             // Another way to enter the link, so apart from what ends or continues this one.
             if sheet.buttons.contains(.scan) {
-                SyncSheetButton(title: "Scan QR Code…", identifier: "scan", role: .plain, action: actions.scan)
+                QRScanButton(scanner: scanner) { link = $0 }
             }
             Spacer(minLength: 0)
             ForEach(Array(sheet.buttons.enumerated()), id: \.offset) { _, button in
@@ -35,18 +37,26 @@ struct SyncJoinSheet: View {
         .onChange(of: values.stage) { entry = "" }
     }
 
+    private var sheet: SyncSheetPresentation {
+        var sheet = SyncSheetPresentation(values)
+        if sheet.content == .linkEntry { sheet.feedback = scanner.line(insteadOf: sheet.feedback) }
+        return sheet
+    }
+
     @ViewBuilder
     private func content(_ sheet: SyncSheetPresentation) -> some View {
         switch sheet.content {
         case .linkEntry:
-            TextField(sheet.message ?? "", text: $link, prompt: Text(verbatim: ""))
-                .textFieldStyle(.roundedBorder)
-                .font(Theme.Fonts.mono)
-                .autocorrectionDisabled()
-                .focused($isLinkFocused)
-                .onSubmit(open)
-                .onAppear { isLinkFocused = true }
-                .accessibilityIdentifier("sync-link-entry")
+            QRScanStep(scanner: scanner) {
+                TextField(sheet.message ?? "", text: $link, prompt: Text(verbatim: ""))
+                    .textFieldStyle(.roundedBorder)
+                    .font(Theme.Fonts.mono)
+                    .autocorrectionDisabled()
+                    .focused($isLinkFocused)
+                    .onSubmit(open)
+                    .onAppear { isLinkFocused = true }
+                    .accessibilityIdentifier("sync-link-entry")
+            }
         case .waiting(let mac):
             SyncWait(mac: mac)
         case .codeThenEntry(let code, let mac):
@@ -72,7 +82,9 @@ struct SyncJoinSheet: View {
         case .close: SyncSheetButton(title: "Close", identifier: "close", role: .cancel, action: actions.close)
         case .done: SyncSheetButton(title: "Done", identifier: "done", role: .primary, action: actions.close)
         case .open:
-            SyncSheetButton(title: "Continue", identifier: "continue", role: .primary, action: open).disabled(typedLink.isEmpty)
+            if !scanner.isScanning {
+                SyncSheetButton(title: "Continue", identifier: "continue", role: .primary, action: open).disabled(typedLink.isEmpty)
+            }
         case .enter:
             SyncSheetButton(title: "Confirm", identifier: "confirm", role: .primary, action: enter)
                 .disabled(isBusy || !SyncSheetPresentation.isCode(entry))
@@ -89,6 +101,7 @@ struct SyncJoinSheet: View {
 
     private func open() {
         guard !typedLink.isEmpty else { return }
+        scanner.linkWasOpened()
         actions.open(typedLink)
     }
 
