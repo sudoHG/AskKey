@@ -164,6 +164,8 @@ final class SyncRemoval {
         Task {
             // Its order says how it ended. Where there is no coordinator now, the next complete fetch goes on with it.
             try? await sync.withCoordinator { try await $0.remove(target) }
+            // It may be the first to find that the library is gone, or that iCloud is full.
+            sync.readStatusAgain()
             read()
         }
     }

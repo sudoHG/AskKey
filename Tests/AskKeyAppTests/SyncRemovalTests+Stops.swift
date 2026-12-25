@@ -216,10 +216,21 @@ extension SyncRemovalTests {
         XCTAssertFalse(statements.contains(stored.recordName.text))
     }
 
-    /// The App goes on with it after a relaunch, and there is no connection yet, or CloudKit asks for a wait. Nobody is there to
-    /// try again, so it goes on waiting, and no other statement takes its place. The next complete fetch goes on with it.
+    /// The Remove is the first to find the library gone. The person can start over at once, without another fetch.
+    func testTheLibraryThatARemoveFindsGone() async throws {
+        let macs = try await synced(["A", "B", "C"]), a = try await launch(on: macs[0]), target = try macs[2].admission
+        await settle(a)
+        server.deleteZone(Mac.libraryID)
+        try await removal(a).remove(target, exposure: .lostOrOutOfControl)
+        try await until("it is told") { if case .failed? = try self.removal(a).states[target] { true } else { false } }
+        try await until("so is everything else") { a.sync.goneBinding != nil }
+    }
+
+    /// The App goes on with it after a relaunch, and there is no connection yet, iCloud is full, or CloudKit asks for a wait.
+    /// Nobody is there to try again, so it goes on waiting, and no other statement takes its place. The next complete fetch goes
+    /// on with it.
     func testARelaunchWithoutAConnection() async throws {
-        for error in [SyncTransportError.networkUnavailable, .timedOut, .rateLimited(retryAfter: 120)] {
+        for error in [SyncTransportError.networkUnavailable, .timedOut, .rateLimited(retryAfter: 120), .quotaExceeded] {
             try await closeServices()
             try await startOver()
             let macs = try await synced(["A", "B", "C"]), a = try await launch(on: macs[0]), target = try macs[2].admission

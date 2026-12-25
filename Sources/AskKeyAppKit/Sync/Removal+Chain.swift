@@ -27,7 +27,7 @@ extension SyncCoordinator {
         } catch {
             // Whatever the call says: another member may have removed it too, or an answer was lost.
             guard pass?.chain.state.isMember(order.target) != false else { return settleRemovals(turn) }
-            if isAgain, let reason = error as? SyncTransportError, reason.passes { throw error }
+            if isAgain, Self.passes(error) { throw error }
             try turn.checked {
                 try vault.changeSyncRemovals(binding: bindingID) { orders in
                     for index in orders.indices where orders[index].target == order.target { orders[index].phase = .failed(.init(error)) }
@@ -36,6 +36,15 @@ extension SyncCoordinator {
             throw error
         }
         settleRemovals(turn)
+    }
+
+    /// It is over sooner or later, and says nothing about what was tried. While iCloud is full, the status says so.
+    private static func passes(_ error: any Error) -> Bool {
+        switch error {
+        case SyncTransportError.networkUnavailable, SyncTransportError.timedOut, SyncTransportError.rateLimited,
+             SyncTransportError.quotaExceeded, SyncCoordinatorError.tipKeepsMoving: true
+        default: false
+        }
     }
 
     private var runningRemovals: [SyncRemovalOrder] {
@@ -58,16 +67,6 @@ extension SyncCoordinator {
     func settleRemovals(_ turn: borrowing Turn) {
         guard let pass, pass.update.ended == nil, (try? vault.syncRemovalOrders().isEmpty) == false else { return }
         try? turn.checked { try vault.changeSyncRemovals(binding: bindingID) { $0 = $0.compactMap(pass.settled) } }
-    }
-}
-
-private extension SyncTransportError {
-    /// It is over sooner or later, and says nothing about what was tried.
-    var passes: Bool {
-        switch self {
-        case .networkUnavailable, .timedOut, .rateLimited: true
-        default: false
-        }
     }
 }
 
