@@ -126,9 +126,9 @@ struct SyncSignatureAuthorization {
     }
 
     /// The grant of the one Leave that a local erase tries. The erase's own authentication covers it, so it outlives the
-    /// management session, and ends at `end`.
-    static func eraseGrant(_: LocalVaultEraseConfirmation, in libraryID: SyncID, until end: Date, clock: any DeviceClock) -> SyncSignatureGrant {
-        SyncSignatureGrant([.leave(.localErase)], in: libraryID) { clock.now() < end }
+    /// management session. The erase ends it before its first step.
+    static func eraseGrant(_: LocalVaultEraseConfirmation, in libraryID: SyncID) -> SyncSignatureGrant {
+        SyncSignatureGrant([.leave(.localErase)], in: libraryID) { true }
     }
 
     /// The consent to a merge, which the Vault asks for itself (`authorizeSyncMerge`). Returns the session that its commit

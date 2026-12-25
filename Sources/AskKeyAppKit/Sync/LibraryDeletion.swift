@@ -40,17 +40,18 @@ final class SyncLibraryDeletion {
 
     @ObservationIgnored private let sync: SyncServices
     @ObservationIgnored private let environment: DeviceCoordinatorEnvironment
-    @ObservationIgnored private var isAsking = false
+    /// From the prompt on.
+    @ObservationIgnored private var isDeleting = false
 
     init(_ sync: SyncServices, _ environment: DeviceCoordinatorEnvironment) { (self.sync, self.environment) = (sync, environment) }
 
     /// The person has confirmed, apart from the system authentication, that every Mac's sync ends. Returns once it is over, and
     /// `state` says how. Throws a `SyncLibraryObstacle` before it asks, and otherwise why they are not authenticated.
     func delete() async throws {
-        guard state != .running, !isAsking else { return }
+        guard !isDeleting else { return }
         guard case .running = sync.state, let binding = sync.running?.binding else { throw SyncLibraryObstacle.unavailable(sync.state) }
-        isAsking = true
-        defer { isAsking = false }
+        isDeleting = true
+        defer { isDeleting = false }
         let session = try await SyncSignatureAuthorization(vault: sync.vault, authenticate: environment.authenticate)
             .consent(reason: ManagementAuthenticationAction.deleteSyncedLibrary.reasonKey)
         state = .running

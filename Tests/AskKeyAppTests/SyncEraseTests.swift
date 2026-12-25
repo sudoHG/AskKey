@@ -205,6 +205,36 @@ final class SyncEraseTests: SyncJoinTestCase {
         try await assertItHasLeft(admission, others)
     }
 
+    /// The erase cannot begin after a wait without an answer. The library is still there, so the Leave does not go any more, and
+    /// this Mac syncs on.
+    func testAnEraseThatFailsAfterTheWait() async throws {
+        let (c, others) = try await launched(), before = statements, gate = SyncGate()
+        c.log.onSend { batch in
+            if batch.hasStatement { await gate.pass() }
+            return nil
+        }
+        let folder = c.mac.vault.localEraseJournalURL.deletingLastPathComponent().path
+        let erase = Task { try await c.erase() }
+        await gate.arrived()
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+        c.mac.clock.advance(by: 10)
+        do {
+            try await erase.value
+            XCTFail("its journal cannot be written")
+        } catch {}
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+        await gate.open()
+        await settle(c)
+        XCTAssertNotNil(c.mac.library.keys.appKey)
+        XCTAssertEqual(statements, before)
+        try c.mac.change("SYNTHETIC-C", to: "synthetic-after")
+        try await rest(c, "it is sent")
+        try await others[0].sync()
+        XCTAssertEqual(try others[0].credentials, try c.mac.credentials)
+        XCTAssertEqual(statements, before)
+    }
+
     // MARK: Any other Mac
 
     /// At an open fork a Leave would have to follow a branch, and only the person chooses one. For the other states in which

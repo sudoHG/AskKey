@@ -138,6 +138,24 @@ final class SyncStartOverTests: SyncMergeFlowTestCase {
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
     }
 
+    /// A fetch under the prompt finds the library again, so nothing takes its place.
+    func testALibraryThatIsBackUnderThePrompt() async throws {
+        try await startAsMembers()
+        a.log.fetchError = .zoneMissing
+        try await findItGone(a)
+        let before = try binding(a)
+        a.script.duringAuthentication = {
+            self.a.log.fetchError = nil
+            self.a.mac.clock.advance(by: 3_600)
+            self.a.devices.screenDidUnlockOrWake()
+            try? await self.until("it is there again") { self.a.sync.goneBinding == nil }
+        }
+        await assertThrows(SyncLibraryObstacle.notGone) { try await startingOver(a).begin() }
+        XCTAssertEqual(try binding(a), before)
+        XCTAssertEqual(try startingOver(a).state, .idle)
+        XCTAssertEqual(server.libraries, [Mac.libraryID])
+    }
+
     // MARK: Stops
 
     private struct Stop {
@@ -216,6 +234,23 @@ final class SyncStartOverTests: SyncMergeFlowTestCase {
                 XCTAssertEqual(try startingOver(a).state, .idle, "there is nothing to go on with: \(name)")
             }
         }
+    }
+
+    /// Before a Found was stored it is over at once, also while a call of it still runs. That one says nothing any more.
+    func testGivingUpBeforeTheFoundIsStored() async throws {
+        try await startWithoutTheLibrary()
+        var hold: InMemorySyncTransport.Hold?
+        a.prepare { hold = $0.holdNext(.createZone, at: .request) }
+        let begin = Task { try await startingOver(a).begin() }
+        try await until("the zone is being created") { hold != nil }
+        await hold?.reached()
+        let isGone = try await startingOver(a).giveUp()
+        XCTAssertTrue(isGone)
+        XCTAssertEqual(try startingOver(a).state, .idle)
+        await hold?.release()
+        try await begin.value
+        XCTAssertEqual(try startingOver(a).state, .idle)
+        XCTAssertNil(try a.mac.vault.syncBinding())
     }
 
     /// Without an answer nobody knows whether the Found is there, so it stays as it is. Giving it up while it runs stops it.

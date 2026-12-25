@@ -70,11 +70,13 @@ final class LocalVaultLifecycleViewModelTests: AskKeyAppTestCase {
         let recorder = AppEraseRecorder(), gate = SyncGate(), prompt = SyncGate()
         let defaults = UserDefaults(suiteName: "WaitingErase-\(UUID().uuidString)") ?? .standard
         defaults.set("en", forKey: "languageMode")
-        var prompts = 0
+        var prompts = 0, erases = 0
         let viewModel = VaultViewModel(
             runtimeFileCleanupFailures: { false },
             eraseLocalLibrary: { confirmation, language, authenticator in
-                await gate.pass()
+                // Only the first one waits, or a second one would hang the test.
+                erases += 1
+                if erases == 1 { await gate.pass() }
                 try recorder.erase(confirmation: confirmation, language: language, authenticator: authenticator)
             },
             authenticateLocalErase: { reason in

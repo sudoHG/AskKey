@@ -35,6 +35,10 @@ final class SyncDepartedMacsTests: XCTestCase {
         again = second
         again.isOnPath = false
         assertOrder(["B2", "B1"], isBack: false, [first, again, other], library: earlier)
+        // Both are only there.
+        var alsoThere = first
+        alsoThere.isOnPath = false
+        assertOrder(["B1", "B2"], isBack: false, [alsoThere, again, other], library: earlier)
     }
 
     /// Nobody told this Mac what became of a member of a library that it left. The library it is in counts, or else the one that

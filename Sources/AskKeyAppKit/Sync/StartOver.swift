@@ -50,10 +50,7 @@ final class SyncStartOver {
     /// `SyncLibraryObstacle`, or why they are not authenticated, while nothing has changed.
     func begin() async throws {
         guard state != .founding, !isAsking else { return }
-        guard let gone = sync.goneBinding else {
-            if case .running = sync.state { throw SyncLibraryObstacle.notGone }
-            throw SyncLibraryObstacle.unavailable(sync.state)
-        }
+        _ = try goneBinding
         isAsking = true
         defer { isAsking = false }
         let founding: SyncFounding
@@ -61,8 +58,7 @@ final class SyncStartOver {
         try await authorize(founding)
         do {
             // The prompt may have been open for long.
-            guard sync.goneBinding == gone else { throw SyncLibraryObstacle.unavailable(sync.state) }
-            try sync.begin(founding, allowRemote: allowsRemote, replacing: gone)
+            try sync.begin(founding, allowRemote: allowsRemote, replacing: goneBinding)
         } catch {
             endConsent()
             throw SyncLibraryObstacle(error)
@@ -139,6 +135,14 @@ final class SyncStartOver {
     private func endConsent() {
         grant?.end()
         grant = nil
+    }
+
+    private var goneBinding: Data {
+        get throws {
+            if let gone = sync.goneBinding { return gone }
+            if case .running = sync.state { throw SyncLibraryObstacle.notGone }
+            throw SyncLibraryObstacle.unavailable(sync.state)
+        }
     }
 
     /// Use Allow from other Macs as the old library has it. Whatever does not read as on is off.

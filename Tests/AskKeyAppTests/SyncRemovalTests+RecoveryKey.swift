@@ -123,6 +123,24 @@ extension SyncRemovalTests {
         }
     }
 
+    /// It goes on without the new key, and another Mac is faster then. What is to be said about the key is not lost.
+    func testAnotherIsFasterWithoutTheNewKey() async throws {
+        let start = try await launched(), a = start.a, b = start.macs[1], target = start.target
+        let flow = try begin(start), first = a.hold(.send, at: .request), task = Task { await flow.proceed() }
+        await first.reached()
+        try await b.changeKey(.replace, seed: 6)
+        let second = a.hold(.send, at: .request)
+        await first.release()
+        await task.value
+        await second.reached()
+        try await b.remove(SyncRemovalOrder(target: target, exposure: .lostOrOutOfControl))
+        await second.release()
+        try await assertItIsRemoved(target, by: a, saying: [target: .removedWithoutNewKey(isKeySet: true)])
+        await settle(a)
+        XCTAssertEqual(try removal(a).states, [target: .removedWithoutNewKey(isKeySet: true)])
+        assertOnePrompt(a)
+    }
+
     // MARK: Without the Remove
 
     /// Before the person has consented nothing goes on by itself: the key is another one by then, they decline, a branch is to

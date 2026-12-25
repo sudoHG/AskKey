@@ -14,8 +14,7 @@ extension DeviceCoordinator {
     func leaveBeforeErase(_ confirmed: LocalVaultEraseConfirmation) async {
         guard let sync, let clock = environment.backend?.clock, sync.mayLeaveBeforeErase,
               let library = (try? vault.syncBinding()).flatMap({ SyncID(rawValue: $0.libraryID) }) else { return }
-        let end = clock.now().addingTimeInterval(Self.farewellLimit)
-        let grant = SyncSignatureAuthorization.eraseGrant(confirmed, in: library, until: end, clock: clock)
+        let end = clock.now().addingTimeInterval(Self.farewellLimit), grant = SyncSignatureAuthorization.eraseGrant(confirmed, in: library)
         let (isOver, over) = AsyncStream.makeStream(of: Void.self)
         let leave = Task {
             try? await sync.withCoordinator { try await $0.leaveForErase(approvedBy: grant) }
@@ -37,8 +36,8 @@ private extension SyncServices {
     /// A member whose sync runs and could go on, or a joining Mac that is on the list.
     var mayLeaveBeforeErase: Bool {
         switch state {
-        case .running(let status?): status.freeze == nil && SyncLeaving.cause(status) == nil
-        case .running(nil): (try? vault.syncBinding()).map { $0.freeze == nil } == true
+        // Without a status nobody has read one yet, and the binding says whether it is frozen.
+        case .running(let status): (try? vault.syncBinding())?.freeze == nil && status.flatMap(SyncLeaving.cause) == nil
         default: (try? vault.unfinishedSyncJoin())?.isAdded == true
         }
     }
