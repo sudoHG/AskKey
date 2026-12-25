@@ -198,7 +198,7 @@ final class SyncSettingsViewModel {
 
     func cancelBegun() async {
         await act(.cancelBegun) {
-            guard join.state != nil else { return await enrollment.cancel() }
+            guard joining != nil else { return await enrollment.cancel() }
             // As for **Continue**.
             guard devices.coordinator.managementSessionIsOpen() else { window?.endManagementSession(); return }
             // Without the consent nothing changes, and there is nothing to say.

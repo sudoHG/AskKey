@@ -84,6 +84,13 @@ extension SyncSettingsViewModel {
     func joinLibrary() {
         guard sheet == nil, joinSheet == nil else { return }
         joinSheet = JoinSheet(after: join.pairing)
+        noteActivity()
+    }
+
+    /// The person fetches the link from the other Mac, which takes a while, and nothing here authenticates before they confirm.
+    private func noteActivity() {
+        window?.renewBackupActivity()
+        try? sync.vault.renewManagementSession()
     }
 
     /// **Close** ends nothing. What the sheet has said is not said again in the group.
@@ -119,6 +126,7 @@ extension SyncSettingsViewModel {
     func open(_ link: String) {
         guard let sheet = joinSheet, case .link = sheet.step else { return }
         (sheet.earlier, sheet.step) = (join.pairing, .joining)
+        noteActivity()
         sheet.call = Task {
             do { try await join.join(linkText: link) } catch {
                 switch error {

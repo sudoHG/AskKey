@@ -20,14 +20,14 @@ final class SyncTestPage {
     private(set) var reasons: [String] = []
     var duringPrompt: (() async -> Void)?
 
-    init(_ mac: SyncServicesMac) throws {
+    init(_ mac: SyncServicesMac, idleLimit: TimeInterval = Vault.managementSessionIdleLimit) throws {
         self.mac = mac
         let vault = mac.mac.vault, defaults = try XCTUnwrap(UserDefaults(suiteName: "AskKeyTests.\(UUID().uuidString)"))
         var prompt: (String) async -> ManagementAuthenticationResult = { _ in .cancelled }
         window = VaultViewModel(
             runtimeFileCleanupFailures: { false }, accessRecords: .empty, eraseLocalLibrary: { _, _, _ in },
             authenticateDeviceOwner: { await prompt($0.reasonKey) }, preferences: AppPreferences(defaults: defaults),
-            loginItem: LoginItemController(isEnabled: { true }, setEnabled: { _ in }),
+            loginItem: LoginItemController(isEnabled: { true }, setEnabled: { _ in }), managementSessionIdleLimit: idleLimit,
             agentAccessPolicyOperations: AgentAccessPolicyTestState().operations,
             credentialMutations: .readOnly { (try vault.listTextCredentials(), try vault.listRecycledTextCredentials(), [], false) })
         (window.isLocked, window.hasManagementSession) = (false, true)

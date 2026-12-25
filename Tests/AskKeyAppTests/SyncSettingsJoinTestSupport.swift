@@ -19,8 +19,8 @@ class SyncSettingsJoinTestCase: SyncJoinTestCase {
     }
 
     /// Opens B's page, and waits for its first read.
-    func open(line: UInt = #line) async throws -> SyncTestPage {
-        let page = try SyncTestPage(b)
+    func open(idleLimit: TimeInterval = Vault.managementSessionIdleLimit, line: UInt = #line) async throws -> SyncTestPage {
+        let page = try SyncTestPage(b, idleLimit: idleLimit)
         pages.append(page)
         page.model.pageOpened(in: page.window)
         try await until("the page has read", line: line) { page.values.state != .undetermined }
