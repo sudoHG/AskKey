@@ -120,12 +120,12 @@ extension SyncEnrollmentMemberTests {
         await a.enrollment.start()
         let pairing = try await SyncTestEnrollment(a, b, memberSide: XCTUnwrap(a.enrollment.pairing)), other = pairing.joinerSide
         try await pairing.memberSide.enterCode(try await pairing.exchangeToCodes().formatted)
-        let messenger = try XCTUnwrap(a.devices.services?.messenger)
+        let messenger = try XCTUnwrap(a.devices.services?.messenger), identity = pairing.joiner.mac.identity
         let confirming = Task {
             try await messenger.onceCode2IsShown { code, store in
                 try await other.enterCode(code.formatted)
                 let result = try await other.perform { messenger, _, attempt in
-                    try await messenger.confirmSyncEnrollment(approvalReason: "synthetic", attempt: attempt)
+                    try await messenger.confirmSyncEnrollment(approvalReason: "synthetic", attempt: attempt) { _ in identity }
                 }
                 await other.finish()
                 try await store(result)
