@@ -227,7 +227,7 @@ final class SyncStorageTests: XCTestCase {
         try store.readSyncTables { tables in
             XCTAssertEqual(try tables.rows(.envelopes), [])
             XCTAssertEqual(try SyncStateKey.allCases.filter { try tables.state($0) != nil },
-                           SyncStateKey.allCases.filter { $0 != .transport })
+                           SyncStateKey.allCases.filter { $0 != .transport && $0 != .enrollment })
             XCTAssertEqual(try tables.binding()?.state, .reset)
             XCTAssertEqual(try tables.rows(.records).count, 1, "the item mapping stays")
             XCTAssertEqual(try tables.rows(.chain).count, 1)
