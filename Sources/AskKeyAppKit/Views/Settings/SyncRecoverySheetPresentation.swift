@@ -74,8 +74,7 @@ struct SyncRecoverySheetPresentation: Equatable {
         case .offer:
             Self(afterRestore ? appLocalized("Restored") : title, SyncLibraryPresentation.withoutKey, .none, [.later, .create])
         case .working: Self(title, appLocalized("Preparing…"), .working, [.close])
-        case .failed(let failure, let canTryAgain):
-            Self(title, failure.notice.text, .none, canTryAgain ? [.close, .tryAgain] : [.close])
+        case .failed(let failure): Self(title, failure.notice.text, .none, failure.canTryAgain ? [.close, .tryAgain] : [.close])
         case .key(let key):
             Self(appLocalized("Save Your Recovery Key"),
                  appLocalized("This key and your iCloud data can open the library. Keep the key outside your Apple Account."),

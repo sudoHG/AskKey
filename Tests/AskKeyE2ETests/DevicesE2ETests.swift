@@ -133,6 +133,7 @@ extension E2EBaseCase {
         click("sync-add")
         try deviceFixture("mac-confirm", timeout: syncTimeout)
         click("sync-done")
+        click("sync-later") // the offer of a recovery key, in the same sheet
     }
 
     /// Pastes what the other Mac has copied.

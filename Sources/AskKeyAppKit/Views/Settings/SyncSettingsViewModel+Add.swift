@@ -93,13 +93,13 @@ extension SyncSettingsViewModel {
             enter: { code in Task { await self.enter(code) } },
             add: { allowRemote in Task { await self.consent(allowRemote: allowRemote) } },
             cancel: { Task { await self.cancelAdd() } },
-            close: { self.closeSheet() })
+            close: { self.finishAdd() })
     }
 
     // MARK: Opening and closing
 
     func addMac() async {
-        guard sheet == nil, joinSheet == nil else { return }
+        guard mayOpen() else { return }
         let founds = switch state {
         case .running, .waiting: false
         case .undetermined, .storageUnavailable, .noLibrary, .unfinished, .ended, .unreadable: true
@@ -134,8 +134,7 @@ extension SyncSettingsViewModel {
 
     /// **Continue**, with a consent that has ended or an Add that waits. While an earlier one goes on, it shows that.
     func continueAdd() async {
-        guard sheet == nil, joinSheet == nil else { return }
-        guard hasSession() else { return }
+        guard mayOpen(), hasSession() else { return }
         sheet = AddSheet(founds: false)
         guard !isResuming else { return }
         isResuming = true

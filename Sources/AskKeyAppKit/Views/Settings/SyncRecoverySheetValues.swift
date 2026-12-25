@@ -21,8 +21,7 @@ enum SyncRecoveryKeyStage: Equatable {
     case offer
     /// From the system authentication until the chain names the key.
     case working
-    /// `canTryAgain`: the flow still has the key and its authentication.
-    case failed(SyncFailure, canTryAgain: Bool)
+    case failed(SyncFailure)
     case key(SyncShownRecoveryKey)
     /// Another Mac has changed the key while this one was shown.
     case overtaken

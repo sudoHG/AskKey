@@ -91,7 +91,7 @@ extension SyncSettingsViewModel {
     // MARK: Opening and closing
 
     func joinLibrary() {
-        guard sheet == nil, joinSheet == nil else { return }
+        guard mayOpen() else { return }
         wantsToJoin = false
         joinSheet = JoinSheet(after: join.pairing)
         noteActivity()
@@ -99,7 +99,7 @@ extension SyncSettingsViewModel {
 
     /// **Review the Merge…**
     func reviewMerge() {
-        guard sheet == nil, joinSheet == nil else { return }
+        guard mayOpen() else { return }
         joinSheet = JoinSheet(reviewing: join.pairing)
         noteActivity()
     }

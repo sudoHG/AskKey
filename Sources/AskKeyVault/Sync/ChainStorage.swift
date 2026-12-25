@@ -133,6 +133,9 @@ package struct SyncChainUpdate: Sendable {
     /// With that choice, the newest epoch at the last statement that the path has in common with the one followed until now.
     /// Those above it that this Mac has used are of a branch that it leaves.
     package var leavesEpochsAbove: UInt32?
+    /// With that choice, the statement of the recovery key that stands now, if the branch that this Mac leaves had set another
+    /// one. The person may have saved only that, and it opens nothing any more.
+    package var broughtRecoveryKey: SyncDigest?
     /// This Mac's own departure.
     package var ended: SyncBindingPayload.State?
 
@@ -237,6 +240,7 @@ extension Vault {
             // This Mac's head is due after an Add, and a Rotate or a choice may let the queue go on.
             if update.appended != nil || update.chosen != nil { tables.noteChange() }
             if let epoch = update.leavesEpochsAbove { try tables.leaveEpochs(above: epoch) }
+            if let key = update.broughtRecoveryKey { try tables.noteUnsavedRecoveryKey(key) }
             var binding = binding
             (binding.admission, binding.following) = (update.admission.rawValue, update.following.rawValue)
             if let chosen = update.chosen { binding.chosen = (binding.chosen ?? []) + [chosen.rawValue] }

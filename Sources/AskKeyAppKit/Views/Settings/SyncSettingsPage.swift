@@ -4,11 +4,19 @@ import SwiftUI
 /// devices are not shown either.
 struct SyncSettingsGroup: View {
     @Environment(VaultViewModel.self) private var vault
+    /// Opens the page's own dialog, which asks by itself.
+    let eraseLocalData: () -> Void
 
     var body: some View {
         if let model = VaultViewModel.syncSettingsModel {
-            SyncSettingsSection(values: model.values(in: vault), actions: model.actions)
+            SyncSettingsSection(values: model.values(in: vault), actions: actions(of: model))
         }
+    }
+
+    private func actions(of model: SyncSettingsViewModel) -> SyncSettingsActions {
+        var actions = model.actions
+        actions.perform = { if $0 == .eraseLocalData { eraseLocalData() } else { model.perform($0) } }
+        return actions
     }
 }
 
@@ -22,13 +30,15 @@ struct SyncSettingsVisit: ViewModifier {
     }
 
     private func visited(_ content: Content) -> some View {
-        let model = VaultViewModel.syncSettingsModel, isAdding = model?.addValues != nil, isJoining = model?.joinValues != nil
+        let model = VaultViewModel.syncSettingsModel, isJoining = model?.joinValues != nil
+        // One sheet for both, so that an Add goes on to the offer of a key without closing.
+        let isAdding = model?.addValues != nil || model?.recoveryKeyStage != nil
         return content
             .onAppear { model?.pageOpened(in: vault) }
             .onDisappear { model?.pageClosed() }
             // Only the model closes one: a dismissal that SwiftUI alone reports ends no pairing.
             .sheet(isPresented: Binding(get: { isAdding }, set: { _ in })) {
-                if let model { SyncAddSheetContent(model: model) }
+                if let model { SyncSheetContent(model: model) }
             }
             .sheet(isPresented: Binding(get: { isJoining }, set: { _ in })) {
                 if let model { SyncJoinSheetContent(model: model) }
@@ -36,16 +46,34 @@ struct SyncSettingsVisit: ViewModifier {
     }
 }
 
-private struct SyncAddSheetContent: View {
+/// An Add, and the recovery key.
+struct SyncSheetContent: View {
+    private enum Screen: Equatable {
+        case add(SyncAddValues)
+        case recoveryKey(SyncRecoveryKeyStage)
+
+        /// Nothing keeps a new key.
+        var withoutKey: Self? { if case .recoveryKey(.key) = self { nil } else { self } }
+    }
+
     let model: SyncSettingsViewModel
     /// The last screen, kept while the sheet animates away.
-    @State private var shown: SyncAddValues?
+    @State private var shown: Screen?
+    /// How large the sheet was, for one that closes without its key.
+    @State private var size = CGSize.zero
 
     var body: some View {
-        if let values = model.addValues ?? shown {
-            SyncAddSheet(values: values, actions: model.addActions)
-                .onChange(of: values, initial: true) { shown = values }
+        let open = model.addValues.map(Screen.add) ?? model.recoveryKeyStage.map(Screen.recoveryKey)
+        let last = open == nil ? shown : open?.withoutKey
+        Group {
+            switch open ?? shown {
+            case .add(let values): SyncAddSheet(values: values, actions: model.addActions)
+            case .recoveryKey(let stage): SyncRecoveryKeySheet(stage: stage, actions: model.recoveryKeyActions)
+            case nil: Color.clear.frame(width: size.width, height: size.height)
+            }
         }
+        .onChange(of: last, initial: true) { shown = last }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
     }
 }
 

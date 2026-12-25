@@ -70,6 +70,15 @@ struct SyncQuestion: Equatable {
     var isRunning = false
     /// What the last answer came to.
     var failure: SyncFailure?
+
+    /// What the person has answered has not ended. Nor has a Leave that still sends or did not get through: it goes out before
+    /// whatever this Mac says next.
+    var isActing: Bool {
+        switch subject {
+        case .leave(.unsent), .leave(.failed): true
+        default: isRunning
+        }
+    }
 }
 
 enum SyncLeaveStep: Equatable {
@@ -108,15 +117,7 @@ enum SyncGroupAction: Equatable {
 }
 
 extension SyncSettingsValues {
-    /// Something that the person has answered for has not ended. Nor has a Leave that still sends or did not get through:
-    /// it goes out before whatever this Mac says next.
-    var isActing: Bool {
-        guard let question = library?.question else { return false }
-        return switch question.subject {
-        case .leave(.unsent), .leave(.failed): true
-        default: question.isRunning
-        }
-    }
+    var isActing: Bool { library?.question?.isActing == true }
 
     /// A Mac's name, or what stands for it.
     func macName(_ admission: SyncDigest) -> String { name(admission) ?? "Mac" }
@@ -130,6 +131,14 @@ extension SyncFailure {
         case .authenticationCancelled: warning(PairingSheetPresentation.authenticationFeedback(.authenticationCancelled))
         case .authenticationFailed: warning(PairingSheetPresentation.authenticationFeedback(.authenticationFailed))
         case .other: warning(nil)
+        }
+    }
+
+    /// Whether **Try Again** may come to anything else. Not where it takes an update, another library or another Apple Account.
+    var canTryAgain: Bool {
+        switch self {
+        case .stopped(.needsNewerVersion), .stopped(.libraryGone), .stopped(.otherAccount): false
+        case .refused, .stopped, .authenticationCancelled, .authenticationFailed, .other: true
         }
     }
 

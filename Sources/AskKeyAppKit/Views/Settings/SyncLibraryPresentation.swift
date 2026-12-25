@@ -34,6 +34,15 @@ enum SyncMemberRemoval: Equatable {
     case running
 }
 
+extension SyncSettingsPresentation {
+    /// Whether the question that the person has opened has its row. One that stands by itself has no **Cancel**.
+    var hasOpenQuestion: Bool {
+        rows.contains { row in
+            if case .question(_, let buttons) = row { buttons.contains { $0.action == .cancel } } else { false }
+        }
+    }
+}
+
 /// The rows that the recovery key and the ways out of a library add to the group, and which of their buttons are on.
 struct SyncLibraryPresentation {
     typealias Row = SyncSettingsPresentation.Row

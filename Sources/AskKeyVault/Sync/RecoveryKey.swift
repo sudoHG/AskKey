@@ -19,8 +19,8 @@ extension BackupRecoveryKey {
 }
 
 /// The recovery key of the library this Mac is a member of (credential-sync spec → Recovery key, rotation and restore).
-/// The Vault makes it and keeps no part of it. It keeps only which statements have set a key here that nobody has confirmed:
-/// the *marker*.
+/// The Vault makes it and keeps no part of it. It keeps only which statements have set a key here that nobody has confirmed, or
+/// one that a choice at a fork has brought: the *marker*.
 extension Vault {
     /// Needs the management session. Nothing is stored.
     package func makeSyncRecoveryKey() throws -> SyncNewRecoveryKey {
@@ -55,14 +55,14 @@ extension Vault {
 }
 
 extension SyncTables {
-    /// The statements with which this Mac has set a key that nobody has confirmed, on the chain or not. Nil when the row
-    /// does not open: then any may be among them.
+    /// The statements with which this Mac has set a key that nobody has confirmed, on the chain or not, and those whose key a
+    /// choice has brought (`SyncChainUpdate.broughtRecoveryKey`). Nil when the row does not open: then any may be among them.
     func unsavedRecoveryKeys() throws -> Set<SyncDigest>? {
         try ifReadable { try digests(.pendingRecoveryKey) }
     }
 
-    /// Joins the transaction that stores the append, so that no statement is sent without it. An append that is dropped does
-    /// not take it out: a request that CloudKit still had may arrive late.
+    /// Joins the transaction that stores the append, so that no statement is sent without it, or the one of the choice. An
+    /// append that is dropped does not take it out: a request that CloudKit still had may arrive late.
     func noteUnsavedRecoveryKey(_ statement: SyncDigest) throws {
         try setDigests(.pendingRecoveryKey, (unsavedRecoveryKeys() ?? []).union([statement]))
     }

@@ -62,6 +62,32 @@ enum SyncRecoveryScreenStates {
         inNoLibrary() + withoutSync() + recoveryKeys() + waysOut() + [
             ("everything at once", everything(names: [studio, air, mini])),
             ("everything, names of 64 characters", everything(names: [longName, longName, longName])),
+        ] + connected()
+    }
+
+    /// The group with only the buttons that the model has connected.
+    private static func connected() -> [(name: String, values: SyncSettingsValues)] {
+        let flows: Set<SyncGroupFlow> = [.eraseLocalData, .recoveryKey]
+        func only(_ values: SyncSettingsValues) -> SyncSettingsValues {
+            var values = values
+            values.library?.flows = flows
+            return values
+        }
+        func set(_ isSaved: Bool) -> SyncSettingsValues {
+            only(member { $0.recoveryKey = .set(.init(setter: Base.digest(0), isSaved: isSaved)) })
+        }
+        return [
+            ("connected, no library", only(values(.noLibrary))),
+            ("connected, removed by a Mac", only(values(.ended(.removed)) {
+                ($0.admissions, $0.ownAdmission) = (Base.removed(Base.admissions([studio, air]), 1, by: 0), Base.digest(1))
+            })),
+            ("connected, no key", only(member { $0.recoveryKey = .notSet })),
+            ("connected, no key, offered", only(member { ($0.recoveryKey, $0.offersRecoveryKey) = (.notSet, true) })),
+            ("connected, key", set(true)),
+            ("connected, key, not saved", set(false)),
+            ("connected, remove the key", only(asking(.removeRecoveryKey))),
+            ("connected, remove the key, no connection", only(asking(.removeRecoveryKey, failure: .refused(.device(.iCloudUnavailable))))),
+            ("connected, library gone", only(member(gone))),
         ]
     }
 
@@ -231,8 +257,11 @@ enum SyncRecoveryScreenStates {
         [
             ("offer", .offer, ""),
             ("at work", .working, ""),
-            ("failed", .failed(.stopped(.iCloud), canTryAgain: true), ""),
-            ("failed for good", .failed(.other, canTryAgain: false), ""),
+            ("failed", .failed(.stopped(.iCloud)), ""),
+            ("failed for good", .failed(.stopped(.libraryGone)), ""),
+            ("failed, no connection", .failed(.refused(.device(.iCloudUnavailable))), ""),
+            ("failed, authentication", .failed(.authenticationFailed), ""),
+            ("failed, other", .failed(.other), ""),
             ("new key", newKey(), ""),
             ("new key, another group typed", newKey(), "10P3"),
             ("new key, last group typed", newKey(isConfirmed: true), lastGroup),

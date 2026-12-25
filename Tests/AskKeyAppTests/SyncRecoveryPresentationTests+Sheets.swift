@@ -88,7 +88,7 @@ extension SyncRecoveryPresentationTests {
 
     /// A new key if the person replaced it, an offer if it went with its Mac: the screens of the recovery key itself.
     func testTheStepAfterARemoveIsTheKeysOwn() {
-        for stage in [SyncRecoveryKeyStage.offer, .working, .failed(.other, canTryAgain: true), .overtaken, States.newKey()] {
+        for stage in [SyncRecoveryKeyStage.offer, .working, .failed(.other), .overtaken, States.newKey()] {
             XCTAssertEqual(Sheet(States.remove(.recoveryKey(stage))), Sheet(stage))
         }
     }
@@ -98,10 +98,15 @@ extension SyncRecoveryPresentationTests {
     func testTheRecoveryKeyIsOfferedMadeAndSaved() {
         check(Sheet(SyncRecoveryKeyStage.offer), "Recovery Key", Self.withoutKey, .none, [.later, .create])
         check(Sheet(SyncRecoveryKeyStage.working), "Recovery Key", "Preparing…", .working, [.close])
-        check(Sheet(SyncRecoveryKeyStage.failed(.stopped(.iCloud), canTryAgain: true)), "Recovery Key",
-              "Sync is waiting for iCloud.", .none, [.close, .tryAgain])
-        check(Sheet(SyncRecoveryKeyStage.failed(.other, canTryAgain: false)), "Recovery Key",
-              "That didn't work. Try again.", .none, [.close])
+        for (failure, text) in [(SyncFailure.stopped(.iCloud), "Sync is waiting for iCloud."), (.other, "That didn't work. Try again."),
+                                (.authenticationFailed, "System authentication didn't succeed; you can confirm again.")] {
+            check(Sheet(SyncRecoveryKeyStage.failed(failure)), "Recovery Key", text, .none, [.close, .tryAgain])
+        }
+        // It takes an update, another library or another Apple Account.
+        for stop in [SyncStop.needsNewerVersion, .libraryGone, .otherAccount] {
+            let failure = SyncFailure.stopped(stop)
+            check(Sheet(SyncRecoveryKeyStage.failed(failure)), "Recovery Key", failure.notice.text, .none, [.close])
+        }
         for isConfirmed in [false, true] {
             check(Sheet(States.newKey(isConfirmed: isConfirmed)), "Save Your Recovery Key",
                   "This key and your iCloud data can open the library. Keep the key outside your Apple Account.",
@@ -112,7 +117,7 @@ extension SyncRecoveryPresentationTests {
         check(Sheet(SyncRecoveryKeyStage.overtaken), "Recovery Key", "The key that was just shown no longer works.", .none, [.close])
         // Only the offer says that the restore is done.
         XCTAssertEqual(Sheet(.offer, afterRestore: true).title, "Restored")
-        for stage in [SyncRecoveryKeyStage.working, .failed(.other, canTryAgain: true), States.newKey()] {
+        for stage in [SyncRecoveryKeyStage.working, .failed(.other), States.newKey()] {
             XCTAssertEqual(Sheet(stage, afterRestore: true), Sheet(stage))
         }
     }

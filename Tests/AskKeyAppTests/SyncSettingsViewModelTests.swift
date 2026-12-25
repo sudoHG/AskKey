@@ -441,7 +441,9 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
         try await c.remove(a.mac.admission)
         a.devices.screenDidUnlockOrWake()
         try await until("it is told") { page.values.state == .ended(.removed) && page.values.notices == [joined] }
-        XCTAssertEqual(page.rows.prefix(2), [.notice("“C” removed this Mac from sync.", .end), .notice("“D” joined sync.", .notice(joined))])
+        let erase = SyncGroupButton(title: "Erase Local Data…", "erase", .eraseLocalData, .irreversible)
+        XCTAssertEqual(page.rows.prefix(2), [.notice("“C” removed this Mac from sync.", .end, beside: [erase]),
+                                             .notice("“D” joined sync.", .notice(joined))])
         await page.model.dismiss(.notice(joined))
         await page.model.dismiss(.end)
         try await until("nothing is left to say") { page.values.notices.isEmpty && page.values.isEndDismissed }

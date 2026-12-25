@@ -88,7 +88,8 @@ final class SyncSettingsJoinTests: SyncSettingsJoinTestCase {
         try await pass(5 * 60)
         try await until("it is closed") { page.model.joinSheet == nil && page.values.state == .ended(.removed) }
         // This Mac was no member yet, so it has no list that names who removed it.
-        XCTAssertEqual(page.rows.first, .notice("Sync has stopped.", .end))
+        let erase = SyncGroupButton(title: "Erase Local Data…", "erase", .eraseLocalData, .irreversible, isEnabled: true)
+        XCTAssertEqual(page.rows.first, .notice("Sync has stopped.", .end, beside: [erase]))
         // Nothing of the old sheet is left in the way.
         page.model.actions.joinLibrary?()
         XCTAssertEqual(page.join, SyncJoinValues(stage: .link(nil)))

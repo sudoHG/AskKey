@@ -38,10 +38,13 @@ struct FrozenSettingsPage: View {
                 BackupSettingsSection()
                 if #available(macOS 26, *) {
                     DevicesSettingsSection()
-                    SyncSettingsGroup()
-                        .id("settings-sync")
-                        // Not before it has rows.
-                        .onAppear { if opensAtSync { (opensAtSync, settingsScrollTarget) = (false, "settings-sync") } }
+                    SyncSettingsGroup {
+                        showingErase = true
+                        settingsScrollTarget = "settings-erase"
+                    }
+                    .id("settings-sync")
+                    // Not before it has rows.
+                    .onAppear { if opensAtSync { (opensAtSync, settingsScrollTarget) = (false, "settings-sync") } }
                 }
                 dataSection
             }
@@ -334,6 +337,8 @@ struct FrozenSettingsPage: View {
                 Button(appLocalized("Cancel")) {
                     showingErase = false
                     eraseWord = ""
+                    // So that the page scrolls here the next time too.
+                    settingsScrollTarget = nil
                 }
                 .buttonStyle(.secondaryAction)
                 Button(appLocalized("Authenticate and Erase"), role: .destructive) {

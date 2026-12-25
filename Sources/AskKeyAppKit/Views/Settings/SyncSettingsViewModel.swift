@@ -11,8 +11,8 @@ import Foundation
 @MainActor
 final class SyncSettingsViewModel {
     /// What runs, so that a second press of its button does nothing.
-    private enum Action: Hashable {
-        case cancelBegun, setAllowRemote
+    enum Action: Hashable {
+        case cancelBegun, setAllowRemote, declineRecoveryKey
         case dismiss(SyncSettingsActions.Dismissal)
     }
 
@@ -24,6 +24,9 @@ final class SyncSettingsViewModel {
         let join: SyncJoinState?
         /// What the Join sheet shows, which may also hold a code.
         let joinStage: SyncJoinValues.Stage?
+        /// Where the flow for the recovery key stands. Neither its key nor what is typed of it.
+        let recoveryKey: SyncRecoveryKeyFlow.Phase?
+        let offersRecoveryKey: Bool
         let isManaging: Bool
         let canJoin: Bool?
     }
@@ -33,6 +36,8 @@ final class SyncSettingsViewModel {
         let members: SyncMembers
         /// Nil in no library.
         let allowRemote: SyncAllowRemoteValue?
+        /// The founding has left the offer to create a recovery key.
+        let offersRecoveryKey: Bool
     }
 
     let devices: DevicesSettingsModel
@@ -54,10 +59,16 @@ final class SyncSettingsViewModel {
     var usesAllowRemote = true
     /// The person comes from the first-run page to join. The sheet opens by itself, once (`SyncSettingsViewModel+FirstRun.swift`).
     var wantsToJoin = false
+    /// The sheet or the question for the recovery key, while it is open (`SyncSettingsViewModel+RecoveryKey.swift`). An Add goes
+    /// on to that sheet.
+    var recoveryKeyStep: RecoveryKeyStep?
+    /// The state in which the person has confirmed a new recovery key. It still calls that one unsaved.
+    var confirmedIn: SyncServicesState?
 
     /// As last read. What was read before stays until the next read has returned.
     private var reading: Reading?
     var members: SyncMembers? { reading?.members }
+    var offersRecoveryKey: Bool { reading?.offersRecoveryKey == true }
     private var acting: Set<Action> = []
     @ObservationIgnored private var isOpen = false
     @ObservationIgnored private var followed: Sources?
@@ -102,6 +113,7 @@ final class SyncSettingsViewModel {
         // Drawn again when it begins and when it ends, so that the switch goes back to the stored value.
         values.isSettingAllowRemote = acting.contains(.setAllowRemote)
         values.decisions = window.syncDecisions.decisions
+        values.library = libraryValues
         return values
     }
 
@@ -130,7 +142,8 @@ final class SyncSettingsViewModel {
             setAllowRemote: { isOn in Task { await self.setAllowRemote(isOn) } },
             decide: { self.window?.syncDecisions.open($0) },
             chooseList: { self.window?.syncDecisions.chooser.open() },
-            markRevoked: { admission, entries in Task { await self.window?.markSyncEntriesRevoked(admission, entries) } })
+            markRevoked: { admission, entries in Task { await self.window?.markSyncEntriesRevoked(admission, entries) } },
+            perform: { self.perform($0) })
     }
 
     // MARK: A visit
@@ -148,6 +161,7 @@ final class SyncSettingsViewModel {
         (isOpen, followed, wantsToJoin) = (false, nil, false)
         if sheet != nil { leaveSheet() }
         leaveJoinSheet()
+        closeRecoveryKey()
         join.isWatched = false
     }
 
@@ -156,7 +170,8 @@ final class SyncSettingsViewModel {
         guard isOpen, visit == visits else { return }
         let now = withObservationTracking {
             Sources(state: state, enrollment: enrollment.state, phase: enrollment.pairing?.phase, join: join.state,
-                    joinStage: joinValues?.stage, isManaging: window?.hasManagementSession == true, canJoin: canJoinNow)
+                    joinStage: joinValues?.stage, recoveryKey: recoveryKeyStep?.flow?.phase, offersRecoveryKey: offersRecoveryKey,
+                    isManaging: window?.hasManagementSession == true, canJoin: canJoinNow)
         } onChange: { [weak self] in
             Task { @MainActor in self?.follow(visit) }
         }
@@ -166,6 +181,7 @@ final class SyncSettingsViewModel {
         if now.isManaging { settleSheet() } else if sheet != nil { leaveSheet() }
         if now.isManaging { settleJoinSheet(at: now.joinStage, now.join) } else { leaveJoinSheet() }
         settleWish(now.canJoin, isManaging: now.isManaging)
+        if now.isManaging { settleRecoveryKey() } else { closeRecoveryKey() }
         // It asks more often while the person sees it wait, and reads an old plan anew when they open it.
         let isWatched = switch joining {
         case .waiting?: true
@@ -197,10 +213,11 @@ final class SyncSettingsViewModel {
                 let result = await SyncServices.stored {
                     let members = try vault.syncMembers()
                     // What this cannot read, the services take for off too.
-                    return Reading(members: members, allowRemote: members.libraryID.map { (try? vault.syncAllowRemote(libraryID: $0)) ?? .refused })
+                    return Reading(members: members, allowRemote: members.libraryID.map { (try? vault.syncAllowRemote(libraryID: $0)) ?? .refused },
+                                   offersRecoveryKey: (try? vault.syncBinding())?.offersRecoveryKey == true)
                 }
                 // Without the vault the services still say why.
-                reading = (try? result.get()) ?? reading ?? Reading(members: SyncMembers(), allowRemote: nil)
+                reading = (try? result.get()) ?? reading ?? Reading(members: SyncMembers(), allowRemote: nil, offersRecoveryKey: false)
             }
             read = nil
         }
@@ -251,14 +268,14 @@ final class SyncSettingsViewModel {
         }
     }
 
-    private func act(_ action: Action, _ body: () async throws -> Void) async {
+    func act(_ action: Action, _ body: () async throws -> Void) async {
         guard acting.insert(action).inserted else { return }
         do { try await body() } catch { window?.errorMessage = appLocalized("That didn't work. Try again.") }
         acting.remove(action)
         readAgain()
     }
 
-    private nonisolated static func offMain<T: Sendable>(_ body: @Sendable () throws -> T) async throws -> T { try body() }
+    nonisolated static func offMain<T: Sendable>(_ body: @Sendable () throws -> T) async throws -> T { try body() }
 }
 
 private extension SyncCredentialLabel {
