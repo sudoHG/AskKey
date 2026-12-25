@@ -631,9 +631,9 @@ The Devices section gains a Sync group, and the first-run page gains **Join a Sy
 |---|---|---|
 | section | Sync | 同步 |
 | intro | Keep the same credentials on your Macs. Each needs macOS 26 and the same Apple Account. | 让你的几台 Mac 使用同一套凭证。每台都需要 macOS 26，并登录同一个 Apple 账户。 |
-| buttons (also on the first-run page, without Add) | Add a Mac to Sync… · Join a Synced Library… · Restore from iCloud… | 添加 Mac 同步… · 加入同步凭证库… · 从 iCloud 恢复… |
-| status | Synced %@ · %lld changes waiting to send · Still receiving changes: the connection is slow. | 已同步 %@ · %lld 项更改待发送 · 网速较慢，仍在接收更改。 |
-| member row | %1$@ · added by %2$@ on %3$@ · This Mac · Not updated yet | %1$@ · 由 %2$@ 于 %3$@ 添加 · 本机 · 尚未更新 |
+| buttons (also on the first-run page, without Add) | Add a Mac to Sync… · Join a Synced Library… · Restore from iCloud… | 添加 Mac… · 加入同步凭证库… · 从 iCloud 恢复… |
+| status | Synced %@ · %lld changes waiting to send · Still receiving changes: the connection is slow. · Getting the library… | 上次同步：%@ · %lld 项更改待发送 · 网速较慢，仍在接收更改。· 正在获取凭证库… |
+| member row | %1$@ · This Mac · Added by %2$@ on %3$@ · Not updated yet | %1$@ · 本机 · 由 %2$@ 于 %3$@ 添加 · 尚未更新 |
 | toggle | Use Allow from other Macs | 采用其他 Mac 上的“允许” |
 | toggle note | A synced Allow lets a program an agent chooses use the credential without asking. | 同步来的“允许”会让 Agent 选择的程序无需询问即可使用该凭证。 |
 | toggle unreadable | This setting couldn't be read, so it's off. | 无法读取此设置，已按关闭处理。 |
@@ -641,10 +641,12 @@ The Devices section gains a Sync group, and the first-run page gains **Join a Sy
 | recovery row | Recovery Key · Not set · Set by %@ · Not in iCloud yet · Create… · Replace… · Remove… | 恢复密钥 · 未设置 · 由 %@ 设置 · 尚未存入 iCloud · 创建… · 更换… · 移除… |
 | recovery unsaved | The recovery key wasn't saved. · Replace… | 恢复密钥未保存。· 更换… |
 | actions | Remove… · Leave Sync… · Delete Synced Library from iCloud… | 移除… · 退出同步… · 从 iCloud 删除同步凭证库… |
-| notices | %@ joined sync. · %@ changed the recovery key. · Changes from %@ haven't arrived. · %lld changes need a newer Ask Key. · This library needs a newer Ask Key. · This Mac was restored from an older copy and has caught up. · This Mac's identity was reset. Remove its old entry on another Mac. · Dismiss | %@ 已加入同步。· %@ 更改了恢复密钥。· %@ 的更改尚未到达。· 有 %lld 项更改需要更新版本的请旨。· 此凭证库需要更新版本的请旨。· 本机曾从较旧的副本恢复，现已追上。· 本机身份已重置，请在另一台 Mac 上移除它的旧条目。· 知道了 |
+| notices | “%@” joined sync. · “%@” changed the recovery key. · Changes from “%@” haven't arrived. · %lld changes need a newer Ask Key. · This library needs a newer Ask Key. · This Mac was restored from an older copy and has caught up. · This Mac's identity was reset. Remove its old entry on another Mac. · Dismiss | “%@”已加入同步。· “%@”更改了恢复密钥。· “%@”的更改尚未到达。· 有 %lld 项更改需要更新版本的请旨。· 此凭证库需要更新版本的请旨。· 本机曾从较旧的副本恢复，现已追上。· 本机身份已重置，请在另一台 Mac 上移除它的旧条目。· 知道了 |
 | set aside | %lld records couldn't be opened and may have been tampered with. · Ignore… | 有 %lld 条记录无法打开，可能被篡改。· 忽略… |
 | auth: ignore | ignore records that couldn't be opened | 忽略无法打开的记录 |
-| stopped | iCloud storage is full. Changes are waiting. · This Mac uses a different Apple Account, so sync stopped. · The synced library is gone from iCloud. · Start Over… · Sync is unavailable: the library couldn't be updated. · Sync stopped responding. Quit and reopen Ask Key. | iCloud 储存空间已满，更改暂未发送。· 这台 Mac 换了 Apple 账户，同步已停止。· 同步凭证库已不在 iCloud 中。· 重新开始… · 同步不可用：凭证库未能更新。· 同步没有响应，请退出并重新打开请旨。 |
+| stopped | Sync is waiting for iCloud. · Sync has stopped. · iCloud storage is full. Changes are waiting. · This Mac uses a different Apple Account, so sync stopped. · The synced library is gone from iCloud. · Start Over… · Sync is unavailable: the library couldn't be updated. · Sync stopped responding. Quit and reopen Ask Key. | 同步正在等待 iCloud。· 同步已停止。· iCloud 储存空间已满，更改暂未发送。· 这台 Mac 换了 Apple 账户，同步已停止。· 同步凭证库已不在 iCloud 中。· 重新开始… · 同步不可用：凭证库未能更新。· 同步没有响应，请退出并重新打开请旨。 |
+| unreadable | This Mac's sync data couldn't be read. · Some items couldn't be read or saved, so they don't sync. | 无法读取本机的同步数据。· 有些内容无法读取或保存，未同步。 |
+| begun | “%@” isn't added yet. · “%@” added this Mac. · “%@” didn't add this Mac. · Cancelling… · Review the Merge… | 尚未添加“%@”。· “%@”已添加本机。· “%@”没有添加本机。· 正在取消… · 确认合并… |
 | not synced | Not synced: change the mapping %@. · Not synced: too large. · Not synced yet: the connection is too slow. | 未同步：请修改映射 %@。· 未同步：内容太大。· 尚未同步：网速太慢。 |
 | no recovery key | Without a recovery key, a backup file is the only way back if every Mac is lost. | 没有恢复密钥时，所有 Mac 都丢失后只能用备份文件恢复。 |
 
@@ -654,23 +656,26 @@ The Devices section gains a Sync group, and the first-run page gains **Join a Sy
 
 | Key | English | 简体中文 |
 |---|---|---|
-| add title | Add a Mac to Sync | 添加 Mac 同步 |
-| link | On the other Mac, choose Join a Synced Library… and paste this link. · Copy Link | 在另一台 Mac 上选择“加入同步凭证库…”，然后粘贴此链接。· 拷贝链接 |
+| add title | Add a Mac to Sync | 添加 Mac |
+| link | On the other Mac, choose Join a Synced Library…, then paste or scan this link. · Copy Link | 在另一台 Mac 上选择“加入同步凭证库…”，然后粘贴此链接或扫描二维码。· 复制链接 |
 | waiting | Waiting for the other Mac | 正在等待另一台 Mac |
-| code entry | Enter the code shown on “%@”. | 输入“%@”上显示的代码。 |
-| code shown | Enter this code on “%@”. | 在“%@”上输入此代码。 |
+| code entry | Enter the code shown on “%@”. | 输入“%@”上显示的配对码。 |
+| code shown | Enter this code on “%@”. | 在“%@”上输入此配对码。 |
 | consent | “%@” will be able to read every credential. Removing it later can't take that back. · Add | “%@”将能读取全部凭证，之后移除也无法收回。· 添加 |
 | auth: add | add a Mac to sync | 将一台 Mac 添加到同步 |
+| adding | Adding “%@”… | 正在添加“%@”… |
 | uploading | Uploading %1$lld of %2$lld… | 正在上传 %1$lld/%2$lld… |
 | done | “%@” was added. Finish on that Mac. | 已添加“%@”，请在那台 Mac 上完成。 |
 | limit | Sync already has 8 Macs. | 同步已有 8 台 Mac。 |
 | join title | Join a Synced Library | 加入同步凭证库 |
-| paste | Paste the link from the other Mac, or scan its QR code. · Scan QR Code… · This isn't a sync link. | 粘贴另一台 Mac 上的链接，或扫描它的二维码。· 扫描二维码… · 这不是同步链接。 |
+| paste | Paste the link from the other Mac, or scan its QR code. · Scan QR Code… · This isn't a sync link. · This link has expired. | 粘贴另一台 Mac 上的链接，或扫描它的二维码。· 扫描二维码… · 这不是同步链接。· 此链接已过期。 |
 | camera use (Info.plist) | Ask Key uses the camera only to scan a sync QR code. | 请旨仅用相机扫描同步二维码。 |
-| then | Then enter the code it shows. | 然后输入它显示的代码。 |
+| then | Then enter the code it shows. | 然后输入它显示的配对码。 |
 | auth: join | join a synced library | 加入同步凭证库 |
 | auth: cancel join | cancel joining a synced library | 取消加入同步凭证库 |
-| fetching | Getting the library… | 正在获取凭证库… |
+| fetching | Getting the library… · Merging… | 正在获取凭证库… · 正在合并… |
+| joined | This Mac joined sync. | 本机已加入同步。 |
+| signed out | iCloud is signed out. Sign in with the same Apple Account as your other Mac. | iCloud 已退出登录，请登录与另一台 Mac 相同的 Apple 账户。 |
 | web page (`site/pair.html`) | This link adds a Mac. Paste it into Ask Key on that Mac. | 此链接用于添加 Mac，请在那台 Mac 的请旨中粘贴。 |
 
 **Merge plan**
@@ -679,10 +684,11 @@ The Devices section gains a Sync group, and the first-run page gains **Join a Sy
 |---|---|---|
 | title | Review the Merge | 确认合并 |
 | counts | %lld credentials will be added to this Mac. · %lld from this Mac will join the library. · %lld are already the same. | 本机将新增 %lld 份凭证。· 本机的 %lld 份凭证将加入凭证库。· %lld 份内容相同。 |
-| lists | Renamed · Different settings; the stricter one applies · Not synced | 改名 · 设置不同，采用更严格的 · 不同步 |
+| lists | Renamed · Different settings; after the merge: · the sentences of *not synced* | 改名 · 设置不同，合并后： · 同“未同步”各句 |
 | toggle | Use Allow from other Macs, with the note from Devices → Sync | 采用其他 Mac 上的“允许”，附“设备 → 同步”中的说明 |
-| buttons | Merge · Cancel | 合并 · 取消 |
+| buttons | Merge · Close | 合并 · 关闭 |
 | auth: merge | merge this Mac's credentials | 合并本机凭证 |
+| settings | the permission, the expiry and the group in the App's words · Recycle Bin · Out of the Recycle Bin | 权限、到期时间和分组用应用已有的说法 · 回收站 · 移出回收站 |
 | changed | Something changed. Review the merge again. | 内容有变化，请重新确认合并。 |
 | leave failed | Couldn't leave. Remove this Mac from another Mac. | 未能退出。请在另一台 Mac 上移除本机。 |
 

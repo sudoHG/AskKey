@@ -77,59 +77,10 @@ struct DevicePairingSheet: View {
         }
     }
 
-    /// The QR code's frame, the same size before and after expiry, so the
-    /// sheet keeps its height (#304). Once the code has expired, the frame
-    /// shows a faded, blurred placeholder pattern (`expiredQRImage`), never
-    /// the expired payload,
-    /// with "QR code expired." and **New QR Code** on top, as an expired
-    /// login code looks elsewhere.
     private func qrArea(image: NSImage?, countdown: String?) -> some View {
-        VStack(spacing: Theme.Spacing.sm) {
-            ZStack {
-                if let image {
-                    Image(nsImage: image)
-                        .interpolation(.none)
-                        .resizable()
-                        // The label names the image only; the payload holds the pairing secret.
-                        .accessibilityLabel(appLocalized("QR code for pairing"))
-                        .accessibilityIdentifier("devices-pairing-qr")
-                } else if countdown == nil, let placeholder = DevicesSettingsModel.expiredQRImage {
-                    Image(nsImage: placeholder)
-                        .resizable()
-                        .opacity(0.3)
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(width: 184, height: 184)
-            .padding(Theme.Spacing.md)
-            .background(Color.white, in: .rect(cornerRadius: Theme.Radius.control))
-            .clipShape(.rect(cornerRadius: Theme.Radius.control))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).stroke(Theme.separator))
-            .overlay {
-                if countdown == nil {
-                    VStack(spacing: Theme.Spacing.md) {
-                        Text(PairingSheetPresentation.expiredQRCode)
-                            .font(Theme.Fonts.body.weight(.semibold))
-                            .foregroundStyle(Color.black)
-                            .multilineTextAlignment(.center)
-                            .accessibilityIdentifier("devices-pairing-qr-expired")
-                        Button(appLocalized("New QR Code")) { Task { await model.pairAgain() } }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Theme.accent)
-                            .keyboardShortcut(.defaultAction)
-                            .accessibilityIdentifier("devices-pairing-new-qr-code")
-                    }
-                    .padding(Theme.Spacing.md)
-                }
-            }
-            // The countdown's line stays when it is hidden, so nothing moves.
-            Text(appLocalizedFormat("Expires in %@", countdown ?? "0:00"))
-                .font(Theme.Fonts.secondary.monospacedDigit())
-                .foregroundStyle(Theme.textSecondary)
-                .opacity(countdown == nil ? 0 : 1)
-                .accessibilityHidden(countdown == nil)
+        PairingQRFrame(image: image, countdown: countdown, identifier: "devices-pairing") {
+            Task { await model.pairAgain() }
         }
-        .frame(maxWidth: .infinity)
     }
 
     /// The iPhone paired here becomes an approver (ADR 0014 → Mac App,

@@ -1,0 +1,87 @@
+import AskKeyVault
+import Foundation
+
+/// What a merge would do, as the person sees it before **Merge** (credential-sync spec → Joining and the merge plan): counts,
+/// names and settings, never a value.
+struct SyncMergePlanValues: Equatable {
+    struct Renamed: Equatable {
+        let old: String
+        let new: String
+    }
+
+    /// A credential on both Macs whose settings differ, with those that apply after the merge.
+    struct Changed: Equatable {
+        let name: String
+        let settings: [Setting]
+    }
+
+    enum Setting: Equatable {
+        case permission(CredentialPermission)
+        case expires(Date)
+        /// Nil for no group.
+        case group(String?)
+        case recycled
+        case restored
+    }
+
+    /// The library's credentials that this Mac doesn't have.
+    var added = 0
+    /// This Mac's credentials that the library doesn't have.
+    var joining = 0
+    var same = 0
+    var renamed: [Renamed] = []
+    var changed: [Changed] = []
+    var notSynced: [SyncNotSyncedCredential] = []
+}
+
+extension SyncMergePlanValues {
+    /// One sentence for each kind of credential there is, and at least the first.
+    var counts: [String] {
+        let language = AppLanguage.current
+        var lines: [String] = []
+        if added > 0 || (joining == 0 && same == 0) {
+            lines.append(AppLanguage.localizedCount("%lld credentials will be added to this Mac.",
+                                                    oneKey: "%lld credential will be added to this Mac.",
+                                                    count: added, language: language))
+        }
+        if joining > 0 {
+            let key = "%lld from this Mac will join the library."
+            lines.append(AppLanguage.localizedCount(key, oneKey: key, count: joining, language: language))
+        }
+        if same > 0 {
+            lines.append(AppLanguage.localizedCount("%lld are already the same.", oneKey: "%lld is already the same.",
+                                                    count: same, language: language))
+        }
+        return lines
+    }
+}
+
+extension SyncMergePlanValues.Changed {
+    /// In one order for every credential, whatever order the plan has them in.
+    var summary: String {
+        settings.sorted { $0.rank < $1.rank }.map(\.text).joined(separator: " · ")
+    }
+}
+
+extension SyncMergePlanValues.Setting {
+    fileprivate var rank: Int {
+        switch self {
+        case .permission: 0
+        case .expires: 1
+        case .group: 2
+        case .recycled, .restored: 3
+        }
+    }
+
+    var text: String {
+        switch self {
+        case .permission(let permission): permission.editorTitle
+        // The day as the editor writes it.
+        case .expires(let date): appLocalized("Expires") + " " + FrozenEditorMoreSettingsPresentation.expiryText(from: date)
+        case .group(let name?): appLocalizedFormat("In the group %@", ApprovalCopy.quoted(name))
+        case .group(nil): appLocalized("Ungrouped")
+        case .recycled: appLocalized("Recycle Bin")
+        case .restored: appLocalized("Out of the Recycle Bin")
+        }
+    }
+}

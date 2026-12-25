@@ -124,9 +124,10 @@ struct BackupImportResultContent: View {
     }
 }
 
-struct BackupNameList: Identifiable {
+struct BackupNameList: Identifiable, Equatable {
     let id: String
-    let title: String
+    /// Nil where the names follow a sentence of their own.
+    let title: String?
     let names: [String]
 }
 
@@ -149,10 +150,12 @@ struct BackupNameLists: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.md) {
             ForEach(lists) { list in
                 VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                    Text(list.title)
-                        .font(Theme.Fonts.secondary.weight(.semibold))
-                        .foregroundStyle(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if let title = list.title {
+                        Text(title)
+                            .font(Theme.Fonts.secondary.weight(.semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     ForEach(Array(list.names.enumerated()), id: \.offset) { _, name in
                         Text(name)
                             .font(Theme.Fonts.body)

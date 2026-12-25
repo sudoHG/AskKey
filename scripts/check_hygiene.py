@@ -49,6 +49,7 @@ CJK_ALLOWLIST = {
     "Tests/AskKeyAppTests/ReviewEnvImportTests.swift",  # Chinese environment-import error copy.
     "Tests/AskKeyAppTests/ReviewLocalizationTests.swift",  # Chinese catalog translations.
     "Tests/AskKeyAppTests/ReviewPrivateNotesTests.swift",  # Chinese private-note placeholder assertions.
+    "Tests/AskKeyAppTests/SyncPresentationTests.swift",  # Chinese sync copy assertions (#499).
     "Tests/AskKeyAppTests/WorkspaceInteractionTests.swift",  # Chinese workspace and approval labels.
     "Tests/AskKeyAppTests/WorkspacePrototypeContractTests.swift",  # Chinese UI contracts and visual fixtures.
     "Tests/AskKeyAppTests/WorkspaceVisualContractTests.swift",  # Chinese window-title assertions.

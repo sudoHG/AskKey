@@ -193,6 +193,614 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Finishing the update automatically.!!]" } }
       }
     },
+    "Sync": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sync" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Sync!!]" } }
+      }
+    },
+    "Keep the same credentials on your Macs. Each needs macOS 26 and the same Apple Account.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep the same credentials on your Macs. Each needs macOS 26 and the same Apple Account." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "让你的几台 Mac 使用同一套凭证。每台都需要 macOS 26，并登录同一个 Apple 账户。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Keep the same credentials on your Macs. Each needs macOS 26 and the same Apple Account.!!]" } }
+      }
+    },
+    "Add a Mac to Sync…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Add a Mac to Sync…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加 Mac…" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Add a Mac to Sync…!!]" } }
+      }
+    },
+    "Join a Synced Library…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Join a Synced Library…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "加入同步凭证库…" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Join a Synced Library…!!]" } }
+      }
+    },
+    "Synced %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Synced %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "上次同步：%@" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Synced %@!!]" } }
+      }
+    },
+    "%lld changes waiting to send": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld changes waiting to send" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 项更改待发送" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%lld changes waiting to send!!]" } }
+      }
+    },
+    "%lld change waiting to send": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld change waiting to send" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 项更改待发送" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%lld change waiting to send!!]" } }
+      }
+    },
+    "Still receiving changes: the connection is slow.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Still receiving changes: the connection is slow." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "网速较慢，仍在接收更改。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Still receiving changes: the connection is slow.!!]" } }
+      }
+    },
+    "Added by %1$@ on %2$@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Added by %1$@ on %2$@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "由 %1$@ 于 %2$@ 添加" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Added by %1$@ on %2$@!!]" } }
+      }
+    },
+    "This Mac": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac!!]" } }
+      }
+    },
+    "Not updated yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not updated yet" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "尚未更新" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Not updated yet!!]" } }
+      }
+    },
+    "Use Allow from other Macs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use Allow from other Macs" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "采用其他 Mac 上的“允许”" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Use Allow from other Macs!!]" } }
+      }
+    },
+    "A synced Allow lets a program an agent chooses use the credential without asking.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A synced Allow lets a program an agent chooses use the credential without asking." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步来的“允许”会让 Agent 选择的程序无需询问即可使用该凭证。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!A synced Allow lets a program an agent chooses use the credential without asking.!!]" } }
+      }
+    },
+    "This setting couldn't be read, so it's off.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This setting couldn't be read, so it's off." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法读取此设置，已按关闭处理。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This setting couldn't be read, so it's off.!!]" } }
+      }
+    },
+    "“%@” joined sync.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "“%@” joined sync." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%@”已加入同步。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!“%@” joined sync.!!]" } }
+      }
+    },
+    "“%@” changed the recovery key.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "“%@” changed the recovery key." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%@”更改了恢复密钥。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!“%@” changed the recovery key.!!]" } }
+      }
+    },
+    "Changes from “%@” haven't arrived.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Changes from “%@” haven't arrived." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%@”的更改尚未到达。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Changes from “%@” haven't arrived.!!]" } }
+      }
+    },
+    "%lld changes need a newer Ask Key.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld changes need a newer Ask Key." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有 %lld 项更改需要更新版本的请旨。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%lld changes need a newer Ask Key.!!]" } }
+      }
+    },
+    "%lld change needs a newer Ask Key.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld change needs a newer Ask Key." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有 %lld 项更改需要更新版本的请旨。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%lld change needs a newer Ask Key.!!]" } }
+      }
+    },
+    "This library needs a newer Ask Key.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This library needs a newer Ask Key." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此凭证库需要更新版本的请旨。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This library needs a newer Ask Key.!!]" } }
+      }
+    },
+    "This Mac was restored from an older copy and has caught up.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac was restored from an older copy and has caught up." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机曾从较旧的副本恢复，现已追上。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac was restored from an older copy and has caught up.!!]" } }
+      }
+    },
+    "This Mac's identity was reset. Remove its old entry on another Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac's identity was reset. Remove its old entry on another Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机身份已重置，请在另一台 Mac 上移除它的旧条目。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac's identity was reset. Remove its old entry on another Mac.!!]" } }
+      }
+    },
+    "“%@” removed this Mac from sync.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "“%@” removed this Mac from sync." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%@”已将本机移出同步。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!“%@” removed this Mac from sync.!!]" } }
+      }
+    },
+    "“%@” didn't add this Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "“%@” didn't add this Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%@”没有添加本机。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!“%@” didn't add this Mac.!!]" } }
+      }
+    },
+    "“%@” added this Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "“%@” added this Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%@”已添加本机。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!“%@” added this Mac.!!]" } }
+      }
+    },
+    "This Mac joined sync.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac joined sync." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机已加入同步。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac joined sync.!!]" } }
+      }
+    },
+    "iCloud is signed out. Sign in with the same Apple Account as your other Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "iCloud is signed out. Sign in with the same Apple Account as your other Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "iCloud 已退出登录，请登录与另一台 Mac 相同的 Apple 账户。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!iCloud is signed out. Sign in with the same Apple Account as your other Mac.!!]" } }
+      }
+    },
+    "Dismiss": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Dismiss" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "知道了" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Dismiss!!]" } }
+      }
+    },
+    "%lld records couldn't be opened and may have been tampered with.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld records couldn't be opened and may have been tampered with." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有 %lld 条记录无法打开，可能被篡改。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%lld records couldn't be opened and may have been tampered with.!!]" } }
+      }
+    },
+    "%lld record couldn't be opened and may have been tampered with.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld record couldn't be opened and may have been tampered with." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有 %lld 条记录无法打开，可能被篡改。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%lld record couldn't be opened and may have been tampered with.!!]" } }
+      }
+    },
+    "Ignore…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ignore…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "忽略…" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ignore…!!]" } }
+      }
+    },
+    "iCloud storage is full. Changes are waiting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "iCloud storage is full. Changes are waiting." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "iCloud 储存空间已满，更改暂未发送。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!iCloud storage is full. Changes are waiting.!!]" } }
+      }
+    },
+    "This Mac uses a different Apple Account, so sync stopped.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac uses a different Apple Account, so sync stopped." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台 Mac 换了 Apple 账户，同步已停止。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac uses a different Apple Account, so sync stopped.!!]" } }
+      }
+    },
+    "The synced library is gone from iCloud.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The synced library is gone from iCloud." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步凭证库已不在 iCloud 中。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!The synced library is gone from iCloud.!!]" } }
+      }
+    },
+    "Sync is unavailable: the library couldn't be updated.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sync is unavailable: the library couldn't be updated." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步不可用：凭证库未能更新。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Sync is unavailable: the library couldn't be updated.!!]" } }
+      }
+    },
+    "Sync stopped responding. Quit and reopen Ask Key.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sync stopped responding. Quit and reopen Ask Key." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步没有响应，请退出并重新打开请旨。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Sync stopped responding. Quit and reopen Ask Key.!!]" } }
+      }
+    },
+    "This Mac's sync data couldn't be read.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac's sync data couldn't be read." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法读取本机的同步数据。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac's sync data couldn't be read.!!]" } }
+      }
+    },
+    "Sync is waiting for iCloud.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sync is waiting for iCloud." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步正在等待 iCloud。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Sync is waiting for iCloud.!!]" } }
+      }
+    },
+    "Sync has stopped.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sync has stopped." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步已停止。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Sync has stopped.!!]" } }
+      }
+    },
+    "Some items couldn't be read or saved, so they don't sync.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Some items couldn't be read or saved, so they don't sync." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有些内容无法读取或保存，未同步。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Some items couldn't be read or saved, so they don't sync.!!]" } }
+      }
+    },
+    "Not synced: change the mapping %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not synced: change the mapping %@." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未同步：请修改映射 %@。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Not synced: change the mapping %@.!!]" } }
+      }
+    },
+    "Not synced: too large.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not synced: too large." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未同步：内容太大。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Not synced: too large.!!]" } }
+      }
+    },
+    "Not synced yet: the connection is too slow.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not synced yet: the connection is too slow." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "尚未同步：网速太慢。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Not synced yet: the connection is too slow.!!]" } }
+      }
+    },
+    "“%@” isn't added yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "“%@” isn't added yet." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "尚未添加“%@”。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!“%@” isn't added yet.!!]" } }
+      }
+    },
+    "Add a Mac to Sync": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Add a Mac to Sync" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加 Mac" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Add a Mac to Sync!!]" } }
+      }
+    },
+    "On the other Mac, choose Join a Synced Library…, then paste or scan this link.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "On the other Mac, choose Join a Synced Library…, then paste or scan this link." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在另一台 Mac 上选择“加入同步凭证库…”，然后粘贴此链接或扫描二维码。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!On the other Mac, choose Join a Synced Library…, then paste or scan this link.!!]" } }
+      }
+    },
+    "Copy Link": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copy Link" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "复制链接" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Copy Link!!]" } }
+      }
+    },
+    "Waiting for the other Mac": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting for the other Mac" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在等待另一台 Mac" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Waiting for the other Mac!!]" } }
+      }
+    },
+    "Enter the code shown on “%@”.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Enter the code shown on “%@”." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "输入“%@”上显示的配对码。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Enter the code shown on “%@”.!!]" } }
+      }
+    },
+    "Enter this code on “%@”.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Enter this code on “%@”." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在“%@”上输入此配对码。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Enter this code on “%@”.!!]" } }
+      }
+    },
+    "“%@” will be able to read every credential. Removing it later can't take that back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "“%@” will be able to read every credential. Removing it later can't take that back." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%@”将能读取全部凭证，之后移除也无法收回。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!“%@” will be able to read every credential. Removing it later can't take that back.!!]" } }
+      }
+    },
+    "Adding “%@”…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Adding “%@”…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在添加“%@”…" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Adding “%@”…!!]" } }
+      }
+    },
+    "Uploading %1$lld of %2$lld…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Uploading %1$lld of %2$lld…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在上传 %1$lld/%2$lld…" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Uploading %1$lld of %2$lld…!!]" } }
+      }
+    },
+    "“%@” was added. Finish on that Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "“%@” was added. Finish on that Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已添加“%@”，请在那台 Mac 上完成。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!“%@” was added. Finish on that Mac.!!]" } }
+      }
+    },
+    "Sync already has 8 Macs.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sync already has 8 Macs." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步已有 8 台 Mac。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Sync already has 8 Macs.!!]" } }
+      }
+    },
+    "Join a Synced Library": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Join a Synced Library" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "加入同步凭证库" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Join a Synced Library!!]" } }
+      }
+    },
+    "Paste the link from the other Mac, or scan its QR code.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Paste the link from the other Mac, or scan its QR code." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "粘贴另一台 Mac 上的链接，或扫描它的二维码。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Paste the link from the other Mac, or scan its QR code.!!]" } }
+      }
+    },
+    "Scan QR Code…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Scan QR Code…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "扫描二维码…" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Scan QR Code…!!]" } }
+      }
+    },
+    "This isn't a sync link.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This isn't a sync link." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这不是同步链接。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This isn't a sync link.!!]" } }
+      }
+    },
+    "This link has expired.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This link has expired." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此链接已过期。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This link has expired.!!]" } }
+      }
+    },
+    "Then enter the code it shows.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Then enter the code it shows." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "然后输入它显示的配对码。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Then enter the code it shows.!!]" } }
+      }
+    },
+    "Getting the library…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Getting the library…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在获取凭证库…" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Getting the library…!!]" } }
+      }
+    },
+    "Merging…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Merging…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在合并…" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Merging…!!]" } }
+      }
+    },
+    "Cancelling…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Cancelling…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在取消…" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Cancelling…!!]" } }
+      }
+    },
+    "Couldn't leave. Remove this Mac from another Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn't leave. Remove this Mac from another Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未能退出。请在另一台 Mac 上移除本机。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Couldn't leave. Remove this Mac from another Mac.!!]" } }
+      }
+    },
+    "Review the Merge": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Review the Merge" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "确认合并" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Review the Merge!!]" } }
+      }
+    },
+    "Review the Merge…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Review the Merge…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "确认合并…" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Review the Merge…!!]" } }
+      }
+    },
+    "%lld credentials will be added to this Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld credentials will be added to this Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机将新增 %lld 份凭证。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%lld credentials will be added to this Mac.!!]" } }
+      }
+    },
+    "%lld credential will be added to this Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld credential will be added to this Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机将新增 %lld 份凭证。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%lld credential will be added to this Mac.!!]" } }
+      }
+    },
+    "%lld from this Mac will join the library.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld from this Mac will join the library." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机的 %lld 份凭证将加入凭证库。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%lld from this Mac will join the library.!!]" } }
+      }
+    },
+    "%lld are already the same.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld are already the same." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 份内容相同。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%lld are already the same.!!]" } }
+      }
+    },
+    "%lld is already the same.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld is already the same." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 份内容相同。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%lld is already the same.!!]" } }
+      }
+    },
+    "Renamed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Renamed" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "改名" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Renamed!!]" } }
+      }
+    },
+    "Different settings; after the merge:": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Different settings; after the merge:" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "设置不同，合并后：" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Different settings; after the merge:!!]" } }
+      }
+    },
+    "Out of the Recycle Bin": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Out of the Recycle Bin" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "移出回收站" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Out of the Recycle Bin!!]" } }
+      }
+    },
+    "Something changed. Review the merge again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Something changed. Review the merge again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "内容有变化，请重新确认合并。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Something changed. Review the merge again.!!]" } }
+      }
+    },
     "Ask Key Can't Verify an Erase Request": {
       "extractionState": "manual",
       "localizations": {
