@@ -93,8 +93,9 @@ extension SyncConflictViewModelTests {
     func testWhatThePersonDoesOnASheetIsActivity() async throws {
         try await openHeld()
         XCTAssertEqual(activity, 0)
-        for (index, act) in [{ self.model.setChecked(States.digest(1), false) }, { self.model.toggleTable(States.digest(2)) },
-                             { self.model.hidePlaintext() }, { self.model.name = "Office NAS" }].enumerated() {
+        let acts: [() -> Void] = [{ self.model.setChecked(States.digest(1), false) }, { self.model.toggleTable(States.digest(2)) },
+                                  { self.model.hidePlaintext() }, { self.model.name = "Office NAS" }]
+        for (index, act) in acts.enumerated() {
             act()
             XCTAssertEqual(activity, index + 1)
         }
