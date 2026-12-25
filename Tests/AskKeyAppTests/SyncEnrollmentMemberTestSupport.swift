@@ -143,7 +143,8 @@ class SyncEnrollmentMemberTestCase: SyncEnrollmentTestCase {
         try await until("the head that the Add names is there: \(message)", line: line) {
             try a.mac.vault.syncOwnHead(of: admission, named: .head(own.headID)).head?.counter ?? 0 >= counter
         }
-        XCTAssertFalse(SessionPolicy.isIdleExpiryHeld, message, line: line)
+        // The run that added it starts a send cycle before it ends.
+        try await until("the session may expire again: \(message)", line: line) { !SessionPolicy.isIdleExpiryHeld }
 
         let vault = b.mac.vault
         if try vault.syncBinding() == nil { _ = try vault.beginSyncBinding(libraryID: result.libraryID, userRecordName: Mac.account) }
