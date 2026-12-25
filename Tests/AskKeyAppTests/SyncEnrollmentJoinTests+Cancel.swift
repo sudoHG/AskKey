@@ -107,7 +107,7 @@ extension SyncEnrollmentJoinTests {
                     XCTAssertEqual(try stored?.isWaiting, true, name)
                 } else if steps == 2 {
                     try await pass(5 * 60)
-                    try assertItIs(.found, nil, name)
+                    try assertItIsPlanned(nil, name)
                 }
                 if relaunches { try await relaunch() }
                 try await cancel()
@@ -124,7 +124,7 @@ extension SyncEnrollmentJoinTests {
         b.script.duringAuthentication = {
             found = try? await self.add()
             try? await self.pass(5 * 60)
-            XCTAssertEqual(self.join.state?.step, .found)
+            XCTAssertNotNil(self.join.plan)
         }
         try await join.cancel()
         try await rest()
@@ -160,7 +160,7 @@ extension SyncEnrollmentJoinTests {
         try await rotate()
         for _ in 0..<3 { b.mac.transport.failNext(.scanZone, with: .other) }
         try await pass(8 * 60)
-        try assertItIs(.found, .failed(.other))
+        try assertItIsPlanned(.failed(.other))
         try await cancel()
         try await rest()
         try await assertItLeft(add)
@@ -172,7 +172,7 @@ extension SyncEnrollmentJoinTests {
         let add = try await add(), name = SyncRecordName.statement(try XCTUnwrap(SyncDigest(rawValue: Data(repeating: 9, count: 32))))
         insert(SyncFetchedRecord(type: .member, name: name.text, formatVersion: 1, epoch: 0, body: Data("synthetic".utf8), systemFields: Data()))
         try await pass(5 * 60)
-        try assertItIs(.found)
+        try assertItIsPlanned()
         XCTAssertEqual(try b.mac.vault.syncSetAsideRecords().map(\.recordName), [name.text])
         try await cancel()
         try await rest()
@@ -231,12 +231,12 @@ extension SyncEnrollmentJoinTests {
             let sends = b.log.count(.send)
             await b.launch()
             try await rest()
-            try assertItIs(.found, nil, "stored: \(isStored)")
+            try assertItIsPlanned(nil, "stored: \(isStored)")
             XCTAssertNil(try b.mac.stored)
             try await rotate()
             try await pass(Self.day)
             try await relaunch()
-            try assertItIs(.found)
+            try assertItIsPlanned()
             XCTAssertEqual(b.log.count(.send), sends)
             var isListed = try await isListed(add)
             XCTAssertTrue(isListed)
@@ -261,18 +261,15 @@ extension SyncEnrollmentJoinTests {
         XCTAssertNotNil(try b.mac.stored)
         advance(by: Self.day)
         try await rest()
-        try assertItIs(.found)
-        // What the merge's commit does for the binding.
-        try b.mac.becomeMember()
-        b.devices.updateSync()
-        try await rest()
-        XCTAssertNil(join.state)
+        try assertItIsPlanned()
+        try await join.merge(allowRemote: true)
+        XCTAssertEqual(join.state?.step, .joined)
         try await rest(b, "it syncs as a member")
         try await relaunch()
         try await rest(b, "it still does", made: b.log.count(.made))
         let isListed = try await isListed(add)
         XCTAssertTrue(isListed)
-        XCTAssertEqual(b.script.authenticationReasons, Self.reasons)
+        XCTAssertEqual(b.script.authenticationReasons, Self.reasons + ["merge this Mac's credentials"])
     }
 
     /// The person has cancelled before the Add came, and it comes after the consent.
@@ -286,7 +283,7 @@ extension SyncEnrollmentJoinTests {
         let add = try await add(), sends = b.log.count(.send)
         await b.launch()
         try await rest()
-        try assertItIs(.found)
+        try assertItIsPlanned()
         XCTAssertEqual(b.log.count(.send), sends)
         let isListed = try await isListed(add)
         XCTAssertTrue(isListed)
@@ -309,13 +306,13 @@ extension SyncEnrollmentJoinTests {
                     advance(by: pause)
                     if relaunches { await b.launch() }
                     try await rest()
-                    if isSaved || isConsented { try await assertItLeft(add, name) } else { try assertItIs(.found, nil, name) }
+                    if isSaved || isConsented { try await assertItLeft(add, name) } else { try assertItIsPlanned(nil, name) }
                 }
             }
         }
     }
 
-    /// B leaves only on a list that all agree on. It says so, signs nothing, and a member can remove it.
+    /// B leaves only on a list that all agree on. It says so, and signs nothing.
     func testAnOpenForkKeepsItFromLeaving() async throws {
         try await start()
         let c = try await member("C")
@@ -325,10 +322,12 @@ extension SyncEnrollmentJoinTests {
         try await pass(5 * 60)
         try await fork(with: c)
         try await pass(5 * 60)
-        try assertItIs(.found)
+        let forks = try await b.sync.withCoordinator { try await $0.openForks }
+        XCTAssertEqual(forks.count, 1)
+        try assertItIs(.reading, .forkOpen(forks))
         try await cancel()
         try await rest()
-        try assertItIs(.leaving, .forkOpen)
+        try assertItIs(.leaving, .forkOpen(forks))
         XCTAssertNil(try b.mac.stored)
     }
 
@@ -388,7 +387,7 @@ extension SyncEnrollmentJoinTests {
                     await quit()
                     try await relaunch()
                     if isCancelled { try await assertItLeft(add, name) } else {
-                        try assertItIs(.found, nil, name)
+                        try assertItIsPlanned(nil, name)
                         try await cancel()
                         try await assertItLeft(add, name)
                     }
@@ -398,7 +397,7 @@ extension SyncEnrollmentJoinTests {
                     try await confirm()
                     try await self.add()
                     try await pass(5 * 60)
-                    try assertItIs(.found, nil, name)
+                    try assertItIsPlanned(nil, name)
                 }
             }
         }

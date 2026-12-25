@@ -25,7 +25,7 @@ extension SyncEnrollmentJoinTests {
                 guard isFounded, !isOther else { continue }
                 try await add()
                 try await pass(5 * 60)
-                try assertItIs(.found, nil, name)
+                try assertItIsPlanned(nil, name)
             }
         }
     }
@@ -51,7 +51,7 @@ extension SyncEnrollmentJoinTests {
             try await confirm()
             let second = try await add()
             try await pass(5 * 60)
-            try assertItIs(.found)
+            try assertItIsPlanned()
             isListed = try await self.isListed(second)
             XCTAssertTrue(isListed)
             XCTAssertEqual(b.script.authenticationReasons.count, 3, "two joins and one cancel")
@@ -129,7 +129,7 @@ extension SyncEnrollmentJoinTests {
         advance(by: 1)
         await assertRefused(.unfinished) { try await self.pairAgain() }
         try await rest()
-        try assertItIs(.found)
+        try assertItIsPlanned()
         XCTAssertEqual(b.log.count(.send), 0)
     }
 
@@ -143,7 +143,7 @@ extension SyncEnrollmentJoinTests {
         try await pass(5 * 60)
         await assertRefused(.unfinished) { try await self.pairAgain() }
         XCTAssertEqual(try stored?.enrollment.transcript, before?.enrollment.transcript)
-        try assertItIs(.found)
+        try assertItIsPlanned()
     }
 
     /// The window closes while the first try is still being settled, so nothing begins after it.
@@ -212,7 +212,7 @@ extension SyncEnrollmentJoinTests {
                 if steps > 0 {
                     try await add()
                     try await pass(5 * 60)
-                    try assertItIs(.found, nil, name)
+                    try assertItIsPlanned(nil, name)
                 }
                 if steps > 1 {
                     b.mac.transport.failNext(.send, with: .networkUnavailable)

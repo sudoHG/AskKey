@@ -23,7 +23,7 @@ extension SyncEnrollmentJoinTests {
         XCTAssertEqual(scans, 1)
         try await add()
         try await pass(5 * 60)
-        try assertItIs(.found)
+        try assertItIsPlanned()
         XCTAssertEqual(scans, 2)
     }
 
@@ -68,7 +68,7 @@ extension SyncEnrollmentJoinTests {
                     await b.launch()
                     try await rest()
                 } else { try await pass(5 * 60) }
-                try assertItIs(.found, nil, "\(offset), \(sleeps)")
+                try assertItIsPlanned(nil, "\(offset), \(sleeps)")
             }
         }
     }
@@ -88,7 +88,7 @@ extension SyncEnrollmentJoinTests {
             try await rest()
             try assertItWaits()
             try await pass(5 * 60)
-            if comesLate { try assertItIs(.found) } else { try await assertItEnded(.notAdded) }
+            if comesLate { try assertItIsPlanned() } else { try await assertItEnded(.notAdded) }
         }
     }
 
@@ -129,7 +129,7 @@ extension SyncEnrollmentJoinTests {
             // As once the App has been updated.
             insert(good)
             try await relaunch()
-            try assertItIs(.found, nil, name)
+            try assertItIsPlanned(nil, name)
         }
     }
 
@@ -176,7 +176,7 @@ extension SyncEnrollmentJoinTests {
         b.prepare { $0.failNext(.fetchRecords, with: .networkUnavailable) }
         await b.launch()
         try await rest()
-        try assertItIs(.found, .failed(.networkUnavailable))
+        try assertItIs(.reading, .failed(.networkUnavailable))
     }
 
     /// A Remove of B ends the join, before and after it was found, also one that comes with the Add.
@@ -187,7 +187,7 @@ extension SyncEnrollmentJoinTests {
             let add = try await add()
             if isFound {
                 try await pass(5 * 60)
-                try assertItIs(.found, nil, name)
+                try assertItIsPlanned(nil, name)
             }
             if isCancelled {
                 // Its Leave does not get through before the Remove.
@@ -215,7 +215,7 @@ extension SyncEnrollmentJoinTests {
             try await confirm()
             try await self.add()
             try await pass(5 * 60)
-            try assertItIs(.found, nil, name)
+            try assertItIsPlanned(nil, name)
         }
     }
 
@@ -226,10 +226,10 @@ extension SyncEnrollmentJoinTests {
         try await pass(5 * 60)
         server.deleteZone(Mac.libraryID)
         try await pass(5 * 60)
-        try assertItIs(.found, .libraryGone)
+        try assertItIs(.reading, .libraryGone)
         try await relaunch()
         try await pass(Self.day)
-        try assertItIs(.found, .libraryGone)
+        try assertItIs(.reading, .libraryGone)
         try await cancel()
         try await assertItEnded(nil)
         XCTAssertEqual(b.log.count(.send), 0)
@@ -316,7 +316,7 @@ extension SyncEnrollmentJoinTests {
         XCTAssertEqual(scans, 4)
         try await add()
         try await pass(5 * 60)
-        try assertItIs(.found)
+        try assertItIsPlanned()
         XCTAssertEqual(scans, 5)
         b.devices.screenDidUnlockOrWake()
         try await rest()
@@ -337,7 +337,7 @@ extension SyncEnrollmentJoinTests {
         XCTAssertEqual(scans, 1)
         try await add()
         try await pass(10)
-        try assertItIs(.found)
+        try assertItIsPlanned()
         join.isWatched = false
         try await pass(10)
         let count = self.requests

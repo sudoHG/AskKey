@@ -1,3 +1,4 @@
+import AskKeyBroker
 import AskKeyDevicesTestSupport
 import AskKeyTestSupport
 import CryptoKit
@@ -79,7 +80,7 @@ final class SyncTestMac {
     init(_ name: String, on server: InMemorySyncServer, inbox: InMemoryDeviceTransport = InMemoryDeviceTransport()) throws {
         guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         (self.name, self.server) = (name, server)
-        library = try AgentAccessPolicyTestLibrary()
+        library = try AgentAccessPolicyTestLibrary(approvalRequests: BrokerApprovalStateMachine(authenticate: { _ in true }))
         try identity.base.freeze(platform: .macOS)
         backend = FakeDeviceServicesBackend(transport: inbox, clock: clock)
         try vault.beginManagementSession(using: .allow)
@@ -298,6 +299,19 @@ class SyncCoordinatorTestCase: XCTestCase {
         } catch {
             XCTAssertEqual(String(reflecting: error), String(reflecting: expected), file: file, line: line)
         }
+    }
+
+    /// Both statements reach the server though each names the same predecessor, `second` first. Each Mac follows its own.
+    func fork(_ mac: SyncTestMac, _ first: @escaping @MainActor () async throws -> SyncStatement,
+              _ second: () async throws -> SyncStatement) async throws -> (SyncStatement, SyncStatement) {
+        server.ignoresChangeTags = true
+        defer { server.ignoresChangeTags = false }
+        let hold = mac.transport.holdNext(.send, at: .request)
+        let task = Task { try await first() }
+        await hold.reached()
+        let other = try await second()
+        await hold.release()
+        return (try await task.value, other)
     }
 
     func record(_ name: SyncRecordName) throws -> SyncFetchedRecord {

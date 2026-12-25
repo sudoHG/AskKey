@@ -14,13 +14,6 @@ enum SyncJoinAnswer: Equatable, Sendable {
 
 /// What a joining Mac asks of the library before it is a member (credential-sync spec → Add a Mac and Join).
 extension SyncCoordinator {
-    /// The tip record's sealed bytes as CloudKit has them now, which every new statement changes; nil while there is none.
-    func tip() async throws -> Data? {
-        try await serialized { (turn: borrowing Turn) in
-            try await self.fetchRecords(named: [.tip], turn)[.tip].map { $0.body ?? Data() }
-        }
-    }
-
     /// Looks for this Mac's Add with a complete scan, and follows the library from it. `transcript` is the enrollment's `T`,
     /// and `memberCard` the card of the Mac that adds this one. Without a complete scan it throws, because nothing is known.
     func join(transcript: SyncDigest, addedBy memberCard: DeviceCard) async throws -> SyncJoinAnswer {

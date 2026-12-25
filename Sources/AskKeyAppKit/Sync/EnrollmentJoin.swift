@@ -9,8 +9,16 @@ struct SyncJoinState: Equatable, Sendable {
     enum Step: Equatable, Sendable {
         /// For the other Mac to add this one.
         case waiting(since: Date)
-        /// The library is there, and waits to be merged.
-        case found
+        /// The Add was found. The library is read, or is not all here yet.
+        case reading
+        /// The same for more than ten minutes: this Mac's changes have not arrived, or its head speaks against the chain.
+        case missingChanges(from: String)
+        /// What a merge would do, for the person to confirm. `isChanged`: the plan that they saw last was another one.
+        case plan(SyncMergePlan, isChanged: Bool)
+        /// The person has confirmed, and the commit has not ended.
+        case merging
+        /// This Mac is a member, until the person has seen that (`dismiss`).
+        case joined
         /// The person has cancelled, and no Add has been found: for them this Mac is in no library.
         case cancelled
         /// The person has cancelled, but this Mac is on the list until its Leave gets through.
@@ -30,10 +38,13 @@ enum SyncJoinObstacle: Equatable, Sendable {
     case failed(SyncTransportError)
     /// The library, or this Mac's Add, is in a format that only a newer version reads.
     case needsUpdate
-    /// The library that had added this Mac is no longer in iCloud.
+    /// The library that had added this Mac is no longer in iCloud. Only a cancel is left.
     case libraryGone
-    /// Two Macs have changed the list at once, so this Mac cannot leave. A member can remove it.
-    case forkOpen
+    /// Two Macs have changed the list at once. Until the person has chosen (`choose`), this Mac neither merges nor leaves, and
+    /// no member can remove it.
+    case forkOpen([SyncOpenFork])
+    /// A Merge has failed although nothing had changed. Nothing was written, and the person can try the plan again.
+    case mergeFailed
 
     init(_ error: any Error) {
         self = switch error {
@@ -43,19 +54,20 @@ enum SyncJoinObstacle: Equatable, Sendable {
         case DeviceTransportError.rateLimited(let wait): .failed(.rateLimited(retryAfter: wait))
         case let error as SyncTransportError: .failed(error)
         case SyncCoordinatorError.needsNewerVersion: .needsUpdate
-        case SyncCoordinatorError.forkOpen: .forkOpen
+        case SyncCoordinatorError.forkOpen: .forkOpen([])
         default: .failed(.other)
         }
     }
 }
 
-/// Joining a library on this Mac, from the pasted link until the library is found or the join has ended (credential-sync spec
-/// → Enrollment pairing, State machines → Joining). The merge follows it, and is not here.
+/// Joining a library on this Mac, from the pasted link until this Mac is a member or the join has ended (credential-sync spec
+/// → Enrollment pairing, State machines → Joining).
 ///
-/// The person takes the first steps, in the management session: `join`, `enterCode`, `confirm`. From the confirmation on the
-/// stored enrollment alone says what comes next, and `goOn` does it, one step after another, also after a relaunch and with
-/// no window open. A step may take minutes, and meanwhile the person can cancel or a member can remove this Mac. So every
-/// change names the state it comes from, and after every call the stored state decides again, whatever the call said.
+/// The person takes the first steps, in the management session: `join`, `enterCode`, `confirm`, and the last one, `merge`.
+/// From the confirmation on the stored enrollment alone says what comes next, and `goOn` does it, one step after another,
+/// also after a relaunch and with no window open. A step may take minutes, and meanwhile the person can cancel or a member
+/// can remove this Mac. So every change names the state it comes from, and after every call the stored state decides again,
+/// whatever the call said.
 @Observable
 @MainActor
 final class SyncEnrollmentJoin {
@@ -68,7 +80,11 @@ final class SyncEnrollmentJoin {
     var state: SyncJoinState?
     /// The person watches it wait, so it asks for news more often.
     var isWatched = false {
-        didSet { if isWatched, !oldValue { goOn() } }
+        didSet {
+            guard isWatched, !oldValue else { return }
+            readOldPlan()
+            goOn()
+        }
     }
 
     @ObservationIgnored private(set) weak var devices: DeviceCoordinator?
@@ -80,7 +96,8 @@ final class SyncEnrollmentJoin {
     /// message is looked for whenever the tip is asked for, and has no time of its own.
     @ObservationIgnored var session: (messenger: DeviceMessenger, attempt: UUID, expiry: Date)?
     /// Ends the open prompt.
-    @ObservationIgnored private var cancelPrompt: (() -> Void)?
+    @ObservationIgnored private(set) var cancelPrompt: (() -> Void)?
+    @ObservationIgnored var merging: Merge?
 
     // What `goOn` keeps, in `EnrollmentJoin+Waiting.swift`.
     @ObservationIgnored var steps: Task<Void, Never>?
@@ -104,6 +121,7 @@ final class SyncEnrollmentJoin {
     /// anything is created here. A join that was cancelled before is settled first (`settleCancelledJoin`).
     func join(linkText: String) async throws {
         let link = try SyncEnrollmentLink(text: linkText)
+        dismiss()
         guard clock.now() < link.qrExpiry else { throw PairingQRPayloadError.expired }
         guard let devices, devices.managementSessionIsOpen() else { throw SyncEnrollmentRefusal.devices(.managementRequired) }
         try await settleCancelledJoin()
@@ -171,9 +189,11 @@ final class SyncEnrollmentJoin {
 
     /// The person cancels. Before the confirmation is signed the other Mac is told, and nothing is left here. Afterwards it
     /// takes the management session and a system authentication, whose consent is stored and good for one Leave, whenever
-    /// the Add is found. Returns once it is stored, and what is left to do needs nobody.
+    /// the Add is found. Returns once it is stored, and what is left to do needs nobody. While this Mac merges, only the Merge
+    /// is taken back, which needs no consent, and the plan is there again.
     func cancel() async throws {
         if let pairing, pairing.isOpen { return await pairing.cancel() }
+        if let merging { return await takeBack(merging) }
         guard let asked = try await unfinished(), asked.consentEnds == nil else { return }
         guard devices?.managementSessionIsOpen() == true else { throw VaultError.managementAuthenticationRequired }
         try await ask { try await $0.consent(reason: ManagementAuthenticationAction.cancelSyncJoin.reasonKey) }
@@ -192,7 +212,7 @@ final class SyncEnrollmentJoin {
     }
 
     /// Runs one prompt at a time.
-    private func ask<T: Sendable>(_ body: @escaping @MainActor (SyncSignatureAuthorization) async throws -> T) async throws -> T {
+    func ask<T: Sendable>(_ body: @escaping @MainActor (SyncSignatureAuthorization) async throws -> T) async throws -> T {
         guard let devices, cancelPrompt == nil else { throw DeviceMessengerError.confirmationInProgress }
         let authorization = SyncSignatureAuthorization(vault: vault, authenticate: devices.environment.authenticate)
         let prompt = Task { try await body(authorization) }

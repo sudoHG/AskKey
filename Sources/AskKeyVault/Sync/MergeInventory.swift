@@ -88,8 +88,8 @@ package struct SyncMergeInventory: Sendable {
 package enum SyncMergeError: Error, Equatable, Sendable {
     /// The library or what is here has changed since the plan. Nothing was written: plan again and ask again.
     case changed
-    /// No binding with this ID waits to merge: another one stands, it has ended, it is frozen, or this Mac's Add is not on
-    /// the chain.
+    /// No binding with this ID waits to merge: another one stands, it has ended, it is frozen, this Mac's Add is not on the
+    /// chain, or the person has cancelled.
     case refused
     /// A record did not come out as the plan has it.
     case unexpected(SyncApplyOutcome)

@@ -10,8 +10,8 @@ import XCTest
 final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
     // MARK: On two Macs
 
-    /// From the link that A shows to the Add that B finds. Neither side's steps are the test's. A's head goes after the Add,
-    /// and is not what B waits for.
+    /// From the link that A shows to the Add that B finds, and to the plan, which waits for the head that A sends after it.
+    /// Neither side's steps are the test's.
     func testAMacIsAddedAndFindsIt() async throws {
         for isFounded in [true, false] {
             let name = "founded: \(isFounded)", ownName = "Synthetic Mac", gate = SyncGate()
@@ -32,7 +32,7 @@ final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
             guard case .added(let added) = a.enrollment.state else { return }
             await gate.arrived()
             try await pass(5 * 60)
-            try assertItIs(.found, nil, name, by: ownName)
+            try assertItIs(.reading, nil, name, by: ownName)
             XCTAssertEqual(try b.mac.vault.syncBinding()?.admission, added.admission.rawValue, name)
             XCTAssertEqual(try b.mac.vault.syncBinding()?.libraryID, enrolled.libraryID.rawValue, name)
             XCTAssertEqual(a.script.authenticationReasons, ["add a Mac to sync"], name)
@@ -44,7 +44,7 @@ final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
             let first = try XCTUnwrap(saves.firstIndex { $0.recordType == .head })
             if !isFounded { XCTAssertTrue(saves[..<first].contains(.item(item)), "a new library's first head lists it") }
             try await pass(5 * 60)
-            try assertItIs(.found, nil, name, by: ownName)
+            try assertItIsPlanned(nil, name, by: ownName)
         }
     }
 
@@ -135,7 +135,7 @@ final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
         await b.enrollment.start()
         XCTAssertEqual(b.enrollment.state, .refused(.enrollment(.unfinished)))
         try await rest()
-        try assertItIs(.found)
+        try assertItIsPlanned()
         XCTAssertEqual(b.log.count(.send), 0)
         XCTAssertEqual(links, 0)
     }
@@ -234,6 +234,6 @@ final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
         try await add()
         try await pass(5 * 60)
         try await assertItIsNothing("the Add is there")
-        try assertItIs(.found)
+        try assertItIsPlanned()
     }
 }

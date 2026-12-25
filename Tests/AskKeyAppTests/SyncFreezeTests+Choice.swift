@@ -16,19 +16,6 @@ extension SyncFreezeTests {
         let ofA: SyncStatement, ofB: SyncStatement
     }
 
-    /// Both statements reach the server though each names the same predecessor, `second` first. Each Mac follows its own.
-    func fork(_ mac: Mac, _ first: @escaping @MainActor () async throws -> SyncStatement,
-              _ second: () async throws -> SyncStatement) async throws -> (SyncStatement, SyncStatement) {
-        server.ignoresChangeTags = true
-        defer { server.ignoresChangeTags = false }
-        let hold = mac.transport.holdNext(.send, at: .request)
-        let task = Task { try await first() }
-        await hold.reached()
-        let other = try await second()
-        await hold.release()
-        return (try await task.value, other)
-    }
-
     func forked(refreshing: Bool = true) async throws -> Fork {
         let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], d = try mac("D"), e = try mac("E")
         insert(try await a.item(Mac.id("item"), [(a, 1)], "SYNTHETIC-ONE", permission: .allowed))

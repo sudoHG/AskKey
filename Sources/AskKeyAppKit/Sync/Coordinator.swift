@@ -33,7 +33,7 @@ enum SyncCoordinatorError: Error, Equatable {
 /// Keychain and then in its row, asks for no permit, because it outlives the binding.
 actor SyncCoordinator {
     /// Anything may read it. A sync row is written only inside `Turn.checked`, or by what checks `Turn.permit` itself, but
-    /// for the counters'.
+    /// for the counters' and the digests of a merge plan, whose transaction checks that this binding still waits to merge.
     let vault: Vault
     let clock: any DeviceClock
     private let identity: any DeviceIdentity
@@ -238,7 +238,7 @@ actor SyncCoordinator {
     /// `isCovered` is asked at every check, under the gate lock, and last: the binding is read on the database
     /// queue, and a grant that ends while the check waits there must count. One that ends after the check has
     /// ended after the handoff.
-    private func permit(while isCovered: @escaping @Sendable () -> Bool = { true }) throws -> SyncPermit {
+    func permit(while isCovered: @escaping @Sendable () -> Bool = { true }) throws -> SyncPermit {
         do {
             let send = try vault.deviceAccess.permit { [sink] in
                 try !sink.isStopped && sink.vault.isSyncBindingLive(sink.binding) && isCovered()

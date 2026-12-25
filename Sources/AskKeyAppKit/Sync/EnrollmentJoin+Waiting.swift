@@ -6,7 +6,8 @@ import Foundation
 /// cancelled join (credential-sync spec → State machines → Joining).
 ///
 /// Waiting is cheap. It asks for the tip record alone, and reads the whole zone only when there is a reason to: the tip has
-/// changed, the App has started, or, until the Add is found, the Mac has woken, an hour has passed or the deadline has.
+/// changed, the App has started, or, until the Add is found, the Mac has woken, an hour has passed or the deadline has. Then
+/// the plan may need a head, which is asked for with the tip, or something else (`EnrollmentJoin+Merging.swift`).
 extension SyncEnrollmentJoin {
     static let submissionInterval: TimeInterval = 5
     static let watchedInterval: TimeInterval = 10
@@ -20,7 +21,8 @@ extension SyncEnrollmentJoin {
             let tip: Data?
             let date: Date
             let count: Int
-            var delay: TimeInterval { min(60 * pow(2, Double(count - 1)), 60 * 60) }
+            let limit: TimeInterval
+            var delay: TimeInterval { min(60 * pow(2, Double(count - 1)), limit) }
         }
 
         var transcript: SyncDigest?
@@ -33,11 +35,18 @@ extension SyncEnrollmentJoin {
         var failure: Failure?
         /// What the last scan or Leave met.
         var obstacle: SyncJoinObstacle?
+        var library = Library()
+
+        mutating func failed(_ obstacle: SyncJoinObstacle?, tip: Data?, at date: Date, limit: TimeInterval = 60 * 60) {
+            let count = failure.map { $0.tip == tip && $0.limit == limit ? $0.count : 0 } ?? 0
+            self.obstacle = obstacle
+            failure = .init(tip: tip, date: date, count: count + 1, limit: limit)
+        }
 
         /// Whether there is a reason to read the zone, or to try the Leave again.
-        func isDue(_ join: SyncUnfinishedJoin, tip: Data?, at now: Date) -> Bool {
+        func isDue(_ join: SyncUnfinishedJoin, tip: Data?, heads: SyncHeadMarks, at now: Date) -> Bool {
             if let failure { return failure.tip != tip || hasPassed(failure.delay, since: failure.date, at: now) }
-            guard !join.isLeaving, let scan, scan.tip == tip else { return true }
+            guard !join.isLeaving, let scan, scan.tip == tip, library.heads == heads else { return true }
             if join.isAdded { return false }
             return hasWoken || hasPassed(scanInterval, since: scan.began, at: now)
                 || join.enrollment.isPastDeadline(at: now) && !join.enrollment.isPastDeadline(at: scan.began)
@@ -100,6 +109,7 @@ extension SyncEnrollmentJoin {
 
     /// Returns when the next one is due, or nil if there is nothing to wait for.
     private func step() async -> Date? {
+        guard merging == nil else { return nil }
         guard let devices, let services = devices.services else {
             state = nil
             return nil
@@ -107,7 +117,7 @@ extension SyncEnrollmentJoin {
         let interval = isWatched ? Self.watchedInterval : Self.interval, join: SyncUnfinishedJoin
         do {
             guard let stored = try await unfinished() else {
-                state = nil
+                if state?.step != .joined { state = nil }
                 return nil
             }
             join = stored
@@ -156,12 +166,12 @@ extension SyncEnrollmentJoin {
     }
 
     private func show(_ join: SyncUnfinishedJoin) {
-        let step: SyncJoinState.Step = switch join.enrollment.state {
-        case .awaitingAdd(let waiting): .waiting(since: waiting.since)
-        case .cancelled: join.isAdded ? .leaving : .cancelled
-        case .pendingMerge, .appending: .found
+        let name = join.enrollment.memberName, obstacle = reading.unanswered ?? reading.obstacle
+        let shown = switch join.enrollment.state {
+        case .awaitingAdd(let waiting): SyncJoinState(memberName: name, step: .waiting(since: waiting.since), obstacle: obstacle)
+        case .cancelled: SyncJoinState(memberName: name, step: join.isAdded ? .leaving : .cancelled, obstacle: obstacle)
+        case .pendingMerge, .appending: mergeState(with: name, obstacle)
         }
-        let shown = SyncJoinState(memberName: join.enrollment.memberName, step: step, obstacle: reading.unanswered ?? reading.obstacle)
         if state != shown { state = shown }
     }
 
@@ -203,13 +213,16 @@ extension SyncEnrollmentJoin {
 
     // MARK: Reading the library
 
-    /// Asks for the tip, and goes on from there if there is a reason to. The tip that counts is the one from before the scan.
+    /// Asks for the tip, and for the heads that the plan waits for, and goes on from there if there is a reason to. The tip
+    /// that counts is the one from before the scan.
     private func look(_ join: SyncUnfinishedJoin) async {
         let began = clock.now(), endsWithoutAdd = join.enrollment.isPastDeadline(at: began)
         reading.asked = began
-        let tip: Data?
+        let tip: Data?, heads: SyncHeadMarks
         do {
-            tip = try await sync.withCoordinator { try await $0.tip() }
+            // A cancelled join reads nothing for a plan.
+            let awaited = join.isLeaving ? [] : Array(reading.library.heads.keys)
+            (tip, heads) = try await sync.withCoordinator { try await $0.marks(of: awaited) }
         } catch SyncTransportError.zoneMissing {
             (reading.unanswered, reading.scan) = (nil, nil)
             do {
@@ -218,7 +231,7 @@ extension SyncEnrollmentJoin {
             } catch SyncTransportError.zoneMissing {
                 (reading.obstacle, reading.failure) = (.libraryGone, nil)
             } catch is SyncEnrollmentChanged {
-            } catch { note(error, tip: nil) }
+            } catch { reading.failed(SyncJoinObstacle(error), tip: nil, at: clock.now()) }
             return
         } catch {
             reading.unanswered = SyncJoinObstacle(error)
@@ -226,7 +239,7 @@ extension SyncEnrollmentJoin {
         }
         // The connection is back, so what failed meanwhile need not wait any longer.
         if reading.unanswered != nil { (reading.unanswered, reading.failure) = (nil, nil) }
-        guard reading.isDue(join, tip: tip, at: began) else { return }
+        guard reading.isDue(join, tip: tip, heads: heads, at: began) else { return }
         do {
             try await advance(join, endsWithoutAdd: endsWithoutAdd)
             (reading.obstacle, reading.failure) = (nil, nil)
@@ -236,17 +249,15 @@ extension SyncEnrollmentJoin {
         } catch SyncCoordinatorError.needsNewerVersion where !join.isLeaving {
             // That was a complete answer too.
             (reading.obstacle, reading.failure, reading.scan, reading.hasWoken) = (.needsUpdate, nil, (tip, began), false)
-        } catch is SyncEnrollmentChanged {
+        } catch where error is SyncEnrollmentChanged || error as? SyncMergeError == .refused {
+            // The person has cancelled meanwhile, say. What is stored now decides.
         } catch where error is SyncUnavailable || error as? SyncTransportError == .stalePermit {
             reading.unanswered = SyncJoinObstacle(error)
-        } catch { note(error, tip: tip) }
-    }
-
-    /// What does not get through is tried again later, and later each time.
-    private func note(_ error: any Error, tip: Data?) {
-        reading.obstacle = SyncJoinObstacle(error)
-        let count = reading.failure.map { $0.tip == tip ? $0.count : 0 } ?? 0
-        reading.failure = .init(tip: tip, date: clock.now(), count: count + 1)
+        } catch let incomplete as SyncLibraryIncomplete {
+            reading.failed(incomplete, tip: tip, at: clock.now())
+        } catch {
+            reading.failed(await obstacle(error), tip: tip, at: clock.now())
+        }
     }
 
     /// Reads the zone once and does what follows from it: a cancelled join whose Add is on the chain leaves, and any other
@@ -258,7 +269,9 @@ extension SyncEnrollmentJoin {
             let enrollment = join.enrollment
             let answer = try await sync.withCoordinator { try await $0.join(transcript: enrollment.transcript, addedBy: enrollment.memberCard) }
             switch answer {
-            case .joined: if case .awaitingAdd = enrollment.state { try await update(join, to: .pendingMerge) }
+            case .joined:
+                if case .awaitingAdd = enrollment.state { try await update(join, to: .pendingMerge) }
+                if join.consentEnds == nil { try await readPlan() }
             case .noAdd: if endsWithoutAdd { try await end(join) }
             case .needsNewerVersion: throw SyncCoordinatorError.needsNewerVersion
             }
@@ -289,6 +302,7 @@ extension SyncEnrollmentJoin {
         } else {
             _ = try await sync.withCoordinator { try await $0.finishAppend() }
             try await update(join, to: .pendingMerge)
+            readAnew()
         }
     }
 }
