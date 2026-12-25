@@ -65,7 +65,7 @@ extension SyncMergeFlowTests {
             for mac in [a.mac, fork.c] {
                 try await mac.coordinator.refresh()
                 let forks = try await mac.coordinator.openForks
-                try await mac.coordinator.choose(try XCTUnwrap(forks.first?.branches.first { $0.child == chosen.digest }), using: .allow)
+                try await mac.coordinator.choose(try XCTUnwrap(forks.first?.branches.first { $0.child == chosen.digest }), using: .accepted)
             }
             for _ in 0..<2 {
                 try await syncBoth()
@@ -82,7 +82,7 @@ extension SyncMergeFlowTests {
         try await pass(5 * 60)
         let side = try branch(fork.ofC)
         XCTAssertFalse(side.members.contains { $0.digest == fork.add.digest })
-        try await join.choose(side, using: .allow)
+        try await join.choose(side, using: .accepted)
         try await assertItEnded(.removed)
     }
 
@@ -94,7 +94,7 @@ extension SyncMergeFlowTests {
         try await rest()
         XCTAssertEqual(join.state?.step, .leaving)
         XCTAssertNil(try b.mac.stored)
-        try await join.choose(try branch(fork.ofC), using: .allow)
+        try await join.choose(try branch(fork.ofC), using: .accepted)
         try await assertItEnded(.left)
         try await fork.c.coordinator.refresh()
         let isListed = try await fork.c.pass.chain.state.isMember(fork.add.digest)
@@ -107,7 +107,7 @@ extension SyncMergeFlowTests {
         let fork = try await forked { c, _ in try await c.rotate() }
         insert(try await headOfA(Self.headCounter + 1))
         try await pass(5 * 60)
-        try await join.choose(try branch(fork.ofC), using: .allow)
+        try await join.choose(try branch(fork.ofC), using: .accepted)
         try await rest()
         try assertItIs(.reading)
         let count = scans
@@ -115,7 +115,7 @@ extension SyncMergeFlowTests {
         try assertItIs(.missingChanges(from: "A"))
         XCTAssertEqual(scans, count)
         try await fork.c.coordinator.refresh()
-        try await fork.c.coordinator.choose(try await fork.c.coordinator.openForks[0].branches.first { $0.child == fork.ofC.digest }!, using: .allow)
+        try await fork.c.coordinator.choose(try await fork.c.coordinator.openForks[0].branches.first { $0.child == fork.ofC.digest }!, using: .accepted)
         try await fork.c.remove(a.mac.admission)
         insert(try await fork.c.head(2_000, listing: fork.c.listed))
         try await pass(5 * 60)

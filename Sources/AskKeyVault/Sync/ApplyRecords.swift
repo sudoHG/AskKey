@@ -137,9 +137,9 @@ extension SyncTables {
     }
 
     /// The branch rows whose applied version, or for a branch built here and not yet confirmed whose built
-    /// version, names `origin`.
+    /// version, names `origin`. One that does not say, because what was built for it does not open, is passed over.
     func branchRecords(origin: SyncID) throws -> [SyncItemRecord] {
-        try readableRecords(kind: .branch).filter { try branchOrigin($0) == origin }
+        try readableRecords(kind: .branch).filter { branch in try ifReadable { try branchOrigin(branch) } == origin }
     }
 
     /// The original a branch record belongs to: its applied version's, else its version built here, else the

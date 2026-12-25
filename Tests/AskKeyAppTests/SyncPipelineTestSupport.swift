@@ -182,7 +182,7 @@ extension SyncTestMac {
     func edit(_ itemID: SyncID, _ name: String, _ value: String) throws {
         let id = try XCTUnwrap(credentialID(itemID))
         let tag = try XCTUnwrap(vault.store.credentialRowTag(id: id))
-        _ = try vault.updateTextCredential(id: id, expectedTag: tag, .init(name: name, value: value), using: .allow)
+        _ = try vault.updateTextCredential(id: id, expectedTag: tag, .init(name: name, value: value), using: .accepted)
     }
 
     /// What a pass leaves, without what is random in it. A stop may add a collision to the events: a version that is

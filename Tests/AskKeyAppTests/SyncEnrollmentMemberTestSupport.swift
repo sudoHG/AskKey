@@ -55,7 +55,7 @@ class SyncEnrollmentMemberTestCase: SyncEnrollmentTestCase {
                 try await other.join(addedBy: a)
             }
         }
-        _ = try a.vault.createTextCredential(.init(name: "SYNTHETIC-A", value: "synthetic-value"), using: .allow)
+        _ = try a.vault.createTextCredential(.init(name: "SYNTHETIC-A", value: "synthetic-value"), using: .accepted)
         if side == .member { try await a.sync() }
         let services = services(on: a)
         await services.launch()
@@ -163,7 +163,7 @@ class SyncEnrollmentMemberTestCase: SyncEnrollmentTestCase {
     func relaunch(_ services: SyncServicesMac) async throws {
         await services.quit()
         services.mac.vault.endManagementSession()
-        try services.mac.vault.beginManagementSession(using: .allow)
+        try services.mac.vault.beginManagementSession(using: .accepted)
         await services.launch()
     }
 

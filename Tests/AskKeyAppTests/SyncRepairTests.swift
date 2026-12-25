@@ -146,7 +146,7 @@ final class SyncRepairTests: SyncCoordinatorTestCase {
         }
 
         for name in ["KEPT", "GONE", "BOTH"] { try a.create("SYNTHETIC-\(name)") }
-        try a.vault.createCredentialGroup("SYNTHETIC-GROUP", using: .allow)
+        try a.vault.createCredentialGroup("SYNTHETIC-GROUP", using: .accepted)
         try await assertSame(macs)
         note()
         try a.change("SYNTHETIC-KEPT", to: "synthetic-second")

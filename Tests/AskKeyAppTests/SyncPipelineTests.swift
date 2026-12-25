@@ -81,15 +81,16 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
         let macs = try await library("A", "B"), a = macs[0], b = macs[1], id = Mac.id("item")
         var closed = try await a.item(id, [(a, 1)], "SYNTHETIC-ONE")
         closed.epoch = 2
-        // Epoch 2 is beyond the chain, so the first copy waits, and the second one decides the record.
+        // Epoch 2 is beyond the chain, so the first copy stays, set aside, and the second one decides the record.
         insert(closed)
         try await b.coordinator.refresh()
         XCTAssertEqual(try b.stagedItems.count, 1)
-        XCTAssertEqual(try b.vault.syncSetAsideRecords(), [])
+        XCTAssertEqual(try b.setAside, [closed.name])
         insert(try await a.item(id, [(a, 2)], "SYNTHETIC-ONE", "synthetic-second"))
         a.transport.pageSize = 1
         try await b.coordinator.refresh()
         XCTAssertEqual(try b.stagedItems, [])
+        XCTAssertEqual(try b.setAside, [])
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-second, ask"])
 
         // The set-aside mark is the last copy's alone: a good one after a bad one leaves none, a bad one after a good one does.
@@ -145,12 +146,13 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
     // MARK: Set aside
 
     /// A record that does not open stays while the chain may still explain it, and is set aside once it is current.
-    /// Each reason that it is not is taken away in turn.
+    /// Each reason that it is not is taken away in turn. A removed Mac could bring two of them about and nothing would end
+    /// them, so then the record is set aside and stays as well.
     func testARecordThatDoesNotOpenWaitsForACurrentChain() async throws {
         let macs = try await library("A", "B"), a = macs[0], b = macs[1], id = Mac.id("item"), name = SyncRecordName.item(id).text
-        func assertWaits(_ waits: Bool, _ message: String, line: UInt = #line) throws {
+        func assertWaits(_ waits: Bool, isSetAside: Bool? = nil, _ message: String, line: UInt = #line) throws {
             XCTAssertEqual(try b.stagedItems, waits ? [name] : [], message, line: line)
-            XCTAssertEqual(try b.vault.syncSetAsideRecords().map(\.recordName), waits ? [] : [name], message, line: line)
+            XCTAssertEqual(try b.setAside, isSetAside ?? !waits ? [name] : [], message, line: line)
         }
         func plant() async throws {
             try b.vault.clearSyncSetAside(recordNames: [name])
@@ -171,7 +173,7 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
         server.withhold(from: "B") { $0 == first.recordName.text }
         try await a.rotate()
         try await b.coordinator.refresh()
-        try assertWaits(true, "a statement that could still link")
+        try assertWaits(true, isSetAside: true, "a statement that could still link")
         server.release(to: "B")
         try await b.coordinator.refresh()
         try assertWaits(false, "linked")
@@ -194,7 +196,7 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
         beyond.epoch = 9
         try stage([beyond], on: b)
         try await b.coordinator.refresh()
-        try assertWaits(true, "an epoch beyond the chain's")
+        try assertWaits(true, isSetAside: true, "an epoch beyond the chain's")
 
         // A statement in a newer format, which only an update ends.
         try b.write(#"DELETE FROM "sync_inbound""#)
@@ -270,8 +272,8 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
         XCTAssertTrue(isApplied, "kept by rule")
     }
 
-    /// The Add of an item's writer is withheld: the item waits, and applies with the Add. A writer that a current chain
-    /// does not know has its record set aside.
+    /// The Add of an item's writer is withheld: the item stays, set aside, and applies with the Add. A writer that a current
+    /// chain does not know has its record set aside, and it goes.
     func testAnItemOfAnUnknownWriterWaitsForItsAdd() async throws {
         let macs = try await library("A", "B"), a = macs[0], b = macs[1], c = try mac("C"), id = Mac.id("item")
         // Something after the Add tells B that the chain goes on.
@@ -282,10 +284,11 @@ final class SyncPipelineTests: SyncCoordinatorTestCase {
         insert(try await c.item(id, [(c, 1)], "SYNTHETIC-ONE"))
         try await b.coordinator.refresh()
         XCTAssertEqual(try b.stagedItems, [SyncRecordName.item(id).text])
-        XCTAssertEqual(try b.vault.syncSetAsideRecords(), [])
+        XCTAssertEqual(try b.setAside, [SyncRecordName.item(id).text])
         server.release(to: "B")
         try await b.coordinator.refresh()
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, ask"])
+        XCTAssertEqual(try b.setAside, [])
 
         let unknown = try SyncItemVersion.make(
             kind: .credential, libraryID: Mac.libraryID, itemID: Mac.id("unknown"), originID: nil, writerAdmission: Mac.digest("nobody"),

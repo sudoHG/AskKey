@@ -106,7 +106,7 @@ extension SyncRotationTests {
         for mac in [c, d] {
             try await mac.coordinator.refresh()
             let branches = try await mac.coordinator.openForks.flatMap(\.branches)
-            try await mac.coordinator.choose(try XCTUnwrap(branches.first { $0.child == added.digest }), using: .allow)
+            try await mac.coordinator.choose(try XCTUnwrap(branches.first { $0.child == added.digest }), using: .accepted)
             try await mac.coordinator.refresh()
         }
         let leave = try await d.leave()

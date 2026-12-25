@@ -155,7 +155,7 @@ extension SyncTestMac {
 
     /// Creates a credential here, also without a library.
     func keep(_ name: String, _ value: String = "synthetic-value", permission: CredentialPermission = .ask) throws {
-        _ = try vault.createTextCredential(.init(name: name, value: value, permission: permission), using: .allow)
+        _ = try vault.createTextCredential(.init(name: name, value: value, permission: permission), using: .accepted)
     }
 }
 

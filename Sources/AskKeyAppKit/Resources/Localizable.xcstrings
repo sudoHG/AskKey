@@ -7958,6 +7958,46 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!remove the recovery key!!]" } }
       }
     },
+    "resolve a sync conflict": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "resolve a sync conflict" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "处理同步冲突" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!resolve a sync conflict!!]" } }
+      }
+    },
+    "ignore records that couldn't be opened": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "ignore records that couldn't be opened" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "忽略无法打开的记录" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!ignore records that couldn't be opened!!]" } }
+      }
+    },
+    "choose the Mac list": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "choose the Mac list" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择 Mac 列表" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!choose the Mac list!!]" } }
+      }
+    },
+    "use Allow from other Macs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "use Allow from other Macs" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "采用其他 Mac 上的“允许”" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!use Allow from other Macs!!]" } }
+      }
+    },
+    "Resolve this credential's sync conflict or held changes first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Resolve this credential's sync conflict or held changes first." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请先处理此凭证的同步冲突或待定更改。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Resolve this credential's sync conflict or held changes first.!!]" } }
+      }
+    },
     "Pair an iPhone that can approve Agent requests": {
       "extractionState": "manual",
       "localizations": {

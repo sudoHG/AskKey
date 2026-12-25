@@ -16,7 +16,7 @@ final class SyncEnrollmentFlowsTests: SyncJoinTestCase {
         for isFounded in [true, false] {
             let name = "founded: \(isFounded)", ownName = "Synthetic Mac", gate = SyncGate()
             try await start(isFounded: isFounded)
-            _ = try a.mac.vault.createTextCredential(.init(name: "SYNTHETIC-A", value: "synthetic-value"), using: .allow)
+            _ = try a.mac.vault.createTextCredential(.init(name: "SYNTHETIC-A", value: "synthetic-value"), using: .accepted)
             a.log.onSend { batch in
                 if batch.saves.contains(where: { $0.name.recordType == .head }), await self.hasAdd { await gate.pass() }
                 return nil

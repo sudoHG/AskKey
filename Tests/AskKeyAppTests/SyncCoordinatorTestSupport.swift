@@ -100,7 +100,7 @@ final class SyncTestMac {
         }
         try identity.base.freeze(platform: .macOS)
         backend = FakeDeviceServicesBackend(transport: inbox, clock: clock)
-        try vault.beginManagementSession(using: .allow)
+        try vault.beginManagementSession(using: .accepted)
         openGate()
         backend.syncTransport = { [weak self, awake] state in
             let transport = InMemorySyncTransport(server: server, device: name, state: state?.data, clock: awake)
@@ -254,6 +254,25 @@ final class SyncTestMac {
               at position: UInt32? = nil, digest: SyncDigest? = nil, epoch: UInt32? = nil,
               as claimed: SyncTestMac? = nil) async throws -> SyncFetchedRecord {
         try await sealed(signedHead(counter, listing: versions, branches: branches, at: position, digest: digest, epoch: epoch, as: claimed))
+    }
+}
+
+extension ManagementAuthenticator {
+    /// Confirms only what the App's prompt for system authentication would ask: a reason that its helper process takes.
+    static let accepted = ManagementAuthenticator { ManagementAuthenticationSubprocess.accepts(reasonKey: $0, argumentCount: 0) }
+}
+
+/// The reasons that an operation gave, confirmed as `ManagementAuthenticator.accepted` does, or other lines of a test.
+final class SyncReasons: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    var values: [String] { lock.withLock { stored } }
+    func append(_ value: String) { lock.withLock { stored.append(value) } }
+    var authenticator: ManagementAuthenticator {
+        ManagementAuthenticator { reason in
+            self.append(reason)
+            return ManagementAuthenticator.accepted.confirm(reason: reason)
+        }
     }
 }
 

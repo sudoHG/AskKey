@@ -48,7 +48,7 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
         let b = try mac("B")
         try b.storeIdentity()
         for name in ["SYNTHETIC-OWN", "SYNTHETIC-RECYCLED"] {
-            _ = try b.vault.createTextCredential(.init(name: name, value: "synthetic-value", groupName: "SYNTHETIC-GROUP"), using: .allow)
+            _ = try b.vault.createTextCredential(.init(name: name, value: "synthetic-value", groupName: "SYNTHETIC-GROUP"), using: .accepted)
         }
         try b.recycle("SYNTHETIC-RECYCLED")
         self.b = services(on: b)
@@ -222,7 +222,7 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
     }
 
     /// The person opens the management window on B.
-    func manage() throws { try b.mac.vault.beginManagementSession(using: .allow) }
+    func manage() throws { try b.mac.vault.beginManagementSession(using: .accepted) }
 
     /// The person cancels in the management window.
     func cancel() async throws {

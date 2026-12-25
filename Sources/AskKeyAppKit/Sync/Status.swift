@@ -36,7 +36,7 @@ struct SyncStatus: Equatable, Sendable {
     var newerFormatCount: Int
     /// The records that did not open or verify, but for those the person ignored.
     var setAsideCount: Int
-    /// The records that stay staged because the chain may still explain them.
+    /// The records that stay staged because the chain may still explain them, and are not set aside.
     var undecidedCount: Int
     /// The records whose apply has failed so often that nothing waits for them any more, by name.
     var failing: [String]
@@ -48,6 +48,8 @@ struct SyncStatus: Equatable, Sendable {
     var unreadableHeads: [SyncDigest]
     /// The items with a version held here whose row does not open, which the person can decide only once it is held anew.
     var unreadableHolds: [SyncID]
+    /// The departures whose Credentials to Change do not open. The list says so too, also without a library.
+    var unreadableDepartureCount: Int
     /// The Keychain counter mark does not open, so this Mac sends nothing until its identity is reset.
     var isCounterMarkRefused: Bool
     /// The last items could not be applied, or not to their end: the storage failed.

@@ -443,7 +443,7 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
         for version in [gone, covering, settled, cleanup] { insert(try await a.sealed(version)) }
         try await b.coordinator.refresh()
         try b.edit(edited.itemID, "SYNTHETIC-edited", "synthetic-local")
-        _ = try b.vault.createTextCredential(.init(name: "SYNTHETIC-LOCAL", value: "synthetic"), using: .allow)
+        _ = try b.vault.createTextCredential(.init(name: "SYNTHETIC-LOCAL", value: "synthetic"), using: .accepted)
         let built = try b.vault.buildSyncVersions(try await b.buildContext).map { try $0.version() }
         XCTAssertEqual(built.count, 2)
         _ = try b.damage(damaged.itemID)

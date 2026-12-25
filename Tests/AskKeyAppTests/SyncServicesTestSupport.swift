@@ -168,7 +168,7 @@ final class SyncServicesMac {
         body?(mac.transport)
     }
 
-    func erase() throws { try mac.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow) }
+    func erase() throws { try mac.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .accepted) }
 }
 
 extension SyncSchedule {

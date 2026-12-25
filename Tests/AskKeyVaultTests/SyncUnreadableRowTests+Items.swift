@@ -51,10 +51,11 @@ extension SyncUnreadableRowTests {
             let holds = try library.vault.syncHolds()
             XCTAssertEqual(holds.map(\.digest), [branch.digest])
             try breakRow(library, "sync_held", "digest", branch.digest.rawValue)
-            XCTAssertEqual(try library.vault.syncHolds(), [])
+            XCTAssertEqual(try library.vault.syncHolds(), SyncDecisionList(missingCount: 1))
             if arrives { try receive(library, macs, arrival(branch)) }
             try withdraw(library, macs)
             XCTAssertEqual(try library.vault.syncHolds(), holds)
+            XCTAssertEqual(try withdraw(library, macs), [], "a held row that opens is not written again")
             try library.vault.decideSyncHold(try XCTUnwrap(holds.first), choice: .discard, renameSuffix: { "\($0)" }, using: .allow)
             // Decided, it is not asked about again.
             try withdraw(library, macs)

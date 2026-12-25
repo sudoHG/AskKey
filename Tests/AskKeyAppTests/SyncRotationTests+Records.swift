@@ -62,7 +62,7 @@ extension SyncRotationTests {
                 self.insert(try await a.item(item, [(a, 2)], name, epoch: 2))
             }),
             Trace(name: "a version built here", before: { _, b, _ in
-                _ = try b.vault.createTextCredential(.init(name: name, value: "synthetic-local"), using: .allow)
+                _ = try b.vault.createTextCredential(.init(name: name, value: "synthetic-local"), using: .accepted)
                 _ = try b.vault.buildSyncVersions(try await b.buildContext)
                 XCTAssertEqual(try b.vault.syncBuiltVersions().map(\.epoch), [1])
             }),
@@ -164,7 +164,7 @@ extension SyncRotationTests {
                 XCTAssertEqual(inUse, [1, 2], "decided first: \(decidesFirst)")
                 if decides {
                     let hold = try XCTUnwrap(b.vault.syncHolds().first)
-                    try b.vault.decideSyncHold(hold, choice: .discard, renameSuffix: { "\($0)" }, using: .allow)
+                    try b.vault.decideSyncHold(hold, choice: .discard, renameSuffix: { "\($0)" }, using: .accepted)
                 } else {
                     insert(try await a.item(item, [(a, 1)], "SYNTHETIC-ONE", epoch: 2))
                 }
@@ -198,8 +198,8 @@ extension SyncRotationTests {
         try await b.coordinator.refresh()
         for name in ["deleted", "unsent"] {
             let id = try XCTUnwrap(b.credentialID(Mac.id(name))), store = try b.vault.store
-            if name == "unsent" { try b.vault.deleteTextCredential(id: id, expectedTag: XCTUnwrap(store.credentialRowTag(id: id)), using: .allow) }
-            try b.vault.permanentlyDeleteRecycledTextCredential(id: id, expectedTag: XCTUnwrap(store.credentialRowTag(id: id)), using: .allow)
+            if name == "unsent" { try b.vault.deleteTextCredential(id: id, expectedTag: XCTUnwrap(store.credentialRowTag(id: id)), using: .accepted) }
+            try b.vault.permanentlyDeleteRecycledTextCredential(id: id, expectedTag: XCTUnwrap(store.credentialRowTag(id: id)), using: .accepted)
         }
         XCTAssertEqual(try b.credentials.count, 3)
 

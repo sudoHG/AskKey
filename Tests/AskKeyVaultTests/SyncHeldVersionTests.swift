@@ -258,7 +258,7 @@ final class SyncHeldVersionTests: SyncConflictTestCase {
         try await macs.remove("B", by: "A")
         XCTAssertEqual(try receive(library, macs, keptHeld, droppedHeld), [.held, .held])
         let waiting = try library.vault.syncHolds()
-        XCTAssertEqual(waiting.map(\.isReady), [false, false])
+        XCTAssertEqual(waiting.map(\.waitsFor), [.original, .original])
         XCTAssertThrowsError(try decide(library, try XCTUnwrap(waiting.first), .keep)) {
             XCTAssertEqual($0 as? SyncResolutionError, .notReady)
         }

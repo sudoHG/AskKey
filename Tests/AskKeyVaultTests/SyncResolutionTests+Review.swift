@@ -34,7 +34,7 @@ extension SyncResolutionTests {
             XCTAssertEqual(try receive(library, macs, second), [.conflict])
             try resolve(library, try conflict(library, source: first.version.itemID.rawValue), .keepThisMacs)
             let waiting = try conflict(library, source: second.version.itemID.rawValue)
-            XCTAssertFalse(waiting.isReady, "the first resolution is unsent")
+            XCTAssertEqual(waiting.waitsFor, .send, "the first resolution is unsent")
             XCTAssertThrowsError(try resolve(library, waiting, .keepTheOthers)) {
                 XCTAssertEqual($0 as? SyncResolutionError, .notReady)
             }

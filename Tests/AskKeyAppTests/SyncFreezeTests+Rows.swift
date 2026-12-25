@@ -206,7 +206,7 @@ extension SyncFreezeTests {
         try b.write(#"UPDATE "sync_held" SET "sealed" = x'00'"#)
         var unreadable = try await b.coordinator.status.unreadableHolds
         XCTAssertEqual(unreadable, [item])
-        XCTAssertEqual(try b.vault.syncHolds(), [])
+        XCTAssertEqual(try b.vault.syncHolds(), SyncDecisionList(missingCount: 1))
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, hidden"])
         try await b.coordinator.refresh()
         unreadable = try await b.coordinator.status.unreadableHolds

@@ -56,7 +56,7 @@ final class SyncSignatureAuthorizationTests: SyncCoordinatorTestCase {
         let grant = try await a.grant(.leave(.leaveSync))
         a.vault.endManagementSession()
         assert(false, await sign(a, grant), "the session ended")
-        try a.vault.beginManagementSession(using: .allow)
+        try a.vault.beginManagementSession(using: .accepted)
         assert(false, await sign(a, grant), "another session is not the one it was given in")
     }
 
@@ -107,7 +107,7 @@ final class SyncSignatureAuthorizationTests: SyncCoordinatorTestCase {
         await assertThrows(VaultError.managementAuthenticationRequired) {
             try await grant(authorization {
                 a.vault.endManagementSession()
-                try? a.vault.beginManagementSession(using: .allow)
+                try? a.vault.beginManagementSession(using: .accepted)
                 return .authenticated(.allow)
             })
         }

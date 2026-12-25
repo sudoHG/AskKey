@@ -32,7 +32,7 @@ extension SyncFreezeTests {
             try c.set("SYNTHETIC-HIDE", .hidden)
             try c.delete("SYNTHETIC-GONE")
             try c.create("SYNTHETIC-OWN", permission: .allowed)
-            try c.vault.createCredentialGroup("SYNTHETIC-GROUP", using: .allow)
+            try c.vault.createCredentialGroup("SYNTHETIC-GROUP", using: .accepted)
             try c.change("SYNTHETIC-BIN", to: "synthetic-second")
             try c.recycle("SYNTHETIC-BIN")
             try c.change("SYNTHETIC-SOLVED", to: "synthetic-second")

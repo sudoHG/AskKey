@@ -117,12 +117,12 @@ final class SyncFreezeTests: SyncCoordinatorTestCase {
         // No thaw comes any more, so the person's own choice counts from here on.
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, ask"])
         let id = try XCTUnwrap(b.credentialID(Mac.id("item"))), tag = try XCTUnwrap(b.vault.store.credentialRowTag(id: id))
-        try b.vault.updateCredentialPermission(id: id, expectedTag: tag, permission: .allowed, using: .allow)
+        try b.vault.updateCredentialPermission(id: id, expectedTag: tag, permission: .allowed, using: .accepted)
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, allowed"])
         // Nor does Use Allow from other Macs bring the freeze back, in either direction.
         try b.vault.turnOffSyncAllowRemote(libraryID: Mac.libraryID)
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, allowed"])
-        try b.vault.turnOnSyncAllowRemote(libraryID: Mac.libraryID, using: .allow)
+        try b.vault.turnOnSyncAllowRemote(libraryID: Mac.libraryID, using: .accepted)
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, allowed"])
     }
 
@@ -276,7 +276,7 @@ final class SyncFreezeTests: SyncCoordinatorTestCase {
             insert(try await a.head(at: 1, digest: Mac.digest("other")))
             try await b.coordinator.refresh()
             XCTAssertEqual(try b.credentials, [])
-            _ = try b.vault.createTextCredential(.init(name: "SYNTHETIC-NEW", value: "synthetic", permission: .allowed), using: .allow)
+            _ = try b.vault.createTextCredential(.init(name: "SYNTHETIC-NEW", value: "synthetic", permission: .allowed), using: .accepted)
             XCTAssertEqual(try b.credentials, ["SYNTHETIC-NEW = synthetic, " + (usesRemote ? "ask" : "allowed")])
             insert(try await a.head())
             try await b.coordinator.refresh()
@@ -292,8 +292,8 @@ final class SyncFreezeTests: SyncCoordinatorTestCase {
         try await b.coordinator.refresh()
         try b.vault.turnOffSyncAllowRemote(libraryID: Mac.libraryID)
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, ask"], "the Mac keeps what it had")
-        try b.vault.turnOnSyncAllowRemote(libraryID: Mac.libraryID, using: .allow)
-        _ = try b.vault.createTextCredential(.init(name: "SYNTHETIC-NEW", value: "synthetic", permission: .allowed), using: .allow)
+        try b.vault.turnOnSyncAllowRemote(libraryID: Mac.libraryID, using: .accepted)
+        _ = try b.vault.createTextCredential(.init(name: "SYNTHETIC-NEW", value: "synthetic", permission: .allowed), using: .accepted)
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-NEW = synthetic, ask", "SYNTHETIC-ONE = synthetic-value, ask"])
         try await b.coordinator.refresh()
         try await assertFreeze(.differs, on: b)
@@ -324,7 +324,7 @@ final class SyncFreezeTests: SyncCoordinatorTestCase {
         XCTAssertEqual(pass.chain.tip.kind, .rotate)
         XCTAssertTrue(pass.allowsBuilding, "the build itself says what may go out")
         let two = try XCTUnwrap(b.credentialID(Mac.id("two"))), tag = try XCTUnwrap(b.vault.store.credentialRowTag(id: two))
-        try b.vault.updateCredentialPermission(id: two, expectedTag: tag, permission: .hidden, using: .allow)
+        try b.vault.updateCredentialPermission(id: two, expectedTag: tag, permission: .hidden, using: .accepted)
         let counters = await b.coordinator.counters
         let context = SyncBuildContext(
             permit: SyncPermit(try b.vault.deviceAccess.permit(), libraryID: Mac.libraryID, userRecordName: Mac.account),

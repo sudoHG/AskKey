@@ -25,6 +25,11 @@ package struct SyncCollision: Equatable, Sendable {
     package let credentialID: String?
     /// The Mac that wrote the arrival.
     package let otherWriter: DeviceID
+    /// What that Mac is called; nil if this Mac never read it.
+    package let macName: String?
+    /// The held version of the item that stands here, which comes first; nil when the collision can be decided.
+    package let waitsFor: SyncDecisionWait?
+    package var isReady: Bool { waitsFor == nil }
 }
 
 /// Each choice needs the management session and fresh system authentication and is written with its version's
@@ -32,14 +37,21 @@ package struct SyncCollision: Equatable, Sendable {
 /// ignored. The intent builds on the pointwise maximum of the held version and this Mac's own, so its version,
 /// with a fresh entry, covers the held one everywhere, as a hold's Keep or Discard does.
 extension Vault {
-    package func syncCollisions() throws -> [SyncCollision] {
+    package func syncCollisions() throws -> SyncDecisionList<SyncCollision> {
         try store.readSyncTables { tables in
-            try tables.collisionArrivals().compactMap { item in
-                guard case .credential(let credential)? = try? SyncItemContent(item.version) else { return nil }
-                return SyncCollision(itemID: item.version.itemID, digest: item.version.digest, name: credential.name,
-                                     credentialID: try tables.itemRecord(item.version.itemID)?.credentialID,
-                                     otherWriter: item.version.writerDevice)
+            let macs = try tables.memberList()
+            var collisions = SyncDecisionList<SyncCollision>(missingCount: try tables.unreadableHeldCount(reason: .collision))
+            for version in try tables.collisionArrivals().map(\.version) {
+                guard case .credential(let credential)? = try? SyncItemContent(version) else { continue }
+                try collisions.add(tables) {
+                    let record = try tables.itemRecord(version.itemID)
+                    return SyncCollision(itemID: version.itemID, digest: version.digest, name: credential.name,
+                                         credentialID: record?.credentialID, otherWriter: version.writerDevice,
+                                         macName: macs.name(of: version.writerAdmission),
+                                         waitsFor: try record.flatMap { try tables.withdrawalWait(on: $0) })
+                }
             }
+            return collisions
         }
     }
 
@@ -119,9 +131,9 @@ extension VaultStore {
         guard let arriving, var row = rows.other else {
             // Discard, with a hold's semantics and implementation (`HeldDiscard.swift`). The row takes back the kept
             // version's recycle state and expiry, with what stays open (Astra R1-2, Fable R1-9).
-            let own = try syncDiscardContent(tables, record)
-            if let id, let own { try writeLimits(tables, id, of: own, original: record, now: rows.now) }
-            try publishDiscard(tables, record: &record, base: base, own: own)
+            let discard = try syncDiscard(tables, of: held.version, on: record)
+            if let id, let own = discard.object { try writeLimits(tables, id, of: own, original: record, now: rows.now) }
+            try publishDiscard(tables, record: &record, base: base, discard)
             return changed
         }
         // Rename or Keep Both: the held version applies here under its new name, as Keep the Other's would.

@@ -57,7 +57,7 @@ extension SyncFreezeTests {
         for _ in 0..<10 {
             guard let hold = try mac.vault.syncHolds().first(where: \.isReady) else { break }
             try mac.vault.decideSyncHold(hold, choice: hold.choices.contains(choice) ? choice : .discard,
-                                         renameSuffix: { "(copy \($0))" }, using: .allow)
+                                         renameSuffix: { "(copy \($0))" }, using: .accepted)
             try await mac.sync()
         }
         XCTAssertEqual(try mac.vault.syncHolds(), [])
@@ -116,6 +116,8 @@ extension SyncFreezeTests {
             let holds = try c.vault.syncHolds()
             XCTAssertEqual(Set(holds.map(\.itemID)), [Mac.id("NEW"), Mac.id("SIDE"), Mac.id("branch"), Mac.id("clash")], what)
             XCTAssertEqual(holds.filter(\.isWithdrawn).map(\.itemID), [Mac.id("NEW")], what)
+            XCTAssertEqual(holds.map(\.macName), holds.map { _ in writer.name }, "\(what): also of a Mac that only the branch left had")
+            XCTAssertEqual(holds.map(\.wasRemoved), holds.map { _ in isRemoved }, what)
             XCTAssertEqual(try c.credentials, [
                 "SYNTHETIC-NEW = synthetic-value, hidden", "SYNTHETIC-ORIGIN = synthetic-value, ask",
                 "SYNTHETIC-OVER = synthetic-own, ask", "SYNTHETIC-SIDE = synthetic-own, ask", "SYNTHETIC-TAKEN = synthetic-value, ask"
@@ -132,7 +134,7 @@ extension SyncFreezeTests {
             // under an epoch of the branch left, and only the person can let C save over it.
             XCTAssertEqual(try c.setAside, isRemoved ? [SyncRecordName.item(Mac.id("clash")).text] : [], what)
             if isRemoved {
-                try c.vault.ignoreSyncSetAsideRecords(using: .allow)
+                try c.vault.ignoreSyncSetAsideRecords(using: .accepted)
                 try await c.sync()
             }
             try await a.coordinator.refresh()
@@ -213,7 +215,7 @@ extension SyncFreezeTests {
         let holds = try c.vault.syncHolds()
         XCTAssertEqual(holds.map(\.itemID), [Mac.id("item")])
         try c.write(#"UPDATE "sync_held" SET "sealed" = x'00'"#)
-        XCTAssertEqual(try c.vault.syncHolds(), [])
+        XCTAssertEqual(try c.vault.syncHolds(), SyncDecisionList(missingCount: 1))
         try await c.coordinator.refresh()
         XCTAssertEqual(try c.vault.syncHolds().map(\.digest), holds.map(\.digest))
         XCTAssertEqual(try c.credentials, ["SYNTHETIC-ONE = synthetic-value, hidden"])

@@ -133,6 +133,25 @@ final class ManagementAuthenticationProcessTests: AskKeyAppTestCase {
         }
     }
 
+    /// The reasons of sync are lowercase in English, because the prompt puts them after "Ask Key is trying to".
+    func testPackagedSubprocessAcceptsAndDescribesTheReasonsOfSync() throws {
+        let reasons: [(ManagementAuthenticationAction, String, String)] = [
+            (.resolveSyncConflict, "resolve a sync conflict", "处理同步冲突"),
+            (.ignoreSyncRecords, "ignore records that couldn't be opened", "忽略无法打开的记录"),
+            (.chooseMacList, "choose the Mac list", "选择 Mac 列表"),
+            (.useSyncedAllow, "use Allow from other Macs", "采用其他 Mac 上的“允许”"),
+        ]
+        for (action, english, chinese) in reasons {
+            XCTAssertTrue(ManagementAuthenticationSubprocess.accepts(reasonKey: action.reasonKey, argumentCount: 0))
+            for (language, expected) in [("en", english), ("zh-Hans", chinese)] {
+                XCTAssertNotNil(AppLanguage.table(language: language)[action.reasonKey], "\(language): \(english)")
+                let shown = try describePackagedAuthentication(
+                    presentation: ManagementAuthenticationPresentation(reasonKey: action.reasonKey, language: language))
+                XCTAssertEqual(shown.reason, expected)
+            }
+        }
+    }
+
     func testAuthenticationArgumentsRejectUnknownDuplicateAndMixedModes() {
         let presentation = ManagementAuthenticationPresentation(
             reasonKey: CredentialManagementCopy.manageReason,

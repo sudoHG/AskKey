@@ -269,7 +269,7 @@ extension SyncPipelineTests {
         insert(try await c.item(id, [(a, 4), (c, 2)], "SYNTHETIC-ONE", "synthetic-c"))
         try await b.coordinator.refresh()
         let credential = try XCTUnwrap(b.credentialID(id)), tag = try XCTUnwrap(b.vault.store.credentialRowTag(id: credential))
-        try b.vault.updateCredentialPermission(id: credential, expectedTag: tag, permission: .hidden, using: .allow)
+        try b.vault.updateCredentialPermission(id: credential, expectedTag: tag, permission: .hidden, using: .accepted)
         insert(try await a.item(id, [(a, 5), (c, 2)], "SYNTHETIC-ONE", "synthetic-covering"))
         // Incomplete, so that it builds no branch yet.
         b.transport.failNext(.fetch, with: .other, after: 1)

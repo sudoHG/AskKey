@@ -51,11 +51,11 @@ extension SyncResolutionTests {
             XCTAssertEqual(try receive(library, macs, renamed), [.collision])
             if isHeld {
                 let hold = try XCTUnwrap(try library.vault.syncHolds().first)
-                XCTAssertFalse(hold.isReady, "the collision comes first")
+                XCTAssertEqual(hold.waitsFor, .collision)
                 XCTAssertThrowsError(try keep(library, hold)) { XCTAssertEqual($0 as? SyncResolutionError, .notReady) }
             } else {
                 let shown = try conflict(library)
-                XCTAssertFalse(shown.isReady, "the collision comes first")
+                XCTAssertEqual(shown.waitsFor, .collision)
                 XCTAssertThrowsError(try resolve(library, shown, .keepTheOthers)) {
                     XCTAssertEqual($0 as? SyncResolutionError, .notReady)
                 }

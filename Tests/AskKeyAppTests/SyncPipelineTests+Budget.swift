@@ -69,7 +69,7 @@ extension SyncPipelineTests {
     // MARK: The chain
 
     /// Statements a member signed that name a predecessor nobody ever gets.
-    private func strays(_ count: Int, by mac: Mac) async throws -> [SyncFetchedRecord] {
+    func strays(_ count: Int, by mac: Mac) async throws -> [SyncFetchedRecord] {
         let key = SyncKeys.membershipRecordKey(membershipKey: try await mac.pass.keyring.membershipKey, libraryID: Mac.libraryID)
         var records = [SyncFetchedRecord]()
         for index in 0..<count {

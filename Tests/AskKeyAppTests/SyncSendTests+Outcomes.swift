@@ -30,7 +30,7 @@ extension SyncSendTests {
         for (index, error) in errors.enumerated() {
             try a.create("SYNTHETIC-\(index)")
             try a.create("SYNTHETIC-LARGE \(index)", large())
-            try a.vault.createCredentialGroup("SYNTHETIC-GROUP \(index)", using: .allow)
+            try a.vault.createCredentialGroup("SYNTHETIC-GROUP \(index)", using: .accepted)
             log.clear()
             a.transport.failNext(.send, with: error)
             try await a.send()
@@ -174,7 +174,7 @@ extension SyncSendTests {
                 broken.body = Data(count: 64)
                 insert(broken)
                 try await a.coordinator.refresh()
-                XCTAssertEqual(try a.vault.ignoreSyncSetAsideRecords(using: .allow), [name.text])
+                XCTAssertEqual(try a.vault.ignoreSyncSetAsideRecords(using: .accepted), [name.text])
             }
             if !isTold { server.withhold(from: "A") { $0 == name.text } }
             server.deleteRecord(named: name.text, in: Mac.libraryID)

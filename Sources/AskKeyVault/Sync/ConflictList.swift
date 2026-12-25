@@ -34,20 +34,28 @@ package struct SyncConflict: Equatable, Sendable {
     package let kind: Kind
     /// Shown here alone: this Mac's side is over the writer's cap or refused by a reader.
     package let isLocalOnly: Bool
+    /// What the credential is called: here, or else on the other side.
+    package let name: String?
     /// The Mac whose version meets this Mac's.
     package let otherWriter: DeviceID
-    /// False until a build carries this Mac's unsent side onto a branch (or finds it local-only), while an
-    /// earlier resolution of the same original is unsent, while a name collision of the original is open, which is
-    /// decided first, for an arrived branch while a conflict on the original is open, which is decided first too, and
-    /// for a branch Keep released until its republished version is confirmed.
-    package let isReady: Bool
+    /// What that Mac is called; nil if this Mac never read it.
+    package let macName: String?
+    /// Until a build carries this Mac's unsent side onto a branch (or finds it local-only), while an earlier resolution of
+    /// the same original is unsent, while a name collision of the original is open, which is decided first, for an arrived
+    /// branch while a conflict on the original is open, which is decided first too, and for a branch Keep released until
+    /// its republished version is confirmed. Without a library nothing is built or confirmed, so none of these waits for
+    /// that. Nil when the conflict can be decided.
+    package let waitsFor: SyncDecisionWait?
+    package var isReady: Bool { waitsFor == nil }
+    /// False for a side that no other Mac can hold: one shown here alone, or an unsent one without a library.
+    package let offersKeepBoth: Bool
     /// What the person decides on: both displayed sides and this Mac's unsent change, if any. A choice passes it
     /// back, and is refused if it changed (Astra R1-7).
     package let token: Data
 
     package var choices: [SyncResolutionChoice] {
         switch kind {
-        case .edit: isLocalOnly ? [.keepThisMacs, .keepTheOthers] : [.keepThisMacs, .keepTheOthers, .keepBoth]
+        case .edit: offersKeepBoth ? [.keepThisMacs, .keepTheOthers, .keepBoth] : [.keepThisMacs, .keepTheOthers]
         case .deletedThere, .deletedHere: [.keepTheEdit, .acceptTheDeletion]
         }
     }
@@ -71,7 +79,11 @@ struct SyncConflictSides: Equatable {
     let resolves: [SyncDigest]?
     let isLocalOnly: Bool
     var isReady: Bool
+    var waitsFor: SyncDecisionWait?
+    var offersKeepBoth = true
     var token = Data()
+    var name: String?
+    var macName: String?
 
     /// This Mac's side is a deletion: a pending one, or its own version a tombstone. Nil derives it from `mine`.
     var mineDeleted: Bool?
@@ -80,8 +92,8 @@ struct SyncConflictSides: Equatable {
         let deletedHere: Bool = mineDeleted ?? (mine == nil)
         let kind: SyncConflict.Kind = theirs == nil ? .deletedThere : deletedHere ? .deletedHere : .edit
         return SyncConflict(itemID: record.itemID, credentialID: record.credentialID, source: source, kind: kind,
-                            isLocalOnly: isLocalOnly, otherWriter: otherVersion.writerDevice, isReady: isReady,
-                            token: token)
+                            isLocalOnly: isLocalOnly, name: name, otherWriter: otherVersion.writerDevice, macName: macName,
+                            waitsFor: waitsFor, offersKeepBoth: offersKeepBoth, token: token)
     }
 
     /// The pointwise maximum of both sides: a resolution's base, which its build raises by a fresh entry.
@@ -98,16 +110,28 @@ struct SyncConflictSides: Equatable {
 }
 
 extension SyncTables {
-    /// Every open conflict on a credential item, by item and then source.
-    func conflictSides() throws -> [SyncConflictSides] {
-        var all: [SyncConflictSides] = []
-        for record in try itemRecords(kind: .credential) {
-            var sources: [Data] = try (record.payload.conflicts ?? []).map { try $0.version().digest.rawValue }
-            for branch in try branchRecords(origin: record.itemID)
-            where branch.payload.closed != true && branch.payload.withdrawn != true && branch.payload.createdHere != true {
-                sources.append(branch.itemID.rawValue)
+    /// Every open conflict on a credential item, by item and then source. A credential's own row that does not open may
+    /// hold one, so it counts as missing. A branch counts, whether its own row or the one of what was built for it does not
+    /// open, only while the credential's `conflict` reason names it: that one is open.
+    func conflictSides() throws -> SyncDecisionList<SyncConflictSides> {
+        let records = try scannedRecords(kind: .credential), stored = try scannedRecords(kind: .branch)
+        var branches: [SyncID: [SyncID]] = [:]
+        var lost = Set(stored.refused.compactMap { $0.itemID?.rawValue })
+        for branch in stored.readable
+        where branch.payload.closed != true && branch.payload.withdrawn != true && branch.payload.createdHere != true {
+            guard let origin = try ifReadable({ try branchOrigin(branch) }) else {
+                lost.insert(branch.itemID.rawValue)
+                continue
             }
-            all += try sources.compactMap { try conflictSides(record, source: $0) }
+            if let origin { branches[origin, default: []].append(branch.itemID) }
+        }
+        var all = SyncDecisionList<SyncConflictSides>(missingCount: records.refused.count)
+        for record in records.readable {
+            var sources: [Data] = try (record.payload.conflicts ?? []).map { try $0.version().digest.rawValue }
+            sources += (branches[record.itemID] ?? []).map(\.rawValue)
+            for source in sources { try all.add(self) { try conflictSides(record, source: source) } }
+            let reasons = (record.payload.permission?.reasons ?? []).filter { $0.kind == .conflict }
+            for reason in reasons where lost.contains(reason.source) { all.addMissing() }
         }
         return all
     }
@@ -125,14 +149,18 @@ extension SyncTables {
             let tombstone: Bool = try ownVersion(record)?.contentFormat == SyncItemVersion.tombstoneFormat
             sides.mineDeleted = pending.map { $0.action == .delete } ?? tombstone
         }
-        if pending?.resolves != nil { sides.isReady = false }
+        let alone = try !isBound()
+        if pending?.resolves != nil, !alone { sides.isReady = false }
         // A collision's choice would replace the resolution this one records, so the collision is decided first (#467
         // Astra R2-1).
-        if sides.resolves != nil, try !collisions(on: record.itemID).isEmpty { sides.isReady = false }
-        if sides.branch != nil, sides.resolves != nil, record.payload.ownBranch != sides.branch?.rawValue,
-           !(record.payload.conflicts ?? []).isEmpty {
+        if try (sides.resolves != nil || alone && !sides.isLocalOnly) && !collisions(on: record.itemID).isEmpty {
             sides.isReady = false
         }
+        let isBehindConflict: Bool = sides.branch != nil && sides.resolves != nil
+            && record.payload.ownBranch != sides.branch?.rawValue && !(record.payload.conflicts ?? []).isEmpty
+        if isBehindConflict { sides.isReady = false }
+        if !sides.isReady { sides.waitsFor = try decisionWait(on: record, besidesConflict: isBehindConflict) }
+        sides.offersKeepBoth = !sides.isLocalOnly && (sides.resolves != nil || !alone)
         var hasher = SHA256()
         hasher.update(data: sides.otherVersion.digest.rawValue)
         hasher.update(data: try ownVersion(record)?.digest.rawValue ?? Data(count: SyncDigest.byteCount))
@@ -147,23 +175,27 @@ extension SyncTables {
     /// version it applied.
     private func bareSides(_ record: SyncItemRecord, source: Data) throws -> SyncConflictSides? {
         let mine = try ownContent(record)
+        // Without a library nothing is built, sent or confirmed any more, so no decision waits for that (`isBound`).
+        let alone = try !isBound()
         if let branchID = SyncID(rawValue: source), let branch = try itemRecord(branchID), branch.kind == .branch,
            branch.payload.closed != true, branch.payload.withdrawn != true, branch.payload.createdHere != true,
            try branchOrigin(branch) == record.itemID,
            let stored = try branch.payload.applied ?? keptBranchVersion(branchID) {
             let other = try stored.version()
-            let own = try ownVersion(record)
+            let own = try branchCounterpart(of: record)
             // A withdrawn version is not this Mac's side until its hold is decided ("held first"), and a branch
             // Keep released not until its republished version is confirmed (`SyncRecordPayload.republishing`).
-            let ready: Bool = try branch.payload.republishing != true && own.map { try !isUndecidedHeld($0) } ?? false
+            let ready: Bool = try (alone || branch.payload.republishing != true) && own != nil
+                && ownVersion(record).map { try !isUndecidedHeld($0) } ?? true
             // A pending covering version's base joins this Mac's side, so a resolution covers it too (Astra R2-3).
-            var mineVector = own?.vector
+            var mineVector = try own?.vector()
             if let base = try pendingIntent(record.itemID)?.value.base?.vector() {
                 mineVector = try mineVector.map { try $0.merged(with: base) }
             }
             return SyncConflictSides(record: record, source: source, other: stored, otherVersion: other,
                                      theirs: try Self.credential(other), mine: mine, mineVector: mineVector,
-                                     branch: branchID, resolves: own.map { [$0.digest, other.digest] },
+                                     branch: branchID,
+                                     resolves: own.flatMap { SyncDigest(rawValue: $0.digest) }.map { [$0, other.digest] },
                                      isLocalOnly: false, isReady: ready)
         }
         guard let stored = try record.payload.conflicts?.first(where: { try $0.version().digest.rawValue == source })
@@ -183,12 +215,15 @@ extension SyncTables {
             return sides(vector, branch: branchID, resolves: [other.digest, own.digest])
         }
         let reason = record.payload.permission?.reasons.first { $0.names(.conflict, source: source) }
+        // An unsent side is decided as a local-only one then, once nothing held on the item comes before it.
+        let settlesAlone = try alone && undecidedHeld(on: record.itemID).isEmpty && withdrawalWait(on: record) == nil
         if let intent = try pendingIntent(record.itemID)?.value {
             return sides(try intent.base?.vector(), resolves: nil, localOnly: reason?.isLocalOnly == true,
-                         ready: reason?.isLocalOnly == true)
+                         ready: reason?.isLocalOnly == true || settlesAlone)
         }
-        guard try builtVersion(record.itemID) == nil, let applied = try record.payload.applied?.version() else {
-            return sides(nil, resolves: nil, ready: false)
+        let built = try builtVersion(record.itemID)?.value.version()
+        guard built == nil, let applied = try record.payload.applied?.version() else {
+            return sides(alone ? built?.vector : nil, resolves: nil, ready: settlesAlone)
         }
         return sides(applied.vector, resolves: [other.digest, applied.digest], ready: try !isUndecidedHeld(applied))
     }
@@ -212,7 +247,16 @@ extension SyncTables {
 
 extension Vault {
     /// The open conflicts on credentials, for the person to decide.
-    package func syncConflicts() throws -> [SyncConflict] {
-        try store.readSyncTables { try $0.conflictSides().map(\.conflict) }
+    package func syncConflicts() throws -> SyncDecisionList<SyncConflict> {
+        let store = try store
+        return try store.readSyncTables { tables in
+            let open = try tables.conflictSides(), macs = try tables.memberList()
+            return SyncDecisionList(try open.map { sides in
+                var sides = sides
+                sides.name = try sides.mine?.name ?? sides.theirs?.name ?? store.syncName(tables, sides.record)
+                sides.macName = macs.name(of: sides.otherVersion.writerAdmission)
+                return sides.conflict
+            }, missingCount: open.missingCount)
+        }
     }
 }

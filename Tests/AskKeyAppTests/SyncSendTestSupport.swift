@@ -103,7 +103,7 @@ extension SyncTestMac {
     @discardableResult
     func create(_ name: String, _ value: String = "synthetic-value", permission: CredentialPermission = .ask,
                 group: String? = nil) throws -> SyncID {
-        let id = try vault.createTextCredential(.init(name: name, value: value, groupName: group, permission: permission), using: .allow).id
+        let id = try vault.createTextCredential(.init(name: name, value: value, groupName: group, permission: permission), using: .accepted).id
         return try XCTUnwrap(itemID(id))
     }
 
@@ -122,36 +122,36 @@ extension SyncTestMac {
         let credential = try credential(name)
         _ = try vault.updateTextCredential(id: credential.id, expectedTag: credential.rowTag,
                                            .init(name: name, value: value, groupName: credential.groupName, permission: credential.permission),
-                                           using: .allow)
+                                           using: .accepted)
     }
 
     func set(_ name: String, _ permission: CredentialPermission) throws {
         let credential = try credential(name)
-        try vault.updateCredentialPermission(id: credential.id, expectedTag: credential.rowTag, permission: permission, using: .allow)
+        try vault.updateCredentialPermission(id: credential.id, expectedTag: credential.rowTag, permission: permission, using: .accepted)
     }
 
     func recycle(_ name: String) throws {
         let credential = try credential(name)
-        try vault.deleteTextCredential(id: credential.id, expectedTag: credential.rowTag, using: .allow)
+        try vault.deleteTextCredential(id: credential.id, expectedTag: credential.rowTag, using: .accepted)
     }
 
     func restore(_ name: String) throws {
         let credential = try credential(name)
-        try vault.restoreRecycledTextCredential(id: credential.id, expectedTag: credential.rowTag, using: .allow)
+        try vault.restoreRecycledTextCredential(id: credential.id, expectedTag: credential.rowTag, using: .accepted)
     }
 
     /// Deletes for good, from the Recycle Bin.
     func delete(_ name: String) throws {
         let credential = try credential(name)
         if credential.deletedAt == nil { try recycle(name) }
-        try vault.permanentlyDeleteRecycledTextCredential(id: credential.id, expectedTag: self.credential(name).rowTag, using: .allow)
+        try vault.permanentlyDeleteRecycledTextCredential(id: credential.id, expectedTag: self.credential(name).rowTag, using: .accepted)
     }
 
     /// Decides the only open conflict, or the one of the credential `name`.
     func decide(_ choice: SyncResolutionChoice, on name: String? = nil) throws {
         let itemID = try name.map(item), conflicts = try vault.syncConflicts().filter { itemID == nil || $0.itemID == itemID }
         XCTAssertEqual(conflicts.count, 1)
-        try vault.resolveSyncConflict(try XCTUnwrap(conflicts.first), choice: choice, renameSuffix: { "(copy \($0))" }, using: .allow)
+        try vault.resolveSyncConflict(try XCTUnwrap(conflicts.first), choice: choice, renameSuffix: { "(copy \($0))" }, using: .accepted)
     }
 
     // MARK: What it says

@@ -70,7 +70,7 @@ extension SyncHeldVersionTests {
         }
         let built = try build(library, macs)
         XCTAssertEqual(Set(built.map(\.itemID)), [item, branch.itemID])
-        XCTAssertFalse(try conflict(library).isReady, "built, not yet confirmed")
+        XCTAssertEqual(try conflict(library).waitsFor, .send, "built, not yet confirmed")
         try confirm(library, built)
         XCTAssertTrue(try conflict(library).isReady)
         try resolve(library, try conflict(library), .keepTheOthers)

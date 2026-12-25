@@ -51,7 +51,7 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
             ("create", { try a.create("SYNTHETIC-TWO") }), ("edit", { try a.change("SYNTHETIC-TWO", to: "synthetic-second") }),
             ("hide", { try a.set("SYNTHETIC-TWO", .hidden) }), ("recycle", { try a.recycle("SYNTHETIC-TWO") }),
             ("restore", { try a.restore("SYNTHETIC-TWO") }), ("delete", { try a.delete("SYNTHETIC-TWO") }),
-            ("group", { try a.vault.createCredentialGroup("SYNTHETIC-GROUP", using: .allow) })
+            ("group", { try a.vault.createCredentialGroup("SYNTHETIC-GROUP", using: .accepted) })
         ]
         for step in steps {
             log.clear()
@@ -79,7 +79,7 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
         try a.change("SYNTHETIC-ONE", to: "synthetic-last")
         try await rest(schedule)
         XCTAssertFalse(try a.isIdle)
-        _ = try a.vault.ignoreSyncSetAsideRecords(using: .allow)
+        _ = try a.vault.ignoreSyncSetAsideRecords(using: .accepted)
         try await until("the change is sent") { try a.isIdle }
         await schedule.stop()
         try await assertSame(macs)
@@ -150,7 +150,7 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
         // The last turn asks for the time once it has found the queue empty and a head that is not due yet.
         a.clock.onNow { [vault = a.vault] in
             guard log.items.count == 1, (try? vault.syncBuiltVersions().isEmpty) == true, once.take() else { return }
-            try? vault.createCredentialGroup("SYNTHETIC-GROUP", using: .allow)
+            try? vault.createCredentialGroup("SYNTHETIC-GROUP", using: .accepted)
             let heard = DispatchSemaphore(value: 0)
             Task.detached {
                 let end = ContinuousClock.now + .seconds(10)

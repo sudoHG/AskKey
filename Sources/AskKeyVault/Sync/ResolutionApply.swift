@@ -42,16 +42,8 @@ extension VaultStore {
             _ = try updateSyncPermission(tables.db, credentialID: id) { $0 = updated }
             changed.append(id)
         }
-        let mineOut = sides.mine.map { mine -> BackupSnapshot.Credential in
-            var object = mine
-            object.permission = state?.publishingOwn(mine.permission, allowRemote: rows.allowRemote) ?? mine.permission
-            return object
-        }
-        let theirsOut = sides.theirs.map { theirs -> BackupSnapshot.Credential in
-            var object = theirs
-            object.permission = state?.publishing(theirs.permission) ?? theirs.permission
-            return object
-        }
+        let mineOut = sides.mine?.keptHere(state, allowRemote: rows.allowRemote)
+        let theirsOut = sides.theirs?.taken(state)
         let resolves = sides.resolves?.map(\.rawValue).sorted { $0.lexicographicallyPrecedes($1) }
         let base = SyncVersionReference(digest: sides.otherVersion.digest, vector: try sides.mergedVector())
 

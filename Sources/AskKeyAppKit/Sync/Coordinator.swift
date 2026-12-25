@@ -136,6 +136,7 @@ actor SyncCoordinator {
                 failing: stored.failures.filter { $0.value >= SyncItemPass.failureLimit }.keys.sorted(),
                 failedOfferCount: report?.failedOffers ?? 0, unreadableItems: stored.unreadableItems,
                 unreadableHeads: stored.unreadableHeads, unreadableHolds: stored.unreadableHolds,
+                unreadableDepartureCount: stored.unreadableDepartureCount,
                 isCounterMarkRefused: report?.isCounterMarkRefused ?? false, isStorageFailing: isStorageFailing,
                 waitingCount: sends.waiting.count, repairCount: repairs.waiting, repeatedRepairCount: repairs.repeated,
                 membersBehind: try pass?.membersBehind(in: vault) ?? [], olderEpochCount: try pass?.olderEpochCount(in: vault) ?? 0,

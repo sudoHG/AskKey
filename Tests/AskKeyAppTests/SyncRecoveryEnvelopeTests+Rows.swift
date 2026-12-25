@@ -11,7 +11,7 @@ extension SyncRecoveryEnvelopeTests {
     /// The person chooses this branch, and then the schedule fetches, which brings the Rotate that the choice owes.
     private func choose(_ statement: SyncStatement, on mac: Mac) async throws {
         let forks = try await mac.coordinator.openForks
-        try await mac.coordinator.choose(try XCTUnwrap(forks.flatMap(\.branches).first { $0.child == statement.digest }), using: .allow)
+        try await mac.coordinator.choose(try XCTUnwrap(forks.flatMap(\.branches).first { $0.child == statement.digest }), using: .accepted)
         try? await mac.coordinator.refresh()
     }
 

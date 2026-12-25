@@ -36,7 +36,7 @@ final class SyncServicesTests: SyncServicesTestCase {
     func testAMacInNoLibraryMakesNoTransport() async throws {
         let b = try alone()
         XCTAssertEqual(SyncServices(vault: b.mac.vault, backend: b.mac.backend) { _ in }.state, .undetermined, "before it was asked")
-        _ = try b.mac.vault.createTextCredential(.init(name: "SYNTHETIC-OWN", value: "synthetic-value"), using: .allow)
+        _ = try b.mac.vault.createTextCredential(.init(name: "SYNTHETIC-OWN", value: "synthetic-value"), using: .accepted)
         try b.mac.recycle("SYNTHETIC-OWN")
         try b.mac.expire("SYNTHETIC-OWN")
         await b.launch()
@@ -67,7 +67,7 @@ final class SyncServicesTests: SyncServicesTestCase {
     func testAMacWithoutAnIdentityAsksCloudKitForNothing() async throws {
         let b = services(on: try mac("B")), backend = b.mac.backend, polls = OSAllocatedUnfairLock(initialState: 0)
         backend.beforeFetch = { polls.withLock { $0 += 1 } }
-        _ = try b.mac.vault.createTextCredential(.init(name: "SYNTHETIC-OWN", value: "synthetic-value"), using: .allow)
+        _ = try b.mac.vault.createTextCredential(.init(name: "SYNTHETIC-OWN", value: "synthetic-value"), using: .accepted)
         try b.mac.recycle("SYNTHETIC-OWN")
         try b.mac.expire("SYNTHETIC-OWN")
         let steps: [(String, () async throws -> Void)] = [

@@ -174,7 +174,7 @@ extension SyncEnrollmentJoinTests {
             let grant = try await b.mac.authorization.grant([founding.operation], in: earlier, reason: "synthetic")
             try await b.sync.found(founding, allowRemote: true, approvedBy: grant)
             try await rest(b, "it has uploaded its credentials")
-            _ = try b.mac.vault.createTextCredential(.init(name: "SYNTHETIC-UNSENT", value: "synthetic-value"), using: .allow)
+            _ = try b.mac.vault.createTextCredential(.init(name: "SYNTHETIC-UNSENT", value: "synthetic-value"), using: .accepted)
             try b.mac.vault.store.writeSyncTables { try $0.endBinding(.removed) }
             b.sync.compare()
             try await until("it has ended") { self.b.state == .ended(.removed) }

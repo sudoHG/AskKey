@@ -231,8 +231,14 @@ struct SyncChainPass: Sendable {
     /// far as a record under `epoch` needs it, so that one which does not open, or whose writer it does not know, will
     /// not later either. An open fork counts against it, because the branch chosen may name other members.
     func isCurrent(afterCompleteFetch isComplete: Bool, for epoch: Int64) -> Bool {
-        isComplete && !needsNewerVersion && missingEnvelopes.isEmpty && !mayStillGrow && damaged.isEmpty && !chain.hasOpenFork
-            && epoch <= Int64(chain.state.newestEpoch)
+        isReadToItsEnd(afterCompleteFetch: isComplete) && !mayStillGrow && epoch <= Int64(chain.state.newestEpoch)
+    }
+
+    /// Whether everything of the chain that the server has and that this Mac can read is read, and nobody has to choose. A
+    /// staged statement whose predecessor is missing does not count, because a removed Mac can save one, and nothing would
+    /// ever end it.
+    func isReadToItsEnd(afterCompleteFetch isComplete: Bool) -> Bool {
+        isComplete && !needsNewerVersion && missingEnvelopes.isEmpty && damaged.isEmpty && !chain.hasOpenFork
     }
 
     /// Whether this Mac may write versions under its newest epoch: it has that epoch's key, and neither a pending Leave

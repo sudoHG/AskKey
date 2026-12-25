@@ -175,7 +175,7 @@ final class SyncMemberNoticeTests: SyncCoordinatorTestCase {
         XCTAssertEqual(try notices(b), ["D joined"])
         try await b.relaunch()
         try b.library.reopen()
-        try b.vault.beginManagementSession(using: .allow)
+        try b.vault.beginManagementSession(using: .accepted)
         try await b.relaunch()
         try await b.coordinator.refresh()
         XCTAssertEqual(try notices(b), ["D joined"], "for good")
@@ -409,7 +409,7 @@ final class SyncMemberNoticeTests: SyncCoordinatorTestCase {
         b.vault.endManagementSession()
         XCTAssertThrowsError(try b.vault.dismissSyncNotice(notice))
         XCTAssertEqual(try notices(b), ["C joined"])
-        try b.vault.beginManagementSession(using: .allow)
+        try b.vault.beginManagementSession(using: .accepted)
         try b.vault.dismissSyncNotice(.ended)
         XCTAssertFalse(try b.vault.syncMembers().isEndDismissed, "the binding stands")
         for _ in 0..<2 { try b.vault.dismissSyncNotice(notice) }

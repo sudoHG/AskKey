@@ -186,7 +186,7 @@ final class SyncEnrollmentMemberTests: SyncEnrollmentMemberTestCase {
         let (a, b) = try await pair(.founder), names = ["SYNTHETIC-A", "SYNTHETIC-ONE", "SYNTHETIC-TWO", "SYNTHETIC-LARGE"]
         for name in names.dropFirst() {
             let value = name == "SYNTHETIC-LARGE" ? large() : "synthetic-value"
-            _ = try a.mac.vault.createTextCredential(.init(name: name, value: value), using: .allow)
+            _ = try a.mac.vault.createTextCredential(.init(name: name, value: value), using: .accepted)
         }
         let result = try await confirm(a, b)
         try await take(a)
@@ -207,7 +207,7 @@ final class SyncEnrollmentMemberTests: SyncEnrollmentMemberTestCase {
     /// the head only for the first try.
     func testALargeUploadThatTimesOutHoldsNothingUp() async throws {
         let (a, b) = try await pair(.founder), hasTimedOut = Flag()
-        _ = try a.mac.vault.createTextCredential(.init(name: "SYNTHETIC-LARGE", value: large()), using: .allow)
+        _ = try a.mac.vault.createTextCredential(.init(name: "SYNTHETIC-LARGE", value: large()), using: .accepted)
         let result = try await confirm(a, b)
         a.log.onSend { batch in
             guard batch.saves.contains(where: { SyncSealing.usesAsset(sealedCount: $0.body.count) }) else { return nil }

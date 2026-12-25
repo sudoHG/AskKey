@@ -48,6 +48,8 @@ extension SyncHeldVersionTests {
                                                        renameSuffix: { "(from A \($0))" }, using: .allow)
             }
             XCTAssertThrowsError(try rename(), label) { XCTAssertEqual($0 as? SyncResolutionError, .notReady) }
+            XCTAssertEqual(try library.vault.syncCollisions().map(\.waitsFor),
+                           [.heldVersion(admission: removed.version.writerAdmission, macName: nil)], label)
             try decide(library, hold, .discard)
             XCTAssertEqual(try value(library, id), "synthetic-a", "\(label): back to its fallback")
             try rename()

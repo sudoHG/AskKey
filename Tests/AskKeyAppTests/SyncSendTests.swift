@@ -48,10 +48,10 @@ final class SyncSendTests: SyncCoordinatorTestCase {
             }
         }
         try a.create("SYNTHETIC-THREE", group: "SYNTHETIC-GROUP")
-        try a.vault.createCredentialGroup("SYNTHETIC-OTHER", using: .allow)
+        try a.vault.createCredentialGroup("SYNTHETIC-OTHER", using: .accepted)
         let both = ["SYNTHETIC-THREE = synthetic-value, ask", "SYNTHETIC-TWO = synthetic-value, hidden"]
         try await assertSame(macs, both + ["group SYNTHETIC-GROUP", "group SYNTHETIC-OTHER"])
-        try b.vault.deleteCredentialGroup("SYNTHETIC-GROUP", using: .allow)
+        try b.vault.deleteCredentialGroup("SYNTHETIC-GROUP", using: .accepted)
         try await assertSame(macs, both + ["group SYNTHETIC-OTHER"])
     }
 
@@ -192,11 +192,11 @@ final class SyncSendTests: SyncCoordinatorTestCase {
     /// Everything goes under epoch 1, two hundred records at a time. The status counts what CloudKit has.
     func testAFoundersUpload() async throws {
         let a = try mac("A"), count = 230
-        try a.vault.createCredentialGroup("SYNTHETIC-GROUP", using: .allow)
+        try a.vault.createCredentialGroup("SYNTHETIC-GROUP", using: .accepted)
         var bindings: [SyncPermissionBinding] = []
         for index in 0..<count {
             let id = try a.vault.createTextCredential(.init(name: "SYNTHETIC-\(index)", value: "synthetic-value", groupName: "SYNTHETIC-GROUP"),
-                                                      using: .allow).id
+                                                      using: .accepted).id
             bindings.append(.init(credentialID: id, itemID: .random(), binding: .local))
         }
         try a.begin()

@@ -44,13 +44,15 @@ extension Vault {
         }
     }
 
-    /// The records set aside, by name: the notice counts those not ignored.
+    /// The records set aside whose marker opens, by name: the notice counts those not ignored.
     package func syncSetAsideRecords() throws -> [SyncSetAsideRecord] {
         try store.readSyncTables { try $0.setAsideRecords() }
     }
 
     /// Ignore…: needs the management session and fresh system authentication. Every record set aside now is
-    /// ignored, so the sends waiting on them may save over them. Returns their names.
+    /// ignored, so the sends waiting on them may save over them. Returns their names. A marker that does not open says no
+    /// more than the name. It gives way to an ignored one without system fields, so the next send reads that record by name
+    /// first, and what is there then needs Ignore… once more.
     @discardableResult
     package func ignoreSyncSetAsideRecords(using authenticator: ManagementAuthenticator) throws -> [String] {
         try requireManagementSession()
@@ -58,7 +60,10 @@ extension Vault {
         _ = try requireKey()
         return try store.writeSyncTables { tables in
             var names: [String] = []
-            for var record in try tables.setAsideRecords() where !record.ignored {
+            for row in try tables.scannedRows(.setAside) {
+                guard let name = String.fromDatabaseValue(row.columns[0]) else { continue }
+                var record = row.opened.flatMap { try? SyncTables.setAside($0) } ?? SyncSetAsideRecord(recordName: name, systemFields: nil)
+                if record.ignored { continue }
                 record.ignored = true
                 try tables.saveSetAside(record)
                 names.append(record.recordName)
@@ -75,7 +80,7 @@ extension SyncTables {
     }
 
     func setAsideRecords() throws -> [SyncSetAsideRecord] {
-        try rows(.setAside).map(Self.setAside)
+        try scannedRows(.setAside).compactMap { $0.opened.flatMap { try? Self.setAside($0) } }
     }
 
     /// Sets `record` aside. The same record again, under the same name with the same system fields, keeps the
@@ -101,7 +106,7 @@ extension SyncTables {
         try delete(.setAside, where: ["record_name": name])
     }
 
-    private static func setAside(_ row: SyncStoredRow) throws -> SyncSetAsideRecord {
+    fileprivate static func setAside(_ row: SyncStoredRow) throws -> SyncSetAsideRecord {
         guard case .string(let name) = row.columns[0].storage,
               let record = try? PropertyListDecoder().decode(SyncSetAsideRecord.self, from: row.payload),
               record.recordName == name else {

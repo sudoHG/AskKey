@@ -38,6 +38,9 @@ final class AppLanguageCatalogTests: AppLanguageExperienceTestSupport {
             ),
             "需要确认后才能继续管理凭证。"
         )
+        let waits = VaultError.credentialSyncDecisionPending.localizedDescription
+        XCTAssertEqual(AppLanguage.table(language: "zh-Hans")[waits], "请先处理此凭证的同步冲突或待定更改。")
+        XCTAssertEqual(AppLanguage.table(language: "en")[waits], waits)
         XCTAssertEqual(
             AppLanguage.localized("System authentication failed.", language: "zh-Hans"),
             "系统验证失败。"

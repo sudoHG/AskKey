@@ -12,7 +12,7 @@ final class SyncFoundingTests: SyncServicesTestCase {
     /// B has credentials of its own, and is in no library.
     func founder() async throws -> SyncServicesMac {
         let b = try alone(), vault = b.mac.vault
-        try vault.createCredentialGroup("SYNTHETIC-EMPTY", using: .allow)
+        try vault.createCredentialGroup("SYNTHETIC-EMPTY", using: .accepted)
         try create("SYNTHETIC-ASK", on: b)
         try create("SYNTHETIC-ALLOW", on: b, permission: .allowed, group: "SYNTHETIC-GROUP")
         try create("SYNTHETIC-RECYCLED", on: b)
@@ -23,7 +23,7 @@ final class SyncFoundingTests: SyncServicesTestCase {
 
     func create(_ name: String, on b: SyncServicesMac, permission: CredentialPermission = .ask, group: String? = nil) throws {
         _ = try b.mac.vault.createTextCredential(
-            .init(name: name, value: "synthetic-value", groupName: group, permission: permission), using: .allow)
+            .init(name: name, value: "synthetic-value", groupName: group, permission: permission), using: .accepted)
     }
 
     func founding(_ b: SyncServicesMac) -> SyncFounding { SyncFounding(libraryID: Mac.libraryID, founder: b.mac.member, userRecordName: Mac.account) }
@@ -49,7 +49,7 @@ final class SyncFoundingTests: SyncServicesTestCase {
     func relaunch(_ b: SyncServicesMac) async throws {
         await b.quit()
         b.mac.vault.endManagementSession()
-        try b.mac.vault.beginManagementSession(using: .allow)
+        try b.mac.vault.beginManagementSession(using: .accepted)
         await b.launch()
     }
 
@@ -271,7 +271,7 @@ final class SyncFoundingTests: SyncServicesTestCase {
         b.mac.vault.endManagementSession()
         await assertThrows(VaultError.managementAuthenticationRequired) { try await self.resume(b) }
         try await assertItWaits(b, "without the management session")
-        try b.mac.vault.beginManagementSession(using: .allow)
+        try b.mac.vault.beginManagementSession(using: .accepted)
         let consents = try await resume(b)
         XCTAssertEqual(consents, 0)
         try await assertItIsFounded(b)
@@ -292,7 +292,7 @@ final class SyncFoundingTests: SyncServicesTestCase {
             XCTFail("it needs the management session")
         } catch {}
         try await assertItWaits(b, "without the management session")
-        try b.mac.vault.beginManagementSession(using: .allow)
+        try b.mac.vault.beginManagementSession(using: .accepted)
         let consents = try await resume(b)
         XCTAssertEqual(consents, 0, "the Found is in CloudKit")
         try await assertItIsFounded(b)
