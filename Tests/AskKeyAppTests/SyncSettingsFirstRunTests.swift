@@ -86,37 +86,111 @@ final class SyncSettingsFirstRunTests: SyncSettingsJoinTestCase {
         }
     }
 
-    /// The page itself scrolls to the group, once that has rows. Without the click it stays at its top.
+    /// The page itself scrolls to the group, once that has rows, or at once for a join that an earlier visit has read. Without
+    /// the click it stays at its top.
     func testSettingsOpensAtTheGroup() async throws {
-        for joins in [false, true] {
-            try await start()
-            // The button is off, so no sheet opens over a window that nobody sees.
-            let other = try startOther()
-            defer { other.finish() }
+        for (joins, isLater) in [(false, false), (true, false), (true, true)] {
+            let name = "joins: \(joins), later: \(isLater)"
+            // Either way no sheet opens over a window that nobody sees: the button is off, or the join has begun.
+            let other: SyncEnrollmentPairing?
+            if isLater { try await beginWaiting(); other = nil } else { try await start(); other = try startOther() }
+            defer { other?.finish() }
             DeviceServicesHost.install(b.devices)
             defer { DeviceServicesHost.install(nil) }
             let model = try XCTUnwrap(VaultViewModel.syncSettingsModel), (page, navigation) = try firstRun()
+            let hasRead = { model.values(in: page.window).state != .undetermined }
+            if isLater {
+                page.window.hasManagementSession = true
+                model.pageOpened(in: page.window)
+                try await until("the earlier visit has read") { hasRead() }
+                model.pageClosed()
+                page.window.hasManagementSession = false
+            }
             if joins { await model.joinFromFirstRun(in: page.window, navigation) } else { page.window.hasManagementSession = true }
-            let content = NSHostingView(rootView: FrozenSettingsPage().environment(page.window))
-            content.sizingOptions = []
-            // Never shown.
-            let offscreen = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 760, height: 500), styleMask: .borderless, backing: .buffered, defer: true)
-            offscreen.isReleasedWhenClosed = false
-            offscreen.contentView = content
-            content.layoutSubtreeIfNeeded()
-            try await until("the page has read") { model.values(in: page.window).state != .undetermined }
+            let (content, offscreen) = hosted(FrozenSettingsPage().environment(page.window))
+            defer { offscreen.contentView = nil }
+            try await until("the page has read") { hasRead() }
             await settle(b)
             content.layoutSubtreeIfNeeded()
-            let scrolled = { Self.scrollViews(in: content).map(\.documentVisibleRect.minY).max() ?? -1 }
             if joins {
-                try await until("the page is at the group") {
-                    content.layoutSubtreeIfNeeded()
-                    return scrolled() > 300
-                }
-            } else { XCTAssertEqual(scrolled(), 0, accuracy: 1) }
-            XCTAssertNil(model.joinValues)
+                try await until("the page is at the group, \(name)") { Self.offset(of: content) > 300 }
+                XCTAssertFalse(model.opensAtGroup)
+            } else { XCTAssertEqual(Self.offset(of: content), 0, accuracy: 1) }
+            XCTAssertNil(model.joinValues, name)
             model.pageClosed()
         }
+    }
+
+    /// A page that closes before the group had rows leaves nothing for the next visit.
+    func testAnotherVisitStaysAtItsTop() async throws {
+        try await start()
+        let other = try startOther(), (page, navigation) = try firstRun()
+        defer { other.finish() }
+        await page.model.joinFromFirstRun(in: page.window, navigation)
+        XCTAssertTrue(page.model.opensAtGroup)
+        page.model.pageOpened(in: page.window)
+        page.model.pageClosed()
+        XCTAssertFalse(page.model.opensAtGroup)
+    }
+
+    /// A new Mac: nobody has opened its library, and the window is there before the device services. The click brings the
+    /// group all the same.
+    func testTheFirstLaunch() async throws {
+        let c = services(on: try mac("C"))
+        c.mac.vault.lock()
+        await c.launch()
+        // Another pairing keeps the button off, so no sheet opens over a window that nobody sees.
+        try c.mac.vault.unlock()
+        try c.mac.vault.beginManagementSession(using: .accepted)
+        let other = try c.devices.beginSyncPairing()
+        defer { other.finish() }
+        c.mac.vault.lock()
+
+        let page = try SyncTestPage(c), window = page.window
+        pages.append(page)
+        (window.isLocked, window.hasManagementSession, window.hasCompletedOnboarding, window.errorMessage) = (true, false, false, nil)
+        XCTAssertEqual(window.onboardingCredentialCount, 0)
+        let (content, offscreen) = hosted(SettingsView().environment(window))
+        defer { offscreen.contentView = nil }
+        func element(_ identifier: String) -> NSObject? {
+            SyncSettingsRenderTests.withAccessibilityElements(of: content, in: offscreen) { elements in
+                elements.first { SyncSettingsRenderTests.accessibility($0, "Identifier") as? String == identifier }
+            }
+        }
+        XCTAssertNotNil(element("welcome-restore-backup"))
+        XCTAssertNil(element("welcome-join-library"), "there are no device services")
+        DeviceServicesHost.install(c.devices)
+        defer { DeviceServicesHost.install(nil) }
+        try await until("the services are there") { element("welcome-join-library") != nil }
+        XCTAssertEqual(c.state, .undetermined)
+
+        try XCTUnwrap(element("welcome-join-library")).perform(NSSelectorFromString("accessibilityPerformPress"))
+        try await until("Settings has the group") { element("settings-sync-intro") != nil }
+        XCTAssertEqual(c.state, .noLibrary)
+        try await until("the page is at the group") { Self.offset(of: content) > 300 }
+        XCTAssertNil(window.errorMessage)
+        let model = try XCTUnwrap(VaultViewModel.syncSettingsModel)
+        XCTAssertTrue(model.wantsToJoin)
+        XCTAssertNil(model.joinValues)
+        model.pageClosed()
+    }
+
+    /// `view` in a window that is never shown.
+    private func hosted(_ view: some View) -> (NSView, NSWindow) {
+        _ = NSApplication.shared
+        let content = NSHostingView(rootView: view)
+        content.sizingOptions = []
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 500), styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = content
+        content.layoutSubtreeIfNeeded()
+        return (content, window)
+    }
+
+    /// How far the page has scrolled.
+    private static func offset(of content: NSView) -> CGFloat {
+        content.layoutSubtreeIfNeeded()
+        return scrollViews(in: content).map(\.documentVisibleRect.minY).max() ?? -1
     }
 
     private static func scrollViews(in view: NSView) -> [NSScrollView] {

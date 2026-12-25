@@ -106,7 +106,7 @@ struct SyncJoinActions {
     /// **Confirm** once more, after a cancelled or failed authentication.
     let confirm: () -> Void
     let setAllowRemote: (Bool) -> Void
-    /// **Merge**, with `usesAllowRemote` as it stands.
+    /// **Merge**, with the plan that is drawn and `usesAllowRemote` as it stands.
     let merge: () -> Void
     /// Ends the pairing.
     let cancel: () -> Void

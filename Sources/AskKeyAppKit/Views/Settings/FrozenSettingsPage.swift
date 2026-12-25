@@ -10,7 +10,6 @@ struct FrozenSettingsPage: View {
     @State private var confirmingReadAuthenticationDisable = false
     @State private var settingsScrollTarget: String?
     @State private var confirmingAccessRecordClear = false
-    @State private var opensAtSync = false
 
     init(
         initialReadAuthenticationConfirmation: Bool = false,
@@ -44,7 +43,7 @@ struct FrozenSettingsPage: View {
                     }
                     .id("settings-sync")
                     // Not before it has rows.
-                    .onAppear { if opensAtSync { (opensAtSync, settingsScrollTarget) = (false, "settings-sync") } }
+                    .onAppear(perform: scrollToSync)
                 }
                 dataSection
             }
@@ -55,9 +54,13 @@ struct FrozenSettingsPage: View {
         .background(Theme.windowBackground)
         .onAppear {
             vault.reloadCredentialAccessRecords()
-            opensAtSync = VaultViewModel.syncSettingsModel?.wantsToJoin == true
         }
         .modifier(SyncSettingsVisit())
+    }
+
+    private func scrollToSync() {
+        guard let model = VaultViewModel.syncSettingsModel, model.opensAtGroup else { return }
+        (model.opensAtGroup, settingsScrollTarget) = (false, "settings-sync")
     }
 
     // MARK: Agent access

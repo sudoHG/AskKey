@@ -21,6 +21,8 @@ extension SyncSettingsViewModel {
 
         fileprivate var step = Step.link(nil)
         fileprivate var feedback: SyncSheetFeedback?
+        /// The plan that the last **Merge** was for, and with it `feedback`.
+        @ObservationIgnored fileprivate var merged: SyncMergeDigests?
         /// The screen with the codes, while the person confirms right after the last one.
         fileprivate var codes: SyncEnrollmentPhase?
         /// The flow has said where the join stands, so its silence means from now on that the join has ended.
@@ -77,13 +79,21 @@ extension SyncSettingsViewModel {
         return members.declinedBy.map(SyncJoinValues.Stage.declined(by:))
     }
 
+    /// Which plan there is now.
+    var currentPlan: SyncMergeDigests? { if case .plan(let plan, _)? = join.state?.step { plan.digests } else { nil } }
+
+    /// They are made together with the values that are drawn, so **Merge** is for the plan that the person sees.
     var joinActions: SyncJoinActions {
-        SyncJoinActions(
+        let shown = currentPlan
+        return SyncJoinActions(
             open: { self.open($0) },
             enter: { code in Task { await self.enterMemberCode(code) } },
             confirm: { Task { await self.confirmJoin() } },
             setAllowRemote: { self.usesAllowRemote = $0 },
-            merge: { Task { await self.merge() } },
+            merge: {
+                let allowRemote = self.usesAllowRemote
+                Task { await self.merge(shown, allowRemote: allowRemote) }
+            },
             cancel: { self.leaveJoinSheet() },
             close: { Task { await self.closeJoinSheet() } })
     }
@@ -136,8 +146,9 @@ extension SyncSettingsViewModel {
         case nil: joinSheet = nil
         case .waiting?, .plan?:
             if state != nil, !sheet.hasBegun { sheet.hasBegun = true }
-            // What was said of an earlier plan.
-            if case .waiting? = stage, sheet.feedback != nil { sheet.feedback = nil }
+            // What was said of another plan, or while the codes were on screen.
+            let plan = currentPlan
+            if sheet.feedback != nil, plan == nil || sheet.merged != plan { sheet.feedback = nil }
         default: break
         }
     }
@@ -196,14 +207,16 @@ extension SyncSettingsViewModel {
         (sheet.isAsking, sheet.codes) = (false, nil)
     }
 
-    /// **Merge**. It goes on without the sheet, which the group's **Cancel** then takes the place of.
-    func merge() async {
-        guard let sheet = joinSheet, case .plan? = joinValues?.stage else { return }
-        guard hasSession() else { return }
-        sheet.feedback = nil
-        do { try await join.merge(allowRemote: usesAllowRemote) } catch { sheet.feedback = SyncSheetFeedback(error) }
-        guard join.state?.step == .joined else { return }
-        window?.reloadCredentials()
+    /// **Merge**, with the plan that was `shown`: a scan may have brought another one since that was drawn. It goes on without
+    /// the sheet, which the group's **Cancel** then takes the place of.
+    func merge(_ shown: SyncMergeDigests?, allowRemote: Bool) async {
+        guard let sheet = joinSheet, let shown, shown == currentPlan, hasSession() else { return }
+        (sheet.feedback, sheet.merged) = (nil, shown)
+        do {
+            try await join.merge(allowRemote: allowRemote)
+            // Whether this Mac has joined, the state may no longer say.
+            window?.reloadCredentials()
+        } catch { sheet.feedback = SyncSheetFeedback(error) }
         if joinSheet == nil { join.dismiss() }
     }
 }

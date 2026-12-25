@@ -17,7 +17,7 @@ extension SyncSettingsViewModel {
     func joinFromFirstRun(in window: VaultViewModel, _ navigation: ManagementNavigation) async {
         await window.unlockForManagement()
         guard window.hasManagementSession else { return }
-        wantsToJoin = true
+        (wantsToJoin, opensAtGroup) = (true, true)
         navigation.route = .settings
         // The page of an empty library has no switch for it.
         if !window.hasCompletedOnboarding { window.completeOnboarding(enableLaunchAtLogin: window.onboardingLaunchAtLoginEnabled) }

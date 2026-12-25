@@ -79,21 +79,29 @@ class SyncSettingsJoinTestCase: SyncMergeFlowTestCase {
 extension SyncTestPage {
     var join: SyncJoinValues? { model.joinValues }
     var plan: SyncMergePlanValues? { if case .plan(let plan, _)? = join?.stage { plan } else { nil } }
+    /// **Merge**, until it has returned.
+    func merge() async { await model.merge(model.currentPlan, allowRemote: model.usesAllowRemote) }
     /// The group says that this Mac's join is there, and nothing else has begun.
     func join(_ step: SyncJoinStep, stop: SyncStop? = nil) -> Bool { values.begun == SyncBegun(step: .joining(step), stop: stop) }
 }
 
-/// Every step that a join shows from now on.
+/// Every step that a join shows from now on. `noted` runs with each, before what else waits for it.
 @MainActor
 final class SyncStepRecorder {
     private(set) var steps: [SyncJoinState.Step?] = []
+    private let noted: (SyncJoinState.Step?) -> Void
 
-    init(_ join: SyncEnrollmentJoin) { read(join) }
+    init(_ join: SyncEnrollmentJoin, noted: @escaping (SyncJoinState.Step?) -> Void = { _ in }) {
+        self.noted = noted
+        read(join)
+    }
 
     private func read(_ join: SyncEnrollmentJoin) {
         let step = withObservationTracking { join.state?.step } onChange: { [weak self] in
             Task { @MainActor in self?.read(join) }
         }
-        if steps.last != .some(step) { steps.append(step) }
+        guard steps.last != .some(step) else { return }
+        steps.append(step)
+        noted(step)
     }
 }

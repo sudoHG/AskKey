@@ -58,12 +58,12 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
         b.script.authenticationResults = [.cancelled, .failed]
         var said: [SyncJoinValues?] = []
         b.script.duringAuthentication = {
-            await page.model.merge()
+            await page.merge()
             said.append(page.join)
             XCTAssertEqual(page.rows.last, self.row("Merging…", .cancel))
         }
         for feedback in [PairingFeedback.authenticationCancelled, .authenticationFailed] {
-            await page.model.merge()
+            await page.merge()
             XCTAssertEqual(page.join, SyncJoinValues(stage: plan, feedback: .pairing(feedback)))
         }
         XCTAssertFalse(page.window.credentials.contains { $0.name == "SYNTHETIC-A" })
@@ -105,11 +105,20 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
     /// Something else closes the sheet that says it. Then too the person has seen it.
     func testASheetThatIsClosedAfterTheMerge() async throws {
         let page = try await reviewed()
-        await page.model.merge()
+        await page.merge()
         XCTAssertEqual(page.join, SyncJoinValues(stage: .joined))
         page.model.pageClosed()
         XCTAssertNil(page.join)
         XCTAssertNil(join.state)
+    }
+
+    /// Another window closes the sheet at once, and the join says nothing more. This window still shows what the library has.
+    func testAMergeThatIsClosedElsewhere() async throws {
+        let page = try await reviewed(), seen = SyncStepRecorder(join) { [join] in if $0 == .joined { join.dismiss() } }
+        await page.merge()
+        XCTAssertNil(join.state)
+        XCTAssertTrue(seen.steps.contains(.joined))
+        try await until("the window shows what the library has") { page.window.credentials.contains { $0.name == "SYNTHETIC-A" } }
     }
 
     /// Only a member's own pass writes the list of the Macs, so right after the commit it is empty. That pass begins at once, not
@@ -118,7 +127,7 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
         for fails in [false, true] {
             let page = try await reviewed(), now = b.mac.clock.now(), hold = b.hold(.fetch, at: .request)
             if fails { b.mac.transport.failNext(.fetch, with: .networkUnavailable) }
-            await page.model.merge()
+            await page.merge()
             await hold.reached()
             try await until("the group is a member's") { if case .running(_?) = page.values.state { page.values.allowRemote == .on } else { false } }
             XCTAssertEqual(page.values.admissions, [])
@@ -136,6 +145,8 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
 
     func testAPlanIsOpenedOnce() async throws {
         let page = try await planned()
+        let group = SyncSettingsRenderTests.host(SyncSettingsSection(values: page.values, actions: page.model.actions).frame(width: 760))
+        XCTAssertTrue(SyncSettingsRenderTests.accessibilityTexts(in: group).contains("settings-sync-review-merge"))
         page.model.actions.addMac()
         try await until("the other sheet is open") { page.add != nil }
         page.model.actions.reviewMerge()
@@ -183,7 +194,7 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
         try await until("the next plan is ready") { page.plan != nil }
         XCTAssertEqual(page.join?.usesAllowRemote, true)
         page.model.joinActions.setAllowRemote(false)
-        await page.model.merge()
+        await page.merge()
         XCTAssertEqual(page.join?.stage, .joined)
         XCTAssertEqual(try b.mac.vault.syncAllowRemote(libraryID: Mac.libraryID), .off)
     }
@@ -202,10 +213,15 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
 
     // MARK: Another plan
 
-    /// "Something changed" stands only above a plan that the person was looking at.
+    /// "Something changed" stands only above a plan that the person was looking at. What was said of that one is gone.
     func testAPlanThatChanges() async throws {
         for isOpen in [false, true] {
             let page = isOpen ? try await reviewed() : try await planned()
+            if isOpen {
+                b.script.authenticationResults = [.cancelled]
+                await page.merge()
+                XCTAssertEqual(page.join?.feedback, .pairing(.authenticationCancelled))
+            }
             try a.mac.create("SYNTHETIC-NEW")
             try await rotate()
             try await until("A has sent it") { await self.a.isIdle }
@@ -217,11 +233,42 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
             // The library changes once more, and only the Merge finds that.
             try a.mac.create("SYNTHETIC-LATE")
             try await until("A has sent that too") { await self.a.isIdle }
-            await page.model.merge()
+            await page.merge()
             XCTAssertEqual(page.join, SyncJoinValues(stage: .plan(SyncMergePlanValues(added: 3, joining: 2), isChanged: true)))
-            await page.model.merge()
+            await page.merge()
             XCTAssertEqual(page.join, SyncJoinValues(stage: .joined))
         }
+    }
+
+    /// A scan brings another plan just before the press. That **Merge** was for the plan that was drawn, also if the next one
+    /// looks the same, and the switch counts as it stands at the press.
+    func testAMergeOfAnEarlierPlan() async throws {
+        let page = try await reviewed(), prompts = b.prompts
+        let changes: [(looksTheSame: Bool, make: () throws -> Void)] = [
+            (false, { try self.a.mac.create("SYNTHETIC-NEW") }),
+            (true, { try self.a.mac.change("SYNTHETIC-A", to: "synthetic-other") }),
+        ]
+        for change in changes {
+            let drawn = page.model.joinActions, values = page.join, plan = try XCTUnwrap(page.model.currentPlan)
+            try change.make()
+            try await rotate()
+            try await until("A has sent it") { await self.a.isIdle }
+            try await pass(5 * 60)
+            try await until("there is another plan") { page.model.currentPlan.map { $0 != plan } == true }
+            let next = page.join
+            XCTAssertEqual(next == values, change.looksTheSame)
+            XCTAssertEqual(next, SyncJoinValues(stage: .plan(SyncMergePlanValues(added: 2, joining: 2), isChanged: true)))
+            drawn.merge()
+            await settle(b)
+            XCTAssertEqual(page.join, next)
+            XCTAssertEqual(b.prompts, prompts)
+        }
+
+        page.model.joinActions.setAllowRemote(false)
+        page.model.joinActions.merge()
+        page.model.joinActions.setAllowRemote(true)
+        try await until("this Mac has joined") { page.join?.stage == .joined }
+        XCTAssertEqual(try b.mac.vault.syncAllowRemote(libraryID: Mac.libraryID), .off)
     }
 
     // MARK: What goes wrong
@@ -240,7 +287,7 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
             XCTAssertEqual(b.script.authenticationReasons, ["join a synced library", "merge this Mac's credentials"])
             XCTAssertNil(page.window.errorMessage)
             if !isOpen { page.model.actions.reviewMerge() }
-            await page.model.merge()
+            await page.merge()
             XCTAssertEqual(page.join, SyncJoinValues(stage: .joined))
         }
     }
@@ -248,7 +295,7 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
     func testAMergeThatFails() async throws {
         let page = try await reviewed(), stage = try XCTUnwrap(page.join?.stage)
         b.mac.transport.failNext(.scanZone, with: .networkUnavailable)
-        await page.model.merge()
+        await page.merge()
         XCTAssertEqual(page.join?.feedback, .failed)
         XCTAssertEqual(page.join?.stage, stage)
         try await rest()
@@ -261,13 +308,13 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
         var plan = try XCTUnwrap(join.plan)
         plan.arrivals = plan.arrivals.map { .init(item: $0.item, outcomes: [.collision]) }
         join.state = SyncJoinState(memberName: enrolled.memberName, step: .plan(plan, isChanged: false), obstacle: nil)
-        await page.model.merge()
+        await page.merge()
         try await until("there is a plan again") { page.join == SyncJoinValues(stage: stage, feedback: .failed) }
         await page.model.closeJoinSheet()
         XCTAssertTrue(page.join(ready), "it stops nothing")
         page.model.actions.reviewMerge()
         XCTAssertEqual(page.join, SyncJoinValues(stage: stage, feedback: .failed))
-        await page.model.merge()
+        await page.merge()
         XCTAssertEqual(page.join, SyncJoinValues(stage: .joined))
     }
 
@@ -275,7 +322,7 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
     func testAMergeWithoutASession() async throws {
         let page = try await reviewed(), prompts = b.prompts
         b.mac.vault.endManagementSession()
-        await page.model.merge()
+        await page.merge()
         XCTAssertFalse(page.window.hasManagementSession)
         XCTAssertEqual(b.prompts, prompts)
         try await until("the sheet is closed") { page.join == nil }
@@ -287,7 +334,7 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
     func testAPlanThatIsGone() async throws {
         let page = try await reviewed()
         b.mac.transport.failNext(.scanZone, with: .networkUnavailable)
-        await page.model.merge()
+        await page.merge()
         XCTAssertEqual(page.join?.feedback, .failed)
         server.deleteZone(Mac.libraryID)
         try await pass(5 * 60)

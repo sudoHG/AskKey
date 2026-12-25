@@ -29,7 +29,7 @@ final class SyncTestPage {
         var mutations = CredentialWorkspaceMutations.readOnly { (try vault.listTextCredentials(), try vault.listRecycledTextCredentials(), [], false) }
         mutations.syncDecisions = decisions
         window = VaultViewModel(
-            runtimeFileCleanupFailures: { false }, accessRecords: .empty, eraseLocalLibrary: { _, _, _ in }, unlockVault: {},
+            runtimeFileCleanupFailures: { false }, accessRecords: .empty, eraseLocalLibrary: { _, _, _ in }, unlockVault: { try vault.unlock() },
             beginManagementSession: { try vault.beginManagementSession(using: $0) },
             authenticateDeviceOwner: { await prompt($0.reasonKey) }, preferences: AppPreferences(defaults: defaults),
             loginItem: LoginItemController(isEnabled: { true }, setEnabled: { launch($0) }), managementSessionIdleLimit: idleLimit,

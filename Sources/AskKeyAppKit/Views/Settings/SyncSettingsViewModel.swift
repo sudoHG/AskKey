@@ -66,6 +66,8 @@ final class SyncSettingsViewModel {
     var usesAllowRemote = true
     /// The person comes from the first-run page to join. The sheet opens by itself, once (`SyncSettingsViewModel+FirstRun.swift`).
     var wantsToJoin = false
+    /// For the same person the page has yet to scroll to the group. Only the page takes that back, also when it closes.
+    @ObservationIgnored var opensAtGroup = false
     /// The sheet or the question for the recovery key, while it is open (`SyncSettingsViewModel+RecoveryKey.swift`). An Add goes
     /// on to that sheet.
     var recoveryKeyStep: RecoveryKeyStep?
@@ -174,7 +176,7 @@ final class SyncSettingsViewModel {
     /// does a join that this one has.
     func pageClosed() {
         // The last phase may hold a code.
-        (isOpen, followed, wantsToJoin) = (false, nil, false)
+        (isOpen, followed, wantsToJoin, opensAtGroup) = (false, nil, false, false)
         if sheet != nil { leaveSheet() }
         leaveJoinSheet()
         closeRemoveSheet()

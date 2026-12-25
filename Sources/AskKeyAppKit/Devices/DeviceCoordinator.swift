@@ -364,7 +364,8 @@ package final class DeviceCoordinator {
     package func devicesOpened() async {
         guard environment.backend != nil else { return }
         if services == nil, availability != .identityUnusable { _ = await openStoredServices() }
-        guard services != nil else { return }
+        // The library may have been opened since the launch, for the first time ever.
+        guard services != nil else { return updateSync() }
         await refreshAccount()
         await refresh()
     }
@@ -549,7 +550,15 @@ package final class DeviceCoordinator {
 /// installs it at launch; it is nil in processes without device services.
 @MainActor
 package enum DeviceServicesHost {
-    package private(set) static var coordinator: DeviceCoordinator?
+    /// Views follow it, because the management window may be there first.
+    @Observable
+    @MainActor
+    fileprivate final class Installed {
+        var coordinator: DeviceCoordinator?
+    }
+
+    private static let installed = Installed()
+    package static var coordinator: DeviceCoordinator? { installed.coordinator }
 
     enum Event {
         case push([AnyHashable: Any])
@@ -571,6 +580,6 @@ package enum DeviceServicesHost {
     }
 
     static func install(_ coordinator: DeviceCoordinator?) {
-        self.coordinator = coordinator
+        installed.coordinator = coordinator
     }
 }
