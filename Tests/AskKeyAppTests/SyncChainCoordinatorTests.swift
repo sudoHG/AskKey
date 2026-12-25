@@ -230,6 +230,28 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
         }
     }
 
+    /// The sink refuses by itself once the coordinator stops: also a transport that calls it under the gate lock, as it must,
+    /// but without asking the permit, writes nothing more. The binding and the gate still stand.
+    func testAStoppedSinkTakesNothing() async throws {
+        let a = try mac("A"), kept = KeptSink(), access = a.vault.deviceAccess
+        try await a.found()
+        try await a.relaunch { SyncObservedReads(base: $0, handing: { kept.keep($0) }) }
+        try await a.coordinator.refresh()
+        let sink = try XCTUnwrap(kept.sink), page = SyncInboundPage(records: [try record(.tip)])
+        func staged() throws -> Int { try a.vault.store.readSyncTables { try $0.rows(.inbound).count } }
+        try access.serialized {
+            try sink.stage(page)
+            try sink.saveTransportState(Data("synthetic running".utf8))
+        }
+        XCTAssertEqual(try staged(), 1)
+        await a.coordinator.stop()
+        for write in [{ try sink.stage(page) }, { try sink.saveTransportState(Data("synthetic stopped".utf8)) }] {
+            XCTAssertThrowsError(try access.serialized(write)) { XCTAssertEqual($0 as? SyncTransportError, .stalePermit) }
+        }
+        XCTAssertEqual(try staged(), 1)
+        XCTAssertEqual(try a.vault.syncTransportState(), Data("synthetic running".utf8))
+    }
+
     /// What an earlier scan staged may be gone from the server.
     func testAScanStartsOverAClearedStage() async throws {
         let a = try mac("A"), b = try mac("B")
@@ -309,6 +331,7 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
         await hold.reached()
         async let second: Void = a.coordinator.refresh()
         async let rotation = a.rotate()
+        try await until("both wait") { await a.coordinator.waiting.count == 2 }
         let isComplete = await a.coordinator.isComplete
         XCTAssertFalse(isComplete, "a fetch is running")
         await hold.release()
@@ -319,6 +342,14 @@ final class SyncChainCoordinatorTests: SyncCoordinatorTestCase {
         let seen = try await b.pass.chain.tip
         XCTAssertEqual(seen, tip)
     }
+}
+
+/// The sink that a transport was handed, which it keeps only weakly itself.
+private final class KeptSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: (any SyncInboundSink)?
+    var sink: (any SyncInboundSink)? { lock.withLock { last } }
+    func keep(_ sink: any SyncInboundSink) { lock.withLock { last = sink } }
 }
 
 /// Says once that the gate is to close.

@@ -38,12 +38,11 @@ struct SyncRunningSend {
 /// this waits for its turn, because the call that it is about has the turn. It only asks that one to end, never under a
 /// storage lock, and the next call starts once it has returned.
 extension SyncCoordinator {
-    /// Hands `batch` over. Returns the outcomes, and whether something else took its place. The call has a task of its own:
-    /// cancelling that one ends this call alone, and also one that has not reached the transport yet.
+    /// Hands `batch` over, in a task of its own (`delivery`). Returns the outcomes, and whether something else took its place.
     func carry(_ batch: SyncOutboundBatch, _ sends: [SyncQueuedSend], as rank: SyncSendClass,
-               _ permit: SyncPermit) async -> (outcomes: [SyncRecordName: SyncSendOutcome], hasYielded: Bool) {
+               _ turn: borrowing Turn) async -> (outcomes: [SyncRecordName: SyncSendOutcome], hasYielded: Bool) {
         let isUpload = batch.saves.contains { SyncSealing.usesAsset(sealedCount: $0.body.count) }
-        let call = Task { [transport] in await transport.send(batch, permit: permit) }
+        let call = delivery(of: batch, turn)
         sending.running = SyncRunningSend(sends, as: rank, isUpload: isUpload, call: call)
         let outcomes = await call.value
         defer { sending.running = nil }
@@ -59,7 +58,7 @@ extension SyncCoordinator {
         if rank < .other, isFetchingSlowly, hasFetched {
             // An append may come after a Hide that still needs the fetch.
             if !readsItself { sending.hasCutFetch = true }
-            transport.cancelAll()
+            cancelCalls()
         }
     }
 

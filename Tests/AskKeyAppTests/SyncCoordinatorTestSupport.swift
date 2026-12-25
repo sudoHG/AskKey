@@ -310,19 +310,22 @@ class SyncCoordinatorTestCase: XCTestCase {
     }
 }
 
-/// Calls `starting` with the deadline of each fetch or scan, and `then` once it has returned.
+/// Calls `starting` with the deadline of each fetch or scan, `handing` with its sink, and `then` once it has returned.
 struct SyncObservedReads: SyncTransport {
     let base: any SyncTransport
     var starting: @Sendable (Duration) -> Void = { _ in }
+    var handing: @Sendable (any SyncInboundSink) -> Void = { _ in }
     var then: @Sendable () -> Void = {}
 
     func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
         starting(limit)
+        handing(sink)
         try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
         then()
     }
     func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
         starting(limit)
+        handing(sink)
         try await base.fetch(zone: zone, permit: permit, limit: limit, sink: sink)
         then()
     }

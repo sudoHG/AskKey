@@ -42,14 +42,14 @@ extension SyncCoordinator {
         return try Set(vault.syncHeadLists(libraryID: libraryID).versions) != Set(last.versions)
     }
 
-    func sendHead(over due: SyncDueHead, _ pass: SyncChainPass, _ permit: SyncPermit) async throws -> Bool {
+    func sendHead(over due: SyncDueHead, _ pass: SyncChainPass, _ turn: borrowing Turn) async throws -> Bool {
         // Also for one that cannot be made, or an awaited one would be tried without an end.
         sending.lastHead = (clock.now(), due.awaitedBy)
         let head: SyncHead, body: Data
         do {
             head = try makeHead()
             body = try head.sealed(contentKey: newestContentKey(pass))
-            try handOver(head, permit)
+            try handOver(head, turn)
         } catch let ended as SyncTransportError {
             throw ended
         } catch {
@@ -57,8 +57,8 @@ extension SyncCoordinator {
             sending.restHead()
             return true
         }
-        let (outcomes, hasYielded) = await carry(head, body, over: due.systemFields, as: due.awaitedBy == nil ? .other : .statement, permit)
-        return try await settle(outcomes, of: [.head(head)], under: head.epoch, hasYielded: hasYielded, permit)
+        let (outcomes, hasYielded) = await carry(head, body, over: due.systemFields, as: due.awaitedBy == nil ? .other : .statement, turn)
+        return try await settle(outcomes, of: [.head(head)], under: head.epoch, hasYielded: hasYielded, turn)
     }
 
     /// Saves a head that says how this Mac stands now, and returns it once CloudKit has that very one, so that a statement
@@ -73,10 +73,10 @@ extension SyncCoordinator {
         return try await serialized { try await self.saveHead($0) }
     }
 
-    /// The same as a step of an operation that runs under `permit`. A Leave follows in the same operation, or this Mac's
+    /// The same as a step of an operation that has the turn. A Leave follows in the same operation, or this Mac's
     /// next head could take the place of the one that it names.
-    func saveHead(_ permit: SyncPermit) async throws -> SyncHead {
-        try await read(permit)
+    func saveHead(_ turn: borrowing Turn) async throws -> SyncHead {
+        try await read(turn)
         guard let made = pass else { throw SyncCoordinatorError.notApplied }
         let head = try makeHead(), body = try head.sealed(contentKey: newestContentKey(made)), name = SyncRecordName.head(head.headID)
         // Whatever becomes of it, the next one that nothing waits for has its minute.
@@ -87,11 +87,11 @@ extension SyncCoordinator {
             let last = try own()
             guard let pass, pass.allowsBuilding, !isFrozen, pass.chain.state.newestEpoch == head.epoch, !last.isHeldBack,
                   last.head?.counter ?? 0 < head.counter else { break }
-            try handOver(head, permit)
-            let (outcomes, _) = await carry(head, body, over: sending.headFields ?? last.systemFields, as: .statement, permit)
-            _ = try await settle(outcomes, of: [.head(head)], under: head.epoch, hasYielded: false, permit)
+            try handOver(head, turn)
+            let (outcomes, _) = await carry(head, body, over: sending.headFields ?? last.systemFields, as: .statement, turn)
+            _ = try await settle(outcomes, of: [.head(head)], under: head.epoch, hasYielded: false, turn)
             if case .failed(let error) = outcomes[name] ?? .failed(.other), error != .recordMissing {
-                if let there = try await fetch([name], permit)[name] { try await receive([(.head(head), there)], permit) }
+                if let there = try await fetch([name], turn)[name] { try await receive([(.head(head), there)], turn) }
                 guard try own().head?.digest == head.digest else { throw error }
             }
             if try own().head?.digest == head.digest {
@@ -102,13 +102,13 @@ extension SyncCoordinator {
         throw SyncCoordinatorError.headNotSaved
     }
 
-    private func handOver(_ head: SyncHead, _ permit: SyncPermit) throws {
-        try permit.checked { try vault.handOverSyncHead(head, binding: bindingID) }
+    private func handOver(_ head: SyncHead, _ turn: borrowing Turn) throws {
+        try turn.checked { try vault.handOverSyncHead(head, binding: bindingID) }
     }
 
     private func carry(_ head: SyncHead, _ body: Data, over systemFields: Data?, as rank: SyncSendClass,
-                       _ permit: SyncPermit) async -> (outcomes: [SyncRecordName: SyncSendOutcome], hasYielded: Bool) {
+                       _ turn: borrowing Turn) async -> (outcomes: [SyncRecordName: SyncSendOutcome], hasYielded: Bool) {
         let record = SyncOutboundRecord(name: .head(head.headID), epoch: head.epoch, body: body, systemFields: systemFields)
-        return await carry(.records(from: [record]), [], as: rank, permit)
+        return await carry(.records(from: [record]), [], as: rank, turn)
     }
 }

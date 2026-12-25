@@ -86,16 +86,16 @@ extension SyncCoordinator {
 
     private func choose(_ branch: SyncForkBranch, in session: UInt64) async throws {
         // The person does not wait for a fetch that was given longer. It keeps the pages it committed.
-        if isFetchingSlowly { transport.cancelAll() }
-        try await serialized { permit in
+        if isFetchingSlowly { cancelCalls() }
+        try await serialized { (turn: borrowing Turn) in
             guard self.vault.managementSessionID == session else { throw VaultError.managementAuthenticationRequired }
             guard let admission = self.pass?.update.admission, try self.openForks.first?.branches.contains(branch) == true else {
                 throw SyncCoordinatorError.changeNoLongerApplies
             }
-            try self.follow(permit, admission: admission, choosing: branch.child)
+            try self.follow(turn, admission: admission, choosing: branch.child)
             // An append that nobody was told of is not on the chain any more if it lies on the other branch.
             if let settled = self.settled, self.pass?.chain.branch(of: settled.digest) != .followed { self.settled = nil }
-            self.applyStaged(permit)
+            self.applyStaged(turn)
         }
     }
 }

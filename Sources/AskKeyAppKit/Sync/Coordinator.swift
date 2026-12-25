@@ -26,15 +26,15 @@ enum SyncCoordinatorError: Error, Equatable {
 /// reads the zone into `sync_inbound`, follows the chain, applies the items, and appends to the chain. It is
 /// created only once `Vault.beginSyncBinding` has started a binding, and works for that binding alone.
 ///
-/// Its operations run one at a time, each under one permit, which checks the gate, the iCloud account and
-/// the binding. Every storage write happens inside `SyncPermit.checked`, so once any of the three ends, or
-/// the coordinator stops, what an operation still learns is dropped and it throws `stalePermit` or
-/// `cancelled`.
+/// Its operations run one at a time, each in a `Turn` of its own and under one permit, which checks the gate, the
+/// iCloud account and the binding. Every storage write happens inside `Turn.checked`, so once any of the three ends,
+/// or the coordinator stops, what an operation still learns is dropped and it throws `stalePermit` or `cancelled`.
 actor SyncCoordinator {
+    /// Anything may read it. A sync row is written only inside `Turn.checked`, or by what checks `Turn.permit` itself.
     let vault: Vault
     let clock: any DeviceClock
-    let identity: any DeviceIdentity
-    let transport: any SyncTransport
+    private let identity: any DeviceIdentity
+    private let transport: any SyncTransport
     private let sink: Sink
     let libraryID: SyncID
     private let userRecordName: String
@@ -45,6 +45,7 @@ actor SyncCoordinator {
 
     /// The chain as last followed; nil until this Mac's own Found or Add is on it.
     private(set) var pass: SyncChainPass?
+    /// The permit of the last complete read, kept only to ask whether anything has ended since (`isComplete`).
     private var completed: SyncPermit?
     /// What the item pass of the last read reports, or why it ended. Empty while a read runs.
     private(set) var items: Result<SyncItemPass.Report, any Error> = .success(.init())
@@ -164,19 +165,19 @@ actor SyncCoordinator {
     /// only when nothing else went wrong. It may take as long as the connection needs, unless a send waits for it.
     func refresh(beforeSend: Bool = false) async throws {
         let number = sending.ask()
-        try await serialized {
+        try await serialized { (turn: borrowing Turn) in
             if let reason = self.wait.reason(at: self.clock.now()) { throw SyncHeldBack(reason: reason) }
             self.sending.hasCutFetch = false
             do {
-                try await self.read($0, within: beforeSend ? SyncTransportDeadline.standard : self.fetchLimit)
+                try await self.read(turn, within: beforeSend ? SyncTransportDeadline.standard : self.fetchLimit)
             } catch SyncTransportError.cancelled where self.sending.hasCutFetch {
                 // Something of this Mac's that goes before it ended it, and is sent after this one (`makeRoom`).
-                try await self.read($0)
+                try await self.read(turn)
             }
             self.sending.offerAgain(after: number, at: self.clock.now(), isScheduled: !beforeSend)
             // The Rotate reads once more, which forgets them.
             let items = self.items
-            do { try await self.rotateIfDue($0) } catch {
+            do { try await self.rotateIfDue(turn) } catch {
                 _ = try items.get()
                 throw error
             }
@@ -184,24 +185,54 @@ actor SyncCoordinator {
         }
     }
 
+    /// Follows the library from this Mac's Add, by a complete scan. False while the Add is not there.
+    /// `transcript` is the enrollment's `T`, and `memberCard` the card of the Mac that adds this one.
+    func join(transcript: SyncDigest, addedBy memberCard: DeviceCard) async throws -> Bool {
+        try await serialized { (turn: borrowing Turn) in
+            try await self.read(turn, within: self.fetchLimit)
+            if self.pass != nil { return true }
+            let rows = try self.vault.syncChainRows(binding: self.bindingID)
+            let tag = SyncEnrollmentDerivation.enrollmentTag(transcript: transcript)
+            for row in rows.staged where row.name.hasPrefix("s_") {
+                // `u8(count) ‖ var(envelope) * count`, and an Add issues exactly one. The next scan stages a damaged row anew.
+                guard let record = try SyncChainPass.readable(row, self.load)?.record, record.enrollmentTag == tag.rawValue,
+                      let field = record.envelopes, field.first == 1, let envelope = try? SyncEnvelope(bytes: field.dropFirst(5)),
+                      let opened = try? envelope.open(identity: self.identity, purpose: .member, transcript: transcript,
+                                                      libraryID: self.libraryID),
+                      let name = record.recordName, let body = record.body,
+                      case .current(let add)? = try? SyncStatement.open(
+                          record: body, name: name, libraryID: self.libraryID, formatVersion: record.formatVersion, epoch: record.epoch,
+                          enrollmentTag: record.enrollmentTag, membershipRecordKey: opened.membershipRecordKey),
+                      (try? add.envelopes(fromField: field)) != nil, add.body.admitted?.card == self.identity.frozenCard,
+                      (try? opened.accept(add, signerCard: memberCard)) != nil else { continue }
+                try self.follow(turn, admission: add.digest, opening: SyncOwnEnvelope(envelope, transcript: transcript)) {
+                    $0.chain.state(after: add.digest)?.admission(add.signer)?.card == memberCard
+                }
+                return self.pass != nil
+            }
+            return false
+        }
+    }
+
     /// A member's automatic purge of the Recycle Bin, after a fetch: only if that one is applied and nothing has ended it
     /// since (credential-sync spec → Local storage → Purge).
     func purgeRecycled() async throws {
-        try await serialized { permit in
+        try await serialized { (turn: borrowing Turn) in
             guard self.isApplied else { return }
-            try self.vault.purgeExpiredRecycledCredentials(afterFetchUnder: permit)
+            try self.vault.purgeExpiredRecycledCredentials(afterFetchUnder: turn.permit)
         }
     }
 
     /// This Mac's head as it stands, under a fresh counter, for the send that comes next (T10b).
     func makeHead() throws -> SyncHead {
         guard isApplied, let pass else { throw SyncCoordinatorError.notApplied }
-        return try pass.makeHead(of: vault, counter: counters.next, at: clock.now(), identity: identity)
+        return try pass.makeHead(of: vault, counter: counters.next, at: clock.now(), identity: signer())
     }
 
     // MARK: Reading
 
-    /// `sync_inbound` and the transport state, each written in a transaction of its own.
+    /// `sync_inbound` and the transport state, each written in a transaction of its own, and nothing once it is stopped,
+    /// whatever its caller has checked.
     private final class Sink: SyncInboundSink, @unchecked Sendable {
         let vault: Vault
         let binding: Data
@@ -213,16 +244,21 @@ actor SyncCoordinator {
         init(vault: Vault, binding: Data) { (self.vault, self.binding) = (vault, binding) }
 
         func stage(_ page: SyncInboundPage) throws {
+            try checkRunning()
             try vault.stageSyncPage(page, binding: binding)
             pages += 1
         }
-        func saveTransportState(_ state: Data) throws { try vault.saveSyncTransportState(state, binding: binding) }
+        func saveTransportState(_ state: Data) throws {
+            try checkRunning()
+            try vault.saveSyncTransportState(state, binding: binding)
+        }
+        private func checkRunning() throws { if isStopped { throw SyncTransportError.stalePermit } }
     }
 
     /// `isCovered` is asked at every check, under the gate lock, and last: the binding is read on the database
     /// queue, and a grant that ends while the check waits there must count. One that ends after the check has
     /// ended after the handoff.
-    func permit(while isCovered: @escaping @Sendable () -> Bool = { true }) throws -> SyncPermit {
+    private func permit(while isCovered: @escaping @Sendable () -> Bool = { true }) throws -> SyncPermit {
         do {
             let send = try vault.deviceAccess.permit { [sink] in
                 try !sink.isStopped && sink.vault.isSyncBindingLive(sink.binding) && isCovered()
@@ -234,25 +270,25 @@ actor SyncCoordinator {
     /// Throws for an incomplete read, and when the chain cannot be followed. What the items meet is in `items` alone, so
     /// that it never stops an append, which may be the Remove of a lost Mac. `limit` is the fetch's deadline; what comes
     /// before a send never has a longer one than the standard. While a wait is on it reads nothing and ends nothing.
-    func read(_ permit: SyncPermit, within limit: Duration = SyncTransportDeadline.standard) async throws {
+    func read(_ turn: borrowing Turn, within limit: Duration = SyncTransportDeadline.standard) async throws {
         try wait.check(at: clock.now())
         (completed, items) = (nil, .success(.init()))
         var failure: (any Error)?
         do {
             if try vault.syncBinding()?.isMember == true {
-                try await fetch(within: limit) { try await transport.fetch(zone: libraryID, permit: permit, limit: limit, sink: sink) }
+                try await fetch(within: limit) { try await transport.fetch(zone: libraryID, permit: turn.permit, limit: limit, sink: sink) }
             } else {
-                try permit.checked { try vault.clearSyncStage(binding: bindingID) }
+                try turn.checked { try vault.clearSyncStage(binding: bindingID) }
                 try await fetch(within: limit) {
-                    try await transport.scanZone(zone: libraryID, permit: permit.accountPermit, limit: limit, sink: sink)
+                    try await transport.scanZone(zone: libraryID, permit: turn.permit.accountPermit, limit: limit, sink: sink)
                 }
             }
         } catch { failure = error }
         if let own = try vault.syncBinding()?.admission.flatMap(SyncDigest.init(rawValue:)) {
             do {
-                try follow(permit, admission: own)
+                try follow(turn, admission: own)
                 if failure == nil {
-                    failure = try await readAgain(permit, admission: own)
+                    failure = try await readAgain(turn, admission: own)
                     // It is part of the fetch, and why sync does not go on until the next one.
                     if let failure { fetchFailure = failure as? SyncTransportError ?? .other }
                 }
@@ -260,10 +296,10 @@ actor SyncCoordinator {
         }
         if failure == nil, pass?.update.ended == nil {
             // The binding may have ended after the last page was staged, which the transport does not notice.
-            try permit.checked {}
-            completed = permit
+            try turn.checked {}
+            completed = turn.permit
         }
-        applyStaged(permit)
+        applyStaged(turn)
         if let failure { throw failure }
     }
 
@@ -290,29 +326,29 @@ actor SyncCoordinator {
     }
 
     /// After a statement of this Mac's own: what it removes is withdrawn at once, and nothing was fetched.
-    func applyDepartures(_ permit: SyncPermit) {
-        applyItems(permit) {
+    func applyDepartures(_ turn: borrowing Turn) {
+        applyItems(turn) {
             try $0.settleDepartures()
             return nil
         }
     }
 
     /// After a choice at a fork, or the Rotate that it owed: what waited for either applies, and is built.
-    func applyStaged(_ permit: SyncPermit) { applyItems(permit) { try $0.run() } }
+    func applyStaged(_ turn: borrowing Turn) { applyItems(turn) { try $0.run() } }
 
     /// Reads the staged heads and runs the item pass, or a step of it, after a commit of the chain, on a Mac that is a
     /// member and still is one.
-    private func applyItems(_ permit: SyncPermit, _ step: (SyncItemPass) throws -> SyncItemPass.Report?) {
+    private func applyItems(_ turn: borrowing Turn, _ step: (SyncItemPass) throws -> SyncItemPass.Report?) {
         do {
             guard let pass, try vault.syncBinding()?.isMember == true else { return }
-            let freeze = try SyncFreeze(vault: vault, permit: permit, chain: pass, isComplete: completed != nil)
+            let freeze = try SyncFreeze(vault: vault, permit: turn.permit, chain: pass, isComplete: completed != nil)
             try freeze.begin()
-            let heads = SyncHeadPass(vault: vault, binding: bindingID, permit: permit, chain: pass, isComplete: completed != nil,
+            let heads = SyncHeadPass(vault: vault, binding: bindingID, permit: turn.permit, chain: pass, isComplete: completed != nil,
                                      budget: budget)
             let undecided = try heads.run()
             try heads.checkBranches()
             guard var report = try step(SyncItemPass(
-                vault: vault, binding: bindingID, permit: permit, identity: identity, counters: counters, chain: pass,
+                vault: vault, binding: bindingID, permit: turn.permit, identity: signer(), counters: counters, chain: pass,
                 freeze: freeze, isComplete: completed != nil, budget: budget)) else { return }
             try heads.checkBranches()
             report.undecided += undecided
@@ -320,7 +356,7 @@ actor SyncCoordinator {
             try noteMissing(pass, startsWaits: report.isApplied)
             if report.isApplied {
                 try noteLeaves(pass)
-                try permit.checked { try vault.saveSyncDate(clock.now(), binding: bindingID) }
+                try turn.checked { try vault.saveSyncDate(clock.now(), binding: bindingID) }
             }
             items = .success(report)
         } catch { items = .failure(error) }
@@ -339,12 +375,12 @@ actor SyncCoordinator {
         }
     }
 
-    func load(_ row: SyncStagedRow) throws -> SyncStagedRecord { try vault.syncStagedRecord(row, binding: bindingID) }
+    private func load(_ row: SyncStagedRow) throws -> SyncStagedRecord { try vault.syncStagedRecord(row, binding: bindingID) }
 
     /// Computes the next pass outside the gate lock, and commits it only if `isAcceptable`: one for each window of the
     /// staged statements, which is one as a rule. Only the last counts (`SyncChainPass`). `child` is a branch the person
     /// has chosen.
-    func follow(_ permit: SyncPermit, admission: SyncDigest, arriving: SyncFetchedRecord? = nil, opening own: SyncOwnEnvelope? = nil,
+    func follow(_ turn: borrowing Turn, admission: SyncDigest, arriving: SyncFetchedRecord? = nil, opening own: SyncOwnEnvelope? = nil,
                 choosing child: SyncDigest? = nil, if isAcceptable: (SyncChainPass) -> Bool = { _ in true }) throws {
         var rows = try vault.syncChainRows(binding: bindingID), last: SyncChainPass?
         let windows = try SyncChainPass.windows(rows, limit: budget, load: load, admission: admission, opening: own, after: pass,
@@ -355,7 +391,7 @@ actor SyncCoordinator {
                                          admission: admission, arriving: arriving, opening: own, choosing: child, after: pass,
                                          identity: identity)
             guard isAcceptable(next) else { return }
-            try permit.checked { try vault.updateSyncChain(next.update, binding: bindingID) }
+            try turn.checked { try vault.updateSyncChain(next.update, binding: bindingID) }
             next.update.statements = []
             last = next
         }
@@ -370,10 +406,10 @@ actor SyncCoordinator {
     }
 
     /// Reads by name. Any read that fails ends completeness.
-    func fetch(_ names: [SyncRecordName], _ permit: SyncPermit) async throws -> [SyncRecordName: SyncFetchedRecord] {
+    func fetch(_ names: [SyncRecordName], _ turn: borrowing Turn) async throws -> [SyncRecordName: SyncFetchedRecord] {
         try wait.check(at: clock.now())
         do {
-            return try await call { try await transport.fetchRecords(named: names, zone: libraryID, permit: permit) }
+            return try await fetchRecords(named: names, turn)
         } catch {
             completed = nil
             throw error
@@ -381,8 +417,8 @@ actor SyncCoordinator {
     }
 
     /// Stages records that a call other than a fetch returned, for the next pass.
-    func stage(_ records: [SyncFetchedRecord], _ permit: SyncPermit) throws {
-        try permit.checked { try sink.stage(SyncInboundPage(records: records)) }
+    func stage(_ records: [SyncFetchedRecord], _ turn: borrowing Turn) throws {
+        try turn.checked { try sink.stage(SyncInboundPage(records: records)) }
     }
 
     /// What the error of any call says for the others: how long nothing may start, and what ends completeness until a
@@ -393,16 +429,74 @@ actor SyncCoordinator {
         (fetchFailure, completed) = (error, nil)
     }
 
+    // MARK: Signing and sending
+
+    /// This Mac's identity, for every signature and for the other files: its approval key signs what `grant` covers, and
+    /// nothing without one.
+    func signer(_ grant: SyncSignatureGrant? = nil) -> SyncSigningIdentity { SyncSigningIdentity(base: identity, grant: grant) }
+
+    func createZone(_ turn: borrowing Turn) async throws {
+        try await call { try await transport.createZone(libraryID, permit: turn.permit) }
+    }
+
+    /// Reads by name, and ends no completeness when that fails (`fetch`).
+    func fetchRecords(named names: [SyncRecordName], _ turn: borrowing Turn) async throws -> [SyncRecordName: SyncFetchedRecord] {
+        try await call { try await transport.fetchRecords(named: names, zone: libraryID, permit: turn.permit) }
+    }
+
+    /// Hands `batch` over, which is made once the permit for it stands. The transport asks `isCovered` as well, up to the
+    /// handoff.
+    func deliver(_ batch: @autoclosure () throws -> SyncOutboundBatch, _ turn: borrowing Turn,
+                 while isCovered: (@Sendable () -> Bool)?) async throws -> [SyncRecordName: SyncSendOutcome] {
+        var batchPermit = turn.permit
+        if let isCovered { batchPermit = try turn.checked { try permit(while: isCovered) } }
+        return await transport.send(try batch(), permit: batchPermit)
+    }
+
+    /// The same in a task of its own: cancelling that one ends this call alone, and also one that has not reached the
+    /// transport yet.
+    func delivery(of batch: SyncOutboundBatch, _ turn: borrowing Turn) -> Task<[SyncRecordName: SyncSendOutcome], Never> {
+        Task { [transport, permit = turn.permit] in await transport.send(batch, permit: permit) }
+    }
+
+    /// Ends whatever call runs, so it needs no turn. Never inside a storage transaction (`SyncTransport.cancelAll`).
+    func cancelCalls() { transport.cancelAll() }
+
     // MARK: One at a time
+
+    /// The turn of one operation, with the permit that it runs under. Only `serialized` makes one, for its body, and the
+    /// compiler keeps it there: it cannot be copied, returned, stored or captured by an escaping closure. So whatever takes
+    /// one runs within an operation, and nothing else runs meanwhile that takes one.
+    ///
+    /// These need none, on purpose: what only reads (`status`, `openForks`, `foundingMember`); `makeHead`, which writes
+    /// nothing but its counter, and whose head goes nowhere without a turn; what ends the call that has the turn instead of
+    /// waiting for it (`makeRoom`, `noteChange`); and what `choose` and `finishAppend` do before they ask for theirs. `stop`
+    /// waits in the queue like every operation, but under no permit, because it has to work whatever has ended.
+    struct Turn: ~Copyable {
+        /// The one part that can be copied, so the compiler does not keep it here: it goes only into what checks it itself,
+        /// and never outlives the turn, but for `completed`. What takes the exclusive change, as `buildSyncVersions`,
+        /// `confirmSyncVersion` and the purge do, checks it within that change. Never call these inside `checked`, which
+        /// holds the gate lock: a local change can hold the exclusive change while it waits for that lock, and neither would
+        /// ever go on.
+        let permit: SyncPermit
+
+        fileprivate init(_ permit: SyncPermit) { self.permit = permit }
+
+        /// Every other write of a sync row: runs `body` under the gate lock while the permit holds, or throws `stalePermit`.
+        func checked<T>(_ body: () throws -> T) throws -> T { try permit.checked(body) }
+    }
 
     /// Runs `body` once every operation that asked before it has ended, under the permit that stood when it
     /// asked: one that waited while the gate closed and opened again does not run.
-    func serialized<T: Sendable>(_ body: (SyncPermit) async throws -> T) async throws -> T {
+    ///
+    /// Write `(turn: borrowing Turn) in`: without the type, Swift 6.3 and 6.4 crash over an escaping closure in `body` that
+    /// captures the turn, and do not say what is wrong.
+    func serialized<T: Sendable>(_ body: (borrowing Turn) async throws -> T) async throws -> T {
         let permit = try permit()
         await turn()
         defer { passTurn() }
         try permit.checked {}
-        return try await body(permit)
+        return try await body(Turn(permit))
     }
 
     private func turn() async {
