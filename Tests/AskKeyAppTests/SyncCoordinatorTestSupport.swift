@@ -387,11 +387,13 @@ struct SyncObservedReads: SyncTransport {
     var handing: @Sendable (any SyncInboundSink) -> Void = { _ in }
     var then: @Sendable () -> Void = {}
 
-    func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
+    func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration,
+                  sink: any SyncInboundSink) async throws(SyncTransportError) -> [SyncUnreadRecord] {
         starting(limit)
         handing(sink)
-        try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
+        let unread = try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
         then()
+        return unread
     }
     func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) -> SyncFetchExtent {
         starting(limit)

@@ -173,8 +173,9 @@ final class SyncTransportContractTests: XCTestCase {
         _ = try await b.fetch()
         let state = b.state
         b.transport.pageSize = 3
-        let scan = Mac(server, "scan")
-        try await b.transport.scanZone(zone: Self.library, permit: b.permit().accountPermit, sink: scan)
+        let scan = Mac(server, "scan"), permit = try b.permit().accountPermit
+        let unread = try await b.transport.scanZone(zone: Self.library, permit: permit, sink: scan)
+        XCTAssertEqual(unread, [])
         XCTAssertEqual(scan.pages.map(\.records.count), [3, 1])
         XCTAssertNil(scan.state)
         XCTAssertEqual(b.state, state)
@@ -182,13 +183,13 @@ final class SyncTransportContractTests: XCTestCase {
         XCTAssertEqual(next, [], "a scan does not move the fetch's position")
     }
 
-    func testAScanIsIncompleteWhenOneRecordOrPageFailed() async throws {
+    func testAScanNamesARecordItCouldNotReadAndFailsWithoutAPage() async throws {
         for name in items { try await a.save(name, "1") }
         b.transport.pageSize = 2
         let account = try b.permit().accountPermit
         b.transport.unreadableRecords = [items[0].text: .networkUnavailable]
-        let holed = Mac(server, "scan")
-        await assertThrows(.networkUnavailable) { try await b.transport.scanZone(zone: Self.library, permit: account, sink: holed) }
+        let holed = Mac(server, "scan"), unread = try await b.transport.scanZone(zone: Self.library, permit: account, sink: holed)
+        XCTAssertEqual(unread, [SyncUnreadRecord(name: items[0].text, error: .networkUnavailable)])
         XCTAssertEqual(holed.names, items.dropFirst().map(\.text), "the page itself succeeded, and the scan went on")
         await assertThrows(.networkUnavailable) { try await b.transport.fetchRecords(named: items, zone: Self.library, permit: b.permit()) }
         b.transport.unreadableRecords = [:]
@@ -210,7 +211,7 @@ final class SyncTransportContractTests: XCTestCase {
         await assertThrows(.other) { try await b.transport.scanZone(zone: Self.library, permit: account, sink: cut) }
         XCTAssertEqual(cut.names, [items[0].text], "it stays staged, although it is gone from the server")
         let whole = Mac(server, "scan")
-        try await b.transport.scanZone(zone: Self.library, permit: account, sink: whole)
+        _ = try await b.transport.scanZone(zone: Self.library, permit: account, sink: whole)
         XCTAssertEqual(whole.names, items.dropFirst().map(\.text))
     }
 
@@ -412,7 +413,7 @@ final class SyncTransportContractTests: XCTestCase {
                 let reading = Task { [b] in
                     if call == .fetch { return try await b.fetch(limit: .seconds(limit)) }
                     let scan = Mac(server, "scan")
-                    try await b.transport.scanZone(zone: Self.library, permit: b.permit().accountPermit, limit: .seconds(limit), sink: scan)
+                    _ = try await b.transport.scanZone(zone: Self.library, permit: b.permit().accountPermit, limit: .seconds(limit), sink: scan)
                     return scan.names
                 }
                 await page.reached()

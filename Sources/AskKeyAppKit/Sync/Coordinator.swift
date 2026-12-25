@@ -269,7 +269,9 @@ actor SyncCoordinator {
                 let limit = fetchLimit
                 try turn.checked { try vault.clearSyncStage(binding: bindingID) }
                 try await fetch(within: limit, isScan: true) {
-                    try await transport.scanZone(zone: libraryID, permit: turn.permit.accountPermit, limit: limit, sink: sink)
+                    // Without a single record, it is as incomplete as without a page.
+                    if let unread = try await transport.scanZone(zone: libraryID, permit: turn.permit.accountPermit, limit: limit,
+                                                                 sink: sink).first { throw unread.error }
                 }
             }
         } catch { failure = error }

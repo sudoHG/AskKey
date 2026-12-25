@@ -44,7 +44,7 @@ final class SyncTransportCloudKitAccountTests: SyncTransportCloudKitTestCase {
     }
 
     private static let operations = [
-        Operation(name: "a record in a scan", call: { try await $0.transport.scanZone(zone: $1.libraryID, permit: $1.accountPermit, sink: $0.sink) },
+        Operation(name: "a record in a scan", call: { _ = try await $0.transport.scanZone(zone: $1.libraryID, permit: $1.accountPermit, sink: $0.sink) },
                   report: { ($0 as? CKFetchRecordZoneChangesOperation)?.recordWasChangedBlock?(SyncSample.id(.tip), .failure($1)) },
                   finish: { ($0 as? CKFetchRecordZoneChangesOperation)?.fetchRecordZoneChangesResultBlock?(.failure(CKError(.networkFailure))) }),
         Operation(name: "a record read by name", call: { _ = try await $0.transport.fetchRecords(named: [.tip], zone: $1.libraryID, permit: $1) },

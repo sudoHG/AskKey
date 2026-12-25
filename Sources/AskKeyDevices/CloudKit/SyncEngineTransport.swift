@@ -256,9 +256,9 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     }
 
     public func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration,
-                         sink: any SyncInboundSink) async throws(SyncTransportError) {
+                         sink: any SyncInboundSink) async throws(SyncTransportError) -> [SyncUnreadRecord] {
         try await call {
-            var completion = SyncFetchCompletion(.scan)
+            var completion = SyncFetchCompletion(.scan), unread: [SyncUnreadRecord] = []
             var token: CKServerChangeToken?
             var moreComing = true
             // One operation, with its own deadline, for each page. A scan keeps no position, so
@@ -267,20 +267,21 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
                 let page = try await self.plain(permit, limit: limit) { [token] attempt in
                     try await self.scanPage(of: zone, after: token, permit, limit, attempt, sink)
                 }
-                for error in page.failures { completion.record(.recordFailed(error)) }
+                unread += page.unread
                 completion.record(.page(nil))
                 token = page.token
                 moreComing = page.moreComing
             }
             completion.record(.zoneFetched(nil))
             if let failure = completion.failure(callError: nil) { throw failure }
+            return unread
         }
     }
 
     private struct ScannedPage: Sendable {
         let token: CKServerChangeToken
         let moreComing: Bool
-        let failures: [SyncTransportError]
+        let unread: [SyncUnreadRecord]
     }
 
     private func scanPage(of library: SyncID, after token: CKServerChangeToken?, _ permit: SyncAccountPermit, _ limit: Duration,
@@ -291,11 +292,11 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
             configurationsByRecordZoneID: [zoneID: .init(previousServerChangeToken: token)]
         )
         operation.fetchAllChanges = false
-        let records = OSAllocatedUnfairLock(initialState: [Result<CKRecord, any Error>]())
+        let records = OSAllocatedUnfairLock(initialState: [(name: String, result: Result<CKRecord, any Error>)]())
         let deletions = OSAllocatedUnfairLock(initialState: [String]())
-        operation.recordWasChangedBlock = { _, result in
+        operation.recordWasChangedBlock = { id, result in
             attempt.observe(result.failure, permit)
-            records.withLock { $0.append(result) }
+            records.withLock { $0.append((id.recordName, result)) }
         }
         operation.recordWithIDWasDeletedBlock = { id, _ in deletions.withLock { $0.append(id.recordName) } }
         let zones: [CKRecordZone.ID: Result<(serverChangeToken: CKServerChangeToken, clientChangeTokenData: Data?, moreComing: Bool), any Error>]
@@ -306,15 +307,15 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
         guard let result = zones.first(where: { $0.key.zoneName == zoneID.zoneName })?.value else { throw SyncTransportError.other }
         let zone = try result.get()
         var page = SyncInboundPage(records: [], deletions: deletions.withLock { $0 })
-        var failures: [SyncTransportError] = []
-        for result in records.withLock({ $0 }) {
+        var unread: [SyncUnreadRecord] = []
+        for (name, result) in records.withLock({ $0 }) {
             do { page.records.append(try SyncRecordMapping.fetched(try result.get())) }
-            catch { failures.append(SyncErrorMapping.transportError(for: error)) }
+            catch { unread.append(.init(name: name, error: SyncErrorMapping.transportError(for: error))) }
         }
         try attempt.checked {
             if !page.records.isEmpty || !page.deletions.isEmpty { try sink.stage(page) }
         }
-        return ScannedPage(token: zone.serverChangeToken, moreComing: zone.moreComing, failures: failures)
+        return ScannedPage(token: zone.serverChangeToken, moreComing: zone.moreComing, unread: unread)
     }
 
     public func createZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) {

@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 import GRDB
 
-/// One item record of the library that this Mac joins: its newest copy that opened and verified.
+/// One item record of a library that this Mac joins or restores: its newest copy that opened and verified.
 package struct SyncMergeRecord: Equatable, Sendable {
     package let row: SyncStagedRow
     package let itemID: SyncID
@@ -22,17 +22,12 @@ package struct SyncMergeRecord: Equatable, Sendable {
     var name: String { SyncRecordName.item(itemID).text }
 }
 
-/// The library as one complete scan found it (credential-sync spec → Joining and the merge plan), for a plan or its commit.
-/// The records stay staged. The Vault opens one at a time.
-package struct SyncMergeInventory: Sendable {
-    /// The binding that joins (`SyncBindingPayload.id`).
-    package let binding: Data
+/// A library as one complete scan found it, for a merge or a restore, for what the person sees or its commit. The records
+/// stay staged. The Vault opens one at a time.
+package struct SyncLibraryInventory: Sendable {
     package let libraryID: SyncID
     /// The chain's tip when the records were judged.
     package let tip: SyncDigest
-    package let ownDevice: DeviceID
-    /// The name of this Mac, as its own Add has it.
-    package let ownName: String
     /// What judged the records, with the leavers' final heads in it.
     package let eligibility: SyncEligibility
     /// By ascending record name, the order in which names are given out.
@@ -42,14 +37,10 @@ package struct SyncMergeInventory: Sendable {
     /// Opens one staged record. It runs inside a transaction of the Vault, so it never calls the Vault.
     private let open: @Sendable (SyncStagedRecord) throws -> SyncInboundItem
 
-    package init(binding: Data, libraryID: SyncID, tip: SyncDigest, ownDevice: DeviceID, ownName: String,
-                 eligibility: SyncEligibility, records: [SyncMergeRecord], newerRecords: Int,
+    package init(libraryID: SyncID, tip: SyncDigest, eligibility: SyncEligibility, records: [SyncMergeRecord], newerRecords: Int,
                  open: @escaping @Sendable (SyncStagedRecord) throws -> SyncInboundItem) {
-        self.binding = binding
         self.libraryID = libraryID
         self.tip = tip
-        self.ownDevice = ownDevice
-        self.ownName = ownName
         self.eligibility = eligibility
         self.records = records.sorted { $0.name < $1.name }
         self.newerRecords = newerRecords
@@ -83,6 +74,34 @@ package struct SyncMergeInventory: Sendable {
               eligibility.verdict(for: version, wrapEpoch: item.wrapEpoch) == record.verdict else { throw SyncMergeError.changed }
         return item
     }
+}
+
+/// The library that this Mac joins (credential-sync spec → Joining and the merge plan).
+package struct SyncMergeInventory: Sendable {
+    /// The binding that joins (`SyncBindingPayload.id`).
+    package let binding: Data
+    package let ownDevice: DeviceID
+    /// The name of this Mac, as its own Add has it.
+    package let ownName: String
+    package let library: SyncLibraryInventory
+
+    package init(binding: Data, libraryID: SyncID, tip: SyncDigest, ownDevice: DeviceID, ownName: String,
+                 eligibility: SyncEligibility, records: [SyncMergeRecord], newerRecords: Int,
+                 open: @escaping @Sendable (SyncStagedRecord) throws -> SyncInboundItem) {
+        self.binding = binding
+        self.ownDevice = ownDevice
+        self.ownName = ownName
+        library = SyncLibraryInventory(libraryID: libraryID, tip: tip, eligibility: eligibility, records: records,
+                                       newerRecords: newerRecords, open: open)
+    }
+
+    package var libraryID: SyncID { library.libraryID }
+    package var tip: SyncDigest { library.tip }
+    package var eligibility: SyncEligibility { library.eligibility }
+    package var records: [SyncMergeRecord] { library.records }
+    package var newerRecords: Int { library.newerRecords }
+    var digest: Data { library.digest }
+    func item(_ record: SyncMergeRecord, _ tables: SyncTables) throws -> SyncInboundItem { try library.item(record, tables) }
 }
 
 package enum SyncMergeError: Error, Equatable, Sendable {

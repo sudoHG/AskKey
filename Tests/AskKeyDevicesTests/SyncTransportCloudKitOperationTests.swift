@@ -252,7 +252,7 @@ final class SyncTransportCloudKitOperationTests: SyncTransportCloudKitTestCase {
 
     // MARK: Plain operations
 
-    private func scan(_ pages: [([Result<CKRecord, any Error>], moreComing: Bool)]) async throws -> SyncTransportError? {
+    private func scan(_ pages: [([Result<CKRecord, any Error>], moreComing: Bool)]) async throws -> Result<[SyncUnreadRecord], SyncTransportError> {
         let next = Box<Int>()
         next.value = 0
         cloudKit.onOperation = { operation in
@@ -266,15 +266,15 @@ final class SyncTransportCloudKitOperationTests: SyncTransportCloudKitTestCase {
             operation.fetchRecordZoneChangesResultBlock?(.success(()))
         }
         do {
-            try await mac.transport.scanZone(zone: SyncSample.library, permit: mac.permit().accountPermit, limit: .seconds(1200), sink: mac.sink)
-            return nil
-        } catch { return error as? SyncTransportError ?? .other }
+            return .success(try await mac.transport.scanZone(zone: SyncSample.library, permit: mac.permit().accountPermit, limit: .seconds(1200),
+                                                             sink: mac.sink))
+        } catch { return .failure(error as? SyncTransportError ?? .other) }
     }
 
     func testAScanReadsEveryPageInAnOperationOfItsOwn() async throws {
         let records = items.map { Result<CKRecord, any Error>.success(SyncSample.record($0)) }
         let whole = try await scan([(Array(records[..<2]), true), ([], true), (Array(records[2...]), false)])
-        XCTAssertNil(whole)
+        XCTAssertEqual(whole, .success([]))
         XCTAssertEqual(mac.sink.log, items.map(\.text))
         XCTAssertEqual(cloudKit.operations.count, 3)
         XCTAssertEqual(cloudKit.operations.last?.configuration?.timeoutIntervalForResource, 1200)
@@ -282,12 +282,12 @@ final class SyncTransportCloudKitOperationTests: SyncTransportCloudKitTestCase {
 
         mac = makeMac()
         let partial = try await scan([([records[0], .failure(CKError(.quotaExceeded))], true), ([records[1]], false)])
-        XCTAssertEqual(partial, .quotaExceeded, "one record could not be read")
+        XCTAssertEqual(partial, .success([.init(name: SyncRecordName.tip.text, error: .quotaExceeded)]), "one record could not be read")
         XCTAssertEqual(mac.sink.log, items.prefix(2).map(\.text), "the others are staged")
 
         mac.sink.onStage = { throw CocoaError(.fileWriteOutOfSpace) }
         let unstaged = try await scan([([records[0]], true), ([records[1]], false)])
-        XCTAssertEqual(unstaged, .other)
+        XCTAssertEqual(unstaged, .failure(.other))
         XCTAssertEqual(cloudKit.operations.count, 6)
 
         cloudKit.onOperation = { ($0 as? CKFetchRecordZoneChangesOperation)?.fetchRecordZoneChangesResultBlock?(.failure(CKError(.zoneNotFound))) }

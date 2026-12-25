@@ -150,7 +150,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     }
 
     /// Records that this device's plain operations fail to read, by name. A scan leaves them out of
-    /// their page and goes on. Fetching one by name fails, as does the look at the server's record
+    /// their page, goes on and says so. Fetching one by name fails, as does the look at the server's record
     /// that a refused save needs when its body is in an asset. Asking whether one is missing has no
     /// answer for it.
     public var unreadableRecords: [String: SyncTransportError] {
@@ -203,17 +203,17 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     }
 
     public func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration,
-                         sink: any SyncInboundSink) async throws(SyncTransportError) {
+                         sink: any SyncInboundSink) async throws(SyncTransportError) -> [SyncUnreadRecord] {
         let unreadable = unreadableRecords
-        try await plain(.scanZone, permit, limit: limit) { run in
-            var failed: SyncTransportError?
+        return try await plain(.scanZone, permit, limit: limit) { run in
+            var unread: [SyncUnreadRecord] = []
             _ = try await self.read(run, zone: zone, from: nil) { page, _ in
                 var page = page
-                failed = failed ?? page.records.lazy.compactMap { unreadable[$0.name] }.first
+                unread += page.records.compactMap { record in unreadable[record.name].map { .init(name: record.name, error: $0) } }
                 page.records.removeAll { unreadable[$0.name] != nil }
                 try run.stage(page, in: sink)
             }
-            if let failed { throw failed }
+            return unread
         }
     }
 
