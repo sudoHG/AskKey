@@ -1,5 +1,6 @@
 import AppKit
 import AskKeyDevicesTestSupport
+import os
 import XCTest
 @testable import AskKeyAppKit
 @testable import AskKeyDevices
@@ -49,12 +50,7 @@ final class E2ESyncScenarioTests: XCTestCase {
     // MARK: The flows
 
     func testTheSecondMacJoinsTheLibraryThatTheAppFounds() async throws {
-        try await start()
-        try await showALink()
-        copyTheLink()
-        try await play("mac-join")
-        try await consent()
-        try await play("mac-confirm")
+        try await addTheSecondMac()
 
         guard case .added(let added)? = app.enrollment?.state else { return XCTFail("\(String(describing: app.enrollment?.state))") }
         XCTAssertEqual(added.name, "Synthetic Mac")
@@ -98,12 +94,7 @@ final class E2ESyncScenarioTests: XCTestCase {
     }
 
     func testAnEditOnBothSidesIsAConflictOnBoth() async throws {
-        try await start()
-        try await showALink()
-        copyTheLink()
-        try await play("mac-join")
-        try await consent()
-        try await play("mac-confirm")
+        try await addTheSecondMac()
         XCTAssertEqual(try library.vault.syncConflicts(), [])
 
         try edit("Staging API", to: "Staging API (App)", in: library.vault)
@@ -113,6 +104,25 @@ final class E2ESyncScenarioTests: XCTestCase {
             try mac.devices.screenDidUnlockOrWake()
             return try mac.vault.syncConflicts().map(\.kind) == [.edit]
         }
+    }
+
+    /// As long as the second Mac has not sent it, the App has nothing to fetch.
+    func testACommandWaitsForWhatTheSecondMacSends() async throws {
+        let made = OSAllocatedUnfairLock<[InMemorySyncTransport]>(initialState: [])
+        try await addTheSecondMac {
+            let backend = try mac.backend, make = try XCTUnwrap(backend.syncTransport)
+            backend.syncTransport = { state in
+                let transport = make(state)
+                if let transport = transport as? InMemorySyncTransport { made.withLock { $0.append(transport) } }
+                return transport
+            }
+        }
+        let hold = try XCTUnwrap(made.withLock { $0.last }).holdNext(.send, at: .request)
+        E2EDeviceScenario.sync?.settings.limit = 1
+        let report = try await send("mac-edit")
+        await hold.release()
+        XCTAssertEqual(report["ok"] as? Bool, false)
+        XCTAssertEqual(report["step"] as? String, "the second Mac sends its changes")
     }
 
     /// Two Macs are two installations, so the second one keeps what it stores in a folder of its own.
@@ -136,7 +146,7 @@ final class E2ESyncScenarioTests: XCTestCase {
         XCTAssertEqual(pasteboard.types?.contains(.init("org.nspasteboard.ConcealedType")), true)
         E2EDeviceScenario.stop()
         XCTAssertFalse(devices.hasIdentity)
-        XCTAssertNil(pasteboard.string(forType: .string))
+        XCTAssertNotEqual(pasteboard.types?.contains(.string), true)
         await devices.sync?.ended()
         E2EDeviceScenario.start(control: control, sync: .init(folder: secondMacFolder, pasteboard: pasteboard))
         XCTAssertNil(E2EDeviceScenario.sync)
@@ -166,6 +176,8 @@ final class E2ESyncScenarioTests: XCTestCase {
             XCTAssertEqual(report["ok"] as? Bool, false)
             XCTAssertEqual(report["error"] as? String, "timedOut")
             XCTAssertEqual(report["step"] as? String, "the App's link on the pasteboard")
+            // It took its own time, so this is no report of the command before.
+            XCTAssertGreaterThan(Date().timeIntervalSince(began), 0.5)
             XCTAssertLessThan(Date().timeIntervalSince(began), 5)
         }
         try assertNothingIsTold()
@@ -259,6 +271,17 @@ final class E2ESyncScenarioTests: XCTestCase {
         E2EDeviceScenario.start(control: control, sync: .init(folder: secondMacFolder, pasteboard: pasteboard, interval: Self.interval))
         app.start()
         try await until("the App's device services are open") { app.availability == .ready }
+    }
+
+    /// The App adds the second Mac, which is there at `meanwhile` and does not sync yet.
+    private func addTheSecondMac(_ meanwhile: () throws -> Void = {}) async throws {
+        try await start()
+        try await showALink()
+        copyTheLink()
+        try await play("mac-join")
+        try meanwhile()
+        try await consent()
+        try await play("mac-confirm")
     }
 
     /// **Add a Mac to Sync…**

@@ -14,6 +14,7 @@ final class E2ESecondMac {
     static let device = "second-mac", appDevice = "app"
 
     let vault: Vault
+    let backend: FakeDeviceServicesBackend
     let devices: DeviceCoordinator
 
     /// The flows of this Mac. One that is not there fails the command at once, and not after its time.
@@ -31,6 +32,7 @@ final class E2ESecondMac {
         self.vault = vault
         try vault.unlock()
         let backend = FakeDeviceServicesBackend(transport: app.transport, clock: app.clock, account: app.accountState)
+        self.backend = backend
         backend.sync(with: server, as: Self.device)
         devices = DeviceCoordinator(environment: DeviceCoordinatorEnvironment(
             vault: vault, backend: backend, inboxState: VaultDeviceInboxStateStore(vault: vault),
