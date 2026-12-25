@@ -39,6 +39,12 @@ extension Vault {
     package func confirmSyncRecoveryKey(binding: Data) throws {
         try deviceState.withLock { try writeSync(binding) { tables, _ in try tables.deleteState(.pendingRecoveryKey) } }
     }
+
+    /// **Later**: the founder is not offered a recovery key any more (`SyncBindingPayload.offersRecoveryKey`), and can still
+    /// create one. A key on the chain ends the offer by itself.
+    package func endSyncRecoveryKeyOffer() throws {
+        try deviceState.withLock { try store.writeSyncTables { try $0.endRecoveryKeyOffer() } }
+    }
 }
 
 extension SyncTables {
@@ -52,6 +58,12 @@ extension SyncTables {
     /// not take it out: a request that CloudKit still had may arrive late.
     func noteUnsavedRecoveryKey(_ statement: SyncDigest) throws {
         try setDigests(.pendingRecoveryKey, (unsavedRecoveryKeys() ?? []).union([statement]))
+    }
+
+    func endRecoveryKeyOffer() throws {
+        guard var binding = try binding(), binding.offersRecoveryKey == true else { return }
+        binding.offersRecoveryKey = nil
+        try setState(.binding, binding.encoded())
     }
 
     /// A row that holds nothing but digests.

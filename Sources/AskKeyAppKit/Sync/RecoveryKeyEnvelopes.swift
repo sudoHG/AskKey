@@ -44,7 +44,9 @@ extension SyncCoordinator {
         let current = pass.chain.currentRecoveryEnvelope, replaced = Set(pass.chain.replacedRecoveryEnvelopes)
         // Until then a statement may still come that names one of the others.
         let dropsUnnamed = pass.isCurrent(afterCompleteFetch: isComplete, for: 0)
-        var settlement = SyncRecoverySettlement(current: current, gone: try vault.syncRecoveryRows(current: current).gone.intersection(replaced))
+        var settlement = SyncRecoverySettlement(
+            current: current, gone: try vault.syncRecoveryRows(current: current).gone.intersection(replaced),
+            endsOffer: pass.chain.path.contains { $0.body.recoveryKeysSet != nil })
         for row in try vault.syncStagedRows(binding: bindingID) {
             guard case .recoveryEnvelope(let digest)? = SyncRecordName(text: row.name),
                   digest == current || replaced.contains(digest) || dropsUnnamed else { continue }

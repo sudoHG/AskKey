@@ -8,6 +8,8 @@ import XCTest
 @MainActor
 final class SyncRecoveryPerson {
     let mac: SyncTestMac
+    /// Nil while the Mac's own coordinator runs.
+    private let services: SyncServicesMac?
     /// What the system authentication answers, and what happens while it is on screen.
     var answer = ManagementAuthenticationResult.authenticated(.allow)
     var whileAsked: @MainActor () async -> Void = {}
@@ -17,23 +19,25 @@ final class SyncRecoveryPerson {
     /// Takes every key that is shown.
     private let write: (String) -> Void
 
-    init(at mac: SyncTestMac, writing write: @escaping (String) -> Void) {
-        (self.mac, self.write) = (mac, write)
+    init(at mac: SyncTestMac, services: SyncServicesMac? = nil, writing write: @escaping (String) -> Void) {
+        (self.mac, self.services, self.write) = (mac, services, write)
         openApp()
     }
 
     /// The App runs anew: what a flow had in memory is gone.
     func openApp() {
-        flows = SyncRecoveryKeyFlows(
-            vault: mac.vault,
-            window: .init(authenticate: { [weak self] reason, arguments in
-                guard let self else { return .cancelled }
-                reasons.append(reason)
-                XCTAssertEqual(arguments, [])
-                await whileAsked()
-                return answer
-            }, noteActivity: { [weak self] in self?.activity += 1 }, copy: { [weak self] in self?.copied.append($0) }),
-            withCoordinator: { [mac] step in try await step(mac.coordinator) })
+        let window = SyncRecoveryKeyFlows.Window(authenticate: { [weak self] reason, arguments in
+            guard let self else { return .cancelled }
+            reasons.append(reason)
+            XCTAssertEqual(arguments, [])
+            await whileAsked()
+            return answer
+        }, noteActivity: { [weak self] in self?.activity += 1 }, copy: { [weak self] in self?.copied.append($0) })
+        flows = if let services {
+            SyncRecoveryKeyFlows(services.sync, window: window)
+        } else {
+            SyncRecoveryKeyFlows(vault: mac.vault, window: window) { [mac] step in try await step(mac.coordinator) }
+        }
     }
 
     func relaunch() async throws {

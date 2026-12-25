@@ -243,6 +243,7 @@ final class SyncRecoveryKeyFlow: Identifiable {
             failure = error
             return
         }
+        flows.onConfirm()
         end(.done)
     }
 
@@ -294,10 +295,19 @@ final class SyncRecoveryKeyFlows {
     let vault: Vault
     fileprivate let window: Window
     fileprivate let withCoordinator: WithCoordinator
+    /// A key is not unsaved any more.
+    fileprivate let onConfirm: @MainActor () -> Void
     private var flow: SyncRecoveryKeyFlow?
 
-    init(vault: Vault, window: Window, withCoordinator: @escaping WithCoordinator) {
-        (self.vault, self.window, self.withCoordinator) = (vault, window, withCoordinator)
+    init(vault: Vault, window: Window, onConfirm: @escaping @MainActor () -> Void = {}, withCoordinator: @escaping WithCoordinator) {
+        (self.vault, self.window, self.onConfirm, self.withCoordinator) = (vault, window, onConfirm, withCoordinator)
+    }
+
+    /// Over the coordinator that this Mac's sync has, whichever that is at each step.
+    convenience init(_ services: SyncServices, window: Window) {
+        self.init(vault: services.vault, window: window, onConfirm: { services.readStatusAgain() }) {
+            try await services.withCoordinator($0)
+        }
     }
 
     /// The flow that is open.

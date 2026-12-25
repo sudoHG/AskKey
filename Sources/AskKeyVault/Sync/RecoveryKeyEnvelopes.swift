@@ -25,8 +25,12 @@ package struct SyncRecoverySettlement: Sendable {
     package var state: SyncMemberRecordState?
     package var setAside: SyncSetAsideRecord?
     package var gone: Set<SyncDigest>
+    /// The followed path has a key, or had one, so nobody is offered the library's first one any more.
+    package let endsOffer: Bool
 
-    package init(current: SyncDigest?, gone: Set<SyncDigest>) { (self.current, self.gone) = (current, gone) }
+    package init(current: SyncDigest?, gone: Set<SyncDigest>, endsOffer: Bool) {
+        (self.current, self.gone, self.endsOffer) = (current, gone, endsOffer)
+    }
 }
 
 /// The recovery envelopes that the members keep (credential-sync spec → Recovery key, rotation and restore). As in
@@ -63,6 +67,7 @@ extension Vault {
                 try tables.noteMemberRecords([SyncRecordName.recoveryEnvelope(current).text: state])
             }
             try tables.setDigests(.goneRecoveryEnvelopes, settlement.gone.union(missing))
+            if settlement.endsOffer { try tables.endRecoveryKeyOffer() }
         }
     }
 
@@ -92,6 +97,7 @@ extension SyncTables {
             || keptRecoveryEnvelope().map { $0.digest != settlement.current } == true
             || !staleRecoveryMarkers(besides: settlement.current).isEmpty
             || hasMemberRepair { isStale($0, besides: settlement.current) }
+            || settlement.endsOffer && binding()?.offersRecoveryKey == true
     }
 }
 

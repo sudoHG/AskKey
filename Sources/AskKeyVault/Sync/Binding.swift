@@ -55,7 +55,7 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
     package internal(set) var userRecordName: String?
     /// While this Mac founds the library: only a consent to exactly this member lets the founding go on.
     package internal(set) var founder: SyncFounderPayload?
-    /// This Mac founded the library, and nobody has been offered a recovery key for it yet (T14a).
+    /// This Mac founded the library, and still offers its person a recovery key for it (`Vault.endSyncRecoveryKeyOffer`).
     package internal(set) var offersRecoveryKey: Bool?
     /// This Mac's own admission, once its Found or Add is on the chain.
     package internal(set) var admission: Data?

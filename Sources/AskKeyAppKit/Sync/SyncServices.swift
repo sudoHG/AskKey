@@ -278,6 +278,12 @@ final class SyncServices {
         onStatusChange?()
     }
 
+    /// After a write that changes what the status says, and nothing to fetch or send.
+    func readStatusAgain() {
+        isStatusOld = true
+        compare()
+    }
+
     private func readStatus(of running: Running) async {
         guard isStatusOld else { return }
         isStatusOld = false
