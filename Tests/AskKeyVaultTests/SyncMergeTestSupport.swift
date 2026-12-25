@@ -104,6 +104,17 @@ class SyncMergeTestCase: SyncConflictTestCase {
             firstEpoch: epoch, wrapEpoch: epoch)
     }
 
+    /// A change of A's to the library's credential `origin`, which stands beside it as a branch; a deletion without content.
+    func branch(_ macs: Macs, _ name: String, of origin: SyncID, _ counters: [String: UInt64], _ content: Data?) throws -> SyncInboundItem {
+        try macs.item("A", Macs.id(name), counters, kind: .branch, origin: origin, content: content)
+    }
+
+    /// What closed a branch of `origin`.
+    func cleanup(_ macs: Macs, _ name: String, of origin: SyncID, _ counters: [String: UInt64]) throws -> SyncInboundItem {
+        try macs.item("A", Macs.id(name), counters, kind: .branch, origin: origin,
+                      resolves: [Macs.digest("one side"), Macs.digest("other side")], content: nil)
+    }
+
     /// A text credential of this Mac's.
     @discardableResult
     func local(_ library: SyncPermissionLibrary, _ name: String, _ value: String, _ permission: CredentialPermission = .ask,

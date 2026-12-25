@@ -99,7 +99,7 @@ final class SyncMergePlanTests: SyncMergeTestCase {
         for name in names { try local(library, name, "synthetic-here") }
         let renamed = try merge(library, macs, names.map { try remote(macs, $0, "synthetic-b") }).renamed
         XCTAssertEqual(renamed.map(\.from), names)
-        XCTAssertEqual(renamed.map { String($0.to.drop { $0 == "X" || "SYNTHETIC-".contains($0) }) }, ["(Here)", "(Here 2)"])
+        XCTAssertEqual(renamed.map { String($0.to.drop { $0 == "X" || "SYNTHETIC-".contains($0) }) }, [" (Here)", " (Here 2)"])
         XCTAssertEqual(try shown(library).count, 4)
     }
 
@@ -156,15 +156,13 @@ final class SyncMergePlanTests: SyncMergeTestCase {
     func testTheLibrarysOpenDecisionsAreCounted() async throws {
         let (library, macs) = try await makeJoining(adding: ["B", "C", "D", "Here"])
         let original = Macs.id("SYNTHETIC-CONFLICT"), newer = Macs.id("SYNTHETIC-NEWER")
-        func branch(_ name: String, of origin: SyncID, _ counters: [String: UInt64]) throws -> SyncInboundItem {
-            try macs.item("A", Macs.id(name), counters, kind: .branch, origin: origin,
-                          content: Macs.credential("SYNTHETIC-CONFLICT", value: "synthetic-a"))
-        }
+        let theirs = try Macs.credential("SYNTHETIC-CONFLICT", value: "synthetic-a")
         let items = try [
             remote(macs, "SYNTHETIC-CONFLICT", "synthetic-b", counters: ["A": 1, "B": 2]),
-            branch("open", of: original, ["A": 2, "B": 1]), branch("covered", of: original, ["A": 1, "B": 1]),
+            branch(macs, "open", of: original, ["A": 2, "B": 1], theirs),
+            branch(macs, "covered", of: original, ["A": 1, "B": 1], theirs),
             macs.item("B", newer, ["B": 3], content: Data("synthetic".utf8), contentFormat: 9),
-            branch("of a newer one", of: newer, ["A": 3]),
+            branch(macs, "of a newer one", of: newer, ["A": 3], theirs),
             remote(macs, "SYNTHETIC-REMOVED", "synthetic-c", writer: "C"),
             remote(macs, "SYNTHETIC-LEAVER", "synthetic-d", writer: "D"),
         ]
@@ -197,20 +195,56 @@ final class SyncMergePlanTests: SyncMergeTestCase {
             remote(macs, "SYNTHETIC-NOTES", "synthetic-notes"),
         ])
         XCTAssertEqual(plan.renamed.map(\.from), ["SYNTHETIC-BYTES", "SYNTHETIC-NOTES"])
-        XCTAssertEqual(plan.differing, [.init(name: "SYNTHETIC-SETTINGS", settings: [.permission, .expiry, .group])])
+        XCTAssertEqual(plan.differing, [.init(name: "SYNTHETIC-SETTINGS", settings: [
+            .permission(here: .allowed, library: .hidden), .expiry(Date(timeIntervalSince1970: 4_000_000_000)), .group(nil),
+        ])])
         XCTAssertEqual([plan.same, plan.joining, plan.addedHere], [2, 2, 2])
+    }
+
+    /// A file counts with its name, and every field with its value and its mapping.
+    func testWhatCountsAsIdenticalInFilesAndFields() async throws {
+        typealias Field = CredentialComponentInput
+        let (library, macs) = try await makeJoining(), vault = library.vault, bytes = Data([0, 1, 2, 0xff])
+        let fields: [Field] = [
+            Field(name: "USER", value: .text("synthetic-user"), delivery: .environmentVariable("SYNTHETIC_USER")),
+            Field(name: "KEY", value: .file(filename: "synthetic.pem", bytes: bytes), delivery: .temporaryFile("SYNTHETIC_KEY")),
+        ]
+        let changes: [(name: String, isFile: Bool, change: (inout [Field]) -> Void)] = [
+            ("SYNTHETIC-FILE", true, { _ in }),
+            ("SYNTHETIC-FILE-NAME", true, { $0[0].value = .file(filename: "other.pem", bytes: bytes) }),
+            ("SYNTHETIC-FILE-BYTE", true, { $0[0].value = .file(filename: "synthetic.pem", bytes: Data([0, 1, 3, 0xff])) }),
+            ("SYNTHETIC-FIELDS", false, { _ in }),
+            ("SYNTHETIC-FIELDS-VALUE", false, { $0[0].value = .text("synthetic-other") }),
+            ("SYNTHETIC-FIELDS-MAPPING", false, { $0[1].delivery = .temporaryFile("SYNTHETIC_OTHER") }),
+            ("SYNTHETIC-FIELDS-UNMAPPED", false, { $0[0].delivery = .none }),
+            ("SYNTHETIC-FIELDS-MORE", false, { $0.append(Field(name: "MORE", value: .text("synthetic"), delivery: .none)) }),
+        ]
+        let items = try changes.map { name, isFile, change -> SyncInboundItem in
+            let id = try isFile
+                ? vault.createFileCredential(.init(name: name, snapshot: .init(originalFilename: "synthetic.pem", bytes: bytes)), using: .allow).id
+                : vault.createBundleCredential(.init(name: name, components: fields), using: .allow).id
+            var object = try XCTUnwrap(library.store.fetchCredential(id: id)).snapshotCredential(key: library.library.key)
+            change(&object.components)
+            return try macs.item("B", Macs.id(name), ["B": 1], content: SyncObjectCoding.encode(object))
+        }
+        let plan = try plan(library, macs, items)
+        let same = ["SYNTHETIC-FILE", "SYNTHETIC-FIELDS"]
+        XCTAssertEqual(plan.renamed.map(\.from).sorted(), changes.map(\.name).filter { !same.contains($0) }.sorted())
+        XCTAssertEqual([plan.same, plan.joining, plan.addedHere, plan.differing.count], [2, 6, 6, 0])
     }
 
     func testAPlanShowsNoNameAndNoValue() async throws {
         let (library, macs) = try await makeJoining()
         try local(library, "SYNTHETIC-TAKEN", "synthetic-secret-here")
-        let plan = try plan(library, macs, [remote(macs, "SYNTHETIC-TAKEN", "synthetic-secret-b")])
+        try local(library, "SYNTHETIC-SAME", "synthetic-secret", group: "SYNTHETIC-HERE")
+        let plan = try plan(library, macs, [remote(macs, "SYNTHETIC-TAKEN", "synthetic-secret-b"),
+                                            remote(macs, "SYNTHETIC-SAME", "synthetic-secret", group: "SYNTHETIC-THERE")])
         var dumped = ""
         dump(plan, to: &dumped)
         for text in ["\(plan)", String(reflecting: plan), dumped] {
             XCTAssertFalse(text.localizedCaseInsensitiveContains("synthetic"), text)
         }
-        XCTAssertEqual("\(plan)", "SyncMergePlan(addedHere: 1, joining: 1, same: 0, renamed: 1, differing: 0, recycledHere: 0, "
+        XCTAssertEqual("\(plan)", "SyncMergePlan(addedHere: 1, joining: 1, same: 1, renamed: 1, differing: 1, recycledHere: 0, "
             + "restoredHere: 0, notSynced: 0)")
     }
 
@@ -227,5 +261,15 @@ final class SyncMergePlanTests: SyncMergeTestCase {
             XCTAssertEqual($0 as? SyncMergeError, .refused)
         }
         XCTAssertNil(try library.vault.syncMergeDigests())
+    }
+
+    /// A row without its tag fails as any other read of it does.
+    func testARowWithoutItsTagHasNoPlan() async throws {
+        let (library, macs) = try await makeJoining()
+        try local(library, "SYNTHETIC-HERE", "synthetic-here")
+        try await library.store.db.write { try $0.execute(sql: "UPDATE credentials SET authentication_tag = NULL") }
+        XCTAssertThrowsError(try plan(library, macs, [])) {
+            XCTAssertEqual($0 as? CredentialRecordAuthenticationError, .missingAuthentication)
+        }
     }
 }

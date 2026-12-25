@@ -99,8 +99,10 @@ extension VaultStore {
     func assignedSyncGroupSpelling(_ db: Database, _ name: String, excluding credentialID: String?) throws -> String? {
         let key = try requireCredentialAuthenticationKey()
         let normalized = CredentialName.normalized(name)
-        for fetched in try CredentialRecord.order(Column("id")).fetchAll(db) where fetched.id != credentialID {
-            guard let sealed = try authenticatedCredential(fetched).encryptedGroupName else { continue }
+        // One row at a time, because each has its credential's content.
+        let rows = try CredentialRecord.order(Column("id")).fetchCursor(db)
+        while let fetched = try rows.next() {
+            guard fetched.id != credentialID, let sealed = try authenticatedCredential(fetched).encryptedGroupName else { continue }
             let group = try VaultCrypto.decrypt(sealed, using: key)
             if CredentialName.normalized(group) == normalized { return group }
         }

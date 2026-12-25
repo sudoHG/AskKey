@@ -14,18 +14,25 @@ package struct SyncMergePlan: Sendable, CustomStringConvertible, CustomDebugStri
     }
 
     /// A setting of a linked pair that differs. A different recycle state is in `recycledHere` instead.
-    package enum Setting: CaseIterable, Sendable {
-        /// The stricter one applies.
-        case permission
-        /// The earlier one applies.
-        case expiry
-        /// The library's applies.
-        case group
+    package enum Setting: Equatable, Sendable {
+        /// The stricter one applies in the library. `permissionHere` says which one does on this Mac.
+        case permission(here: CredentialPermission, library: CredentialPermission)
+        /// The earlier one, which applies.
+        case expiry(Date)
+        /// The library's, which applies; nil for none.
+        case group(String?)
+
+        /// The permission on this Mac after the merge, with Use Allow from other Macs on or off; nil for another setting.
+        package func permissionHere(allowRemote: Bool) -> CredentialPermission? {
+            guard case .permission(let here, let library) = self else { return nil }
+            return SyncPermissionTable.initial(.link(remote: library), own: here, allowRemote: allowRemote).effective
+        }
     }
 
     package struct Difference: Equatable, Sendable {
         package let name: String
-        package let settings: Set<Setting>
+        /// Each at most once, in the order of the cases.
+        package let settings: [Setting]
     }
 
     package struct NotSynced: Equatable, Sendable {
@@ -44,7 +51,8 @@ package struct SyncMergePlan: Sendable, CustomStringConvertible, CustomDebugStri
     package internal(set) var same = 0
     package internal(set) var renamed: [Rename] = []
     package internal(set) var differing: [Difference] = []
-    /// In use here, and in the library's Recycle Bin or deleted there: they move to the one of this Mac.
+    /// In use here, and in the library's Recycle Bin or deleted there, also if only an undecided change of another Mac says
+    /// so: they move to the one of this Mac.
     package internal(set) var recycledHere: [String] = []
     /// In the Recycle Bin here, and in use in the library: they come back.
     package internal(set) var restoredHere: [String] = []
@@ -142,14 +150,16 @@ extension Vault {
 }
 
 extension SyncTables {
-    /// Only the binding that the inventory was made under, while it waits to merge and this Mac's Add is on the chain.
+    /// Only the binding that the inventory was made under, while it waits to merge, this Mac's Add is on the chain, and
+    /// nothing freezes it.
     func requireMergeable(_ inventory: SyncMergeInventory) throws {
         guard let binding = try binding(), binding.id == inventory.binding, binding.libraryID == inventory.libraryID.rawValue,
-              binding.state == .joining, binding.admission != nil else { throw SyncMergeError.refused }
+              binding.state == .joining, binding.admission != nil, binding.freeze == nil else { throw SyncMergeError.refused }
     }
 
     /// The local digest: every credential's ID and authentication tag, the permission that a link takes for it, and the
     /// stored groups. No payload is read. The permissions come from the earlier membership's records, which the commit clears.
+    /// How many decisions end is not in it: while this Mac joins they only become fewer, and that asks for no other consent.
     func mergeLocalState(vaultKey: SymmetricKey) throws -> (digest: Data, permissions: [String: CredentialPermission]) {
         var hasher = SHA256(), permissions: [String: CredentialPermission] = [:]
         func add(_ data: Data) {
@@ -159,7 +169,8 @@ extension SyncTables {
         add(SyncLabel.v1("merge local"))
         let rows = try Row.fetchAll(db, sql: #"SELECT "id", "permission", "authentication_tag" FROM "credentials" ORDER BY "id""#)
         for row in rows {
-            let id: String = row[0], stored: String = row[1], tag: Data = row[2]
+            let id: String = row[0], stored: String = row[1]
+            guard let tag = row[2] as Data? else { throw CredentialRecordAuthenticationError.missingAuthentication }
             // The base is the person's: a freeze, a withdrawal and a conflict cap only the row.
             let chosen = try autoreleasepool {
                 try ifReadable { try boundRecord(credentialID: id)?.permission() }?.map { $0.hasHideIntent ? .hidden : $0.base }

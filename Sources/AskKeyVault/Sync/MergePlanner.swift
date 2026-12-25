@@ -15,6 +15,8 @@ struct SyncMergePlanner {
         let permission: CredentialPermission
         let limits: SyncRowLimits
         let group: String?
+        /// In the library's Recycle Bin, or put into the one here by an open branch.
+        var isRecycled: Bool
         var isTaken = false
     }
 
@@ -47,6 +49,8 @@ struct SyncMergePlanner {
     private var heldNames: Set<String> = []
     private var ownNames: Set<String> = []
     private var assignedNames: Set<String> = []
+    /// The `mergeDigest` of each credential here that a comparison needed.
+    private var ownDigests: [String: Data] = [:]
 
     init(store: VaultStore, tables: SyncTables, key: SymmetricKey, inventory: SyncMergeInventory) {
         self.store = store
@@ -69,14 +73,14 @@ struct SyncMergePlanner {
             var others: [Own] = []
             for credential in side {
                 if let match = offered[credential.normalized], try matches(match, credential) {
-                    pair(credential, with: credential.normalized, &plan)
+                    try pair(credential, with: credential.normalized, &plan)
                 } else {
                     others.append(credential)
                 }
             }
             for credential in others {
                 switch try place(credential) {
-                case .offered(let name): pair(credential, with: name, &plan)
+                case .offered(let name): try pair(credential, with: name, &plan)
                 case .name(let name): try add(credential, as: name, &plan)
                 }
             }
@@ -91,7 +95,7 @@ struct SyncMergePlanner {
     private mutating func readLibrary(_ plan: inout SyncMergePlan) throws {
         var applied: [SyncID: SyncVersionVector] = [:]
         var groups: [SyncMergePlan.Arrival] = [], credentials = groups, cleanups = groups
-        var branches: [(item: SyncID, origin: SyncID?, vector: SyncVersionVector)] = []
+        var branches: [(item: SyncID, origin: SyncID?, vector: SyncVersionVector, recycles: Bool)] = []
         for record in inventory.records {
             try autoreleasepool {
                 let version = try inventory.item(record, tables).version
@@ -120,9 +124,10 @@ struct SyncMergePlanner {
                         // The lower record name has it, as in Receiving.
                         return credentials.append(.init(item: version.itemID, outcomes: [.collision]))
                     }
+                    let limits = content.limits(now: .distantPast)
                     offered[name] = Offered(item: version.itemID, name: credential.name, content: credential.mergeDigest,
-                                            permission: credential.permission, limits: content.limits(now: .distantPast),
-                                            group: credential.groupName)
+                                            permission: credential.permission, limits: limits, group: credential.groupName,
+                                            isRecycled: limits.deletedAt != nil)
                     applied[version.itemID] = version.vector
                     credentials.append(.init(item: version.itemID, outcomes: [.applied]))
                 case (.credential, _):
@@ -131,18 +136,25 @@ struct SyncMergePlanner {
                     credentials.append(.init(item: version.itemID, outcomes: [.applied]))
                 case (.branch, _) where version.meaning == .cleanup:
                     cleanups.append(.init(item: version.itemID, outcomes: [.closedBranch]))
-                case (.branch, _): branches.append((version.itemID, version.originID, version.vector))
+                case (.branch, _):
+                    let recycles = content.limits(now: .distantPast).deletedAt != nil
+                    branches.append((version.itemID, version.originID, version.vector, recycles))
                 case (.group, _): return
                 }
             }
         }
         plan.arrivals = groups + credentials
+        var recycled: Set<SyncID> = []
         for branch in branches {
             // Without its original here, it stays staged.
             guard let origin = branch.origin, let vector = applied[origin] else { continue }
             plan.arrivals.append(.init(item: branch.item, outcomes: [.conflict, .ignored]))
-            if vector.compare(branch.vector) != .dominates { plan.openConflicts += 1 }
+            guard vector.compare(branch.vector) != .dominates else { continue }
+            plan.openConflicts += 1
+            // While its conflict is open, the credential is recycled here as well.
+            if branch.recycles { recycled.insert(origin) }
         }
+        for (name, credential) in offered where recycled.contains(credential.item) { offered[name]?.isRecycled = true }
         plan.arrivals += cleanups
     }
 
@@ -152,7 +164,7 @@ struct SyncMergePlanner {
         try permissions.keys.sorted().map { id in
             try autoreleasepool {
                 let row = try store.storedPermission(tables.db, credentialID: id).record
-                let item = try tables.ifReadable { try tables.itemRecord(credentialID: id)?.itemID } ?? nil
+                let item = try tables.ifReadable { try mappedItem(id) } ?? nil
                 return Own(id: id, name: try VaultCrypto.decrypt(row.encryptedDisplayName, using: key),
                            limits: .init(deletedAt: row.deletedAt, expiresAt: row.expiresAt),
                            group: try row.encryptedGroupName.map { try VaultCrypto.decrypt($0, using: key) },
@@ -162,17 +174,28 @@ struct SyncMergePlanner {
         }
     }
 
+    /// The item that the credential was in, if that was in this library: another library's item may have the same ID.
+    private func mappedItem(_ credentialID: String) throws -> SyncID? {
+        guard let record = try tables.itemRecord(credentialID: credentialID) else { return nil }
+        let library = try record.payload.applied?.version().libraryID.rawValue ?? record.payload.server?.library
+            ?? tables.builtVersion(record.itemID)?.value.version().libraryID.rawValue
+        return library == inventory.libraryID.rawValue ? record.itemID : nil
+    }
+
     private func content(_ own: Own) throws -> BackupSnapshot.Credential {
         try store.storedPermission(tables.db, credentialID: own.id).record.snapshotCredential(key: key, validating: false)
     }
 
-    private func matches(_ other: Offered, _ own: Own) throws -> Bool {
-        try !other.isTaken && autoreleasepool { try content(own).mergeDigest == other.content }
+    private mutating func matches(_ other: Offered, _ own: Own) throws -> Bool {
+        guard !other.isTaken else { return false }
+        let digest = try ownDigests[own.id] ?? autoreleasepool { try content(own).mergeDigest }
+        ownDigests[own.id] = digest
+        return digest == other.content
     }
 
     /// Where a credential goes whose own name does not match: to an identical one of the library under a candidate for its
     /// name, up to the first that is free, or else to that name.
-    private func place(_ own: Own) throws -> Place {
+    private mutating func place(_ own: Own) throws -> Place {
         let isTaken = offered[own.normalized] != nil
         guard isTaken || heldNames.contains(own.normalized) else { return .name(own.name) }
         let mac = Self.nameInCandidates(inventory.ownName)
@@ -199,21 +222,24 @@ struct SyncMergePlanner {
 
     /// The credential is the library's of this name. One in use here is linked to it. One in the Recycle Bin is given up, and
     /// the library's arrives as on a Mac that has none.
-    private mutating func pair(_ own: Own, with name: String, _ plan: inout SyncMergePlan) {
+    private mutating func pair(_ own: Own, with name: String, _ plan: inout SyncMergePlan) throws {
         guard let other = offered[name] else { return }
         offered[name]?.isTaken = true
         guard own.limits.deletedAt == nil else {
             plan.givenUp.append(own.id)
-            if other.limits.deletedAt == nil { plan.restoredHere.append(other.name) }
+            if !other.isRecycled { plan.restoredHere.append(other.name) }
             return
         }
         plan.links.append(.init(credentialID: own.id, item: other.item, name: other.name, permission: own.permission))
         if own.normalized != name { plan.renamed.append(.init(from: own.name, to: other.name)) }
-        if other.limits.deletedAt != nil { plan.recycledHere.append(other.name) }
-        var settings: Set<SyncMergePlan.Setting> = []
-        if own.permission != other.permission { settings.insert(.permission) }
-        if own.limits.expiresAt != other.limits.expiresAt { settings.insert(.expiry) }
-        if own.group.map(CredentialName.normalized) != other.group.map(CredentialName.normalized) { settings.insert(.group) }
+        if other.isRecycled { plan.recycledHere.append(other.name) }
+        var settings: [SyncMergePlan.Setting] = []
+        if own.permission != other.permission { settings.append(.permission(here: own.permission, library: other.permission)) }
+        if own.limits.expiresAt != other.limits.expiresAt,
+           let earlier = try own.limits.folding(other.limits).expiresAt.flatMap(sharedDateFormatter.date(from:)) {
+            settings.append(.expiry(earlier))
+        }
+        if own.group.map(CredentialName.normalized) != other.group.map(CredentialName.normalized) { settings.append(.group(other.group)) }
         if !settings.isEmpty { plan.differing.append(.init(name: other.name, settings: settings)) }
     }
 

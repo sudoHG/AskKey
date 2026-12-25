@@ -56,11 +56,12 @@ package struct SyncMergeInventory: Sendable {
         self.open = open
     }
 
-    /// The remote digest: the tip and, for each record, its name, digest and verdict. A final head that arrives changes
-    /// the verdict and no digest.
+    /// The remote digest: the tip, how many records only an update opens and, for each other one, its name, digest and
+    /// verdict. A final head that arrives changes the verdict and no digest.
     var digest: Data {
         var hasher = SHA256()
         hasher.update(data: SyncLabel.v1("merge library") + libraryID.rawValue + tip.rawValue)
+        withUnsafeBytes(of: UInt64(newerRecords).bigEndian) { hasher.update(bufferPointer: $0) }
         for record in records {
             let verdict: UInt8 = switch record.verdict {
             case .eligible: 1
@@ -73,10 +74,11 @@ package struct SyncMergeInventory: Sendable {
         return Data(hasher.finalize())
     }
 
-    /// The record's version, checked again as Receiving checks every arrival. Another one than the scan judged means that
-    /// the stage has changed since.
+    /// The record's version, checked again as Receiving checks every arrival. No row, or another version than the scan
+    /// judged, means that the stage has changed since.
     func item(_ record: SyncMergeRecord, _ tables: SyncTables) throws -> SyncInboundItem {
-        let item = try open(tables.stagedRecord(record.row)), version = item.version
+        guard let staged = try tables.ifReadable({ try tables.stagedRecord(record.row) }) else { throw SyncMergeError.changed }
+        let item = try open(staged), version = item.version
         guard version.digest == record.digest, version.itemID == record.itemID, version.kind == record.kind,
               eligibility.verdict(for: version, wrapEpoch: item.wrapEpoch) == record.verdict else { throw SyncMergeError.changed }
         return item
@@ -86,13 +88,15 @@ package struct SyncMergeInventory: Sendable {
 package enum SyncMergeError: Error, Equatable, Sendable {
     /// The library or what is here has changed since the plan. Nothing was written: plan again and ask again.
     case changed
-    /// No binding with this ID waits to merge: another one stands, it has ended, or this Mac's Add is not on the chain.
+    /// No binding with this ID waits to merge: another one stands, it has ended, it is frozen, or this Mac's Add is not on
+    /// the chain.
     case refused
     /// A record did not come out as the plan has it.
     case unexpected(SyncApplyOutcome)
 }
 
-/// What a plan was made of. Equal digests give the same plan, so only these are stored (`SyncStateKey.pendingPlan`).
+/// What a plan was made of. Equal digests give the same plan, except for the decisions that end, which only become fewer
+/// until then. So only these are stored (`SyncStateKey.pendingPlan`).
 package struct SyncMergeDigests: Codable, Equatable, Sendable {
     package let remote: Data
     package let local: Data

@@ -27,7 +27,7 @@ extension Vault {
         var environment = SyncApplyEnvironment(eligibility: inventory.eligibility, allowRemote: allowRemote, frozen: false,
                                                now: currentDate, ownDevice: inventory.ownDevice)
         environment.recordsEvents = false
-        let isGroupsAlone = try withSyncBackgroundChange(gate: .management) { [environment] store in
+        let isWithoutCredentials = try withSyncBackgroundChange(gate: .management) { [environment] store in
             let merge = try permit.checked {
                 try requireSession()
                 return try store.writeSyncTables { tables in
@@ -40,14 +40,22 @@ extension Vault {
                     return merge
                 }
             }
-            return (merge.changed.isEmpty && merge.groupsChanged, merge.changed.sorted())
+            return (merge.changed.isEmpty, merge.changed.sorted())
         }
-        if isGroupsAlone { notifySnapshotRelevantChange() }
+        // The list of groups, or who may see one, has changed at most.
+        if isWithoutCredentials { notifySnapshotRelevantChange() }
     }
 }
 
 /// The transaction of a merge. Nothing here calls the Vault but `prepare`, which reads no database.
 private struct SyncMergeTransaction {
+    /// The settings that a link publishes. Its content stays in the database until then.
+    private struct Publication {
+        let link: SyncMergePlan.Link
+        let permission: CredentialPermission
+        let limits: SyncRowLimits
+    }
+
     let store: VaultStore
     let tables: SyncTables
     let key: SymmetricKey
@@ -58,9 +66,7 @@ private struct SyncMergeTransaction {
     private let records: [SyncID: SyncMergeRecord]
     /// The credentials whose row changed or went.
     private(set) var changed: Set<String> = []
-    private(set) var groupsChanged = false
-    /// What the links publish.
-    private var intents: [(record: SyncItemRecord, change: SyncIntentChange)] = []
+    private var publications: [Publication] = []
     /// The spelling that this Mac uses for a group, by normalized name.
     private var spellings: [String: String] = [:]
 
@@ -94,9 +100,7 @@ private struct SyncMergeTransaction {
         for arrival in plan.arrivals where !linked.contains(arrival.item) { try autoreleasepool { try apply(arrival) } }
         // Only now: a branch that this Mac wrote in an earlier membership would count as covered by what it has yet to
         // publish, and its conflict would never open.
-        for (record, change) in intents {
-            try tables.record(SyncIntentReducer.reduce(nil, change, item: tables.intentItem(record)), for: record)
-        }
+        for publication in publications { try autoreleasepool { try publish(publication) } }
         for addition in plan.additions {
             let change = try store.bindSyncPermission(db, credentialID: addition.credentialID, itemID: .random(), binding: .local,
                                                       allowRemote: environment.allowRemote)
@@ -152,12 +156,11 @@ private struct SyncMergeTransaction {
     /// permission and the earlier expiry of the two.
     private mutating func link(_ link: SyncMergePlan.Link) throws {
         let arrival = try arrival(link.item), current = try row(link.credentialID)
-        guard case .credential(var content) = arrival.content, var row = arrival.record else {
+        guard case .credential(let content) = arrival.content, var row = arrival.record else {
             throw SyncMergeError.unexpected(.setAside)
         }
-        var state = SyncPermissionTable.initial(.link(remote: content.permission), own: link.permission,
+        let state = SyncPermissionTable.initial(.link(remote: content.permission), own: link.permission,
                                                 allowRemote: environment.allowRemote)
-        if try tables.freezesNewRows() { state.add(.freeze) }
         var record = SyncItemRecord(itemID: link.item, kind: .credential, credentialID: link.credentialID,
                                     payload: SyncRecordPayload(permission: state))
         try record.apply(arrival.item)
@@ -172,13 +175,25 @@ private struct SyncMergeTransaction {
         changed.insert(row.id)
 
         guard state.synced != content.permission || expiresAt != library.expiresAt else { return }
+        publications.append(.init(link: link, permission: state.synced,
+                                  limits: .init(deletedAt: library.deletedAt, expiresAt: expiresAt)))
+    }
+
+    /// Queues the update over the library's version. A cleanup that applied since has set the row to that version's limits,
+    /// so the row takes them once more: what is published, with every decision that is still open.
+    private func publish(_ publication: Publication) throws {
+        guard let record = try tables.itemRecord(publication.link.item), let version = try record.payload.applied?.version(),
+              case .credential(var content) = try SyncItemContent(version) else { throw SyncMergeError.unexpected(.setAside) }
         // A revision says that the person changed content.
         var revision: Data?
-        if expiresAt != library.expiresAt {
-            content.expiresAt = expiresAt.flatMap(sharedDateFormatter.date(from:))
+        if publication.limits.expiresAt != SyncItemContent.credential(content).limits(now: environment.now).expiresAt {
+            content.expiresAt = publication.limits.expiresAt.flatMap(sharedDateFormatter.date(from:))
             revision = try SyncObjectCoding.encode(content)
         }
-        intents.append((record, .update(revision: revision, permission: state.synced, recycledAt: library.deletedAt)))
+        let change = SyncIntentChange.update(revision: revision, permission: publication.permission,
+                                             recycledAt: publication.limits.deletedAt)
+        try tables.record(SyncIntentReducer.reduce(nil, change, item: tables.intentItem(record)), for: record)
+        _ = try store.recomputeSyncLimits(tables, credentialID: publication.link.credentialID, original: record, now: environment.now)
     }
 
     /// As `existingGroupSpelling`, which reads every row, once for each group.
@@ -208,6 +223,5 @@ private struct SyncMergeTransaction {
             throw SyncMergeError.unexpected(step.outcomes.first ?? .failed)
         }
         changed.formUnion(step.changed)
-        groupsChanged = groupsChanged || step.groupsChanged
     }
 }

@@ -164,23 +164,29 @@ extension SyncTables {
     /// on a branch counts whatever the library, until it is confirmed: no library has it. Rows that do not open are passed
     /// over.
     func decisionsEnding(joining library: SyncID?) throws -> Int {
-        func ends(_ version: SyncItemVersion) -> Bool { library == nil || version.libraryID != library }
-        var versions = try readableRecords(kind: .credential).flatMap { try ($0.payload.conflicts ?? []).map { try $0.version() } }
-        var onlyHere = 0
-        for branch in try readableRecords(kind: .branch)
-        where branch.payload.closed != true && branch.payload.withdrawn != true && branch.payload.createdHere != true {
-            if let applied = try branch.payload.applied?.version() {
-                versions.append(applied)
-            } else if try ifReadable({ try builtVersion(branch.itemID) != nil || heldPlan(branchID: branch.itemID) != nil }) == true {
-                onlyHere += 1
+        var count = 0
+        func add(_ version: SyncItemVersion) { if library == nil || version.libraryID != library { count += 1 } }
+        for item in try recordedItems() {
+            try autoreleasepool {
+                guard let record = try ifReadable({ try itemRecord(item) }) ?? nil else { return }
+                let payload = record.payload
+                if record.kind == .credential {
+                    for conflict in payload.conflicts ?? [] { add(try conflict.version()) }
+                } else if record.kind == .branch, payload.closed != true, payload.withdrawn != true, payload.createdHere != true {
+                    if let applied = try payload.applied?.version() {
+                        add(applied)
+                    } else if try ifReadable({ try builtVersion(item) != nil || heldPlan(branchID: item) != nil }) == true {
+                        count += 1
+                    }
+                }
             }
         }
         for row in try heldRows() where !row.arrival.decided && row.reason != .newerFormat {
             let version = try row.version
             // A group is decided without the person, and nothing decides a newer format, whatever it is held for.
-            if version.kind != .group, version.meaning != .newerContent { versions.append(version) }
+            if version.kind != .group, version.meaning != .newerContent { add(version) }
         }
-        return versions.filter(ends).count + onlyHere
+        return count
     }
 
     /// Whether this Mac is a member of a library: only then does a local change record an intent. A

@@ -74,25 +74,31 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
         for allowRemote in [true, false] {
             let message = "Use Allow from other Macs \(allowRemote)"
             let (library, macs) = try await makeJoining()
-            typealias Case = (name: String, here: Shown, there: Shown, settings: Set<SyncMergePlan.Setting>, merged: Shown)
+            typealias Case = (name: String, here: Shown, there: Shown, settings: [SyncMergePlan.Setting], merged: Shown)
             // Off, what is allowed here stays allowed here, and what only the library allows asks.
             let kept: CredentialPermission = allowRemote ? .ask : .allowed
             let cases: [Case] = [
-                ("SYNTHETIC-HIDDEN-HERE", .used("1", .hidden), .used("1", .allowed), [.permission], .used("1", .hidden)),
-                ("SYNTHETIC-ASK-HERE", .used("2", .ask), .used("2", .allowed), [.permission], .used("2", .ask)),
-                ("SYNTHETIC-ASK-THERE", .used("3", .allowed), .used("3", .ask), [.permission], .used("3", kept)),
+                ("SYNTHETIC-HIDDEN-HERE", .used("1", .hidden), .used("1", .allowed),
+                 [.permission(here: .hidden, library: .allowed)], .used("1", .hidden)),
+                ("SYNTHETIC-ASK-HERE", .used("2", .ask), .used("2", .allowed),
+                 [.permission(here: .ask, library: .allowed)], .used("2", .ask)),
+                ("SYNTHETIC-ASK-THERE", .used("3", .allowed), .used("3", .ask),
+                 [.permission(here: .allowed, library: .ask)], .used("3", kept)),
                 // Off, this Mac's own Allow is not what it publishes with the earlier expiry.
                 ("SYNTHETIC-ASK-THERE-EARLY-HERE", .used("12", .allowed, expiresAt: early), .used("12", .ask, expiresAt: late),
-                 [.permission, .expiry], .used("12", kept, expiresAt: early)),
-                ("SYNTHETIC-HIDDEN-THERE", .used("4", .allowed), .used("4", .hidden), [.permission], .used("4", .hidden)),
+                 [.permission(here: .allowed, library: .ask), .expiry(early)], .used("12", kept, expiresAt: early)),
+                ("SYNTHETIC-HIDDEN-THERE", .used("4", .allowed), .used("4", .hidden),
+                 [.permission(here: .allowed, library: .hidden)], .used("4", .hidden)),
                 ("SYNTHETIC-BOTH-ALLOW", .used("5", .allowed), .used("5", .allowed), [], .used("5", .allowed)),
-                ("SYNTHETIC-EARLY-HERE", .used("6", expiresAt: early), .used("6", expiresAt: late), [.expiry], .used("6", expiresAt: early)),
-                ("SYNTHETIC-EARLY-THERE", .used("7", expiresAt: late), .used("7", expiresAt: early), [.expiry], .used("7", expiresAt: early)),
-                ("SYNTHETIC-ONLY-HERE", .used("8", expiresAt: late), .used("8"), [.expiry], .used("8", expiresAt: late)),
-                ("SYNTHETIC-ONLY-THERE", .used("9"), .used("9", expiresAt: late), [.expiry], .used("9", expiresAt: late)),
-                ("SYNTHETIC-GROUP", .used("10", group: "SYNTHETIC-HERE"), .used("10", group: "SYNTHETIC-THERE"), [.group],
-                 .used("10", group: "SYNTHETIC-THERE")),
-                ("SYNTHETIC-NO-GROUP", .used("11", group: "SYNTHETIC-HERE"), .used("11"), [.group], .used("11")),
+                ("SYNTHETIC-EARLY-HERE", .used("6", expiresAt: early), .used("6", expiresAt: late),
+                 [.expiry(early)], .used("6", expiresAt: early)),
+                ("SYNTHETIC-EARLY-THERE", .used("7", expiresAt: late), .used("7", expiresAt: early),
+                 [.expiry(early)], .used("7", expiresAt: early)),
+                ("SYNTHETIC-ONLY-HERE", .used("8", expiresAt: late), .used("8"), [.expiry(late)], .used("8", expiresAt: late)),
+                ("SYNTHETIC-ONLY-THERE", .used("9"), .used("9", expiresAt: late), [.expiry(late)], .used("9", expiresAt: late)),
+                ("SYNTHETIC-GROUP", .used("10", group: "SYNTHETIC-HERE"), .used("10", group: "SYNTHETIC-THERE"),
+                 [.group("SYNTHETIC-THERE")], .used("10", group: "SYNTHETIC-THERE")),
+                ("SYNTHETIC-NO-GROUP", .used("11", group: "SYNTHETIC-HERE"), .used("11"), [.group(nil)], .used("11")),
             ]
             for (name, here, _, _, _) in cases {
                 try local(library, name, here.value ?? "", here.permission, group: here.group, expiresAt: here.expiresAt)
@@ -104,6 +110,11 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
             let plan = try merge(library, macs, items, allowRemote: allowRemote)
             XCTAssertEqual(Dictionary(uniqueKeysWithValues: plan.differing.map { ($0.name, $0.settings) }),
                            Dictionary(uniqueKeysWithValues: cases.filter { !$0.settings.isEmpty }.map { ($0.name, $0.settings) }), message)
+            for (name, _, _, settings, merged) in cases {
+                for permission in settings.compactMap({ $0.permissionHere(allowRemote: allowRemote) }) {
+                    XCTAssertEqual(permission, merged.permission, "\(name): \(message)")
+                }
+            }
             XCTAssertEqual(try shown(library), Dictionary(uniqueKeysWithValues: cases.map { ($0.name, $0.merged) }), message)
 
             let sent = try deliver(library, macs, to: other).filter { $0.kind == .credential }
@@ -177,6 +188,20 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
         XCTAssertEqual(try shown(other), expected)
     }
 
+    /// An item of another library may have the same ID. That this one deleted it says nothing about the credential here.
+    func testAMappingOfAnotherLibraryIsNoDeletion() async throws {
+        let (library, former) = try await makeMember()
+        let (item, _) = try remoteCredential(library, former, "SYNTHETIC-KEPT")
+        try library.store.writeSyncTables { try $0.endBinding(.removed) }
+        let macs = try Macs(libraryID: .random())
+        try await macs.found("A", adding: ["B", "Here"])
+        try join(library, macs)
+        let plan = try merge(library, macs, [macs.item("B", item.version.itemID, ["B": 2], content: nil)])
+        XCTAssertEqual(plan.recycledHere, [])
+        XCTAssertEqual(plan.joining, 1)
+        XCTAssertEqual(try shown(library), ["SYNTHETIC-KEPT": .used("synthetic-value")])
+    }
+
     /// Caps of an earlier membership, and settings of a copy in the Recycle Bin, are nobody's choice.
     func testNobodysChoiceStaysHere() async throws {
         let (library, macs) = try await makeMember(adding: ["B", "C", "Here"])
@@ -201,7 +226,9 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
             remote(macs, "SYNTHETIC-KEPT", "synthetic-value", .allowed, counters: ["B": 1, "C": 1], epoch: 2),
         ]
         let other = try otherMac(library, macs, items)
-        XCTAssertEqual(try merge(library, macs, items).differing, [.init(name: "SYNTHETIC-HIDDEN-HERE", settings: [.permission])])
+        XCTAssertEqual(try merge(library, macs, items).differing, [
+            .init(name: "SYNTHETIC-HIDDEN-HERE", settings: [.permission(here: .hidden, library: .allowed)]),
+        ])
         let expected: [String: Shown] = [
             "SYNTHETIC-FROZEN": .used("synthetic-value", .allowed), "SYNTHETIC-KEPT": .used("synthetic-value", .allowed),
             "SYNTHETIC-BIN": .used("synthetic-bin", .allowed), "SYNTHETIC-HIDDEN-HERE": .used("synthetic-value", .hidden),
@@ -211,19 +238,6 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
         XCTAssertEqual(try sent.map { try object($0.content).name }, ["SYNTHETIC-HIDDEN-HERE"])
         XCTAssertEqual(try library.store.readSyncTables { try $0.rows(.recycle).count }, 0, "nothing here is recycled any more")
         XCTAssertEqual(try shown(other), expected)
-    }
-
-    /// A Mac that is frozen before it merges starts with that cap, on what it links too, and publishes none of it.
-    func testAFrozenMacStartsWithTheCap() async throws {
-        let (library, macs) = try await makeJoining()
-        let names = ["SYNTHETIC-LINKED", "SYNTHETIC-HERE", "SYNTHETIC-THERE"]
-        for name in names.dropLast() { try local(library, name, "synthetic-value", .allowed) }
-        try library.vault.setSyncFreeze(true, libraryID: macs.libraryID)
-        try merge(library, macs, [remote(macs, names[0], "synthetic-value", .allowed), remote(macs, names[2], "synthetic-value", .allowed)])
-        XCTAssertEqual(try shown(library), Dictionary(uniqueKeysWithValues: names.map { ($0, .used("synthetic-value", .ask)) }))
-        XCTAssertEqual(try intents(library).map(\.permission), [.allowed], "the credential that this Mac adds")
-        try library.vault.setSyncFreeze(false, libraryID: macs.libraryID)
-        XCTAssertEqual(try shown(library), Dictionary(uniqueKeysWithValues: names.map { ($0, .used("synthetic-value", .allowed)) }))
     }
 
     /// The group list is the union. A group here that the library spells otherwise is the library's item.
@@ -256,20 +270,17 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
         let (library, macs) = try await makeJoining(adding: ["B", "C", "D", "Here"])
         try local(library, "SYNTHETIC-CONFLICT", "synthetic-value", .allowed)
         let original = Macs.id("SYNTHETIC-CONFLICT"), newer = Macs.id("SYNTHETIC-NEWER")
-        func branch(_ name: String, of origin: SyncID, _ counters: [String: UInt64], _ content: Data?) throws -> SyncInboundItem {
-            try macs.item("A", Macs.id(name), counters, kind: .branch, origin: origin,
-                          resolves: content == nil ? [Macs.digest("one side"), Macs.digest("other side")] : [], content: content)
-        }
         let theirs = try Macs.credential("SYNTHETIC-CONFLICT", value: "synthetic-a")
         let applied = try [
             remote(macs, "SYNTHETIC-CONFLICT", "synthetic-value", .allowed, counters: ["A": 1, "B": 2]),
-            branch("open", of: original, ["A": 2, "B": 1], theirs), branch("covered", of: original, ["A": 1, "B": 1], theirs),
-            branch("closed", of: original, ["A": 3, "B": 1], nil),
+            branch(macs, "open", of: original, ["A": 2, "B": 1], theirs),
+            branch(macs, "covered", of: original, ["A": 1, "B": 1], theirs),
+            cleanup(macs, "closed", of: original, ["A": 3, "B": 1]),
             remote(macs, "SYNTHETIC-TWICE", "synthetic-1", item: "first"), remote(macs, "SYNTHETIC-TWICE", "synthetic-2", item: "second"),
         ]
         let left = try [
             macs.item("B", newer, ["B": 3], content: Data("synthetic".utf8), contentFormat: 9),
-            branch("of a newer one", of: newer, ["A": 3], theirs),
+            branch(macs, "of a newer one", of: newer, ["A": 3], theirs),
             remote(macs, "SYNTHETIC-REMOVED", "synthetic-c", writer: "C"),
             remote(macs, "SYNTHETIC-LEAVER", "synthetic-d", writer: "D"),
         ]
@@ -298,42 +309,6 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
         XCTAssertEqual(try vault.syncConflicts(), [conflict])
     }
 
-    /// This Mac wrote the branch in its earlier membership. Its conflict opens here all the same, and what the link publishes
-    /// is what the person chose, not what the conflict caps.
-    func testALinkWithAnOpenConflictPublishesThePersonsPermission() async throws {
-        let (library, macs) = try await makeMember(adding: ["B", "Here"])
-        let (original, id) = try remoteCredential(library, macs, "SYNTHETIC-OWN-BRANCH", permission: .allowed)
-        _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-OWN-BRANCH", value: "synthetic-value",
-                                                                 permission: .ask), using: .allow)
-        let branch = try macs.item("Here", Macs.id("own branch"), ["Here": 7, "B": 1], kind: .branch, origin: original.version.itemID,
-                                   content: Macs.credential("SYNTHETIC-OWN-BRANCH", value: "synthetic-earlier", permission: .hidden))
-        try await rejoin(library, macs, listing: [branch.version])
-        try merge(library, macs, [original, branch])
-        XCTAssertEqual(try conflict(library).source, branch.version.itemID.rawValue)
-        XCTAssertEqual(try shown(library)["SYNTHETIC-OWN-BRANCH"]?.permission, .hidden, "the conflict's cap")
-        let intent = try intent(library, credential: id)
-        XCTAssertEqual(intent.permission, .ask, "the person's choice")
-        XCTAssertNil(intent.revision)
-    }
-
-    /// B resolved a conflict without the Hide that this Mac had published over it: the version applied, and the Hide stands.
-    func testAHideThatIsNotFulfilledIsTheChoiceHere() async throws {
-        let (library, macs) = try await makeMember()
-        let (remote, other, id) = try conflictOnTheOriginal(library, macs, "SYNTHETIC-HIDE")
-        try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
-        let branch = try XCTUnwrap(try send(library, macs).first { $0.kind == .branch })
-        let (resolution, cleanup) = try resolverVersions(macs, remote: remote, other: other, branch: branch, value: "synthetic-local")
-        try receive(library, macs, resolution, cleanup)
-        XCTAssertEqual(try library.state(id).base, .ask)
-        XCTAssertTrue(try library.state(id).hasHideIntent)
-
-        try await rejoin(library, macs, listing: [branch])
-        let plan = try merge(library, macs, [resolution, cleanup])
-        XCTAssertEqual(plan.differing, [.init(name: "SYNTHETIC-HIDE", settings: [.permission])])
-        XCTAssertEqual(try intent(library, credential: id).permission, .hidden)
-        XCTAssertEqual(try shown(library), ["SYNTHETIC-HIDE": .used("synthetic-local", .hidden)])
-    }
-
     // MARK: Nothing half done
 
     /// A merge with something for every step of its transaction.
@@ -354,12 +329,14 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
             remote(macs, "SYNTHETIC-SPELLED (Here)", "synthetic-spelled"), remote(macs, "SYNTHETIC-SPELLED", "synthetic-b"),
             remote(macs, "SYNTHETIC-TAKEN", "synthetic-b"), remote(macs, "SYNTHETIC-BIN", "synthetic-bin"),
             remote(macs, "SYNTHETIC-CONFLICT", "synthetic-b"),
-            macs.item("A", Macs.id("branch"), ["A": 1], kind: .branch, origin: original,
-                      content: Macs.credential("SYNTHETIC-CONFLICT", value: "synthetic-a")),
-            macs.item("A", Macs.id("closed branch"), ["A": 2], kind: .branch, origin: original,
-                      resolves: [Macs.digest("one side"), Macs.digest("other side")], content: nil),
+            branch(macs, "branch", of: original, ["A": 1], Macs.credential("SYNTHETIC-CONFLICT", value: "synthetic-a")),
+            cleanup(macs, "closed branch", of: original, ["A": 2]),
             group(macs, "B", Macs.id("group"), ["B": 1], "SYNTHETIC-THERE-EMPTY"),
         ])
+    }
+
+    private func stagedRows(_ library: SyncPermissionLibrary) throws -> [Row] {
+        try library.store.db.read { try Row.fetchAll($0, sql: "SELECT * FROM sync_inbound ORDER BY rowid") }
     }
 
     /// Each trigger refuses one step's write, as a full disk would.
@@ -381,12 +358,17 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
             ("a new credential", #"INSERT ON "credentials""#),
             ("a branch", #"INSERT ON "sync_records" WHEN NEW."item_id" = X'\#(hex("branch"))'"#),
             ("a cleanup", #"INSERT ON "sync_records" WHEN NEW."item_id" = X'\#(hex("closed branch"))'"#),
-            ("an intent of a link", #"INSERT ON "sync_outbound" WHEN NEW."record_name" = '\#(SyncRecordName.item(Macs.id("SYNTHETIC-LINKED")).text)'"#),
+            ("an intent of a link",
+             #"INSERT ON "sync_outbound" WHEN NEW."record_name" = '\#(SyncRecordName.item(Macs.id("SYNTHETIC-LINKED")).text)'"#),
             ("a credential of this Mac", #"INSERT ON "sync_records" WHEN NEW."credential_id" = '\#(taken)'"#),
             ("the stored plan", #"DELETE ON "sync_state" WHEN OLD."key" = 'pending-plan'"#),
         ]
         let plan = try plan(library, macs, items), inventory = try scan(library, macs, items)
-        let rows = try storedRows(library), before = try shown(library), counters = try vault.syncCounters()
+        let mark = SyncWriterMark(deviceID: try here(macs), mark: 7)
+        try vault.saveSyncWriterMark(mark)
+        let rows = try storedRows(library), staged = try stagedRows(library)
+        let before = try shown(library), counters = try vault.syncCounters()
+        XCTAssertEqual(staged.count, items.count)
         let notices = expectation(forNotification: .askKeyCredentialSnapshotDidChange, object: nil)
         notices.isInverted = true
         for (step, trigger) in steps {
@@ -398,6 +380,8 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
             }
             try await store.db.write { try $0.execute(sql: "DROP TRIGGER synthetic_failure") }
             XCTAssertEqual(try storedRows(library), rows, step)
+            XCTAssertEqual(try stagedRows(library), staged, step)
+            XCTAssertEqual(try vault.syncWriterMark(), mark, step)
             XCTAssertEqual(try shown(library), before, step)
         }
         await fulfillment(of: [notices], timeout: 0.1)
@@ -413,27 +397,31 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
             "SYNTHETIC-TAKEN (Here)", "SYNTHETIC-BIN", "SYNTHETIC-CONFLICT",
         ])
         XCTAssertEqual(try vault.syncCounters(), counters, "no version was built")
+        XCTAssertEqual(try vault.syncWriterMark(), mark)
+        XCTAssertEqual(try stagedRows(library), staged, "the first pass ends the stage")
     }
 
     /// Anything that the person has not seen means a new plan.
     func testAChangeSinceThePlanIsNotCommitted() async throws {
-        typealias Change = (name: String, make: (SyncPermissionLibrary, Macs, inout [SyncInboundItem]) async throws -> Void)
+        typealias Change = (name: String, setting: SyncAllowRemoteValue,
+                            make: (SyncPermissionLibrary, Macs, inout [SyncInboundItem]) async throws -> Void)
+        // What is here is compared in the transaction, so Use Allow from other Macs is what the person chose with the plan.
         let changes: [Change] = [
-            ("a local edit", { library, _, _ in
+            ("a local edit", .on, { library, _, _ in
                 let id = try XCTUnwrap(library.vault.listTextCredentials().first).id
                 _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-LINKED", value: "synthetic-next"), using: .allow)
             }),
-            ("a new group", { library, _, _ in try library.vault.createCredentialGroup("SYNTHETIC-NEW", using: .allow) }),
-            ("an agent's write", { [self] library, _, _ in
+            ("a new group", .on, { library, _, _ in try library.vault.createCredentialGroup("SYNTHETIC-NEW", using: .allow) }),
+            ("an agent's write", .on, { [self] library, _, _ in
                 try agentCommit(library.vault, .create(name: "SYNTHETIC-AGENT", value: "synthetic-agent"))
             }),
-            ("a new version", { [self] _, macs, items in
+            ("a new version", .missing, { [self] _, macs, items in
                 items[0] = try remote(macs, "SYNTHETIC-LINKED", "synthetic-linked", .hidden, writer: "C", counters: ["B": 1, "C": 1])
             }),
-            ("a new record", { [self] _, macs, items in items.append(try remote(macs, "SYNTHETIC-NEW", "synthetic-b")) }),
-            ("a new statement", { _, macs, _ in try await macs.add("E", by: "A") }),
+            ("a new record", .missing, { [self] _, macs, items in items.append(try remote(macs, "SYNTHETIC-NEW", "synthetic-b")) }),
+            ("a new statement", .missing, { _, macs, _ in try await macs.add("E", by: "A") }),
         ]
-        for (name, make) in changes {
+        for (name, setting, make) in changes {
             let (library, macs) = try await makeJoining(adding: ["B", "C", "Here"])
             try local(library, "SYNTHETIC-LINKED", "synthetic-linked")
             var items = try [remote(macs, "SYNTHETIC-LINKED", "synthetic-linked", writer: "C")]
@@ -442,10 +430,12 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
             let inventory = try scan(library, macs, items), rows = try storedRows(library)
             XCTAssertThrowsError(try commit(library, macs, plan, inventory), name) { XCTAssertEqual($0 as? SyncMergeError, .changed, name) }
             XCTAssertEqual(try storedRows(library), rows, name)
+            XCTAssertEqual(try library.vault.syncAllowRemote(libraryID: macs.libraryID), setting, name)
         }
     }
 
-    /// A final head decides a leaver's version, and moves neither the tip nor a digest.
+    /// A final head decides a leaver's version, and moves neither the tip nor a digest. A record that only an update opens has
+    /// no digest.
     func testAChangedVerdictIsNotCommitted() async throws {
         let (library, macs) = try await makeJoining(adding: ["B", "Here"])
         let items = try [remote(macs, "SYNTHETIC-LEAVER", "synthetic-b")]
@@ -454,7 +444,11 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
         XCTAssertEqual([plan.addedHere, plan.removedMacChanges], [0, 1])
         let inventory = try scan(library, macs, items, finalHeads: [head])
         XCTAssertThrowsError(try commit(library, macs, plan, inventory)) { XCTAssertEqual($0 as? SyncMergeError, .changed) }
-        XCTAssertEqual(try library.vault.planSyncMerge(inventory).addedHere, 1)
+        let next = try library.vault.planSyncMerge(inventory)
+        XCTAssertEqual(next.addedHere, 1)
+        XCTAssertThrowsError(try commit(library, macs, next, scan(library, macs, items, newerRecords: 1, finalHeads: [head]))) {
+            XCTAssertEqual($0 as? SyncMergeError, .changed, "one more record that only an update opens")
+        }
     }
 
     /// The library's stage may change between the scan and the transaction.
@@ -466,6 +460,8 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
                                          ownDevice: inventory.ownDevice, ownName: inventory.ownName, eligibility: inventory.eligibility,
                                          records: inventory.records, newerRecords: 0) { _ in next }
         XCTAssertThrowsError(try library.vault.planSyncMerge(swapped)) { XCTAssertEqual($0 as? SyncMergeError, .changed) }
+        try library.vault.clearSyncStage(binding: inventory.binding)
+        XCTAssertThrowsError(try library.vault.planSyncMerge(inventory)) { XCTAssertEqual($0 as? SyncMergeError, .changed) }
     }
 
     /// A late or a second commit writes nothing at all, the one Use Allow from other Macs of this Mac included.
@@ -487,6 +483,11 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
         vault.endManagementSession()
         try vault.beginManagementSession(using: .allow)
         try assertRefused(plan, inventory, session: session, "a session that closed") { !($0 is SyncMergeError) }
+
+        try vault.setSyncFreeze(true, libraryID: macs.libraryID)
+        try assertRefused(plan, inventory, "a frozen binding")
+        XCTAssertThrowsError(try vault.planSyncMerge(inventory)) { XCTAssertEqual($0 as? SyncMergeError, .refused) }
+        try vault.setSyncFreeze(false, libraryID: macs.libraryID)
 
         try library.store.writeSyncTables { try $0.endBinding(.left) }
         try assertRefused(plan, inventory, "an ended binding")
@@ -554,12 +555,19 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
         XCTAssertNotEqual(try library.status(other), .cancelled)
     }
 
-    /// A merge that only adds a group changes the catalog.
-    func testAGroupAloneChangesTheCatalog() async throws {
-        let (library, macs) = try await makeJoining()
-        let once = expectation(forNotification: .askKeyCredentialSnapshotDidChange, object: nil)
-        try merge(library, macs, [group(macs, "B", Macs.id("group"), ["B": 1], "SYNTHETIC-TEAM")])
-        await fulfillment(of: [once], timeout: 1)
-        XCTAssertEqual(try library.vault.listCredentialGroups(), ["SYNTHETIC-TEAM"])
+    /// A merge without credentials changes the groups that agents see, also where the list stays as it is: one that is only
+    /// this Mac's is shown while it is empty.
+    func testAMergeOfGroupsAloneIsToldOnce() async throws {
+        for isHere in [false, true] {
+            let (library, macs) = try await makeJoining()
+            if isHere { try library.vault.createCredentialGroup("SYNTHETIC-TEAM", using: .allow) }
+            XCTAssertEqual(try library.vault.brokerCredentialGroups(), isHere ? ["SYNTHETIC-TEAM"] : [])
+            let once = expectation(forNotification: .askKeyCredentialSnapshotDidChange, object: nil)
+            once.assertForOverFulfill = true
+            try merge(library, macs, [group(macs, "B", Macs.id("group"), ["B": 1], "SYNTHETIC-TEAM")])
+            await fulfillment(of: [once], timeout: 1)
+            XCTAssertEqual(try library.vault.listCredentialGroups(), ["SYNTHETIC-TEAM"])
+            XCTAssertEqual(try library.vault.brokerCredentialGroups(), [], "it is the library's, and has no member")
+        }
     }
 }
