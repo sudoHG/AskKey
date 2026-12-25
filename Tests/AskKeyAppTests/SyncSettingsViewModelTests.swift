@@ -553,10 +553,6 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
     }
 }
 
-private extension SyncOutboundBatch {
-    var hasItem: Bool { saves.contains { $0.name.text.hasPrefix("i_") } }
-}
-
 private final class ReadCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var reads = 0
