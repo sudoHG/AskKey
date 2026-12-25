@@ -18,7 +18,7 @@ From the repository root, the non-desktop commands in `build-and-test` are:
 
 ```bash
 swift build
-swift test
+bash scripts/test-halves.sh
 bash scripts/check_release_symbols.sh
 bash scripts/test-cancellation-runtime.sh
 python3 -m unittest discover -s Tests/Automation -v
@@ -30,7 +30,7 @@ python3 scripts/check_module_deps.py
 | Check | Coverage and limits |
 | --- | --- |
 | `swift build` | Compiles the SwiftPM package with the default Debug configuration. Compilation is not behavioral acceptance. |
-| `swift test` | Runs the Swift unit and integration targets listed below. It does not run the independent XCUITest desktop suite. |
+| [Swift tests in two halves](../scripts/test-halves.sh) | Builds the Swift unit and integration targets listed below once and runs them in two processes at the same time: the suites whose class name starts with `Sync`, and all others. It fails when a half fails, crashes, has no tests, or does not execute exactly the tests that the built bundles list. Skipped tests count as executed. A bundle that runs for 30 minutes is ended. Swift Testing tests do not run, and their half fails. It does not run the independent XCUITest desktop suite. |
 | [Release-symbol check](../scripts/check_release_symbols.sh) | Builds the release `AskKeyApp` product with one job and inspects both `nm` and `strings` output. Missing binaries, inspection failures, or forbidden E2E symbols/strings fail the check, as do the device test support's module `AskKeyDevicesTestSupport`, its software keys `SoftwareDeviceIdentity` and its in-memory transport `InMemoryDeviceTransport` (ADR 0013: no software-key fallback). This is a production/test boundary check, not release signing or publication. |
 | [Cancellation runtime check](../scripts/test-cancellation-runtime.sh) | Compiles the real process-cancellation implementation and a synthetic probe at `-Onone` and `-O`, then checks isolation and cleanup. |
 | [Automation tests](../Tests/Automation) | Test desktop evidence rejection, request-evidence reading, synthetic Hook probes, and the hygiene, move-only, dependency, and release-symbol checkers. These tests do not create a genuine desktop pass or call a real model. Some compile Swift probes. |
@@ -52,11 +52,12 @@ python3 scripts/check_move_only.py origin/main
 | --- | --- |
 | [AskKeyBrokerTests](../Tests/AskKeyBrokerTests) | Bounded protocol/transport, approval state and consumption, execution/replay, cancellation, file-write staging, and helper behavior. |
 | [AskKeyVaultTests](../Tests/AskKeyVaultTests) | Credential storage/authentication, current-library adoption and durability, management and Agent access, frozen writes, file delivery, and local lifecycle. |
+| [AskKeyDevicesTests](../Tests/AskKeyDevicesTests) | Device identity, pairing and approval protocol, sync records and chain, and their transports over a fake CloudKit. |
 | [AskKeySystemTests](../Tests/AskKeySystemTests) | Restricted process execution, bounded transport/output, and cancellation. |
 | [AskKeyIntegrationsTests](../Tests/AskKeyIntegrationsTests) | Safe client configuration, preserving writes and rollback, helper trust and protocol, discovery Hooks, and isolated process contracts. |
 | [AskKeyAppTests](../Tests/AskKeyAppTests) | App lifecycle, management sessions, approval privacy/presentation, onboarding state/cancellation, localization, and view wiring. |
 
-For a focused iteration, `swift test --filter CurrentLibraryAdoptionTests` selects one behavior area. The final receipt must distinguish focused and full-suite runs. An exit status of zero with no selected tests does not verify the intended behavior. Do not use `--skip-build` after changing the sources being tested.
+Locally, run the suites of the code you changed: `swift test --filter CurrentLibraryAdoptionTests` selects one behavior area. Two `swift test` do not run at the same time, because SwiftPM locks its build folder; `bash scripts/test-halves.sh 'VaultTests\.Sync' 'AppTests\.Sync'` runs two groups of suites at once, which must not write anything in common. The final receipt must distinguish focused and full-suite runs. An exit status of zero with no selected tests does not verify the intended behavior. Do not use `--skip-build` after changing the sources being tested.
 
 The ordinary suite has explicit opt-in entries: the isolated file-commit crash subprocess in [FileWriteCoordinatorTests](../Tests/AskKeyVaultTests/FileWriteCoordinatorTests.swift), synthetic fixture generation in [NativeBootstrapFixtureGenerationTests](../Tests/AskKeyVaultTests/NativeBootstrapFixtureGenerationTests.swift), and the installed Codex CLI contract in [CodexCLIContractTests](../Tests/AskKeyIntegrationsTests/CodexCLIContractTests.swift). The installed CLI entry skips unless both `ASKKEY_TEST_CODEX_EXECUTABLE` and `ASKKEY_TEST_CODEX_EXPECTED_VERSION` are explicitly supplied; ordinary CI uses synthetic CLI fixtures. Do not turn these into mandatory real-client runs or set opt-in variables solely to remove skips. Compare actual skip names and reasons with the current base; investigate additional skips rather than copying legacy totals.
 
@@ -68,7 +69,7 @@ The ordinary suite has explicit opt-in entries: the isolated file-commit crash s
 
 After the suite, CI uses `--test-products <build-products-directory>` to read each `.xctest` bundle's `CFBundleExecutable` when `Contents/Info.plist` exists. Native SwiftPM bundles can omit that plist; those use `Contents/MacOS/<bundle name without .xctest>`. Both paths require an existing file with a Mach-O or fat header before inspecting its SDK markers. Nested dSYM debug-symbol files are excluded; missing bundles, invalid metadata and missing or non-Mach-O executables fail closed.
 
-The actual test main executable is Apple's XCTest agent shipped with the selected Xcode. Its SDK can differ in minor version from that Xcode's current SDK (for example, host 26.4 with SDK 26.5). The test support passes that executable as `--test-host`, requiring the same SDK major and printing both full versions; a missing marker or major mismatch fails closed. Test bundles remain exact matches. The visible-window test checks both before opening a window. This policy does not establish exact AppKit behavior parity across SDK minor versions; the full versions remain visible for pre-release comparison. Raw `swift test` and the Makefile remain the test entry points; Apple's installed agent is never modified.
+The actual test main executable is Apple's XCTest agent shipped with the selected Xcode. Its SDK can differ in minor version from that Xcode's current SDK (for example, host 26.4 with SDK 26.5). The test support passes that executable as `--test-host`, requiring the same SDK major and printing both full versions; a missing marker or major mismatch fails closed. Test bundles remain exact matches. The visible-window test checks both before opening a window. This policy does not establish exact AppKit behavior parity across SDK minor versions; the full versions remain visible for pre-release comparison. Raw `swift test`, `scripts/test-halves.sh` and the Makefile are the test entry points; Apple's installed agent is never modified.
 
 `build-and-test` and `basic-ui-flows` stay on `macos-latest`: `build-and-test` checks Debug, Release and test binaries, and `basic-ui-flows` uses the same SDK for the isolated E2E app. Both report their toolchain and SDK markers. The additional `release-sdk-window-check` job uses the `xcode-27` public-preview image to compare Debug and Release markers and run the visible management-window lifecycle test. It is informational (`continue-on-error: true`); an unavailable preview runner or a failing preview test must be reported separately from required-job acceptance.
 
