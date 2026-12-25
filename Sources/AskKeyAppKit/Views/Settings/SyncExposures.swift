@@ -86,13 +86,14 @@ struct SyncExposurePresentation: Equatable {
 /// to a button (#299).
 struct SyncExposureSection: View {
     let presentation: SyncExposurePresentation
+    let isEnabled: Bool
     let markRevoked: (SyncDigest, [SyncExposureEntry]) -> Void
     @State private var opened: Set<SyncDigest>
     private static let unscrolledRows = 6
 
-    init(presentation: SyncExposurePresentation, opened: Set<SyncDigest> = [],
+    init(presentation: SyncExposurePresentation, opened: Set<SyncDigest> = [], isEnabled: Bool = true,
          markRevoked: @escaping (SyncDigest, [SyncExposureEntry]) -> Void) {
-        (self.presentation, self.markRevoked) = (presentation, markRevoked)
+        (self.presentation, self.isEnabled, self.markRevoked) = (presentation, isEnabled, markRevoked)
         _opened = State(initialValue: opened)
     }
 
@@ -136,9 +137,10 @@ struct SyncExposureSection: View {
                 Button(appLocalized("Mark as Revoked")) { markRevoked(row.admission, row.entries) }
                     .buttonStyle(.secondaryAction)
                     .fixedSize()
+                    .dimmedAndDisabled(!isEnabled)
                     .accessibilityIdentifier("settings-sync-revoked")
             }
-            if opened.contains(row.admission) {
+            if !row.names.isEmpty, opened.contains(row.admission) {
                 BackupNameLists(lists: [BackupNameList(id: "exposure", title: nil, names: row.names)], hugsContent: true)
                     .padding(.leading, Theme.Spacing.lg)
             }

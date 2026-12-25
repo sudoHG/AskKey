@@ -192,9 +192,14 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         let names: Set<String> = ["no library", "every notice at once", "joining, plan ready", "Allow setting unreadable",
                                   "link expired", "code 1, wrong", "consent, founder", "uploading", "link, not a sync link",
                                   "both codes", "authentication cancelled", "plan, changed", "joined",
-                                  "every kind to decide", "every field", "rename", "of each kind", "two Macs", "two lists"]
+                                  "every kind to decide", "every field", "rename", "of each kind", "two Macs", "two lists",
+                                  "the group of two Macs"]
+        // It makes the sentences from the values.
+        let group = SyncScreenStates.exposureGroups().filter { $0.name == "two Macs" }.map { state in
+            Screen(name: "the group of two Macs", view: AnyView(SyncSettingsSection(values: state.values, actions: .none)))
+        }
         var compared = Set<String>()
-        for part in Self.parts() {
+        for part in Self.parts() + [("group", group, false)] {
             for screen in part.screens where names.contains(screen.name) {
                 func open() -> NSView {
                     Self.host(screen.view.frame(width: 760, height: 1_400, alignment: .top))

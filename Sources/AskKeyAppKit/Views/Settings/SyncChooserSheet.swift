@@ -26,7 +26,8 @@ struct SyncListChoice: Equatable, Identifiable {
 struct SyncListCards: View {
     let lists: [SyncListChoice]
     var isEnabled = true
-    let choose: (SyncDigest) -> Void
+    /// Gets the list as its card shows it.
+    let choose: (SyncListChoice) -> Void
     private static let columns = 2
 
     var body: some View {
@@ -35,7 +36,7 @@ struct SyncListCards: View {
             ForEach(Array(stride(from: 0, to: lists.count, by: Self.columns)), id: \.self) { start in
                 HStack(alignment: .top, spacing: Theme.Spacing.md) {
                     ForEach(lists[start..<min(start + Self.columns, lists.count)]) { list in
-                        SyncListCard(list: list, isEnabled: isEnabled) { choose(list.id) }
+                        SyncListCard(list: list, isEnabled: isEnabled) { choose(list) }
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -109,7 +110,7 @@ struct SyncChooserSheet: View {
 
     let content: Content
     let isChoosing: Bool
-    let choose: (SyncDigest) -> Void
+    let choose: (SyncListChoice) -> Void
     let close: () -> Void
 
     var body: some View {

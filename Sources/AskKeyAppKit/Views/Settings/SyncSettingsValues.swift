@@ -34,6 +34,8 @@ struct SyncSettingsValues: Equatable {
     var notices: [SyncMemberNotice] = []
     /// What `SyncConflictViewModel` has read.
     var decisions = SyncDecisions()
+    /// The last **Mark as Revoked** still counts, and no other one does.
+    var isMarkingRevoked = false
     /// The recovery key and the ways out of a library. Nil until they are connected: then nothing of them is drawn.
     var library: SyncLibraryValues?
 

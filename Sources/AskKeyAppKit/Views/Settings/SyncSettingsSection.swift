@@ -17,7 +17,9 @@ struct SyncSettingsSection: View {
         if !rows.isEmpty || !exposures.isEmpty {
             VStack(alignment: .leading, spacing: Theme.Spacing.xl) {
                 if !rows.isEmpty { group(rows) }
-                if !exposures.isEmpty { SyncExposureSection(presentation: exposures, markRevoked: actions.markRevoked) }
+                if !exposures.isEmpty {
+                    SyncExposureSection(presentation: exposures, isEnabled: !values.isMarkingRevoked, markRevoked: actions.markRevoked)
+                }
             }
         }
     }

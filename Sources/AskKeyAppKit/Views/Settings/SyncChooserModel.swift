@@ -24,16 +24,32 @@ final class SyncChooserModel {
                                 keepSession: { false })
     }
 
+    /// A choice that waits, for the system authentication or for its turn. That is after a fetch that runs, for up to ten
+    /// minutes: longer than the session waits for a person.
+    @MainActor
+    private final class Choice {
+        private let hold = SessionPolicy.holdIdleExpiry()
+        private let renewal: Task<Void, Never>
+
+        init(renewal: Task<Void, Never>) { self.renewal = renewal }
+
+        func end() {
+            renewal.cancel()
+            hold.release()
+        }
+    }
+
     /// The open sheet.
     private(set) var sheet: SyncChooserSheet.Content?
-    /// A choice waits, for the system authentication or for its turn. It goes on without the sheet.
-    private(set) var isChoosing = false
+    /// It goes on without the sheet, and ends with the management session.
+    private var choice: Choice?
+    var isChoosing: Bool { choice != nil }
 
     private let calls: Calls
     private let authenticate: (String) async -> ManagementAuthenticationResult
     private let interval: Duration
 
-    /// Goes up when the sheet opens or closes. What was started for an earlier one is dropped.
+    /// Goes up when the sheet opens or closes, and when what it shows is no longer true. A read from before is dropped.
     @ObservationIgnored private var visit = 0
     /// Those that the sheet shows, as the coordinator wants them back.
     @ObservationIgnored private var branches: [SyncForkBranch] = []
@@ -56,6 +72,14 @@ final class SyncChooserModel {
         guard sheet != nil else { return }
         visit += 1
         sheet = nil
+    }
+
+    /// The management session has ended. Nothing stays, and nobody hears what becomes of a choice that waits.
+    func endSession() {
+        close()
+        branches = []
+        choice?.end()
+        choice = nil
     }
 
     /// The state of sync has changed, and with it maybe the branches. One read runs at a time.
@@ -92,38 +116,50 @@ final class SyncChooserModel {
         }
     }
 
-    func choose(_ list: SyncDigest) {
-        guard sheet != nil, !isChoosing, let branch = branches.first(where: { $0.child == list }) else { return }
-        isChoosing = true
-        sheet?.feedback = nil
-        let visit = visit
-        // A fetch that runs comes first, for up to ten minutes: longer than the session waits for a person.
-        let hold = SessionPolicy.holdIdleExpiry()
-        let renewal = Task {
-            while !Task.isCancelled, calls.keepSession() { try? await Task.sleep(for: interval) }
+    /// The person has chosen this list, as its card showed it.
+    func choose(_ list: SyncListChoice) {
+        guard sheet != nil, !isChoosing else { return }
+        guard case .known(let lists)? = sheet?.lists, lists.contains(list), let branch = branches.first(where: { $0.child == list.id }) else {
+            sheet?.feedback = SyncConflictViewModel.changed
+            return
         }
+        sheet?.feedback = nil
+        let choice = Choice(renewal: Task {
+            while !Task.isCancelled, calls.keepSession() { try? await Task.sleep(for: interval) }
+        })
+        self.choice = choice
         Task {
-            let feedback = await chosen(branch)
-            renewal.cancel()
-            hold.release()
-            isChoosing = false
-            // A sheet that was opened meanwhile reads for itself.
-            if visit == self.visit { sheet?.feedback = feedback }
+            let feedback = await make(choice, of: branch)
+            guard self.choice === choice else { return }
+            choice.end()
+            self.choice = nil
+            // Also on a sheet that was closed and opened again, which has shown that the choice waits.
+            sheet?.feedback = feedback
             refresh()
         }
     }
 
-    private func chosen(_ branch: SyncForkBranch) async -> DevicesPresentation.Notice? {
+    /// What there is to say about it.
+    private func make(_ choice: Choice, of branch: SyncForkBranch) async -> DevicesPresentation.Notice? {
         let result = await authenticate(SyncChoiceCopy.reason)
+        guard self.choice === choice else { return nil }
         guard case .authenticated(let authenticator) = result else { return SyncConflictViewModel.feedback(result) }
         do {
             try await calls.choose(branch, authenticator)
             return nil
         } catch SyncCoordinatorError.changeNoLongerApplies {
-            return .init(text: appLocalized("Something changed. Review it again."), isWarning: false)
+            if self.choice === choice { forget() }
+            return SyncConflictViewModel.changed
         } catch {
             return SyncConflictViewModel.feedback(error)
         }
+    }
+
+    /// The lists are not these any more. Nothing can be chosen until they were read again.
+    private func forget() {
+        visit += 1
+        branches = []
+        sheet?.lists = .waiting
     }
 }
 
@@ -149,7 +185,9 @@ extension SyncChooserModel.Calls {
     static func asking(_ sync: @escaping @MainActor () -> SyncServices?, join: @escaping @MainActor () -> SyncEnrollmentJoin?,
                        keepSession: @escaping @MainActor () -> Bool) -> Self {
         Self(read: {
-            guard let sync = sync() else { return nil }
+            if let join = join(), let state = join.state, SyncJoinStep(state) != nil { return try await fork(of: join) }
+            // Before this Mac is a member, `withCoordinator` changes the state while sync can't run, which asks for the next read.
+            guard let sync = sync(), sync.state != .unfinished else { return nil }
             do {
                 return try await sync.withCoordinator { coordinator in
                     // Until the first fetch since launch nobody knows the chain.
@@ -169,5 +207,16 @@ extension SyncChooserModel.Calls {
             guard let sync = sync() else { throw SyncCoordinatorError.changeNoLongerApplies }
             try await sync.withCoordinator { try await $0.choose(branch, using: authenticator) }
         }, keepSession: keepSession)
+    }
+
+    /// The lists are those of the read that stopped the join. While it reads the library again, the coordinator has only a part
+    /// of them, and says no more than that nothing is left to choose.
+    @MainActor
+    private static func fork(of join: SyncEnrollmentJoin) async throws -> SyncChooserModel.Fork? {
+        // Only if it runs, and not by `withCoordinator`, as above.
+        if await join.sync.running?.coordinator.pass?.chain.hasOpenFork == false { return .init() }
+        guard case .forkOpen(let forks)? = join.state?.obstacle, let fork = forks.first else { return nil }
+        let vault = join.sync.vault, binding = try await SyncServices.stored { try vault.syncBinding() }.get()
+        return .init(branches: fork.branches, ownAdmission: binding?.admission.flatMap(SyncDigest.init(rawValue:)))
     }
 }

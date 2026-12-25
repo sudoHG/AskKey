@@ -17,6 +17,14 @@ extension SyncConflictViewModelTests {
         var chosen: [SyncDigest] = []
         var isBusy = false
         private var waiting: CheckedContinuation<Void, Never>?
+        /// Each read waits with what it has found.
+        var holdsReads = false
+        private var held: CheckedContinuation<Void, Never>?
+
+        func releaseRead() {
+            held?.resume()
+            held = nil
+        }
 
         /// A fetch that ran has ended.
         func free() {
@@ -29,6 +37,8 @@ extension SyncConflictViewModelTests {
             .init(read: { [self] in
                 reads += 1
                 if let readFailure { throw readFailure }
+                let fork = fork
+                if holdsReads { await withCheckedContinuation { held = $0 } }
                 return fork
             }, choose: { [self] branch, _ in
                 if isBusy { await withCheckedContinuation { waiting = $0 } }
@@ -55,7 +65,8 @@ extension SyncConflictViewModelTests {
         try await wait("the lists") { chooser.sheet?.lists != .waiting }
     }
 
-    private var list: SyncDigest { States.fork.branches[1].child }
+    private var list: SyncListChoice { States.choices(States.fork)[1] }
+    private static let failed = DevicesPresentation.Notice(text: "That didn't work. Try again.", isWarning: true)
 
     func testAChoiceClosesTheSheetOrShowsTheNextFork() async throws {
         let library = Coordinator(), chooser = makeChooser(library)
@@ -68,9 +79,9 @@ extension SyncConflictViewModelTests {
         try await wait("the next fork") { chooser.sheet?.lists == States.lists(next) }
         XCTAssertFalse(chooser.isChoosing)
         library.fork = .init()
-        chooser.choose(next.branches[0].child)
+        chooser.choose(States.choices(next)[0])
         try await wait("the end of the sheet") { chooser.sheet == nil }
-        XCTAssertEqual(library.chosen, [list, next.branches[0].child])
+        XCTAssertEqual(library.chosen, [list.id, next.branches[0].child])
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
     }
 
@@ -86,7 +97,52 @@ extension SyncConflictViewModelTests {
         chooser.choose(list)
         XCTAssertNil(chooser.sheet?.feedback, "it is about the last choice")
         try await wait("the failure") { chooser.sheet?.feedback != nil }
-        XCTAssertEqual(chooser.sheet?.feedback, .init(text: "That didn't work. Try again.", isWarning: true))
+        XCTAssertEqual(chooser.sheet?.feedback, Self.failed)
+        XCTAssertEqual(library.chosen, [])
+    }
+
+    /// One side has grown since the card was drawn, and a click on that card comes only now.
+    func testACardThatIsOutOfDateChoosesNothing() async throws {
+        let library = Coordinator(), chooser = makeChooser(library), card = list
+        try await open(chooser)
+        let grown = SyncChooserModel.Fork(branches: [States.fork.branches[0], States.branch(2, [0, 3], signers: [1], changes: [1])],
+                                          ownAdmission: States.digest(0))
+        library.fork = grown
+        chooser.refresh()
+        try await wait("the lists as they are now") { chooser.sheet?.lists == States.lists(grown) }
+        XCTAssertEqual(States.choices(grown)[1].id, card.id)
+        chooser.choose(card)
+        XCTAssertFalse(chooser.isChoosing)
+        XCTAssertEqual(chooser.sheet, .init(lists: States.lists(grown), feedback: States.changedNotice))
+        chooser.choose(States.choices(grown)[1])
+        XCTAssertNil(chooser.sheet?.feedback)
+        try await wait("the choice") { !chooser.isChoosing }
+        XCTAssertEqual(library.chosen, [card.id])
+    }
+
+    /// The coordinator has refused what the cards show. A read that began before that brings the same cards again.
+    func testNothingCanBeChosenUntilTheListsWereReadAgain() async throws {
+        let library = Coordinator(), chooser = makeChooser(library), other = SyncChooserModel.Fork(
+            branches: [States.branch(1, [0], signers: [0]), States.fork.branches[1]], ownAdmission: States.digest(0))
+        try await open(chooser)
+        let reads = library.reads
+        library.holdsReads = true
+        chooser.refresh()
+        try await wait("a read that takes long") { library.reads == reads + 1 }
+        library.failures = [SyncCoordinatorError.changeNoLongerApplies]
+        library.fork = other
+        chooser.choose(list)
+        try await wait("the refusal") { !chooser.isChoosing }
+        let waiting = SyncChooserSheet.Content(lists: .waiting, feedback: States.changedNotice)
+        XCTAssertEqual(chooser.sheet, waiting)
+        chooser.choose(list)
+        XCTAssertFalse(chooser.isChoosing)
+        library.releaseRead()
+        try await wait("the next read") { library.reads == reads + 2 }
+        XCTAssertEqual(chooser.sheet, waiting, "the old cards")
+        library.holdsReads = false
+        library.releaseRead()
+        try await wait("the new cards") { chooser.sheet?.lists == States.lists(other) }
         XCTAssertEqual(library.chosen, [])
     }
 
@@ -114,7 +170,7 @@ extension SyncConflictViewModelTests {
         try await wait("the Vault's session kept open") { library.renewals >= before + 10 }
         XCTAssertFalse(hasExpired)
         // Closing takes nothing back, and one choice waits at a time.
-        chooser.choose(States.fork.branches[0].child)
+        chooser.choose(States.choices(States.fork)[0])
         chooser.close()
         XCTAssertNil(chooser.sheet)
         XCTAssertTrue(chooser.isChoosing)
@@ -122,7 +178,7 @@ extension SyncConflictViewModelTests {
         library.fork = .init()
         library.free()
         try await wait("the choice") { !chooser.isChoosing }
-        XCTAssertEqual(library.chosen, [list])
+        XCTAssertEqual(library.chosen, [list.id])
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
         let after = library.renewals
         try await Task.sleep(for: .milliseconds(60))
@@ -159,7 +215,7 @@ extension SyncConflictViewModelTests {
         XCTAssertEqual(chooser.sheet?.lists, .waiting, "nothing was fetched yet")
         library.readFailure = SyncTransportError.accountUnavailable
         chooser.refresh()
-        try await wait("the failure") { chooser.sheet?.lists == .failed(.init(text: "That didn't work. Try again.", isWarning: true)) }
+        try await wait("the failure") { chooser.sheet?.lists == .failed(Self.failed) }
         (library.readFailure, library.fork) = (nil, States.fork)
         chooser.refresh()
         try await wait("the lists") { chooser.sheet?.lists == States.lists(States.fork) }
@@ -172,14 +228,56 @@ extension SyncConflictViewModelTests {
         XCTAssertEqual(library.reads, reads, "nobody looks")
     }
 
-    func testTheEndOfTheSessionClosesTheChooser() async throws {
-        let library = Coordinator()
-        var calls = SyncDecisionCalls.none
-        calls.fork = library.calls
-        let model = SyncConflictViewModel(calls: calls, hasSession: { true }, authenticate: { _ in .cancelled })
-        try await open(model.chooser)
-        model.endSession()
-        XCTAssertNil(model.chooser.sheet)
+    /// The sheet that is there when a choice fails has shown that it waits, so it also says why it failed.
+    func testAChoiceThatFailsIsToldOnTheSheetThatWasOpenedAgain() async throws {
+        let library = Coordinator(), chooser = makeChooser(library)
+        try await open(chooser)
+        (library.isBusy, library.failures) = (true, [SyncTransportError.networkUnavailable])
+        chooser.choose(list)
+        chooser.close()
+        try await open(chooser)
+        XCTAssertTrue(chooser.isChoosing)
+        XCTAssertNil(chooser.sheet?.feedback)
+        library.free()
+        try await wait("the end of the choice") { !chooser.isChoosing }
+        XCTAssertEqual(chooser.sheet?.feedback, Self.failed)
+        XCTAssertEqual(library.chosen, [])
+    }
+
+    /// Whether the choice waits for the system authentication or for its turn. The next session hears nothing of it.
+    func testTheEndOfTheSessionEndsTheChoice() async throws {
+        for isAuthenticating in [true, false] {
+            let library = Coordinator(), gate = SyncGate()
+            var calls = SyncDecisionCalls.none, prompts = 0
+            calls.fork = library.calls
+            let model = SyncConflictViewModel(calls: calls, hasSession: { true }) { _ in
+                prompts += 1
+                if isAuthenticating, prompts == 1 { await gate.pass() }
+                return .authenticated(.allow)
+            }
+            let chooser = model.chooser
+            try await open(chooser)
+            library.isBusy = !isAuthenticating
+            library.failures = [SyncTransportError.networkUnavailable]
+            chooser.choose(list)
+            try await Task.sleep(for: .milliseconds(20))
+            XCTAssertTrue(SessionPolicy.isIdleExpiryHeld)
+            model.endSession()
+            XCTAssertNil(chooser.sheet)
+            XCTAssertFalse(chooser.isChoosing)
+            XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
+
+            try await open(chooser)
+            XCTAssertFalse(chooser.isChoosing)
+            if isAuthenticating { await gate.open() } else { library.free() }
+            try await Task.sleep(for: .milliseconds(20))
+            XCTAssertEqual(library.failures.count, isAuthenticating ? 1 : 0, "it asks nobody after the prompt")
+            XCTAssertEqual(chooser.sheet, .init(lists: States.lists(States.fork)))
+            library.failures = []
+            chooser.choose(list)
+            try await wait("a choice of the new session") { !chooser.isChoosing }
+            XCTAssertEqual(library.chosen, [list.id])
+        }
     }
 
     // MARK: Without a sheet
@@ -203,6 +301,7 @@ extension SyncConflictViewModelTests {
         }
         calls.markRevoked = { marked.add("revoked \($0 == States.digest(1)) \($1.map(\.component))") }
         calls.ignoreSetAside = { _ in marked.add("ignored") }
+        calls.waitForSecondClick = {}
         let model = States.windowModel(decisions: calls) { ([], []) }
         await model.markSyncEntriesRevoked(States.digest(1), [States.entry(1, "NAS"), States.entry(1, "NAS", "API_KEY")])
         try await wait("the list") { marked.all == [#"revoked true ["VALUE", "API_KEY"]"#, "list"] }

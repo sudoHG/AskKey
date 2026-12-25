@@ -128,7 +128,7 @@ final class SyncSettingsViewModel {
         values.begun = begun
         // Drawn again when it begins and when it ends, so that the switch goes back to the stored value.
         values.isSettingAllowRemote = acting.contains(.setAllowRemote)
-        values.decisions = window.syncDecisions.decisions
+        (values.decisions, values.isMarkingRevoked) = (window.syncDecisions.decisions, window.syncDecisions.isMarkingRevoked)
         values.library = libraryValues
         return values
     }
@@ -157,7 +157,7 @@ final class SyncSettingsViewModel {
             ignoreSetAside: { Task { await self.window?.ignoreSyncSetAsideRecords() } },
             setAllowRemote: { isOn in Task { await self.setAllowRemote(isOn) } },
             decide: { self.window?.syncDecisions.open($0) },
-            chooseList: { self.window?.syncDecisions.chooser.open() },
+            chooseList: { if self.hasSession() { self.window?.syncDecisions.chooser.open() } },
             markRevoked: { admission, entries in Task { await self.window?.markSyncEntriesRevoked(admission, entries) } },
             perform: { self.perform($0) })
     }

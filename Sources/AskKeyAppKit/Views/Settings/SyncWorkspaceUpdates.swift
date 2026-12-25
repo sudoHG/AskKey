@@ -20,8 +20,8 @@ struct SyncWorkspaceUpdates: ViewModifier {
                 vault.syncDecisions.refresh()
                 vault.syncDecisions.chooser.refresh()
             }
-            // The lists of a fork that a join has met.
-            .onChange(of: DeviceServicesHost.coordinator?.syncJoin?.state?.obstacle) { _, _ in vault.syncDecisions.chooser.refresh() }
+            // The lists of a fork that a join has met, and whether it goes on.
+            .onChange(of: DeviceServicesHost.coordinator?.syncJoin?.state) { _, _ in vault.syncDecisions.chooser.refresh() }
             .onChange(of: route, initial: true) { _, route in follow(route) }
             .sheet(isPresented: Binding { vault.syncDecisions.sheet != nil } set: { if !$0 { vault.syncDecisions.close() } }) {
                 SyncDecisionSheetView(model: vault.syncDecisions).environment(\.locale, vault.appLocale)

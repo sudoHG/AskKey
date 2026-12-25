@@ -48,7 +48,7 @@ final class SyncChooserCallsTests: SyncServicesTestCase {
             XCTAssertEqual(list.members, keepsThisMac ? [.init(name: "A"), .init(name: "B"), .init(name: "C", isThisMac: true), .init(name: "D")]
                                                       : [.init(name: "A"), .init(name: "B")])
             XCTAssertEqual(list.signers, [keepsThisMac ? "A" : "B"])
-            model.choose(list.id)
+            model.choose(list)
             try await until("the end of the sheet") { model.sheet == nil }
             XCTAssertFalse(model.isChoosing)
             if keepsThisMac {

@@ -73,9 +73,11 @@ extension SyncScreenStates {
     static let fork = SyncChooserModel.Fork(branches: [branch(1, [0, 1, 2], signers: [0]), branch(2, [0, 1, 3], signers: [1], changes: [1])],
                                             ownAdmission: digest(0))
 
-    static func lists(_ fork: SyncChooserModel.Fork) -> SyncChooserSheet.Content.Lists {
-        .known(fork.branches.map { SyncListChoice($0, ownAdmission: fork.ownAdmission) })
+    static func choices(_ fork: SyncChooserModel.Fork) -> [SyncListChoice] {
+        fork.branches.map { SyncListChoice($0, ownAdmission: fork.ownAdmission) }
     }
+
+    static func lists(_ fork: SyncChooserModel.Fork) -> SyncChooserSheet.Content.Lists { .known(choices(fork)) }
 
     static func choosers() -> [(name: String, content: SyncChooserSheet.Content, isChoosing: Bool)] {
         func sheet(_ branches: [SyncForkBranch], own: Int = 0, _ feedback: DevicesPresentation.Notice? = nil) -> SyncChooserSheet.Content {

@@ -17,6 +17,8 @@ struct SyncDecisionCalls {
     var rename: (SyncCollision, String, ManagementAuthenticator) throws -> Void
     var decide: (SyncHold, SyncHoldChoice, ManagementAuthenticator) throws -> Void
     var markRevoked: (SyncDigest, [SyncExposureEntry]) throws -> Void
+    /// As long as a second click may still follow the first.
+    var waitForSecondClick: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(500)) }
     /// The records of sync that did not open.
     var ignoreSetAside: (ManagementAuthenticator) throws -> Void
     /// These run on the main thread, where the coordinator is.

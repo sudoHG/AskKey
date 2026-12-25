@@ -33,7 +33,7 @@ extension SyncSettingsRenderTests {
     }
 
     private static func chooser(_ content: SyncChooserSheet.Content, isChoosing: Bool = false,
-                                choose: @escaping (SyncDigest) -> Void = { _ in }, close: @escaping () -> Void = {}) -> SyncChooserSheet {
+                                choose: @escaping (SyncListChoice) -> Void = { _ in }, close: @escaping () -> Void = {}) -> SyncChooserSheet {
         SyncChooserSheet(content: content, isChoosing: isChoosing, choose: choose, close: close)
     }
 
@@ -113,6 +113,16 @@ extension SyncSettingsRenderTests {
         XCTAssertEqual(height(6), height(1) + 5 * row, accuracy: 1)
         XCTAssertLessThan(height(100), height(6))
         XCTAssertEqual(height(100), height(40))
+    }
+
+    /// The person had opened the names of a Mac that was replaced, and says now that it is lost.
+    func testARowOfOneCredentialOpensToNothing() {
+        let lost = SyncScreenStates.exposure(1, SyncScreenStates.toChange)
+        let presentation = SyncExposurePresentation([lost], isIncomplete: false, asked: [])
+        let heights = [[], [SyncScreenStates.digest(1)]].map { opened in
+            Self.host(SyncExposureSection(presentation: presentation, opened: opened, markRevoked: { _, _ in }).frame(width: Self.groupWidth)).bounds.height
+        }
+        XCTAssertEqual(heights[0], heights[1])
     }
 
     // MARK: Secrets
@@ -240,12 +250,12 @@ extension SyncSettingsRenderTests {
     }
 
     func testTheButtonsOfAForkAndOfWhatHasToBeChanged() throws {
-        var chosen: [SyncDigest] = [], closed = 0
+        var chosen: [SyncListChoice] = [], closed = 0
         let fork = SyncScreenStates.fork
         let view = Self.host(Self.chooser(.init(lists: SyncScreenStates.lists(fork)), choose: { chosen.append($0) }, close: { closed += 1 }))
         for index in 0...1 { try press("sync-use-list", index, in: view) }
         try press("sync-close", in: view)
-        XCTAssertEqual(chosen, fork.branches.map(\.child))
+        XCTAssertEqual(chosen, SyncScreenStates.choices(fork))
         XCTAssertEqual(closed, 1)
         let waiting = Self.host(Self.chooser(.init(lists: SyncScreenStates.lists(fork)), isChoosing: true))
         XCTAssertEqual(isEnabled("sync-use-list", in: waiting), false)
@@ -255,14 +265,20 @@ extension SyncSettingsRenderTests {
         var actions = SyncSettingsActions.none
         actions.markRevoked = { marked.append($0 == SyncScreenStates.digest(1) ? $1 : []) }
         actions.chooseList = { opened += 1 }
-        let group = Self.host(SyncSettingsSection(values: SyncScreenStates.member(SyncScreenStates.status { $0.freeze = .fork }) {
+        var values = SyncScreenStates.member(SyncScreenStates.status { $0.freeze = .fork }) {
             $0.decisions.exposures = [SyncScreenStates.exposure(1, SyncScreenStates.toChange)]
-        }, actions: actions).frame(width: Self.groupWidth))
+        }
+        let group = Self.host(SyncSettingsSection(values: values, actions: actions).frame(width: Self.groupWidth))
         for index in 0...2 { try press("settings-sync-revoked", index, in: group) }
         try press("settings-sync-choose", in: group)
         XCTAssertEqual(marked, [[3], [4], [0, 1, 2]].map { $0.map { SyncScreenStates.toChange[$0] } })
         XCTAssertEqual(opened, 1)
         XCTAssertNil(isEnabled("settings-sync-add", in: group))
+        for isMarking in [false, true] {
+            values.isMarkingRevoked = isMarking
+            let group = Self.host(SyncSettingsSection(values: values, actions: actions).frame(width: Self.groupWidth))
+            XCTAssertEqual(isEnabled("settings-sync-revoked", in: group), !isMarking)
+        }
     }
 
     func testTheButtonsOfAPageFollowWhatIsOpen() throws {

@@ -12,6 +12,8 @@ final class SyncConflictViewModel {
     typealias Subject = SyncDecisionRow.Subject
 
     private(set) var decisions = SyncDecisions()
+    /// No row of Credentials to Change can be marked now.
+    private(set) var isMarkingRevoked = false
     private(set) var sheet: SyncDecisionSheet?
     /// The choice at a fork of the library that this Mac is a member of.
     let chooser: SyncChooserModel
@@ -68,8 +70,19 @@ final class SyncConflictViewModel {
         session += 1
         needsAnotherRead = false
         close()
-        chooser.close()
+        chooser.endSession()
         decisions = SyncDecisions()
+    }
+
+    /// Runs **Mark as Revoked**. Its row goes then, and the next one moves to where the pointer is. A second click would mark that
+    /// one, which nobody can take back, so none counts until a moment after the rows are the new ones.
+    func markRevoked(_ write: () async -> Void) async {
+        guard !isMarkingRevoked else { return }
+        isMarkingRevoked = true
+        await write()
+        await refreshed()
+        await calls.waitForSecondClick()
+        isMarkingRevoked = false
     }
 
     // MARK: The sheet
@@ -261,7 +274,7 @@ final class SyncConflictViewModel {
 
     // MARK: What failed
 
-    private static var changed: DevicesPresentation.Notice {
+    static var changed: DevicesPresentation.Notice {
         .init(text: appLocalized("Something changed. Review it again."), isWarning: false)
     }
 

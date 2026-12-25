@@ -5,6 +5,7 @@ import AskKeyVault
 extension VaultViewModel {
     /// **Ignore…**, for the records that did not open.
     func ignoreSyncSetAsideRecords() async {
+        renewBackupActivity()
         guard let authenticator = await confirmDeviceOwner(reason: SyncSetAsideCopy.ignoreReason) else { return }
         let ignore = credentialMutations.syncDecisions.ignoreSetAside
         await write { try ignore(authenticator) }
@@ -12,9 +13,11 @@ extension VaultViewModel {
 
     /// **Mark as Revoked** for what the Mac of this admission could read.
     func markSyncEntriesRevoked(_ admission: SyncDigest, _ entries: [SyncExposureEntry]) async {
-        let mark = credentialMutations.syncDecisions.markRevoked
-        await write { try mark(admission, entries) }
-        syncDecisions.refresh()
+        await syncDecisions.markRevoked {
+            renewBackupActivity()
+            let mark = credentialMutations.syncDecisions.markRevoked
+            await write { try mark(admission, entries) }
+        }
     }
 
     /// Off the main thread, because a pass of sync may hold the database.
