@@ -46,8 +46,17 @@ extension SyncMergeFlowTests {
             try assertItIs(.reading, .forkOpen(forks), "after a launch")
 
             try manage()
-            try await join.choose(try branch(chosen), using: .allow)
-            try await rest()
+            for isDeclined in [true, false] {
+                let hold = b.hold(.scanZone), side = try branch(chosen)
+                do {
+                    try await join.choose(side, using: isDeclined ? .deny : .allow)
+                    XCTAssertFalse(isDeclined)
+                } catch { XCTAssertTrue(isDeclined, "\(error)") }
+                await hold.reached()
+                try assertItIs(.reading, isDeclined ? .forkOpen(forks) : nil, "while it reads")
+                await hold.release()
+                try await rest()
+            }
             try assertItIsPlanned(nil, "of A: \(isOfA)")
             try await relaunch()
             try assertItIsPlanned(nil, "the choice is kept")

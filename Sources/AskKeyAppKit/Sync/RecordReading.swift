@@ -28,7 +28,8 @@ enum SyncHeadReading {
 }
 
 extension SyncFetchedRecord {
-    /// Reads an item of the library that `chain` is of.
+    /// Reads an item of the library that `chain` is of. Neither its writer nor its signature is checked here: that is for
+    /// `SyncEligibility`, which knows who was a member when.
     func item(on chain: SyncChain, epochKeys: [UInt32: SymmetricKey]) -> SyncItemReading {
         // First, because a newer format may lay out a name or a body that only an update reads.
         guard formatVersion <= Int64(SyncLabel.formatVersion) else { return .newer }
@@ -40,10 +41,12 @@ extension SyncFetchedRecord {
         return .version(version, wrapEpoch: wrapEpoch)
     }
 
-    /// Reads the head of `member`, whose card has to have signed it. Whether it still counts is not asked.
+    /// Reads the head of `member`, whose card has to have signed it, from the record that is its. Whether it still counts is
+    /// not asked.
     func head(of member: SyncAdmission, on chain: SyncChain, epochKeys: [UInt32: SymmetricKey]) -> SyncHeadReading {
         guard formatVersion <= Int64(SyncLabel.formatVersion) else { return .newer }
         guard let name = recordName, let body else { return .malformed }
+        guard name == .head(member.member.headID) else { return .foreign }
         guard let (_, contentKey) = contentKey(in: chain.libraryID, epochKeys) else { return .keyMissing }
         guard let opened = try? SyncHead.open(record: body, name: name, libraryID: chain.libraryID, formatVersion: formatVersion,
                                               epoch: epoch, contentKey: contentKey) else { return .unopened }

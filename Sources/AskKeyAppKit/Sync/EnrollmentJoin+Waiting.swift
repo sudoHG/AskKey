@@ -111,7 +111,7 @@ extension SyncEnrollmentJoin {
     private func step() async -> Date? {
         guard merging == nil else { return nil }
         guard let devices, let services = devices.services else {
-            state = nil
+            if state?.step != .joined { state = nil }
             return nil
         }
         let interval = isWatched ? Self.watchedInterval : Self.interval, join: SyncUnfinishedJoin
@@ -281,10 +281,13 @@ extension SyncEnrollmentJoin {
     }
 
     /// The founder has not created the zone yet, or the library has been deleted since it added this Mac. Then there is
-    /// nothing to leave either.
+    /// nothing to leave either, and nothing left of a plan.
     private func libraryIsMissing(_ join: SyncUnfinishedJoin, endsWithoutAdd: Bool) async throws {
         if join.isAdded {
-            guard join.isLeaving else { throw SyncTransportError.zoneMissing }
+            guard join.isLeaving else {
+                reading.library = Library()
+                throw SyncTransportError.zoneMissing
+            }
             try await end(join, libraryIsGone: true)
         } else if endsWithoutAdd {
             try await end(join)

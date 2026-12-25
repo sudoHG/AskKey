@@ -40,8 +40,8 @@ enum SyncJoinObstacle: Equatable, Sendable {
     case needsUpdate
     /// The library that had added this Mac is no longer in iCloud. Only a cancel is left.
     case libraryGone
-    /// Two Macs have changed the list at once. Until the person has chosen (`choose`), this Mac neither merges nor leaves, and
-    /// no member can remove it.
+    /// Two Macs have changed the list at once. Until the person has chosen (`choose`), this Mac does not merge, and does not
+    /// leave either as long as it follows neither side.
     case forkOpen([SyncOpenFork])
     /// A Merge has failed although nothing had changed. Nothing was written, and the person can try the plan again.
     case mergeFailed

@@ -2,6 +2,7 @@ import AskKeyBroker
 import AskKeyDevicesTestSupport
 import AskKeyTestSupport
 import CryptoKit
+import os
 import XCTest
 @testable import AskKeyAppKit
 @testable import AskKeyDevices
@@ -58,6 +59,8 @@ final class SyncTestMac {
     let clock = ManualDeviceClock(Date(timeIntervalSince1970: 1_800_000_000))
     /// The time that the transport's deadlines run on.
     let awake = ManualAwakeClock()
+    /// How far the Vault's own time is ahead of the real one. It ends the management session, and `clock` does not.
+    let vaultLead = OSAllocatedUnfairLock<TimeInterval>(initialState: 0)
     let backend: FakeDeviceServicesBackend
     let server: InMemorySyncServer
     private(set) var transport: InMemorySyncTransport!
@@ -80,7 +83,9 @@ final class SyncTestMac {
     init(_ name: String, on server: InMemorySyncServer, inbox: InMemoryDeviceTransport = InMemoryDeviceTransport()) throws {
         guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         (self.name, self.server) = (name, server)
-        library = try AgentAccessPolicyTestLibrary(approvalRequests: BrokerApprovalStateMachine(authenticate: { _ in true }))
+        library = try AgentAccessPolicyTestLibrary(approvalRequests: BrokerApprovalStateMachine(authenticate: { _ in true })) { [vaultLead] in
+            Date(timeIntervalSinceNow: vaultLead.withLock { $0 })
+        }
         try identity.base.freeze(platform: .macOS)
         backend = FakeDeviceServicesBackend(transport: inbox, clock: clock)
         try vault.beginManagementSession(using: .allow)

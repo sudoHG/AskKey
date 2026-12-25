@@ -17,7 +17,7 @@ extension SyncEnrollmentJoin {
     /// What this run of the App knows of the library that this Mac is to merge with.
     struct Library {
         var plan: SyncMergePlan?
-        /// The plan that the person has seen last, once another one has taken its place on screen.
+        /// The plan that the person has seen last, once it is no longer on screen.
         var reviewed: SyncMergeDigests?
         /// Since when no scan has allowed a plan, and the Mac whose changes are missing.
         var missing: (since: Date, from: String)?
@@ -51,12 +51,14 @@ extension SyncEnrollmentJoin {
 
     private func take(_ answer: SyncMergeAnswer) throws {
         let shown = reading.library.plan
+        defer {
+            // Also if there is no other one yet: the next one says that it is another.
+            if let shown, shown != reading.library.plan, isWatched, reading.library.reviewed == nil { reading.library.reviewed = shown.digests }
+        }
         (reading.library.plan, reading.library.heads, reading.library.needsUpdate) = (nil, [:], false)
         func isMissing(from name: String) { reading.library.missing = (reading.library.missing?.since ?? clock.now(), name) }
         switch answer {
-        case .plan(let plan):
-            if let shown, shown != plan, isWatched, reading.library.reviewed == nil { reading.library.reviewed = shown.digests }
-            (reading.library.plan, reading.library.missing) = (plan, nil)
+        case .plan(let plan): (reading.library.plan, reading.library.missing) = (plan, nil)
         case .awaitingHead(let heads, let name, let needsUpdate):
             (reading.library.heads, reading.library.needsUpdate) = (heads, needsUpdate)
             isMissing(from: name)
@@ -73,9 +75,9 @@ extension SyncEnrollmentJoin {
         }
     }
 
-    /// Reads and plans the library anew, whatever is known of it.
+    /// Reads and plans the library anew, whatever is known of it, and whatever the last answer met.
     func readAnew() {
-        (reading.library, reading.scan, reading.asked) = (Library(), nil, nil)
+        (reading.library, reading.scan, reading.asked, reading.failure, reading.obstacle) = (Library(), nil, nil, nil, nil)
     }
 
     /// The person opens the window.
@@ -89,7 +91,7 @@ extension SyncEnrollmentJoin {
     func mergeState(with memberName: String, _ obstacle: SyncJoinObstacle?) -> SyncJoinState {
         let library = reading.library, step: SyncJoinState.Step
         if merging != nil { return SyncJoinState(memberName: memberName, step: .merging, obstacle: nil) }
-        if let plan = library.plan, obstacle != .libraryGone {
+        if let plan = library.plan {
             step = .plan(plan, isChanged: library.reviewed.map { $0 != plan.digests } ?? false)
         } else if let missing = library.missing, clock.now().timeIntervalSince(missing.since) >= Self.missingWait {
             step = .missingChanges(from: missing.from)
@@ -109,11 +111,10 @@ extension SyncEnrollmentJoin {
     /// The person has chosen this branch of the fork that the obstacle shows. The library is read anew then, or a stored
     /// cancel leaves it. If the chosen side has removed this Mac, the join has ended.
     func choose(_ branch: SyncForkBranch, using authenticator: ManagementAuthenticator) async throws {
-        defer {
-            readAnew()
-            tryAgain()
-        }
+        defer { tryAgain() }
         try await sync.withCoordinator { try await $0.choose(branch, using: authenticator) }
+        // Not before, because until then the person still has to choose.
+        readAnew()
     }
 
     // MARK: The person's Merge

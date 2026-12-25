@@ -28,6 +28,30 @@ extension SyncMergeFlowTests {
         try await until("the limit counts again") { isExpired }
     }
 
+    /// The Vault has a limit of its own, which the Merge moves once a second.
+    func testAScanLongerThanTheVaultsIdleLimit() async throws {
+        try await beginPlanning()
+        await b.quit()
+        await b.launch(automaticPolling: true)
+        try await rest()
+        let (merge, hold) = await beginMerge()
+        for _ in 0..<2 {
+            b.mac.vaultLead.withLock { $0 += Vault.managementSessionIdleLimit - 30 }
+            let looks = looks
+            // The first wait that ends may have begun after an earlier look, and the second one follows the next.
+            try await until("the Merge has looked at the session") {
+                b.script.pollSleep.pass()
+                return self.looks >= looks + 2
+            }
+        }
+        await hold.release()
+        try await merge.value
+        assertItHasJoined()
+    }
+
+    /// How often the Merge has waited for its next look at the session.
+    private var looks: Int { b.script.pollSleep.elapsed.count { $0 == DeviceCoordinator.pairingPollInterval } }
+
     /// The person locks the management session or closes its window during the scan. Nothing is written, and the plan waits for
     /// the next Merge.
     func testASessionThatEndsDuringTheScan() async throws {
@@ -106,6 +130,17 @@ extension SyncMergeFlowTests {
             try await assertBothShow(Self.shows("SYNTHETIC-A"), name)
             XCTAssertEqual(server.records(in: Mac.libraryID).count { $0.name.hasPrefix("i_") }, 3, name)
         }
+    }
+
+    /// The person learns that it has joined also if the device services close meanwhile.
+    func testTheServicesCloseAfterTheMerge() async throws {
+        try await beginPlanning()
+        try await merge()
+        b.devices.stopServices()
+        try await rest()
+        assertItHasJoined()
+        join.dismiss()
+        XCTAssertNil(join.state)
     }
 
     // MARK: Cancel

@@ -1,5 +1,6 @@
 import AskKeyDevicesTestSupport
 import AskKeyTestSupport
+import os
 import XCTest
 @testable import AskKeyAppKit
 @testable import AskKeyDevices
@@ -83,6 +84,62 @@ final class SyncMergeFlowTests: SyncMergeFlowTestCase {
         XCTAssertEqual(join.plan?.addedHere, 3)
         try await merge()
         try await assertBothShow(Self.shows("SYNTHETIC-1", "SYNTHETIC-2", "SYNTHETIC-3"))
+    }
+
+    /// Each of A's credentials takes longer to upload than the time after which A may send its next head. B has no plan until
+    /// the last one is there, and then one with all of them.
+    func testAnUploadOfManyBatches() async throws {
+        try await start(isFounded: false)
+        let names = ["SYNTHETIC-1", "SYNTHETIC-2", "SYNTHETIC-3"], gates = names.map { _ in SyncGate() }
+        // So large that each goes alone.
+        for name in names { try a.mac.keep(name, String(repeating: "x", count: 1_000_000)) }
+        let begun = OSAllocatedUnfairLock(initialState: 0)
+        a.log.onSend { batch in
+            guard batch.saves.contains(where: { $0.name.recordType == .item }) else { return nil }
+            let index = begun.withLock { count in
+                defer { count += 1 }
+                return count
+            }
+            if gates.indices.contains(index) { await gates[index].pass() }
+            return nil
+        }
+        try await enroll()
+        try await until("A has added B") { if case .added = a.enrollment.state { true } else { false } }
+        for (index, gate) in gates.enumerated() {
+            await gate.arrived()
+            try await pass(index == 0 ? 5 * 60 : Self.hour)
+            try assertItIs(index == 0 ? .reading : .missingChanges(from: Self.nameOfA), nil, "batch \(index)", by: Self.nameOfA)
+            await gate.open()
+        }
+        try await until("A has sent everything") { await a.isIdle }
+        let count = scans
+        try await pass(5 * 60)
+        try assertItIsPlanned(by: Self.nameOfA)
+        XCTAssertEqual(join.plan?.addedHere, names.count)
+        try await pass(Self.hour)
+        try assertItIsPlanned(by: Self.nameOfA)
+        XCTAssertEqual(scans, count + 1, "one plan")
+    }
+
+    /// Whether Allow counts here that another Mac gave is the person's answer to this Merge.
+    func testUseAllowFromOtherMacs() async throws {
+        for (isOn, value, permission) in [(true, SyncAllowRemoteValue.on, CredentialPermission.allowed), (false, .off, .ask)] {
+            try await beginWaiting()
+            a.devices.syncPairing?.finish()
+            try a.mac.create("SYNTHETIC-A", permission: .allowed)
+            try await add()
+            try await pass(5 * 60)
+            try assertItIsPlanned()
+            try await join.merge(allowRemote: isOn)
+            assertItHasJoined()
+            XCTAssertEqual(try b.mac.vault.syncAllowRemote(libraryID: Mac.libraryID), value)
+            for _ in 0..<2 {
+                let shown = try b.mac.credentials
+                XCTAssertTrue(shown.contains("SYNTHETIC-A = synthetic-value, \(permission)"), "on: \(isOn), \(shown)")
+                try await syncBoth()
+            }
+            XCTAssertTrue(try a.mac.credentials.contains("SYNTHETIC-A = synthetic-value, allowed"), "A keeps what it has")
+        }
     }
 
     /// The library that B joins has a past: a Mac that has left, one that was removed and whose change is held, two more

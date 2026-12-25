@@ -182,21 +182,25 @@ extension SyncMergeFlowTests {
         } repair: { insert(try await c.head(2_001)) }
     }
 
-    /// The plan was there, and then comes a statement that only an update reads. B says so, and has no plan any more.
+    /// The plan was there, and then comes a statement that only an update reads. B says so, and has no plan any more. Whoever
+    /// saw the first one is told that the next one is another.
     func testAStatementThatNeedsAnUpdateAfterThePlan() async throws {
-        try await beginPlanning()
-        let statement = try await rotate(), good = try record(statement.recordName)
-        var newer = good
-        newer.formatVersion += 1
-        insert(newer)
-        try await pass(5 * 60)
-        try assertItIs(.reading, .needsUpdate)
-        await assertThrows(SyncMergeError.changed) { try await self.join.merge(allowRemote: true) }
-        XCTAssertEqual(b.prompts, 1, "nobody is asked without a plan")
-        insert(good)
-        try await pass(10 * 60)
-        try assertItIsPlanned()
-        try await merge()
+        for isWatched in [false, true] {
+            try await beginPlanning()
+            join.isWatched = isWatched
+            let statement = try await rotate(), good = try record(statement.recordName)
+            var newer = good
+            newer.formatVersion += 1
+            insert(newer)
+            try await pass(5 * 60)
+            try assertItIs(.reading, .needsUpdate)
+            await assertThrows(SyncMergeError.changed) { try await self.join.merge(allowRemote: true) }
+            XCTAssertEqual(b.prompts, 1, "nobody is asked without a plan")
+            insert(good)
+            try await pass(10 * 60)
+            try assertItIsPlanned(nil, "watched: \(isWatched)", isChanged: isWatched)
+            try await merge()
+        }
     }
 
     /// Nothing is planned from a scan that ended early, though what it staged would do. After a relaunch B has only that.
@@ -250,6 +254,21 @@ extension SyncMergeFlowTests {
             try assertItIsPlanned(nil, "both have gone, with a head: \(hasHead)")
             try await merge()
         }
+    }
+
+    /// Two members are left, and both know of B's Add. Each lists something that is not here, and once one of them has all of
+    /// its list here, that is enough.
+    func testTheHeadsOfTwoOtherMembers() async throws {
+        let macs = try await beginByHand(others: ["C", "D"]), (c, d) = (macs[0], macs[1])
+        let lost = try c.version(Mac.id("item"), [(c, 1)], content: Mac.content("SYNTHETIC-LOST")).listing
+        let first = try c.admission < d.admission ? c : d
+        try await assertItIsNotReady("neither has all of it here", .scans, names: first.name) {
+            try await c.coordinator.refresh()
+            try await c.remove(a.mac.admission)
+            try await d.coordinator.refresh()
+            for mac in macs { insert(try await mac.head(2_000, listing: mac.listed + [lost])) }
+        } repair: { insert(try await d.head(2_001, listing: d.listed)) }
+        try await merge()
     }
 
     /// A has left. Its final head lists what it had, and B waits for that as it would for A.

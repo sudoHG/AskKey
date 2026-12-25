@@ -177,7 +177,7 @@ extension SyncMergeFlowTests {
             try await rest()
             XCTAssertEqual(scans, count + (isAnew ? 1 : 0), "\(age)")
             XCTAssertEqual(join.plan?.addedHere, isAnew ? 2 : 1, "\(age)")
-            try await pass(2 * Self.hour)
+            try await pass(Self.hour)
             XCTAssertEqual(scans, count + (isAnew ? 1 : 0), "once each time that it is opened")
             join.isWatched = false
         }
@@ -216,9 +216,15 @@ extension SyncMergeFlowTests {
     }
 
     /// A record comes out otherwise than the plan has it, which no other try with the same plan gets over. So B plans anew,
-    /// and says that it has failed.
+    /// and says that it has failed. It does not wait with that, though the scan before has failed too.
     func testAnOutcomeThatIsNotThePlans() async throws {
         try await beginPlanning()
+        var tip = try record(.tip)
+        tip.body = Data("synthetic".utf8)
+        insert(tip)
+        b.mac.transport.failNext(.scanZone, with: .other)
+        try await pass(5 * 60)
+        try assertItIsPlanned(.failed(.other))
         let count = scans
         // Nothing makes the Vault plan it wrong, so the test does.
         var plan = try XCTUnwrap(join.plan)
