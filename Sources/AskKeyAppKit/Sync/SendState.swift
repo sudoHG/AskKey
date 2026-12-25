@@ -81,6 +81,9 @@ struct SyncSendState {
         resting[.version(send.digest)] == nil && late[send.digest].map { now >= $0 } ?? true
     }
 
+    /// Whether its upload has reached its deadline, also once it may be tried again.
+    func isLate(_ send: SyncQueuedSend) -> Bool { late[send.digest] != nil }
+
     /// `queue`, which is by class and size, with the versions that made room after the others of their class and kind, and
     /// the repairs after both.
     func ordered(_ queue: [SyncQueuedSend]) -> [SyncQueuedSend] {

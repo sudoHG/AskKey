@@ -218,9 +218,10 @@ final class SyncFoundingTests: SyncServicesTestCase {
         for stop in stops {
             for pause in Pause.allCases {
                 let name = "\(stop.name), \(pause.rawValue)", b = try await stopped(stop), stored = try b.mac.stored
-                let signed = b.mac.identity.approvals
+                let signed = b.approvals, made = b.log.count(.made)
                 try await self.pause(b, pause)
                 try await assertItWaits(b, name)
+                XCTAssertEqual(b.log.count(.made), made, "nobody has gone on with it: \(name)")
                 XCTAssertEqual(try b.mac.stored, stored, name)
                 let consents = try await resume(b)
                 XCTAssertEqual(consents, stop.isSaved || stop.isStored && pause != .relaunch ? 0 : 1, name)
@@ -228,7 +229,7 @@ final class SyncFoundingTests: SyncServicesTestCase {
                 if let stored {
                     let bytes = try await foundBytes(b)
                     XCTAssertEqual(bytes, stored, "the same signature too: \(name)")
-                    XCTAssertEqual(b.mac.identity.approvals, signed, name)
+                    XCTAssertEqual(b.approvals, signed, name)
                 }
                 XCTAssertEqual(b.log.count(.scan), 0, name)
                 let again = try await resume(b)

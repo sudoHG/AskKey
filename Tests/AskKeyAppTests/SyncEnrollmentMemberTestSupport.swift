@@ -9,6 +9,21 @@ extension SyncServicesMac {
     var enrollment: SyncEnrollmentMember { devices.enrollment! }
     /// What the system has asked for, in this test.
     var prompts: Int { script.authenticationReasons.count }
+
+    /// From the first batch that `which` names on, each one like it fails, and so does every read, until `letGo`: nothing goes
+    /// on by itself while the test looks. `saved`: CloudKit has it all the same.
+    func stop(at which: @escaping @Sendable (SyncOutboundBatch) -> Bool, saved: Bool) {
+        log.onSend { [log] batch in
+            guard which(batch) else { return nil }
+            log.fetchError = .other
+            return .init(error: .other, isSaved: saved)
+        }
+    }
+
+    func letGo() {
+        log.onSend(nil)
+        log.fetchError = nil
+    }
 }
 
 extension SyncOutboundBatch {
@@ -53,8 +68,25 @@ class SyncEnrollmentMemberTestCase: SyncEnrollmentTestCase {
     func confirm(_ a: SyncServicesMac, _ b: SyncServicesMac, allowRemote: Bool = true) async throws -> SyncEnrollmentResult {
         await a.enrollment.start()
         XCTAssertEqual(a.enrollment.state, .pairing)
+        return try await confirmTheOpenOne(a, b, allowRemote: allowRemote)
+    }
+
+    /// The same once A shows its link.
+    func confirmTheOpenOne(_ a: SyncServicesMac, _ b: SyncServicesMac, allowRemote: Bool = true) async throws -> SyncEnrollmentResult {
         let pairing = try await SyncTestEnrollment(a, b, memberSide: XCTUnwrap(a.enrollment.pairing))
         return try await pairing.confirm { try await a.enrollment.consent(allowRemote: allowRemote) }
+    }
+
+    /// Waits until `condition` holds and nothing runs on A any more: between two looks, no call has been made. What A tries by
+    /// itself is over then, and a trigger starts a fetch of its own.
+    func quiet(_ a: SyncServicesMac, _ what: String, line: UInt = #line, where condition: () throws -> Bool = { true }) async throws {
+        var calls: Int?
+        try await until("\(what), and all is quiet", line: line) {
+            await settle(a)
+            defer { calls = a.log.events.count }
+            let isResting = await a.sync.running?.schedule?.isResting ?? true
+            return try isResting && calls == a.log.events.count && condition()
+        }
     }
 
     /// A takes the confirmation, which begins the enrollment and ends the session.

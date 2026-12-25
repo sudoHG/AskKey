@@ -26,7 +26,9 @@ extension SyncCoordinator {
             let own = try self.vault.syncSendQueue(as: pass.update.admission, under: pass.chain.state.newestEpoch)
             let queue = try self.sending.ordered((own + self.itemRepairs(pass, besides: own))
                 .filter { (sendsAll || $0.restrictionOnly) && self.sending.mayOffer($0, at: now) })
-            let head = sendsAll ? try self.headDue(pass) : nil, member = sendsAll ? try self.memberRepairDue(pass) : nil
+            // Also one that rests is an upload still to come. A repair is none: it saves again what a head lists already.
+            let head = sendsAll ? try self.headDue(pass, uploads: own.contains { !self.sending.isLate($0) }) : nil
+            let member = sendsAll ? try self.memberRepairDue(pass) : nil
             guard head != nil || member != nil || !queue.isEmpty || sendsAll && self.sending.looksForUnnamed else { return false }
             // Something is due. If a wait ends the cycle here or in this turn, the next one starts at the wait's end.
             self.sending.next = now
@@ -46,8 +48,8 @@ extension SyncCoordinator {
                       _ turn: borrowing Turn) async throws -> Bool {
         // A Mac that joins needs every statement before it can read anything else.
         if let member, head?.awaitedBy == nil, queue.first?.restricts != true { return try await repair(member, turn) }
-        // A head that a statement waits for is of the first class. Any other is of the last, before the bodies that take
-        // long: it is small, unless the library is very large.
+        // A head that an Add waits for goes before the uploads that are late, and there are no others. Any other is of the
+        // last class, before the bodies that take long: it is small, unless the library is very large.
         if let head, head.awaitedBy != nil || (queue.first.map { !$0.restricts && $0.usesAsset } ?? true) {
             return try await sendHead(over: head, pass, turn)
         }

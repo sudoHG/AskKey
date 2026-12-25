@@ -44,6 +44,13 @@ extension SyncCoordinator {
         case ready
         /// The enrollment has ended.
         case gone
+
+        var hasEnded: Bool {
+            switch self {
+            case .added, .gone: true
+            case .refused, .ready: false
+            }
+        }
     }
 
     /// Says why this Mac adds no other one now, or not the one with `card`; nil if it can. `reads` first what is new.
@@ -85,19 +92,24 @@ extension SyncCoordinator {
     }
 
     /// Ends the enrollment without another try: the person has cancelled, or its time is over. Only a read of everything says
-    /// whether the Add is there, so without one this throws, and the enrollment stays. What was signed goes with it.
+    /// that the Add is not there, so without one this throws, and the enrollment stays. What was signed goes with it.
     func endAdd(_ transcript: SyncDigest) async throws -> AddStep {
         makeRoom(for: .statement, readsItself: true)
         return try await serialized { (turn: borrowing Turn) in
+            let known = try self.review(transcript, turn)
+            if known.hasEnded { return known }
             try await self.read(turn)
             let step = try self.review(transcript, turn)
+            if step.hasEnded { return step }
+            let isSigned = try self.storedAdd(transcript) != nil
             switch step {
-            case .added, .gone: return step
             // The Add may be among the statements that this Mac does not follow.
             case .refused(.needsNewerVersion), .refused(.forkOpen): return step
-            case .refused, .ready: break
+            // Another member's head speaks of a chain that this Mac does not see, and an Add that was signed may be on it.
+            case .refused(.frozen) where isSigned: return step
+            default: break
             }
-            if try self.storedAdd(transcript) != nil { try self.drop(turn) }
+            if isSigned { try self.drop(turn) }
             while let enrollment = try self.vault.syncEnrollment(), enrollment.transcript == transcript {
                 try self.end(enrollment, turn)
             }

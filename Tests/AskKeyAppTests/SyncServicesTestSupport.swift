@@ -16,7 +16,10 @@ final class SyncTransportLog: @unchecked Sendable {
 
     private let lock = NSLock()
     private var noted: [Event] = []
+    private var handed: [SyncRecordName] = []
 
+    /// The name of every record that was to be saved, in order.
+    var saves: [SyncRecordName] { lock.withLock { handed } }
     var events: [Event] { lock.withLock { noted } }
     func count(_ event: Event) -> Int { events.count { $0 == event } }
     /// The transport made last has been asked for a fetch.
@@ -32,12 +35,13 @@ final class SyncTransportLog: @unchecked Sendable {
     func onSend(_ body: (@Sendable (SyncOutboundBatch) async -> Fault?)?) { lock.withLock { faulting = body } }
     fileprivate func fault(for batch: SyncOutboundBatch) async -> Fault? { await lock.withLock { faulting }?(batch) }
     private var failing: SyncTransportError?
-    /// What every fetch fails with while this is set.
+    /// What every fetch and every scan fails with while this is set.
     var fetchError: SyncTransportError? {
         get { lock.withLock { failing } }
         set { lock.withLock { failing = newValue } }
     }
     fileprivate func note(_ event: Event) { lock.withLock { noted.append(event) } }
+    fileprivate func note(_ batch: SyncOutboundBatch) { lock.withLock { handed += batch.saves.map(\.name) } }
 }
 
 private struct SyncCountedTransport: SyncTransport {
@@ -46,6 +50,7 @@ private struct SyncCountedTransport: SyncTransport {
 
     func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
         log.note(.scan)
+        if let error = log.fetchError { throw error }
         try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
     }
     func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) -> SyncFetchExtent {
@@ -56,6 +61,7 @@ private struct SyncCountedTransport: SyncTransport {
     }
     func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome] {
         log.note(.send)
+        log.note(batch)
         defer { log.note(.returned) }
         guard let fault = await log.fault(for: batch) else { return await base.send(batch, permit: permit) }
         if fault.isSaved { _ = await base.send(batch, permit: permit) }
@@ -112,6 +118,9 @@ final class SyncServicesMac {
         }
     }
 
+    /// What the approval keys of the services' identities have been asked to sign, over every launch.
+    var approvals: Int { mac.backend.restoredIdentities.reduce(0) { $0 + $1.approvalReasons.count } }
+
     init(_ mac: SyncTestMac) {
         self.mac = mac
         let make = mac.backend.syncTransport!
@@ -162,7 +171,7 @@ final class SyncServicesMac {
     func erase() throws { try mac.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow) }
 }
 
-private extension SyncSchedule {
+extension SyncSchedule {
     var isResting: Bool { !isFetching && cycle == nil }
 }
 

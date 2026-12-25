@@ -6,7 +6,7 @@ import Foundation
 struct SyncDueHead {
     /// The record that it replaces; nil creates it.
     let systemFields: Data?
-    /// The statement that names a head of this Mac's that CloudKit does not have yet, so it goes before everything else.
+    /// The Add that names a head of this Mac's that CloudKit does not have yet, so this one does not wait for its minute.
     let awaitedBy: SyncDigest?
 }
 
@@ -16,9 +16,12 @@ struct SyncDueHead {
 /// with a fresh counter. Only its epoch is stored, before it goes.
 extension SyncCoordinator {
     /// Nil when nothing is due, or not yet; then `nextSend` says when. At most one goes out in a minute, but for one that a
-    /// new statement waits for: that goes at once, whatever became of those before it. If it is lost itself, the next one
-    /// has its minute too, and waits for no fetch.
-    func headDue(_ pass: SyncChainPass) throws -> SyncDueHead? {
+    /// new Add waits for: that goes at once, whatever became of those before it. If it is lost itself, the next one has its
+    /// minute too, and waits for no fetch.
+    ///
+    /// The new Mac takes the library to be what that one lists, and it lists only what CloudKit has. So none goes while there
+    /// are `uploads`, also no other, because its counter would be as good as the one that the Add names.
+    func headDue(_ pass: SyncChainPass, uploads: Bool) throws -> SyncDueHead? {
         guard let own = pass.chain.state.admission(pass.update.admission), own.isCurrent else { return nil }
         let last = try vault.syncOwnHead(of: own.digest, named: .head(own.member.headID))
         guard !last.isHeldBack else { return nil }
@@ -27,6 +30,7 @@ extension SyncCoordinator {
             // The chain pass has taken it as a floor, so the next head's is above it.
             return SyncCounterSource.floor(counter) > last.head?.counter ?? 0
         }?.digest
+        if awaitedBy != nil, uploads { return nil }
         guard try awaitedBy != nil || !sending.isHeadResting && hasNews(pass, since: last.head) else { return nil }
         if let sent = sending.lastHead, awaitedBy == nil || awaitedBy == sent.awaitedBy, clock.now() < sent.time + SyncSendState.headInterval {
             sending.next = sent.time + SyncSendState.headInterval

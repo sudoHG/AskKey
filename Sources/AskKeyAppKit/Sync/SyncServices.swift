@@ -86,9 +86,10 @@ final class SyncServices {
     @ObservationIgnored var foundingGrants: [SyncSignatureGrant] = []
     /// How often a founding was given up. A consent that was still being given by then counts for nothing.
     @ObservationIgnored var foundingEnds = 0
-    /// For the enrollment of another Mac (`EnrollmentMember.swift`): after each comparison, and when a fetch or a send of the
-    /// schedule may have changed what is known.
+    /// For the enrollment of another Mac (`EnrollmentMember.swift`), after each comparison.
     @ObservationIgnored var onCompare: (() async -> Void)?
+    /// The same, when a fetch or a send may have changed what is known. It comes from the schedule only, never from a step of
+    /// `withCoordinator`: the enrollment answers it with such steps, and would go round in a circle.
     @ObservationIgnored var onStatusChange: (() -> Void)?
     /// What was stopped last, until it has ended.
     @ObservationIgnored private var ending: Task<Void, Never>?
@@ -171,7 +172,7 @@ final class SyncServices {
     }
 
     private func compareOnce() async {
-        let stored = await Self.binding(in: vault)
+        let vault = vault, stored = await Self.stored { try vault.requireReadableSyncBinding() }
         // Nothing suspends between this answer and a start.
         let answer = mayRun(stored)
         if let running {
@@ -193,11 +194,11 @@ final class SyncServices {
     /// Off the main actor, because a pass of the coordinator that runs may hold the database. Opening the library again for
     /// management replaces the connection, and a read that meets that fails, so a database error counts only if another read
     /// a moment later fails too.
-    private nonisolated static func binding(in vault: Vault) async -> Result<SyncBindingPayload?, any Error> {
-        let answer = Result { try vault.requireReadableSyncBinding() }
+    nonisolated static func stored<T: Sendable>(_ read: @Sendable () throws -> T) async -> Result<T, any Error> {
+        let answer = Result { try read() }
         guard case .failure(let error) = answer, !(error is SyncStorageError || error is VaultError) else { return answer }
         try? await Task.sleep(for: .milliseconds(100))
-        return Result { try vault.requireReadableSyncBinding() }
+        return Result { try read() }
     }
 
     private enum Answer {

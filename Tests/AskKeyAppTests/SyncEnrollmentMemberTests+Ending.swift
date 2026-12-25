@@ -13,7 +13,8 @@ extension SyncEnrollmentMemberTests {
         for stop in stops {
             for side in stop.sides {
                 let (a, b, result) = try await stopped(stop, side), name = "\(stop.name), \(side.rawValue)"
-                let signed = a.mac.identity.approvals
+                let signed = a.approvals
+                a.letGo()
                 await a.enrollment.cancel()
                 if stop.isAdded {
                     try await assertItIsAdded(a, b, result, offersRemoval: true, name)
@@ -23,7 +24,7 @@ extension SyncEnrollmentMemberTests {
                     XCTAssertEqual(binding != nil, stop.isFounded, name)
                     XCTAssertEqual(binding?.isMember ?? false, stop.isFounded && !stop.stopsTheFounding, name)
                 }
-                XCTAssertEqual(a.mac.identity.approvals, signed, "nothing is signed: \(name)")
+                XCTAssertEqual(a.approvals, signed, "nothing is signed: \(name)")
                 XCTAssertEqual(a.prompts, 1, name)
             }
         }
@@ -33,24 +34,49 @@ extension SyncEnrollmentMemberTests {
     func testACancelWithoutAnAnswerStays() async throws {
         for stop in stops where !stop.stopsTheFounding {
             let (a, b, result) = try await stopped(stop, .member)
-            a.log.fetchError = .other
             await a.enrollment.cancel()
             XCTAssertEqual(a.enrollment.state, .ending("B", waitingFor: .failed(.other)), stop.name)
             XCTAssertNotNil(try a.mac.vault.syncEnrollment(), stop.name)
-            let signed = a.mac.identity.approvals
+            let signed = a.approvals
             await a.quit()
             await a.launch()
-            try await until("CloudKit does not answer") { a.enrollment.state == .ending("B", waitingFor: .failed(.other)) }
-            await settle(a)
-            a.log.fetchError = nil
+            try await quiet(a, "CloudKit does not answer") { a.enrollment.state == .ending("B", waitingFor: .failed(.other)) }
+            a.letGo()
             a.devices.screenDidUnlockOrWake()
             if stop.isAdded {
                 try await assertItIsAdded(a, b, result, offersRemoval: true, stop.name)
             } else {
                 try await assertItIsNotAdded(a, result, stop.name)
             }
-            XCTAssertEqual(a.mac.identity.approvals, signed, stop.name)
+            XCTAssertEqual(a.approvals, signed, stop.name)
         }
+    }
+
+    /// Before this Mac is a member nothing fetches by itself. What was cancelled waits for the person, who is asked for no
+    /// consent.
+    func testACancelledFoundingAfterARelaunch() async throws {
+        let (a, _, result) = try await stopped(stops[2], .founder)
+        await a.enrollment.cancel()
+        XCTAssertEqual(a.enrollment.state, .ending("B", waitingFor: .failed(.other)))
+        try await relaunch(a)
+        try await quiet(a, "it is read") { a.enrollment.state == .ending("B", waitingFor: nil) }
+        a.letGo()
+        await a.enrollment.resume()
+        try await assertItIsNotAdded(a, result)
+        XCTAssertNil(try a.mac.vault.syncBinding())
+        XCTAssertEqual(a.prompts, 1)
+    }
+
+    /// This Mac knows already that the Add is there, so a cancel without CloudKit says so.
+    func testACancelOfAnAddThatIsKnown() async throws {
+        let (a, b, result) = try await stopped(stops[5], .member)
+        _ = try await a.sync.withCoordinator { try await $0.finishAppend() }
+        await a.enrollment.cancel()
+        XCTAssertTrue(a.enrollment.offersRemoval, "\(a.enrollment.state)")
+        try await quiet(a, "it has ended")
+        a.letGo()
+        a.devices.screenDidUnlockOrWake()
+        try await assertItIsAdded(a, b, result, offersRemoval: true)
     }
 
     /// The Add is on its way, and the answer comes after the cancel.
@@ -76,7 +102,8 @@ extension SyncEnrollmentMemberTests {
             let (a, _, result) = try await stopped(stop, stop.sides[0])
             try await relaunch(a)
             try await until("it is read") { a.enrollment.state == .adding("B", waitingFor: .needsConsent) }
-            let signed = a.mac.identity.approvals
+            let signed = a.approvals
+            a.letGo()
             var cancel: Task<Void, Never>?
             a.script.duringAuthentication = {
                 cancel = Task { await a.enrollment.cancel() }
@@ -86,7 +113,7 @@ extension SyncEnrollmentMemberTests {
             await cancel?.value
             a.script.duringAuthentication = nil
             try await assertItIsNotAdded(a, result, stop.name)
-            XCTAssertEqual(a.mac.identity.approvals, signed, stop.name)
+            XCTAssertEqual(a.approvals, signed, stop.name)
         }
     }
 
@@ -96,27 +123,61 @@ extension SyncEnrollmentMemberTests {
     func testNoAddInTheLastHour() async throws {
         for isSetBack in [false, true] {
             let (a, _, result) = try await stopped(stops[4], .member)
-            let last = SyncEnrollmentDerivation.lastHour(before: result.deadline).timeIntervalSince(a.mac.clock.now())
+            let last = timeToTheLastHour(a, result)
             XCTAssertGreaterThan(last, 0)
+            a.letGo()
             a.mac.clock.advance(by: last)
-            let signed = a.mac.identity.approvals
+            let signed = a.approvals
             if isSetBack {
                 a.log.fetchError = .other
                 await a.enrollment.resume()
                 XCTAssertEqual(a.enrollment.state, .ending("B", waitingFor: .failed(.other)))
                 a.mac.clock.advance(by: -last)
-                a.log.fetchError = nil
+                a.letGo()
             }
             await a.enrollment.resume()
             try await assertItIsNotAdded(a, result)
-            XCTAssertEqual(a.mac.identity.approvals, signed)
+            XCTAssertEqual(a.approvals, signed)
             XCTAssertEqual(a.prompts, 1)
         }
         // A minute earlier it still goes.
         let (a, b, result) = try await stopped(stops[4], .member)
-        a.mac.clock.advance(by: SyncEnrollmentDerivation.lastHour(before: result.deadline).timeIntervalSince(a.mac.clock.now()) - 60)
+        a.letGo()
+        a.mac.clock.advance(by: timeToTheLastHour(a, result) - 60)
         await a.enrollment.resume()
         try await assertItIsAdded(a, b, result)
+    }
+
+    private func timeToTheLastHour(_ a: SyncServicesMac, _ result: SyncEnrollmentResult) -> TimeInterval {
+        SyncEnrollmentDerivation.lastHour(before: result.deadline).timeIntervalSince(a.mac.clock.now())
+    }
+
+    /// It begins while the system asks, so nothing is signed after that.
+    func testTheLastHourBeginsWhileTheSystemAsks() async throws {
+        let (a, _, result) = try await stopped(stops[4], .member)
+        try await relaunch(a)
+        try await quiet(a, "it is read") { a.enrollment.state == .adding("B", waitingFor: .needsConsent) }
+        a.letGo()
+        let last = timeToTheLastHour(a, result), signed = a.approvals
+        a.script.duringAuthentication = { a.mac.clock.advance(by: last) }
+        await a.enrollment.resume()
+        try await assertItIsNotAdded(a, result)
+        XCTAssertEqual(a.prompts, 2)
+        XCTAssertEqual(a.approvals, signed)
+    }
+
+    /// It begins between the signature and the send, so CloudKit never gets the Add.
+    func testTheLastHourBeginsBeforeTheAddIsSent() async throws {
+        let (a, b) = try await pair(.member), result = try await confirm(a, b), isOver = Flag()
+        let clock = a.mac.clock, last = timeToTheLastHour(a, result), signed = a.approvals
+        a.log.onSend { batch in
+            if batch.isAdd, !isOver.raise() { clock.advance(by: last) }
+            return nil
+        }
+        try await take(a)
+        try await assertItIsNotAdded(a, result)
+        XCTAssertTrue(isOver.isRaised)
+        XCTAssertEqual(a.approvals, signed + 1)
     }
 
     /// An Add that got through before is found after it, and nothing is sent for it again.
@@ -124,10 +185,9 @@ extension SyncEnrollmentMemberTests {
         let (a, b, result) = try await stopped(stops[5], .member)
         await a.quit()
         a.mac.clock.advance(by: result.deadline.timeIntervalSince(a.mac.clock.now()) + 1)
-        a.log.fetchError = .other
         await a.launch()
-        try await until("its time is over") { a.enrollment.state == .ending("B", waitingFor: .failed(.other)) }
-        a.log.fetchError = nil
+        try await quiet(a, "its time is over") { a.enrollment.state == .ending("B", waitingFor: .failed(.other)) }
+        a.letGo()
         a.devices.screenDidUnlockOrWake()
         try await until("the Add is found") { if case .added = a.enrollment.state { true } else { false } }
         XCTAssertTrue(a.enrollment.offersRemoval)
@@ -139,6 +199,7 @@ extension SyncEnrollmentMemberTests {
     func testTheDeadlineOfAFounding() async throws {
         for stop in stops where stop.stopsTheFounding {
             let (a, _, result) = try await stopped(stop, .founder)
+            a.letGo()
             a.mac.clock.advance(by: result.deadline.timeIntervalSince(a.mac.clock.now()))
             await a.enrollment.resume()
             try await assertItIsNotAdded(a, result, stop.name)
@@ -221,14 +282,55 @@ extension SyncEnrollmentMemberTests {
             let (a, b) = try await pair(.member, others: others), c = macs[1], result = try await confirm(a, b)
             try await c.coordinator.refresh()
             try await prepare(c)
-            let signed = a.mac.identity.approvals, before = adds(in: result.libraryID)
+            let signed = a.approvals, before = adds(in: result.libraryID)
             try await take(a)
             try await until("it waits: \(refusal)") { a.enrollment.state == .adding("B", waitingFor: .library(refusal)) }
-            XCTAssertEqual(a.mac.identity.approvals, signed, "\(refusal)")
+            XCTAssertEqual(a.approvals, signed, "\(refusal)")
             XCTAssertEqual(adds(in: result.libraryID), before, "\(refusal)")
             await a.enrollment.cancel()
             try await assertItEnds(a, .notAdded("B"), "\(refusal)")
         }
+    }
+
+    /// A freeze says that this Mac does not see all of the chain. An Add that it has signed may be on what is kept from it.
+    func testAFreezeKeepsWhatWasSigned() async throws {
+        let (a, _, result) = try await stopped(stops[4], .member, others: ["C"]), c = macs[1], signed = a.approvals
+        try await c.coordinator.refresh()
+        insert(try await c.head(digest: Mac.digest("synthetic")))
+        a.letGo()
+        await a.enrollment.cancel()
+        XCTAssertEqual(a.enrollment.state, .ending("B", waitingFor: .library(.frozen)))
+        XCTAssertNotNil(try a.mac.stored)
+        insert(try await c.head())
+        a.devices.screenDidUnlockOrWake()
+        try await assertItEnds(a, .notAdded("B"))
+        XCTAssertEqual(adds(in: result.libraryID).count, 1, "C's own")
+        XCTAssertEqual(a.approvals, signed)
+    }
+
+    /// Going on reads first. So what has held the Add back does it no longer once it is over in CloudKit, also with a consent
+    /// that stands.
+    func testGoingOnReadsFirst() async throws {
+        let (a, b) = try await pair(.member, others: ["C", "D"]), (c, d) = (macs[1], macs[2]), result = try await confirm(a, b)
+        try await c.coordinator.refresh()
+        try await c.leave()
+        try await take(a)
+        try await until("it waits for the Rotate") { a.enrollment.state == .adding("B", waitingFor: .library(.leavePending)) }
+        await settle(a)
+        try await d.coordinator.refresh()
+        _ = try await d.rotate()
+        await a.enrollment.resume()
+        try await assertItIsAdded(a, b, result)
+        XCTAssertEqual(a.prompts, 1)
+    }
+
+    /// Going on is of no use when this Mac's keys do not sign, so the state does not ask for it.
+    func testKeysThatDoNotSign() async throws {
+        let (a, b) = try await pair(.member), identity = try XCTUnwrap(a.mac.backend.restoredIdentities.last)
+        try await confirm(a, b)
+        identity.duringApprovalPrompt = { identity.isUnusable = true }
+        try await take(a)
+        try await until("it cannot be signed") { a.enrollment.state == .adding("B", waitingFor: .identity(.unusable)) }
     }
 
     func testAMemberIsNotAddedAgain() async throws {
