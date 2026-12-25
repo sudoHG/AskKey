@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import AskKeyVault
 
-/// What a restriction may not take back, and what a cleanup and a Hide wait for.
+/// What a restriction may not take back, what a cleanup and a Hide wait for, and what comes back of this Mac's own.
 extension SyncUnconfirmedVersionTests {
     // MARK: What a restriction says
 
@@ -204,6 +204,35 @@ extension SyncUnconfirmedVersionTests {
         }
     }
 
+    /// The decision about the version of a Mac that was removed has a change of the person's own in it, whose content takes an
+    /// asset, and a stricter permission: one made after a Keep, or one that a Discard publishes. What is built first is that
+    /// change. No restriction goes before it, and none from a Mac that is frozen meanwhile: that one would not cover the
+    /// version that CloudKit holds, and could never be saved.
+    func testNothingGoesBeforeAChangeInADecision() async throws {
+        for (choice, isFrozen) in [(SyncHoldChoice.keep, false), (.keep, true), (.discard, false), (.discard, true)] {
+            let (library, macs) = try await makeMember(), item = Macs.id("held"), what = "\(choice), frozen: \(isFrozen)"
+            let first = try macs.item("A", item, ["A": 1], content: Macs.credential(Self.name, value: "synthetic-a", permission: .allowed))
+            XCTAssertEqual(try receive(library, macs, first), [.applied])
+            let id = try credentialID(library, item)
+            if choice == .discard { try save(library, id, value: large, .hidden) }
+            let held = try fetched(macs.item("B", item, ["A": 1, "B": 1], content: Macs.credential(Self.name, value: "synthetic-b")))
+            try await macs.remove("B", by: "A")
+            XCTAssertEqual(try receive(library, macs, held), [.held])
+            try library.vault.decideSyncHold(try XCTUnwrap(library.vault.syncHolds().first), choice: choice, renameSuffix: { "\($0)" },
+                                             using: .allow)
+            if choice == .keep { try save(library, id, value: large, .hidden) }
+            XCTAssertNil(try intent(library, credential: id).decision, what)
+
+            if isFrozen { XCTAssertEqual(try build(library, macs, frozen: true), [], what) }
+            let change = try XCTUnwrap(build(library, macs).first, what), content = try object(change.content)
+            XCTAssertFalse(try waiting(library).restrictionOnly, what)
+            XCTAssertEqual(change.vector.compare(held.version.vector), .dominates, what)
+            XCTAssertEqual(content.components.map(\.value), [.text(large)], what)
+            XCTAssertEqual(content.permission, .hidden, what)
+            XCTAssertEqual(try queue(library, macs).map(\.digest), [change.digest], what)
+        }
+    }
+
     /// B made the same edit as this Mac, and the automatic resolution of the two names no pair.
     func testNothingGoesBeforeAnAutomaticResolution() async throws {
         for value in [large, "synthetic-same"] {
@@ -301,38 +330,56 @@ extension SyncUnconfirmedVersionTests {
 
     /// Another Mac's change of the original meets the resolution before CloudKit has it. What was chosen goes on as this Mac's
     /// branch, or, where the other side has the same content, in an automatic resolution that names no pair. The branch that
-    /// was decided is not closed before CloudKit has that, also when a restriction takes the place of the automatic resolution.
+    /// was decided is not closed before CloudKit has that. A Hide meanwhile goes with the automatic resolution.
     func testNoCleanupGoesBeforeWhatAConflictMadeOfTheResolution() async throws {
-        for (isSame, isHidden, isDeleted) in [(false, false, false), (true, false, false), (true, true, false), (true, true, true)] {
+        for (isSame, isHidden) in [(false, false), (true, false), (true, true)] {
             let (library, macs) = try await makeMember(), (item, branch) = try decided(library, macs, restrictedTo: .ask)
+            let what = "same: \(isSame), hidden: \(isHidden)"
             if !isSame { try sendWithoutAnswer(library, macs) }
-            let other = try macs.item("B", item, ["B": 2], content: Macs.credential(Self.name, value: isSame ? large : "synthetic-b",
-                                                                                 permission: .allowed))
-            XCTAssertEqual(try receive(library, macs, other), [.conflict])
-            let mine = try XCTUnwrap(build(library, macs).first)
-            XCTAssertEqual(mine.kind, isSame ? .credential : .branch)
-            XCTAssertEqual(mine.resolves, [])
-            XCTAssertEqual(try object(mine.content).components.map(\.value), [.text(large)])
-            XCTAssertEqual(try build(library, macs), [], "same: \(isSame)")
+            let other = try fetched(macs.item("B", item, ["B": 2], content: Macs.credential(Self.name, value: isSame ? large : "synthetic-b",
+                                                                                         permission: .allowed)))
+            XCTAssertEqual(try receive(library, macs, other), [.conflict], what)
+            var mine = try XCTUnwrap(build(library, macs).first, what)
+            XCTAssertEqual(mine.kind, isSame ? .credential : .branch, what)
+            XCTAssertEqual(mine.resolves, [], what)
+            XCTAssertEqual(try object(mine.content).components.map(\.value), [.text(large)], what)
+            XCTAssertEqual(try build(library, macs), [], what)
             if isHidden {
                 try library.vault.updateCredentialPermission(id: credentialID(library, item), permission: .hidden, using: .allow)
-                let hide = try build(library, macs)
-                XCTAssertTrue(try waiting(library).restrictionOnly)
-                try confirm(library, hide)
-                if isDeleted { try delete(library, credentialID(library, item)) }
-                let content = try build(library, macs)
-                XCTAssertEqual(content.map(\.itemID), [item], "deleted: \(isDeleted)")
-                if isDeleted {
-                    XCTAssertEqual(content.first?.contentFormat, SyncItemVersion.tombstoneFormat)
-                } else {
-                    XCTAssertEqual(try object(content.first?.content).components.map(\.value), [.text(large)])
-                }
-                XCTAssertEqual(try build(library, macs), [], "CloudKit has only the restriction")
-                try confirm(library, content)
-            } else {
-                try confirm(library, [mine])
+                mine = try XCTUnwrap(build(library, macs).first, what)
+                XCTAssertFalse(try waiting(library).restrictionOnly, what)
+                XCTAssertEqual(try object(mine.content).components.map(\.value), [.text(large)], what)
+                XCTAssertEqual(try object(mine.content).permission, .hidden, what)
+                XCTAssertEqual(try build(library, macs), [], what)
             }
-            XCTAssertEqual(try build(library, macs).map(\.itemID), [branch.version.itemID], "same: \(isSame), hidden: \(isHidden)")
+            try confirm(library, [mine])
+            XCTAssertEqual(try build(library, macs).map(\.itemID), [branch.version.itemID], what)
+        }
+    }
+
+    /// The resolution still waits behind its restriction when the person keeps a later version, of a Mac that was removed: a
+    /// change or a deletion. What was chosen for the branch goes on as a branch of its own, right behind the version that was
+    /// kept, and the kept one, which names no pair, waits like a resolution does. The branch that was decided is closed after it.
+    func testNoCleanupGoesBeforeAKeptVersion() async throws {
+        for isDeletion in [false, true] {
+            let (library, macs) = try await makeMember(adding: ["B", "C", "Here"]), what = "deletion: \(isDeletion)"
+            let (item, branch) = try decided(library, macs, restrictedTo: .ask)
+            let restriction = try XCTUnwrap(record(library, item)?.payload.applied?.version(), what)
+            let held = try fetched(macs.item("C", item, ["A": 1, "B": 1, "C": 1, "Here": restriction.vector.counter(for: here(macs))],
+                                             content: isDeletion ? nil : Macs.credential(Self.name, value: "synthetic-c")))
+            try await macs.remove("C", by: "A")
+            XCTAssertEqual(try receive(library, macs, held), [.held], what)
+            try library.vault.decideSyncHold(try XCTUnwrap(library.vault.syncHolds().first), choice: .keep, renameSuffix: { "\($0)" },
+                                             using: .allow)
+            XCTAssertEqual(try intents(library).map(\.resolves), [nil], what)
+
+            let built = try build(library, macs)
+            XCTAssertEqual(built.map(\.kind), [.credential, .branch], what)
+            XCTAssertEqual(built.first?.meaning, isDeletion ? .deletion : .version, what)
+            XCTAssertEqual(try object(built.last?.content).components.map(\.value), [.text(large)], what)
+            XCTAssertEqual(try build(library, macs), [], what)
+            try confirm(library, built)
+            XCTAssertEqual(try build(library, macs).map(\.itemID), [branch.version.itemID], what)
         }
     }
 
@@ -390,6 +437,40 @@ extension SyncUnconfirmedVersionTests {
             XCTAssertEqual(try receive(library, macs, fromB(4, resolves: [], .ask)), [.applied], what)
             XCTAssertEqual(try build(library, macs), [], what)
             XCTAssertEqual(try library.row(id), .ask, what)
+        }
+    }
+
+    // MARK: What comes back
+
+    /// CloudKit saved this Mac's branch, but the answer was lost, and a Hide has replaced that version since. When a fetch
+    /// brings it, it opens no conflict with this Mac's own credential, which nothing could decide: it only says what the next
+    /// save replaces. Once the conflict is decided, nothing stays open, and the Hide can be taken back.
+    func testAnEarlierVersionOfThisMacsBranchOpensNothing() async throws {
+        for isFrozen in [false, true] {
+            let (library, macs) = try await makeMember(), (_, other, id) = try conflictOnTheOriginal(library, macs, Self.name)
+            let what = "frozen: \(isFrozen)", vault = library.vault
+            let earlier = try XCTUnwrap(sendWithoutAnswer(library, macs).first, what)
+            XCTAssertEqual(earlier.kind, .branch, what)
+            try vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
+            let hide = try XCTUnwrap(build(library, macs).first, what)
+            XCTAssertEqual(hide.itemID, earlier.itemID, what)
+
+            XCTAssertEqual(try receive(library, macs, fetched(arrival(earlier)), frozen: isFrozen), [.ignored], what)
+            XCTAssertEqual(try library.state(id).reasons.map(\.source), [other.version.digest.rawValue], what)
+            let branch = try XCTUnwrap(record(library, earlier.itemID), what)
+            XCTAssertNil(branch.payload.applied, what)
+            XCTAssertEqual(branch.payload.server?.version.digest, earlier.digest.rawValue, what)
+            XCTAssertEqual(try queue(library, macs).map(\.digest), [hide.digest], what)
+            XCTAssertEqual(try queue(library, macs).map(\.target), [.replacing(systemFields: Data([7]))], what)
+
+            try confirm(library, [hide])
+            try resolve(library, try conflict(library), .keepThisMacs)
+            XCTAssertEqual(try library.state(id).reasons, [], what)
+            for _ in 0..<2 { try send(library, macs) }
+            XCTAssertEqual(try build(library, macs), [], what)
+            try vault.updateCredentialPermission(id: id, permission: .ask, using: .allow)
+            XCTAssertEqual(try library.row(id), .ask, what)
+            XCTAssertEqual(try object(XCTUnwrap(send(library, macs).first).content).permission, .ask, what)
         }
     }
 }

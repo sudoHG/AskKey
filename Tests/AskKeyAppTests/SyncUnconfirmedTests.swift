@@ -127,7 +127,16 @@ final class SyncUnconfirmedTests: SyncCoordinatorTestCase {
                 for step in subject.steps { try a.decide(.keepThisMacs, on: step.original) }
             }
             try await assertSame(macs, expected.sorted(), what)
-            guard subject.steps.contains(.recycle) else { continue }
+            guard subject != .branch else {
+                // Nothing of the conflict is left open, not even by the version that came back, so the Hide can be taken back.
+                for mac in macs {
+                    let open = try mac.vault.listTextCredentials().flatMap { try mac.vault.syncPermissionState(credentialID: $0.id)?.reasons ?? [] }
+                    XCTAssertEqual(open, [], "\(mac.name) \(what)")
+                }
+                try a.set(Next.hide.original, .ask)
+                try await assertSame(macs, subject.steps.map { "\($0.original) = \(subject.value), ask" }.sorted(), what)
+                continue
+            }
             let recycled = "\(Next.recycle.original)\(subject == .copy ? " (copy 1)" : "") = \(subject.value), ask (deleted)"
             for mac in macs { XCTAssertTrue(try mac.credentials.contains(recycled), "\(mac.name) \(what)") }
         }

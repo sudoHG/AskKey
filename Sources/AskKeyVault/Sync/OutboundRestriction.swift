@@ -102,7 +102,7 @@ extension SyncTables {
         // would replace that one, so the restriction goes with the decision itself. An automatic resolution is one too, and
         // names no pair, but it was built on that side. A plain change was not: over that one a restriction is always due. So it
         // is over a restriction that awaits confirmation, which has the content from before already.
-        let isDecision = change?.resolves != nil || change?.decision != nil || !side.coversBase
+        let isDecision = try change?.resolves != nil || change.map(isCoveringIntent) ?? false || !side.coversBase
         if isDecision, !side.coversServer, side.awaited?.restrictionOnly != true { return .none }
         if rule == .beforeContent {
             // One in an asset itself would take as long.
