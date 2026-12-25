@@ -8046,6 +8046,14 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!leave sync!!]" } }
       }
     },
+    "replace this Mac's credentials with the synced library": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "replace this Mac's credentials with the synced library" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用同步凭证库替换本机凭证" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!replace this Mac's credentials with the synced library!!]" } }
+      }
+    },
     "delete the synced library from iCloud": {
       "extractionState": "manual",
       "localizations": {

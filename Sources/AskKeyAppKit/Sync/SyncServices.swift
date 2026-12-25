@@ -43,6 +43,9 @@ struct SyncUnavailable: Error, Equatable {
 /// stop takes effect at once and never waits: the gate has closed by then, or the binding has ended, so nothing that a
 /// call still learns is written. What was stopped ends in a task of its own. Only once that has returned are the next ones
 /// made, from what is committed then, and after asking again whether they may run.
+///
+/// The reader of a restore (`Restore.swift`) takes the place of the coordinator while this Mac is in no library, and ends in
+/// the same way.
 @Observable
 @MainActor
 final class SyncServices {
@@ -77,6 +80,7 @@ final class SyncServices {
     /// The user record name of the account that was available last. Ask the gate whether it still is.
     @ObservationIgnored private(set) var accountName: String?
     @ObservationIgnored private(set) var running: Running?
+    @ObservationIgnored private(set) var reader: SyncRestoreReader?
     /// What CloudKit or the network asked for holds for every coordinator of the binding, or closing and opening the gate
     /// would end the wait.
     @ObservationIgnored private var wait: (binding: Data, wait: SyncTransportWait)?
@@ -123,6 +127,7 @@ final class SyncServices {
     func close() {
         (identity, account, accountName) = (nil, .unknown, nil)
         stop()
+        stopReading()
         compare()
     }
 
@@ -133,14 +138,53 @@ final class SyncServices {
         guard let running else { return }
         self.running = nil
         state = .waiting(.unknown)
-        // No other can still be ending: `running` was made only after that one had returned.
-        ending = Task {
+        end {
             await running.launch?.value
             await running.schedule?.stop()
             await running.coordinator.stop()
+        }
+    }
+
+    /// No other can still be ending: what ends now was made only after that one had returned.
+    private func end(_ stop: @escaping @MainActor () async -> Void) {
+        ending = Task {
+            await stop()
             ending = nil
             compare()
         }
+    }
+
+    /// Until nothing ends any more. The comparison itself may stop what runs, for another binding say, and what follows starts
+    /// only after its end.
+    private func settle() async {
+        repeat {
+            while let ending { await ending.value }
+            compare()
+            await comparison?.value
+        } while ending != nil
+    }
+
+    /// A reader for the libraries of the account that is signed in, while this Mac is in none. Nothing else reads or sends
+    /// until `stopReading`.
+    func startReading() async throws -> SyncRestoreReader {
+        await settle()
+        switch state {
+        case .noLibrary, .ended: break
+        default: throw SyncUnavailable(state: state)
+        }
+        if let problem = accountProblem(accountName) { throw SyncUnavailable(state: .waiting(problem)) }
+        guard reader == nil, let card, let accountName,
+              let made = SyncRestoreReader(vault: vault, backend: backend, userRecordName: accountName, ownDevice: card.deviceID)
+        else { throw SyncUnavailable(state: .waiting(.unknown)) }
+        reader = made
+        return made
+    }
+
+    /// It takes effect at once, like every stop, and what follows waits for its end.
+    func stopReading() {
+        guard let reader else { return }
+        self.reader = nil
+        end { await reader.stop() }
     }
 
     /// Hands the coordinator to a step of a flow that founds or joins a library, or that appends to it. There is one for
@@ -153,12 +197,7 @@ final class SyncServices {
             steps -= 1
             compare()
         }
-        // The comparison itself may stop what runs, for another binding say, and what follows starts only after its end.
-        repeat {
-            while let ending { await ending.value }
-            compare()
-            await comparison?.value
-        } while ending != nil
+        await settle()
         guard let running else { throw SyncUnavailable(state: state) }
         return try await step(running.coordinator)
     }
@@ -207,6 +246,8 @@ final class SyncServices {
             }
             stop()
         }
+        // A library is founded or joined since.
+        if case .binding = answer { stopReading() }
         switch answer {
         case .no(let reason): state = reason
         // What was stopped asks again once it has ended.

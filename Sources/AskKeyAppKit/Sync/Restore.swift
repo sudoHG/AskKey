@@ -61,6 +61,8 @@ actor SyncRestoreReader {
     private let userRecordName: String
     private let ownDevice: DeviceID
     private var library: Library?
+    /// What the last answer was made of, if it was a preview.
+    private var inventory: SyncRestoreInventory?
     /// The deadline of the next scan.
     private var limit = SyncTransportDeadline.standard
     private var isBusy = false
@@ -81,7 +83,7 @@ actor SyncRestoreReader {
         vault.deviceAccess.endSyncTrafficStop(for: sink)
         transport.cancelAll()
         await turn()
-        library = nil
+        (library, inventory) = (nil, nil)
         // A binding that stands by now has cleared it.
         try? vault.clearSyncRestoreStage()
         passTurn()
@@ -144,12 +146,27 @@ actor SyncRestoreReader {
         }
     }
 
+    /// Looks again at what the last scan staged, once something here has changed.
+    func lookAgain() async throws -> SyncRestoreAnswer { try await serialized { _ in try self.answer() } }
+
+    /// Puts what the last answer said in the place of the credentials here, and begins `founding` (`Vault.commitSyncRestore`).
+    func commit(_ preview: SyncRestorePreview, founding: SyncFounding, session: UInt64,
+                renameSuffix: @Sendable (_ mac: String, _ number: Int) -> String) async throws {
+        await turn()
+        defer { passTurn() }
+        guard let inventory else { throw SyncMergeError.changed }
+        try vault.commitSyncRestore(preview, with: inventory, founding: founding.libraryID, as: founding.founder,
+                                    userRecordName: founding.userRecordName, session: session, under: try permit(),
+                                    renameSuffix: renameSuffix)
+    }
+
     // MARK: Reading
 
     /// Stages the whole zone, and returns the items that CloudKit could not hand over: there may be no Mac left to save them
     /// again. An error that passes says nothing about the item, and any other record may be a Remove or the recovery envelope,
     /// so the scan is incomplete then.
     private func scan(_ zone: SyncID, _ permit: SyncAccountPermit) async throws(SyncTransportError) -> Set<SyncID> {
+        inventory = nil
         do { try permit.checked { try vault.clearSyncRestoreStage() } } catch { throw error as? SyncTransportError ?? .other }
         let limit = limit, unread: [SyncUnreadRecord]
         do { unread = try await transport.scanZone(zone: zone, permit: permit, limit: limit, sink: sink) } catch {
@@ -178,6 +195,7 @@ actor SyncRestoreReader {
     /// What the last scan and the choices so far say.
     private func answer() throws -> SyncRestoreAnswer {
         library?.fork = nil
+        inventory = nil
         guard var library else { return .doesNotOpen }
         let statements = library.statements
         if statements.isNewer { return .needsNewerVersion }
@@ -193,7 +211,9 @@ actor SyncRestoreReader {
             return .fork(fork)
         }
         if let date = statements.keyEnded(on: chain) { return .keyEnded(date) }
-        return .preview(try vault.previewSyncRestore(inventory(library, on: chain)), isChanged: isChanged)
+        let inventory = try inventory(library, on: chain), preview = try vault.previewSyncRestore(inventory)
+        self.inventory = inventory
+        return .preview(preview, isChanged: isChanged)
     }
 
     private func inventory(_ library: Library, on chain: SyncChain) throws -> SyncRestoreInventory {

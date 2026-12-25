@@ -84,4 +84,6 @@ struct SyncStatus: Equatable, Sendable {
     var missingChanges: Set<SyncDigest>
     /// The recovery key that is set; nil without one.
     var recoveryKey: SyncRecoveryKeyStatus?
+    /// The library from which this Mac was restored, once iCloud no longer needs it: the person may delete it or keep it.
+    var restoredLibrary: SyncRestoredLibrary?
 }

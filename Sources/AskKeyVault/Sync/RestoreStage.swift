@@ -5,6 +5,8 @@ import GRDB
 package enum SyncRestoreError: Error, Equatable, Sendable {
     /// This Mac is in a library, or founds or joins one.
     case inLibrary
+    /// The library has no credential that can be restored, and nothing replaces what is here with nothing.
+    case nothingToRestore
 }
 
 /// The stage of a restore (credential-sync spec → Local storage): `sync_inbound`, as for a member, but only while this Mac

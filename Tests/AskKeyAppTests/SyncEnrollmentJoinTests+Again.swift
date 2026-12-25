@@ -77,6 +77,33 @@ extension SyncEnrollmentJoinTests {
         }
     }
 
+    /// The same before B reads any library for a restore.
+    func testARestoreAfterACancel() async throws {
+        for hasAdd in [false, true] {
+            try await beginCancelled()
+            let add = hasAdd ? try await add() : nil
+            b.mac.transport.failNext(.scanZone, with: .networkUnavailable)
+            let flow = try b.devices.beginSyncRestore { "\($0) \($1)" }
+            flow.key = BackupRecoveryKey.generate().groupedText
+            await flow.find()
+            XCTAssertEqual(flow.phase, .key)
+            XCTAssertEqual(flow.failure, .joining(.failed(.networkUnavailable)))
+            XCTAssertNil(b.sync.reader)
+            try await rest()
+            try assertItIs(.cancelled, nil)
+            advance(by: 30)
+            await flow.find()
+            XCTAssertEqual(flow.failure, .doesNotOpen)
+            XCTAssertNotNil(b.sync.reader)
+            try await assertItEnded(hasAdd ? .left : nil)
+            if let add {
+                let isListed = try await isListed(add)
+                XCTAssertFalse(isListed)
+            }
+            flow.close()
+        }
+    }
+
     /// Without an answer nothing begins, and the caller hears why.
     func testNoAnswerKeepsANewJoinFromBeginning() async throws {
         for (call, isLeaving) in [(InMemorySyncTransport.Call.scanZone, false), (.send, true)] {

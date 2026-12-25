@@ -78,6 +78,8 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
     /// This Mac's database is an older copy: CloudKit had a head of this Mac's that nothing here knew of. The position of
     /// the chain's tip at that time, until the person dismisses it.
     package internal(set) var restoredAt: UInt32?
+    /// The library was founded by a restore, which left nothing out: the old one, until the person deletes or keeps it.
+    package internal(set) var restored: SyncRestoredLibrary?
 
     package init(libraryID: SyncID) {
         self.libraryID = libraryID.rawValue
@@ -99,7 +101,7 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
     /// No pass judges the freeze of a binding that has ended, so nothing may act on it any more, as a change of Use Allow
     /// from other Macs would. The bound rows keep their `freeze` reason until the person chooses a permission.
     mutating func end(as state: State) {
-        (self.state, freeze, freezeCapsRows) = (state, nil, nil)
+        (self.state, freeze, freezeCapsRows, restored) = (state, nil, nil, nil)
     }
 }
 
@@ -240,6 +242,19 @@ extension SyncTables {
         return binding
     }
 
+    /// What `Vault.beginSyncBinding` writes, for a transaction that does more: the commit of a restore.
+    func beginBinding(_ libraryID: SyncID, userRecordName: String, founder: SyncStatement.Member?,
+                      restored: SyncRestoredLibrary? = nil) throws -> SyncBindingPayload {
+        if try isInLibrary() { throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue) }
+        try deleteLibraryState()
+        try deleteState(.enrollment)
+        var binding = SyncBindingPayload(libraryID: libraryID)
+        (binding.state, binding.id, binding.userRecordName) = (.joining, SyncID.random().rawValue, userRecordName)
+        (binding.founder, binding.restored) = (founder.map(SyncFounderPayload.init), restored)
+        try setState(.binding, binding.encoded())
+        return binding
+    }
+
     /// Ends the binding, if there is one, as an identity reset does. One this reader cannot read goes.
     func endBinding(_ state: SyncBindingPayload.State) throws {
         guard var binding = try binding() else { return try deleteState(.binding) }
@@ -332,15 +347,7 @@ extension Vault {
                                   enrollment: SyncEnrollment? = nil) throws -> SyncBindingPayload {
         try requireManagementSession()
         return try writeSyncTables { tables in
-            if let stored = try tables.state(.binding), (try? SyncBindingPayload(encoded: stored))?.hasEnded != true {
-                throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
-            }
-            try tables.deleteLibraryState()
-            try tables.deleteState(.enrollment)
-            var binding = SyncBindingPayload(libraryID: libraryID)
-            (binding.state, binding.id, binding.userRecordName) = (.joining, SyncID.random().rawValue, userRecordName)
-            binding.founder = founder.map(SyncFounderPayload.init)
-            try tables.setState(.binding, binding.encoded())
+            let binding = try tables.beginBinding(libraryID, userRecordName: userRecordName, founder: founder)
             if let enrollment { try tables.beginEnrollment(enrollment, for: binding) }
             return binding
         }

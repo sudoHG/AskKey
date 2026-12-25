@@ -161,6 +161,8 @@ package final class DeviceCoordinator {
     @ObservationIgnored private(set) var syncRecoveryKeys: SyncRecoveryKeyFlows?
     /// The one open pairing session with another Mac, of either side (`EnrollmentPairing.swift`).
     var syncPairing: SyncEnrollmentPairing?
+    /// The one open restore from iCloud (`RestoreFlow.swift`).
+    var syncRestore: SyncRestoreFlow?
 
     @ObservationIgnored let environment: DeviceCoordinatorEnvironment
     @ObservationIgnored var services: DeviceServices?
@@ -339,6 +341,7 @@ package final class DeviceCoordinator {
         releaseExpiryHold()
         vault.endDevicePairingAuthorization()
         syncPairing?.abandon()
+        syncRestore?.close()
         if !remoteApprovalSuspended { stopRemoteApproval() }
         stopAccountRecheck()
         vault.deviceAccess.invalidateAccount(.servicesStopped)

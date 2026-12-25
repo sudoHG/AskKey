@@ -152,7 +152,7 @@ actor SyncCoordinator {
                 missingChanges: isWaiting ? [] : Set(missing.filter { _, items in
                     items.values.contains { now.timeIntervalSince($0) >= SyncStatus.missingWait }
                 }.keys),
-                recoveryKey: try recoveryKey)
+                recoveryKey: try recoveryKey, restoredLibrary: try restoredLibrary(sends))
         }
     }
 
@@ -453,6 +453,12 @@ actor SyncCoordinator {
 
     func createZone(_ turn: borrowing Turn) async throws {
         try await call { try await transport.createZone(libraryID, permit: turn.permit) }
+    }
+
+    /// Another library of the same account.
+    func deleteLibrary(_ library: SyncID, _ turn: borrowing Turn) async throws {
+        let permit = SyncPermit(turn.permit.accountPermit, libraryID: library)
+        try await call { try await transport.deleteLibrary(library, permit: permit) }
     }
 
     /// Reads by name. A failure ends completeness only where `note` says so for every call, as when the zone is missing;

@@ -92,7 +92,7 @@ public final class InMemorySyncServer: @unchecked Sendable {
         let moreComing: Bool
     }
 
-    var libraries: [SyncID] { lock.withLock { zones.keys.sorted() } }
+    public var libraries: [SyncID] { lock.withLock { zones.keys.sorted() } }
 
     /// Nil when the token has expired. A read from no token reports no deletion that came before it. With
     /// `leavingOutOwn`, one from a token leaves out what the device saved itself.
