@@ -71,6 +71,13 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
     package internal(set) var freezeCapsRows: Bool?
     /// The statements the person chose at forks, each the child that this Mac's path continues on.
     package internal(set) var chosen: [Data]?
+    /// The statements whose notice the person dismissed (`MemberNotices.swift`).
+    package internal(set) var dismissed: [Data]?
+    /// The person dismissed that this binding has ended.
+    package internal(set) var isEndDismissed: Bool?
+    /// This Mac's database is an older copy: CloudKit had a head of this Mac's that nothing here knew of. The position of
+    /// the chain's tip at that time, until the person dismisses it.
+    package internal(set) var restoredAt: UInt32?
 
     package init(libraryID: SyncID) {
         self.libraryID = libraryID.rawValue
@@ -238,7 +245,7 @@ extension SyncTables {
     /// What the chain, the transport, the inbound queue and the recovery key hold for one binding, and the merge planned under it.
     fileprivate func deleteLibraryState() throws {
         for table in [SyncTable.chain, .envelopes, .heads, .inbound] { try delete(table) }
-        for key in [SyncStateKey.transport, .failing, .lastSync, .repairs, .pendingPlan, .recoveryEnvelope,
+        for key in [SyncStateKey.transport, .failing, .lastSync, .repairs, .unrecorded, .pendingPlan, .recoveryEnvelope,
                     .goneRecoveryEnvelopes, .pendingRecoveryKey] { try deleteState(key) }
         try deleteAppend()
     }

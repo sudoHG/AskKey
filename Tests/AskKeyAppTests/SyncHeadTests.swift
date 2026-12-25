@@ -133,6 +133,22 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
         XCTAssertEqual(try b.keptHead(admission), good)
     }
 
+    /// A member signs a head for another record than its own. Whoever asks for that member's head gets none from there.
+    func testAHeadInAnotherMembersRecordIsNotItsWriters() async throws {
+        let macs = try await library("A", "C"), a = macs[0], c = macs[1], pass = try await a.pass
+        let member = try XCTUnwrap(pass.chain.state.admission(a.admission))
+        for (id, isRead) in [(a.member.headID, true), (c.member.headID, false)] {
+            let head = try SyncHead.make(libraryID: Mac.libraryID, headID: id, memberAdmission: a.admission, counter: 7,
+                                         epoch: 1, chainPosition: 1, chainDigest: Mac.digest("any"), writtenAt: a.clock.now(),
+                                         versions: [], branches: [], identity: a.identity)
+            switch try await a.sealed(head).head(of: member, on: pass.chain, epochKeys: pass.keyring.epochKeys) {
+            case .head(let read): XCTAssertTrue(isRead && read == head)
+            case .foreign: XCTAssertFalse(isRead)
+            default: XCTFail("it opens")
+            }
+        }
+    }
+
     /// While the chain may still explain a head that does not open, or an ID that nobody has, the row stays and is
     /// counted. The fetch is applied nevertheless.
     func testAHeadWaitsForAChainThatMayExplainIt() async throws {
@@ -427,7 +443,7 @@ final class SyncHeadTests: SyncCoordinatorTestCase {
         for version in [gone, covering, settled, cleanup] { insert(try await a.sealed(version)) }
         try await b.coordinator.refresh()
         try b.edit(edited.itemID, "SYNTHETIC-edited", "synthetic-local")
-        _ = try b.vault.createTextCredential(.init(name: "SYNTHETIC-LOCAL", value: "synthetic"), using: .allow)
+        _ = try b.vault.createTextCredential(.init(name: "SYNTHETIC-LOCAL", value: "synthetic"), using: .accepted)
         let built = try b.vault.buildSyncVersions(try await b.buildContext).map { try $0.version() }
         XCTAssertEqual(built.count, 2)
         _ = try b.damage(damaged.itemID)

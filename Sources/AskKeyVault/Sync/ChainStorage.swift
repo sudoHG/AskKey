@@ -34,12 +34,18 @@ struct SyncRawRecordPayload: Codable {
 /// One of this Mac's own envelopes, with what its header binds.
 package struct SyncOwnEnvelope: Codable, Equatable, Sendable {
     package let bytes: Data
-    /// `T`, for the envelope of this Mac's Add.
+    /// `T`, for the envelope of this Mac's Add, and its admission for a re-seal.
     package let transcript: Data?
+    /// Of a re-seal, which no statement lists: the statement that it was made at.
+    package let statement: Data?
 
     package init(_ envelope: SyncEnvelope, transcript: SyncDigest? = nil) {
-        bytes = envelope.bytes
-        self.transcript = transcript?.rawValue
+        (bytes, self.transcript, statement) = (envelope.bytes, transcript?.rawValue, nil)
+    }
+
+    /// This Mac's re-seal of the keys that it keeps (purpose 3).
+    package init(_ envelope: SyncEnvelope, resealedAt statement: SyncDigest, by admission: SyncDigest) {
+        (bytes, transcript, self.statement) = (envelope.bytes, admission.rawValue, statement.rawValue)
     }
 }
 
@@ -109,6 +115,10 @@ package struct SyncChainUpdate: Sendable {
     package var setAside: [SyncSetAsideRecord] = []
     /// By name, what the staged rows say of the records that this Mac could save again.
     package var records: [String: SyncMemberRecordState] = [:]
+    /// Every Mac that the chain admits, of a branch not followed too. Empty while there are statements it has not read.
+    package var members: [SyncMemberList.Entry] = []
+    /// What goes with them.
+    package var chain: SyncMemberList.Chain?
     package var admission: SyncDigest
     package var following: SyncDigest
     /// The stored append, once it is on the chain.
@@ -117,6 +127,9 @@ package struct SyncChainUpdate: Sendable {
     package var dropsAppend = false
     /// The child of a fork that the person has just chosen.
     package var chosen: SyncDigest?
+    /// With that choice, the newest epoch at the last statement that the path has in common with the one followed until now.
+    /// Those above it that this Mac has used are of a branch that it leaves.
+    package var leavesEpochsAbove: UInt32?
     /// This Mac's own departure.
     package var ended: SyncBindingPayload.State?
 
@@ -178,6 +191,15 @@ extension Vault {
         }
     }
 
+    /// Puts a re-seal in the place of every other envelope, an earlier one included, in one transaction: it holds every key that
+    /// this Mac still uses.
+    package func replaceSyncEnvelopes(with reseal: SyncOwnEnvelope, binding: Data) throws {
+        try writeSync(binding) { tables, _ in
+            try tables.delete(.envelopes)
+            try tables.save(reseal)
+        }
+    }
+
     package func updateSyncChain(_ update: SyncChainUpdate, binding id: Data) throws {
         try writeSync(id) { tables, binding in
             for (statement, record) in update.statements {
@@ -185,9 +207,7 @@ extension Vault {
                                 payload: encoded(SyncRawRecordPayload(record)))
                 try tables.deleteSetAside(record.name)
             }
-            for own in update.envelopes {
-                try tables.save(.envelopes, [SyncEnvelope(bytes: own.bytes).digest.rawValue], payload: encoded(own))
-            }
+            for own in update.envelopes { try tables.save(own) }
             for (member, head) in update.heads { try tables.saveHeadClaim(head, of: member) }
             try tables.raiseCounters(seen: update.ownCounter)
             for sequence in update.processed { try tables.delete(.inbound, where: ["sequence": sequence]) }
@@ -196,9 +216,14 @@ extension Vault {
             // The recovery envelope that it issued is this Mac's to keep, and is stored nowhere else.
             if let appended = update.appended, let envelope = try tables.pendingAppend()?.recoveryEnvelope,
                try SyncEnvelope(bytes: envelope).digest == appended.recoveryEnvelope { try tables.setState(.recoveryEnvelope, envelope) }
+            // The list outlives a binding, and a join that ends leaves nothing of the library here. A founder's Found is confirmed.
+            if binding.isMember || binding.founder != nil, let library = SyncID(rawValue: binding.libraryID) {
+                try tables.saveMembers(update.members, chain: update.chain, of: library)
+            }
             if update.appended != nil || update.dropsAppend { try tables.deleteAppend() }
             // This Mac's head is due after an Add, and a Rotate or a choice may let the queue go on.
             if update.appended != nil || update.chosen != nil { tables.noteChange() }
+            if let epoch = update.leavesEpochsAbove { try tables.leaveEpochs(above: epoch) }
             var binding = binding
             (binding.admission, binding.following) = (update.admission.rawValue, update.following.rawValue)
             if let chosen = update.chosen { binding.chosen = (binding.chosen ?? []) + [chosen.rawValue] }
@@ -215,6 +240,10 @@ extension Vault {
 extension SyncTables {
     func stage(_ record: SyncFetchedRecord) throws {
         try append(.inbound, [record.name], payload: encoded(SyncRawRecordPayload(record)))
+    }
+
+    fileprivate func save(_ own: SyncOwnEnvelope) throws {
+        try save(.envelopes, [SyncEnvelope(bytes: own.bytes).digest.rawValue], payload: encoded(own))
     }
 
     /// The name of the row in `sync_outbound` starts with `s_`; item sends never do.

@@ -47,10 +47,10 @@ extension SyncFreezeTests {
             let now = try await branch(fork.ofB, on: c), other = try await branch(fork.ofA, on: c)
             XCTAssertEqual(names(now), ["A", "B", "C", "E", "F", "G"])
             XCTAssertEqual(names(other), ["A", "B", "C", "D"])
-            await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await c.coordinator.choose(shown, using: .allow) }
+            await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await c.coordinator.choose(shown, using: .accepted) }
             XCTAssertNil(try c.vault.syncBinding()?.chosen)
             c.transport.failNext(.send, with: .other)
-            try await c.coordinator.choose(now, using: .allow)
+            try await c.coordinator.choose(now, using: .accepted)
             let chain = try await c.pass.chain
             XCTAssertEqual(chain.tip, second)
             XCTAssertEqual(chain.state.members, now.members)
@@ -66,11 +66,11 @@ extension SyncFreezeTests {
             if isRemove { try await b.remove(a.admission) } else { try await b.add(try mac("F")) }
             try await c.coordinator.refresh()
             let now = try await branch(fork.ofB, on: c)
-            await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await c.coordinator.choose(shown, using: .allow) }
+            await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await c.coordinator.choose(shown, using: .accepted) }
             try await assertFreeze(.fork, on: c)
             XCTAssertNil(try c.vault.syncBinding()?.chosen)
-            try await c.coordinator.choose(now, using: .allow)
-            await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await c.coordinator.choose(now, using: .allow) }
+            try await c.coordinator.choose(now, using: .accepted)
+            await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await c.coordinator.choose(now, using: .accepted) }
         }
     }
 
@@ -85,7 +85,7 @@ extension SyncFreezeTests {
         var forks = try await a.coordinator.openForks
         XCTAssertEqual(forks.map(\.predecessor), [fork.ofA.predecessor, removal.predecessor])
         let later = try await branch(removal, on: a)
-        await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await a.coordinator.choose(later, using: .allow) }
+        await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await a.coordinator.choose(later, using: .accepted) }
         let unchanged = try await a.coordinator.openForks
         XCTAssertEqual(unchanged, forks)
         XCTAssertNil(try a.vault.syncBinding()?.chosen)

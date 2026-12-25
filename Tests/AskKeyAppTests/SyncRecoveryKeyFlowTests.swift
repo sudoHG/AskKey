@@ -392,7 +392,7 @@ final class SyncRecoveryKeyFlowTests: SyncRecoveryTestCase {
         XCTAssertEqual(person.reasons.count, count)
         XCTAssertNotNil(flow.failure)
         flow.end()
-        try a.vault.beginManagementSession(using: .allow)
+        try a.vault.beginManagementSession(using: .accepted)
         try await assertRecovery(macs)
     }
 
@@ -419,7 +419,7 @@ final class SyncRecoveryKeyFlowTests: SyncRecoveryTestCase {
                 XCTAssertNil(written, what)
                 XCTAssertEqual(flow.phase, .ended(.closed), what)
             }
-            try a.vault.beginManagementSession(using: .allow)
+            try a.vault.beginManagementSession(using: .accepted)
             XCTAssertNil(flow.recoveryKey, what)
             await person.confirm(flow)
             XCTAssertEqual(flow.phase, .ended(.closed), what)

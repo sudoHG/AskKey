@@ -41,13 +41,7 @@ extension SyncTables {
         var limits = base
         var open: [SyncStoredVersion] = record.payload.conflicts ?? []
         let branches = try scannedRecords(kind: .branch)
-        // An open branch of it that does not open, which its reason still names, restricts the row by what only the row
-        // says any more, so nothing the row carries is loosened.
-        let reasons = Set((record.payload.permission?.reasons ?? []).map(\.source))
-        if branches.refused.contains(where: { $0.itemID.map { reasons.contains($0.rawValue) } == true }),
-           let id = record.credentialID, let row = try CredentialRecord.fetchOne(db, key: id) {
-            limits = try limits.folding(SyncRowLimits(deletedAt: row.deletedAt, expiresAt: row.expiresAt))
-        }
+        var lost = Set(branches.refused.compactMap { $0.itemID?.rawValue })
         for branch in branches.readable where branch.payload.closed != true && branch.payload.withdrawn != true {
             if let applied = branch.payload.applied {
                 guard try applied.version().originID == record.itemID,
@@ -59,14 +53,23 @@ extension SyncTables {
             // A kept branch built here and unconfirmed, or still queued, is open too (`HeldBuild.swift`); neither
             // names its origin in a record yet, so each is found by its keyed outbound row.
             guard branch.payload.createdHere != true else { continue }
-            if let built = try builtVersion(branch.itemID)?.value {
-                let version = try built.version()
-                if version.originID == record.itemID {
-                    open.append(SyncStoredVersion(SyncInboundItem(version: version, wrapEpoch: built.epoch)))
+            let isRead: Void? = try ifReadable {
+                if let built = try builtVersion(branch.itemID)?.value {
+                    let version = try built.version()
+                    if version.originID == record.itemID {
+                        open.append(SyncStoredVersion(SyncInboundItem(version: version, wrapEpoch: built.epoch)))
+                    }
+                } else if let queued = try heldPlan(branchID: branch.itemID), queued.value.originID == record.itemID.rawValue {
+                    limits = try limits.folding(try intentLimits(queued.value.waiting, now: now))
                 }
-            } else if let queued = try heldPlan(branchID: branch.itemID), queued.value.originID == record.itemID.rawValue {
-                limits = try limits.folding(try intentLimits(queued.value.waiting, now: now))
             }
+            if isRead == nil { lost.insert(branch.itemID.rawValue) }
+        }
+        // An open branch of it whose own row, or the one of what was built for it, does not open, which its reason still
+        // names, restricts the row by what only the row says any more, so nothing the row carries is loosened.
+        if (record.payload.permission?.reasons ?? []).contains(where: { lost.contains($0.source) }),
+           let id = record.credentialID, let row = try CredentialRecord.fetchOne(db, key: id) {
+            limits = try limits.folding(SyncRowLimits(deletedAt: row.deletedAt, expiresAt: row.expiresAt))
         }
         open += try collisions(on: record.itemID)
         for stored in open {

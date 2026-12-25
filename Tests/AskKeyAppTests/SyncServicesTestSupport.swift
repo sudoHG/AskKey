@@ -168,7 +168,7 @@ final class SyncServicesMac {
         body?(mac.transport)
     }
 
-    func erase() throws { try mac.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow) }
+    func erase() throws { try mac.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .accepted) }
 }
 
 extension SyncSchedule {
@@ -180,6 +180,9 @@ extension SyncTestMac {
     func storeIdentity() throws {
         _ = try vault.saveDeviceIdentityKeyBlobs(identity.base.storedBlobs(platform: .macOS))
     }
+
+    /// Changes the library behind the App's back.
+    func execute(_ sql: String) throws { try vault.store.db.write { try $0.execute(sql: sql) } }
 
     /// The recycled credential `name` has been in the Recycle Bin for much longer than thirty days.
     func expire(_ name: String) throws {

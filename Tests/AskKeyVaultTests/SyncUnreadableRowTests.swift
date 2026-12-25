@@ -9,7 +9,7 @@ import XCTest
 /// what a retired branch exposed is recorded (#467 Astra R2-2). Synthetic values only.
 final class SyncUnreadableRowTests: SyncConflictTestCase {
     /// C's `sync_exposures` row does not open. B's removal still withdraws, an arrival still applies and a version
-    /// built here is still confirmed, each recorded against B; the list refuses the row, which stays as it is.
+    /// built here is still confirmed, each recorded against B; the list says that a row is missing, which stays as it is.
     func testAnUnreadableExposureRowStopsNoWithdrawalApplyOrConfirmation() async throws {
         let (library, macs) = try await makeMember(adding: ["B", "C", "Here"])
         let (removed, id) = try remoteCredential(library, macs, "SYNTHETIC-EXPOSED")
@@ -34,9 +34,10 @@ final class SyncUnreadableRowTests: SyncConflictTestCase {
 
         XCTAssertEqual(try exposedValues(library, macs, "B", shared), ["synthetic-value", "synthetic-applied", "synthetic-confirmed"]
             .map { SyncTables.fingerprint(.text($0)) })
-        XCTAssertThrowsError(try library.vault.syncCredentialsToChange()) {
-            XCTAssertEqual($0 as? SyncStorageError, .rowRefused(table: "sync_exposures"))
-        }
+        let departures = try library.vault.syncCredentialsToChange()
+        XCTAssertEqual(departures.map(\.admission), [try XCTUnwrap(macs.admissions["B"])])
+        XCTAssertEqual(departures.missingCount, 1, "C's")
+        XCTAssertEqual(try library.vault.syncStoredStatus().unreadableDepartureCount, 1)
     }
 
     /// The pending intent of a credential in conflict does not open. Its own build fails and is reported; the others
@@ -152,7 +153,8 @@ final class SyncUnreadableRowTests: SyncConflictTestCase {
 
     // MARK: Helpers
 
-    func withdraw(_ library: SyncPermissionLibrary, _ macs: Macs) throws {
+    @discardableResult
+    func withdraw(_ library: SyncPermissionLibrary, _ macs: Macs) throws -> [SyncDigest] {
         try library.vault.withdrawSyncVersions(context: macs.context(excluded: try library.vault.syncHeldDigests(), here: "Here"))
     }
 

@@ -74,6 +74,13 @@ extension SyncTables {
         return Set(items.compactMap { Data.fromDatabaseValue($0.columns[0]).flatMap(SyncID.init(rawValue:)) }).sorted()
     }
 
+    /// How many held rows of `reason` `heldRows` passes over.
+    func unreadableHeldCount(reason: SyncHeldReason) throws -> Int {
+        try scannedRows(.held, where: ["reason": reason.rawValue]).count { scanned in
+            try scanned.opened.flatMap { row in try ifReadable { try Self.heldRow(row) } } == nil
+        }
+    }
+
     /// Why this version is held, by the plaintext columns, so also when its row does not open.
     func heldReason(itemID: SyncID, digest: SyncDigest) throws -> SyncHeldReason? {
         try scannedRows(.held, where: ["item_id": itemID.rawValue, "digest": digest.rawValue]).first

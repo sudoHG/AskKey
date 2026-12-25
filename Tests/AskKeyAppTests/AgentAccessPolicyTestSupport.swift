@@ -10,11 +10,11 @@ final class AgentAccessPolicyTestLibrary {
     let vault: Vault
     var store: VaultStore { get throws { try vault.store } }
 
-    init(approvalRequests: BrokerApprovalStateMachine = BrokerApprovalStateMachine()) throws {
+    init(approvalRequests: BrokerApprovalStateMachine = BrokerApprovalStateMachine(), now: @escaping () -> Date = Date.init) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("AskKeyAppPolicy-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         vault = Vault(paths: .init(directory: directory.appendingPathComponent("library")), keyStore: keys, approvalRequests: approvalRequests,
-                      fileDeliveryManager: try FileDeliveryManager(rootURL: directory.appendingPathComponent("deliveries")))
+                      fileDeliveryManager: try FileDeliveryManager(rootURL: directory.appendingPathComponent("deliveries")), now: now)
         try vault.unlock()
     }
 

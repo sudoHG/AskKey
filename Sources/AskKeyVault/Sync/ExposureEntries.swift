@@ -13,11 +13,15 @@ package struct SyncExposureEntry: Equatable, Sendable {
     package let component: String
     /// A version first written above the departure's last epoch changed the value it could read.
     package let replacementSaved: Bool
+    /// Changes with the values of the component that it could read.
+    let revision: Data
 }
 
 /// What one departed admission could read, and the lost-or-not answer.
 package struct SyncDepartureExposure: Equatable, Sendable {
     package let admission: SyncDigest
+    /// What the Mac that departed was called; nil if this Mac never read it.
+    package let macName: String?
     /// The Remove or Leave that ended it.
     package let statement: SyncDigest
     /// `L`, the end of its epoch range.
@@ -41,6 +45,8 @@ struct SyncExposurePayload: Codable, Equatable {
         var revoked: Bool
         /// What *Replacement saved* showed when a later membership cleared the item's record; nil until then.
         var replaced: Bool?
+
+        var revision: Data { Data(SHA256.hash(data: Data(values.joined()))) }
     }
 
     var statement: Data
@@ -83,18 +89,21 @@ extension Vault {
         }
     }
 
-    package func syncCredentialsToChange() throws -> [SyncDepartureExposure] {
+    package func syncCredentialsToChange() throws -> SyncDecisionList<SyncDepartureExposure> {
         try store.readSyncTables { try $0.departureExposures() }
     }
 
-    /// Mark as Revoked, in the management session without fresh authentication.
-    package func markSyncExposureRevoked(admission: SyncDigest, itemID: SyncID, component: String) throws {
+    /// Mark as Revoked for `entries` of one departure, as the list gave them, in the management session without fresh
+    /// authentication. One that is gone meanwhile needs no mark, and one with another value since stays, because the person
+    /// has not seen that one.
+    package func markSyncExposuresRevoked(admission: SyncDigest, _ entries: [SyncExposureEntry]) throws {
         try requireManagementSession()
         try store.writeSyncTables { tables in
-            guard var payload = try tables.exposure(admission) else { throw SyncResolutionError.notOpen }
-            guard let index = payload.entries.firstIndex(where: { $0.itemID == itemID.rawValue && $0.component == component })
-            else { throw SyncResolutionError.notOpen }
-            payload.entries[index].revoked = true
+            guard var payload = try tables.exposure(admission) else { return }
+            for index in payload.entries.indices where entries.contains(where: {
+                $0.itemID.rawValue == payload.entries[index].itemID && $0.component == payload.entries[index].component
+                    && $0.revision == payload.entries[index].revision
+            }) { payload.entries[index].revoked = true }
             try tables.saveExposure(payload, admission: admission)
         }
     }
@@ -255,26 +264,39 @@ extension SyncTables {
         }
     }
 
-    func departureExposures() throws -> [SyncDepartureExposure] {
-        try rows(.exposures).map { row in
-            guard case .blob(let raw) = row.columns[0].storage, let admission = SyncDigest(rawValue: raw),
-                  let statement = SyncDigest(rawValue: try Self.exposurePayload(row.payload).statement) else {
+    func departureExposures() throws -> SyncDecisionList<SyncDepartureExposure> {
+        let macs = try memberList()
+        var departures: SyncDecisionList<SyncDepartureExposure> = []
+        for scanned in try scannedRows(.exposures) {
+            try departures.add(self) { try departure(scanned.columns, scanned.opened, macs) }
+        }
+        return departures
+    }
+
+    /// How many of them are missing from that list.
+    func unreadableDepartureCount() throws -> Int {
+        try scannedRows(.exposures).count { row in row.opened.flatMap { try? Self.exposurePayload($0.payload) } == nil }
+    }
+
+    private func departure(_ columns: [DatabaseValue], _ row: SyncStoredRow?, _ macs: SyncMemberList) throws -> SyncDepartureExposure {
+        guard let row, case .blob(let raw) = columns[0].storage, let admission = SyncDigest(rawValue: raw),
+              let statement = SyncDigest(rawValue: try Self.exposurePayload(row.payload).statement) else {
+            throw SyncStorageError.rowRefused(table: SyncTable.exposures.rawValue)
+        }
+        let payload = try Self.exposurePayload(row.payload)
+        let entries = try payload.entries.filter { !$0.revoked }.map { entry -> SyncExposureEntry in
+            guard let itemID = SyncID(rawValue: entry.itemID) else {
                 throw SyncStorageError.rowRefused(table: SyncTable.exposures.rawValue)
             }
-            let payload = try Self.exposurePayload(row.payload)
-            let entries = try payload.entries.filter { !$0.revoked }.map { entry -> SyncExposureEntry in
-                guard let itemID = SyncID(rawValue: entry.itemID) else {
-                    throw SyncStorageError.rowRefused(table: SyncTable.exposures.rawValue)
-                }
-                let shown = try shown(entry, in: payload)
-                return SyncExposureEntry(itemID: itemID, credentialID: entry.credentialID, name: shown.name,
-                                         component: entry.component, replacementSaved: shown.isReplaced)
-            }
-            return SyncDepartureExposure(admission: admission, statement: statement, lastEpoch: payload.lastEpoch,
-                                         answer: (payload.answer ?? payload.localAnswer)
-                                             .flatMap(SyncStatement.Exposure.init(rawValue:)),
-                                         entries: entries)
+            let shown = try shown(entry, in: payload)
+            return SyncExposureEntry(itemID: itemID, credentialID: entry.credentialID, name: shown.name,
+                                     component: entry.component, replacementSaved: shown.isReplaced, revision: entry.revision)
         }
+        return SyncDepartureExposure(admission: admission, macName: macs.name(of: admission), statement: statement,
+                                     lastEpoch: payload.lastEpoch,
+                                     answer: (payload.answer ?? payload.localAnswer)
+                                         .flatMap(SyncStatement.Exposure.init(rawValue:)),
+                                     entries: entries)
     }
 
     /// What an entry shows now. The name is the credential's current one, resolved when listed, so a rename that applied

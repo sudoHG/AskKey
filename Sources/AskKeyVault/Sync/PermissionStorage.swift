@@ -12,6 +12,9 @@ package struct SyncServerRecord: Codable, Equatable, Sendable {
     package let wrapEpoch: UInt32
     /// The library that the record is in. The row stays until this Mac is a member of another one.
     package let library: Data?
+    /// True once a choice at a fork has left the branch of the chain that `wrapEpoch` is of (`Rewrap.swift`). The chain may
+    /// have an epoch with the same number, but its key does not open this record.
+    package internal(set) var isOfLeftBranch: Bool?
 
     /// Nil when the item carries no system fields.
     init?(_ item: SyncInboundItem) {
@@ -21,6 +24,9 @@ package struct SyncServerRecord: Codable, Equatable, Sendable {
         wrapEpoch = item.wrapEpoch
         library = item.version.libraryID.rawValue
     }
+
+    /// Whether the record is under this epoch of the chain.
+    func isUnder(_ epoch: UInt32) -> Bool { wrapEpoch == epoch && isOfLeftBranch != true }
 
     /// The record as a repair has saved it.
     init(_ repair: SyncItemRepair, under wrapEpoch: UInt32, systemFields: Data) {

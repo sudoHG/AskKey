@@ -8,87 +8,37 @@ import GRDB
 /// on the covering base, in the transaction that marks the held row decided; the build adds the fresh entry
 /// after a complete fetch, as for every version.
 extension VaultStore {
-    /// Records the Discard of a held version of `record` on `base`: this Mac's waiting send if any, else `own`,
-    /// its newest eligible content of the item (`syncDiscardContent`), else a tombstone, which also sets the
-    /// deletion marker. A version built here awaiting confirmation is part of the waiting send: it goes back to
-    /// an intent, so the covering version replaces it and nothing waits on a send that can no longer be saved. A
-    /// waiting send that changed only the permission or recycle state carries `own` as its content, never a held
-    /// version's: the eligible content as it stands, with the permission the person chose. Over a held version (with
-    /// `fallbackRecycle`, the row returns to its fallback) that choice only makes the content's stricter (Fable
-    /// R1-1); over eligible content it stands as chosen (Fable R1-2). Its recycle state is the waiting change's, or,
-    /// with `fallbackRecycle`, the fallback's unless only the change recycles it, as `writeFallbackRow` writes the
-    /// row (Astra R1-4). An outstanding Hide is published either way. Returns whether it records a tombstone.
+    /// Records `discard` for `record` on `base`. A version built here awaiting confirmation is part of the waiting send: it
+    /// goes back to an intent, so the covering version replaces it and nothing waits on a send that can no longer be saved.
+    /// A deletion also sets the deletion marker. Returns whether it is one.
     @discardableResult
     func publishDiscard(_ tables: SyncTables, record: inout SyncItemRecord, base: SyncVersionReference,
-                        own: BackupSnapshot.Credential?, fallbackRecycle: Bool = false) throws -> Bool {
-        let state = record.payload.permission
-        let decided = base.digest
-        if var intent = try tables.takeWaitingSend(record) {
-            // Whether the change was made over a held version, read before the covering base replaces its own.
-            let overHeld = try fallbackRecycle || tables.isBasedOnHeld(intent)
-            intent.base = base
-            if intent.action == .create { intent.action = .update }
-            if intent.action != .delete, intent.revision == nil {
-                // The waiting change is out of the queue, so this is the eligible content without its overlay.
-                if own != nil, var object = try tables.ownCredentialObject(record) ?? own {
-                    // The eligible content's permission with the person's choice, and one recycle state for the row
-                    // and the version (Astra R1-4).
-                    let chosen = intent.choosesPermission == true ? intent.permission : nil
-                    let recycle = intent.recycledAt
-                    if let chosen { object.permission = overHeld ? .strictest(object.permission, [chosen]) : chosen }
-                    object.permission = state?.publishing(object.permission) ?? object.permission
-                    let recycled = try SyncTables.recycleTime(recycle)
-                    object.deletedAt = fallbackRecycle ? object.deletedAt ?? recycled : recycled
-                    intent.permission = object.permission
-                    intent.recycledAt = object.deletedAt.map { sharedDateFormatter.string(from: $0) }
-                    intent.revision = try SyncObjectCoding.encode(object)
-                    // The content is the decision's; the change of the permission or recycle state stays the person's.
-                    intent.decision = SyncIntentDecision(held: decided, permission: chosen, recycledAt: recycle)
-                } else {
-                    intent.action = .delete
-                    intent.decision = SyncIntentDecision(held: decided)
-                }
+                        _ discard: SyncDiscard) throws -> Bool {
+        _ = try tables.takeWaitingSend(record)
+        var intent = discard.waiting ?? SyncIntent(itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
+                                                   credentialID: record.credentialID, action: .update)
+        intent.base = base
+        if intent.action == .create { intent.action = .update }
+        if let object = discard.object {
+            // A waiting edit goes out as it is. Any other content is the decision's, and a change of the permission or
+            // recycle state stays the person's.
+            if intent.revision == nil {
+                intent.decision = SyncIntentDecision(held: base.digest,
+                                                     permission: intent.choosesPermission == true ? intent.permission : nil,
+                                                     recycledAt: intent.recycledAt)
+                intent.revision = try SyncObjectCoding.encode(object)
+                intent.permission = object.permission
+                intent.recycledAt = object.deletedAt.map { sharedDateFormatter.string(from: $0) }
             }
-            if intent.action == .delete {
-                intent.revision = nil
-                intent.permission = nil
-                intent.recycledAt = nil
-                record.payload.deleted = true
-                try tables.save(record)
-            }
-            try tables.saveIntent(intent)
-            return intent.action == .delete
+        } else {
+            if intent.action != .delete { intent.decision = SyncIntentDecision(held: base.digest) }
+            intent.action = .delete
+            (intent.revision, intent.permission, intent.recycledAt) = (nil, nil, nil)
+            record.payload.deleted = true
+            try tables.save(record)
         }
-        if var object = own {
-            object.permission = state?.publishing(object.permission) ?? object.permission
-            try tables.saveIntent(SyncIntent(itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
-                                             credentialID: record.credentialID, base: base, action: .update,
-                                             revision: try SyncObjectCoding.encode(object), permission: object.permission,
-                                             recycledAt: object.deletedAt.map { sharedDateFormatter.string(from: $0) },
-                                             decision: SyncIntentDecision(held: decided)))
-            return false
-        }
-        record.payload.deleted = true
-        try tables.save(record)
-        try tables.saveIntent(SyncIntent(itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
-                                         credentialID: record.credentialID, base: base, action: .delete,
-                                         decision: SyncIntentDecision(held: decided)))
-        return true
-    }
-
-    /// The content Discard publishes when no waiting change carries its own: this Mac's newest eligible content
-    /// of the item, never a held version's (`eligibleOwnVersion`); or, for a credential bound here with no known
-    /// version, its row's content, since unknown is never absent (Fable R1-6). Nil for a pending deletion, when
-    /// this Mac has no eligible version, or when its copy is gone (deleted for good, or restored as a new item),
-    /// since content published then would bring back an item this Mac no longer has: a tombstone (Astra R1-10).
-    func syncDiscardContent(_ tables: SyncTables, _ record: SyncItemRecord) throws -> BackupSnapshot.Credential? {
-        guard let id = record.credentialID, try CredentialRecord.exists(tables.db, key: id) else { return nil }
-        if let own = try tables.ownContent(record) { return own }
-        if try tables.pendingIntent(record.itemID)?.value.action == .delete { return nil }
-        guard record.kind == .credential, record.payload.deleted != true,
-              try tables.ownVersion(record) == nil, try tables.builtVersion(record.itemID) == nil,
-              let row = try CredentialRecord.fetchOne(tables.db, key: id).map(authenticatedCredential) else { return nil }
-        return try row.snapshotCredential(key: try requireCredentialAuthenticationKey(), validating: false)
+        try tables.saveIntent(intent)
+        return discard.object == nil
     }
 
     /// Moves the credential to the Recycle Bin with its local clock, as an applied tombstone does; a credential

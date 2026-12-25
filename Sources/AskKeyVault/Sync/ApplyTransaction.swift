@@ -222,8 +222,11 @@ struct SyncApplyTransaction {
     /// Receiving did with its content; a version offered again from this Mac's own rows may carry older
     /// fields.
     private func keepServerRecord() throws {
-        guard !environment.isLocalReoffer, let server = SyncServerRecord(item),
-              var record = try tables.itemRecord(version.itemID), record.payload.server != server else { return }
+        guard !environment.isLocalReoffer, let server = SyncServerRecord(item) else { return }
+        guard var record = try tables.itemRecord(version.itemID) else {
+            return try tables.noteUnrecorded(version.itemID, under: item.wrapEpoch)
+        }
+        guard record.payload.server != server else { return }
         record.payload.server = server
         try tables.save(record)
     }

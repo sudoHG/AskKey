@@ -38,4 +38,25 @@ final class ClipboardControllerTests: AskKeyAppTestCase {
 
         XCTAssertEqual(pasteboard.string(forType: .string), "secret")
     }
+
+    func testACopyIsClearedEarlierUnlessSomethingElseWasCopied() async throws {
+        let pasteboard = NSPasteboard(name: .init("AskKeyTests.\(UUID().uuidString)"))
+        let controller = ClipboardController(pasteboard: pasteboard)
+        let copy = controller.copy("secret", clearAfter: 60)
+        XCTAssertEqual(pasteboard.string(forType: .string), "secret")
+        copy.clear()
+        XCTAssertNil(pasteboard.string(forType: .string))
+
+        let first = controller.copy("secret", clearAfter: 60), second = controller.copy("secret", clearAfter: 60)
+        first.clear()
+        XCTAssertEqual(pasteboard.string(forType: .string), "secret", "the same text, but another copy")
+        pasteboard.clearContents()
+        pasteboard.setString("another app's", forType: .string)
+        second.clear()
+        XCTAssertEqual(pasteboard.string(forType: .string), "another app's")
+
+        controller.copy("secret", clearAfter: 0.05)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(pasteboard.string(forType: .string), "its time still counts for whoever keeps nothing")
+    }
 }

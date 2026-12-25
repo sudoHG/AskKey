@@ -51,7 +51,8 @@ extension Vault {
     }
 
     /// The epochs of all that this Mac knows to be in CloudKit, or may be: for each item of `libraryID` the record last seen
-    /// there, the applied version, the open conflict sides, and each epoch that a repair without an answer has used; every
+    /// there, whether or not the item has a row, the applied version, the open conflict sides, and each epoch that a repair or
+    /// a rewrap without an answer has used; every
     /// held version, unless it is decided and the item's record is known; every staged record; and every version built here
     /// that is not confirmed, with each epoch that a send of it, or of one that it replaced, has used.
     ///
@@ -79,6 +80,7 @@ extension Vault {
                     for stored in [payload.applied].compactMap({ $0 }) + (payload.conflicts ?? []) { try count(stored) }
                 }
             }
+            try certain { epochs.items.formUnion(try tables.unrecordedEpochs().filter { !seen.contains($0.key) }.values) }
             for row in try tables.heldRows() {
                 try certain {
                     // Once it is decided only its record counts, which is among those above, or not known.

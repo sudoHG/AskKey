@@ -177,7 +177,7 @@ extension SyncRepairTests {
         for mac in macs { try await mac.sync() }
         XCTAssertEqual(logs.map(saves), [[], []])
         XCTAssertEqual(try a.setAside, [name.text])
-        try a.vault.ignoreSyncSetAsideRecords(using: .allow)
+        try a.vault.ignoreSyncSetAsideRecords(using: .accepted)
         for mac in macs { try await mac.sync() }
         XCTAssertEqual(logs.map(saves), [[[name]], []])
         try await assertSaved(name, as: whole, for: a)
@@ -242,7 +242,7 @@ extension SyncRepairTests {
         for mac in macs { try await mac.coordinator.refresh() }
         for mac in macs {
             let branches = try await mac.coordinator.openForks.flatMap(\.branches)
-            try await mac.coordinator.choose(try XCTUnwrap(branches.first { $0.child == ofA.digest }), using: .allow)
+            try await mac.coordinator.choose(try XCTUnwrap(branches.first { $0.child == ofA.digest }), using: .accepted)
             try? await mac.coordinator.refresh()
         }
         try await assertSame(macs)
@@ -280,7 +280,7 @@ extension SyncRepairTests {
         insert(other)
         for mac in macs { try await mac.sync() }
         XCTAssertEqual(logs.map(saves), [[], []])
-        try a.vault.ignoreSyncSetAsideRecords(using: .allow)
+        try a.vault.ignoreSyncSetAsideRecords(using: .accepted)
         try await a.sync()
         XCTAssertEqual(saves(logs[0]).flatMap { $0 }.map(\.text), [name])
         // Without a key there is none to keep, and the last one is deleted.

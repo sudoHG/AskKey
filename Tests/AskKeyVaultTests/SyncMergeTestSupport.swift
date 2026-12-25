@@ -1,7 +1,7 @@
 import AskKeyBroker
-import AskKeyDevices
 import Foundation
 import XCTest
+@testable import AskKeyDevices
 @testable import AskKeyVault
 
 /// What a Mac shows of a credential, in the list or in the Recycle Bin.
@@ -36,9 +36,29 @@ class SyncMergeTestCase: SyncConflictTestCase {
 
     /// Begins a binding to the library of `macs`, as after this Mac's Add. An earlier one has to have ended.
     func join(_ library: SyncPermissionLibrary, _ macs: Macs) throws {
-        let binding = try library.vault.beginSyncBinding(libraryID: macs.libraryID, userRecordName: "synthetic-account")
+        let binding = try library.vault.beginSyncBinding(libraryID: macs.libraryID, userRecordName: "synthetic-account",
+                                                         enrollment: enrollment(macs))
         try library.vault.updateSyncChain(.init(admission: try XCTUnwrap(macs.admissions["Here"]),
                                                 following: try XCTUnwrap(macs.statements.last).digest), binding: try XCTUnwrap(binding.id))
+    }
+
+    /// This Mac's, which waits to merge.
+    func enrollment(_ macs: Macs) throws -> SyncEnrollment {
+        let state = try macs.state, own = try XCTUnwrap(state.admission(XCTUnwrap(macs.admissions["Here"])))
+        let member = try XCTUnwrap(own.addedBy.flatMap(state.admission)), transcript = Macs.digest("transcript")
+        let result = SyncEnrollmentResult(
+            libraryID: macs.libraryID, memberCard: member.card, memberDisplayName: member.member.displayName, joinerCard: own.card,
+            joinerDisplayName: own.member.displayName, transcript: transcript,
+            enrollmentTag: SyncEnrollmentDerivation.enrollmentTag(transcript: transcript), deadline: .distantFuture,
+            confirmation: .init(joinerID: own.card.deviceID, transcript: transcript, signature: Data()), sealedConfirmation: nil)
+        return SyncEnrollment(result, state: .pendingMerge)
+    }
+
+    /// The person cancels the join.
+    func cancel(_ library: SyncPermissionLibrary) throws {
+        let join = try XCTUnwrap(library.vault.unfinishedSyncJoin())
+        try library.vault.updateSyncEnrollment(join.enrollment.transcript, from: join.enrollment.state,
+                                               to: .cancelled(consentEnds: .distantFuture))
     }
 
     /// Ends this Mac's membership, whose `versions` A accepts, and adds it to the same library again.

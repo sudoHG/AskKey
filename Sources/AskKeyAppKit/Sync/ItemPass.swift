@@ -36,7 +36,7 @@ struct SyncItemPass {
         /// How many of the versions offered again from this Mac's own rows failed. They have no staged row, and the
         /// next pass offers them again.
         var failedOffers = 0
-        /// How many records, heads included, stay staged because the chain may still explain them.
+        /// How many records, heads included, stay staged because the chain may still explain them, and are not set aside.
         var undecided = 0
         /// How many item records stay staged because only an update reads their format.
         var newerFormats = 0
@@ -100,11 +100,12 @@ struct SyncItemPass {
         // The original of a staged branch may be here only now: its name sorts after the branch's, or one of the offers
         // above brought it. The branch's restrictions are due in this pass.
         try offer(stage.waiting, context, &stage)
+        let undecided = try setAsideUnexplained(&stage)
         // What a freeze held back has applied.
         try freeze.lift()
         let isProcessed = stage.failing.keys.allSatisfy { stage.failureCount($0) >= Self.failureLimit }
         var report = Report(isProcessed: isProcessed, isApplied: isComplete && isProcessed,
-                            failedOffers: offers.count { $0 == .failed }, undecided: stage.undecided.count,
+                            failedOffers: offers.count { $0 == .failed }, undecided: undecided,
                             newerFormats: stage.newer.count, isCounterMarkRefused: counters.isMarkRefused)
         guard report.isApplied, chain.allowsBuilding else { return report }
         // Before the build, so that a resolution it makes now is not written twice.
@@ -137,7 +138,7 @@ struct SyncItemPass {
         /// It stays by rule too, but its original may still come in this pass.
         case awaitingOrigin
         /// It does not open, or its writer is unknown, and the chain may still explain that.
-        case undecided
+        case undecided(systemFields: Data?)
         case failed(mayClaimName: Bool)
         case deletion
 
@@ -167,9 +168,9 @@ struct SyncItemPass {
         var failing: [String: Bool] = [:]
         /// By record name, the copy of a branch that waits for its original. A later copy that decides nothing leaves it.
         var awaitingOrigin: [String: Int64] = [:]
-        /// The records with a copy that the chain may still explain, or that only an update reads. A later copy that is
-        /// decided takes the record out.
-        var undecided = Set<String>(), newer = Set<String>()
+        /// The records with a copy that the chain may still explain, each with the last one, or that only an update reads. A
+        /// later copy that is decided takes the record out.
+        var undecided: [String: (sequence: Int64, systemFields: Data?)] = [:], newer = Set<String>()
 
         init(rows: [SyncStagedRow], failures: [String: Int]) {
             (self.rows, self.failures) = (rows, failures)
@@ -237,10 +238,13 @@ struct SyncItemPass {
         case .version(let opened, let wrapEpoch): (version, epoch) = (opened, wrapEpoch)
         case .newer: return .fate(.newer)
         case .malformed: return .fate(.setAside(systemFields: record.systemFields))
-        case .unopened: return .fate(isCurrent ? .setAside(systemFields: record.systemFields) : .undecided)
+        case .unopened:
+            return .fate(isCurrent ? .setAside(systemFields: record.systemFields) : .undecided(systemFields: record.systemFields))
         }
         seen = max(seen, SyncCounterSource.floor(version.vector.counter(for: counters.device)))
-        guard isCurrent || chain.chain.state.admission(version.writerAdmission) != nil else { return .fate(.undecided) }
+        guard isCurrent || chain.chain.state.admission(version.writerAdmission) != nil else {
+            return .fate(.undecided(systemFields: record.systemFields))
+        }
         return .item(SyncInboundItem(version: version, wrapEpoch: epoch, systemFields: record.systemFields))
     }
 
@@ -251,7 +255,7 @@ struct SyncItemPass {
             settlement.settled[row.name] = sequence
             settlement.setAside[row.name] = marker
             stage.awaitingOrigin[row.name] = nil
-            stage.undecided.remove(row.name)
+            stage.undecided[row.name] = nil
             stage.newer.remove(row.name)
             if stage.failing.removeValue(forKey: row.name) != nil || stage.failures[row.name] != nil { settlement.failures[row.name] = 0 }
             // A copy that stays does not end what a later one of the same record keeps failing at.
@@ -267,7 +271,7 @@ struct SyncItemPass {
         case .awaitingOrigin:
             decided(through: row.sequence - 1)
             stage.awaitingOrigin[row.name] = row.sequence
-        case .undecided: stage.undecided.insert(row.name)
+        case .undecided(let fields): stage.undecided[row.name] = (row.sequence, fields)
         case .failed(let mayClaimName):
             stage.failing[row.name] = mayClaimName
             let count = stage.failureCount(row.name)
@@ -282,6 +286,34 @@ struct SyncItemPass {
             // A later copy says that the server has the record again.
             if stage.last[row.name] == row.sequence, case .item(let id)? = SyncRecordName(text: row.name) { settlement.missing.append(id) }
         }
+    }
+
+    /// Once the chain is read to its end, nothing that this Mac can expect explains a record that is still undecided, such as
+    /// one that a removed Mac saved under an epoch the chain never had. It is set aside, so that the notice counts it and
+    /// Ignore… reaches it, and stays staged, because its statement may come after all: then it applies, and that takes the
+    /// marker away. The row of one that the person has ignored goes, and a send may save over the record. Another copy has
+    /// other system fields, and needs Ignore… again. What an earlier copy failed at ends with the rows, since nothing offers
+    /// it again. A frozen Mac expects more of the chain, or a choice.
+    ///
+    /// Returns how many the chain may still explain.
+    private func setAsideUnexplained(_ stage: inout Stage) throws -> Int {
+        guard !stage.undecided.isEmpty, !freeze.isFrozen, chain.isReadToItsEnd(afterCompleteFetch: isComplete) else {
+            return stage.undecided.count
+        }
+        let markers = Dictionary(try vault.syncSetAsideRecords().map { ($0.recordName, $0) }) { first, _ in first }
+        var settlement = SyncStageSettlement()
+        for (name, copy) in stage.undecided {
+            let marker = markers[name].flatMap { $0.systemFields == copy.systemFields ? $0 : nil }
+            if marker?.ignored == true {
+                settlement.settled[name] = copy.sequence
+                settlement.failures[name] = 0
+                stage.failing[name] = nil
+            } else if marker == nil {
+                settlement.setAside[name] = SyncSetAsideRecord(recordName: name, systemFields: copy.systemFields)
+            }
+        }
+        try permit.checked { try vault.settleSyncStage(settlement, binding: binding) }
+        return 0
     }
 
     private func context() throws -> SyncApplyContext {

@@ -1,6 +1,8 @@
+import AskKeyBroker
 import AskKeyDevicesTestSupport
 import AskKeyTestSupport
 import CryptoKit
+import os
 import XCTest
 @testable import AskKeyAppKit
 @testable import AskKeyDevices
@@ -13,7 +15,8 @@ final class SyncTestMac {
     nonisolated static let account = "synthetic-account"
     nonisolated static let libraryID = SyncID(rawValue: Data(repeating: 7, count: 16))!
 
-    /// Counts what the approval key signs. Its message key signs nothing while it is refused, as after an identity error.
+    /// Counts what the approval key signs. Its message key signs nothing while it is refused, as after an identity error, and
+    /// the next envelope does not open once that is asked for.
     final class Identity: DeviceIdentity, @unchecked Sendable {
         struct Refused: Error {}
 
@@ -21,11 +24,18 @@ final class SyncTestMac {
         private let lock = NSLock()
         private var signed = 0
         private var refuses = false
+        private var failsOpening = false
         private var beforeSigning: (@Sendable () -> Void)?
         var approvals: Int { lock.withLock { signed } }
         var refusesMessageKey: Bool {
             get { lock.withLock { refuses } }
             set { lock.withLock { refuses = newValue } }
+        }
+
+        /// False again once an envelope did not open for it.
+        var failsNextOpening: Bool {
+            get { lock.withLock { failsOpening } }
+            set { lock.withLock { failsOpening = newValue } }
         }
 
         /// Runs before each signature of the message key.
@@ -43,7 +53,11 @@ final class SyncTestMac {
             return try base.signWithMessageKey(data)
         }
         func openHPKE(_ ciphertext: Data, encapsulatedKey: Data, info: Data, preSharedKey: HPKEPreSharedKey?) throws -> Data {
-            try base.openHPKE(ciphertext, encapsulatedKey: encapsulatedKey, info: info, preSharedKey: preSharedKey)
+            if failsNextOpening {
+                failsNextOpening = false
+                throw Refused()
+            }
+            return try base.openHPKE(ciphertext, encapsulatedKey: encapsulatedKey, info: info, preSharedKey: preSharedKey)
         }
         func signWithApprovalKey(_ data: Data, reason: String) async throws -> Data {
             lock.withLock { signed += 1 }
@@ -57,6 +71,8 @@ final class SyncTestMac {
     let clock = ManualDeviceClock(Date(timeIntervalSince1970: 1_800_000_000))
     /// The time that the transport's deadlines run on.
     let awake = ManualAwakeClock()
+    /// How far the Vault's own time is ahead of the real one. It ends the management session, and `clock` does not.
+    let vaultLead = OSAllocatedUnfairLock<TimeInterval>(initialState: 0)
     let backend: FakeDeviceServicesBackend
     let server: InMemorySyncServer
     private(set) var transport: InMemorySyncTransport!
@@ -79,10 +95,12 @@ final class SyncTestMac {
     init(_ name: String, on server: InMemorySyncServer, inbox: InMemoryDeviceTransport = InMemoryDeviceTransport()) throws {
         guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         (self.name, self.server) = (name, server)
-        library = try AgentAccessPolicyTestLibrary()
+        library = try AgentAccessPolicyTestLibrary(approvalRequests: BrokerApprovalStateMachine(authenticate: { _ in true })) { [vaultLead] in
+            Date(timeIntervalSinceNow: vaultLead.withLock { $0 })
+        }
         try identity.base.freeze(platform: .macOS)
         backend = FakeDeviceServicesBackend(transport: inbox, clock: clock)
-        try vault.beginManagementSession(using: .allow)
+        try vault.beginManagementSession(using: .accepted)
         openGate()
         backend.syncTransport = { [weak self, awake] state in
             let transport = InMemorySyncTransport(server: server, device: name, state: state?.data, clock: awake)
@@ -239,6 +257,25 @@ final class SyncTestMac {
     }
 }
 
+extension ManagementAuthenticator {
+    /// Confirms only what the App's prompt for system authentication would ask: a reason that its helper process takes.
+    static let accepted = ManagementAuthenticator { ManagementAuthenticationSubprocess.accepts(reasonKey: $0, argumentCount: 0) }
+}
+
+/// The reasons that an operation gave, confirmed as `ManagementAuthenticator.accepted` does, or other lines of a test.
+final class SyncReasons: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    var values: [String] { lock.withLock { stored } }
+    func append(_ value: String) { lock.withLock { stored.append(value) } }
+    var authenticator: ManagementAuthenticator {
+        ManagementAuthenticator { reason in
+            self.append(reason)
+            return ManagementAuthenticator.accepted.confirm(reason: reason)
+        }
+    }
+}
+
 extension SyncItemVersion {
     /// This version in a head's list.
     var listing: SyncHead.Version { .init(itemID: itemID, vector: vector, digest: digest) }
@@ -298,6 +335,19 @@ class SyncCoordinatorTestCase: XCTestCase {
         } catch {
             XCTAssertEqual(String(reflecting: error), String(reflecting: expected), file: file, line: line)
         }
+    }
+
+    /// Both statements reach the server though each names the same predecessor, `second` first. Each Mac follows its own.
+    func fork(_ mac: SyncTestMac, _ first: @escaping @MainActor () async throws -> SyncStatement,
+              _ second: () async throws -> SyncStatement) async throws -> (SyncStatement, SyncStatement) {
+        server.ignoresChangeTags = true
+        defer { server.ignoresChangeTags = false }
+        let hold = mac.transport.holdNext(.send, at: .request)
+        let task = Task { try await first() }
+        await hold.reached()
+        let other = try await second()
+        await hold.release()
+        return (try await task.value, other)
     }
 
     func record(_ name: SyncRecordName) throws -> SyncFetchedRecord {

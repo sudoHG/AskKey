@@ -48,14 +48,17 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
         let b = try mac("B")
         try b.storeIdentity()
         for name in ["SYNTHETIC-OWN", "SYNTHETIC-RECYCLED"] {
-            _ = try b.vault.createTextCredential(.init(name: name, value: "synthetic-value", groupName: "SYNTHETIC-GROUP"), using: .allow)
+            _ = try b.vault.createTextCredential(.init(name: name, value: "synthetic-value", groupName: "SYNTHETIC-GROUP"), using: .accepted)
         }
         try b.recycle("SYNTHETIC-RECYCLED")
         self.b = services(on: b)
         await self.b.launch()
         try await until("B has read that it is in no library") { self.b.state == .noLibrary }
-        library = try ownRows()
+        try keepLibrary()
     }
+
+    /// B's library as it is now is what a join leaves alone.
+    func keepLibrary() throws { library = try ownRows() }
 
     /// A shows a link, and B begins with it.
     func beginPairing(isFounded: Bool = true) async throws {
@@ -100,17 +103,23 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
         try assertItIs(.cancelled)
     }
 
-    /// A appends B's Add. `change` is for the draft of an Add that B may not take.
+    /// A appends B's Add, and has sent the head that says what its library holds. `change` is for the draft of an Add that B
+    /// may not take.
     @discardableResult
     func add(_ change: @escaping @Sendable (SyncChainDraft) -> SyncChainDraft = { $0 }) async throws -> SyncStatement {
+        let add = try await a.sync.withCoordinator { try await self.append(on: $0, change) }
+        try await until("A has sent its head") { await self.a.isIdle }
+        return add
+    }
+
+    /// The Add alone, by A's `coordinator`. It names A's head with `counter`.
+    func append(on coordinator: SyncCoordinator, naming counter: UInt64 = 1,
+                _ change: @escaping @Sendable (SyncChainDraft) -> SyncChainDraft = { $0 }) async throws -> SyncStatement {
         let member = SyncStatement.Member(card: enrolled.joinerCard, headID: .random(), displayName: enrolled.joinerName)
         let (tag, transcript) = (enrolled.enrollmentTag, enrolled.transcript)
-        let grant = try await a.mac.grant(.add(member, enrollmentTag: tag))
-        return try await a.sync.withCoordinator {
-            try await $0.append(approvedBy: grant) { pass in
-                change(SyncChainDraft(body: .add(member, enrollmentTag: tag, enrollerHeadCounter: 1), epochKeys: pass.keyring.epochKeys,
-                                      transcript: transcript))
-            }
+        return try await coordinator.append(approvedBy: try await a.mac.grant(.add(member, enrollmentTag: tag))) { pass in
+            change(SyncChainDraft(body: .add(member, enrollmentTag: tag, enrollerHeadCounter: counter), epochKeys: pass.keyring.epochKeys,
+                                  transcript: transcript))
         }
     }
 
@@ -213,7 +222,7 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
     }
 
     /// The person opens the management window on B.
-    func manage() throws { try b.mac.vault.beginManagementSession(using: .allow) }
+    func manage() throws { try b.mac.vault.beginManagementSession(using: .accepted) }
 
     /// The person cancels in the management window.
     func cancel() async throws {
@@ -243,18 +252,29 @@ class SyncJoinTestCase: SyncEnrollmentTestCase {
         XCTAssertNil(b.sync.running, message, line: line)
     }
 
-    /// B still waits, for `step`.
-    func assertItIs(_ step: SyncJoinState.Step, _ obstacle: SyncJoinObstacle? = nil, _ message: String = "", line: UInt = #line) throws {
-        let memberName = try XCTUnwrap(stored, message, line: line).enrollment.memberName
+    /// B still waits, for `step`, and names the member as that names itself.
+    func assertItIs(_ step: SyncJoinState.Step, _ obstacle: SyncJoinObstacle? = nil, _ message: String = "", by memberName: String = "A",
+                    line: UInt = #line) throws {
         XCTAssertEqual(join.state, SyncJoinState(memberName: memberName, step: step, obstacle: obstacle), message, line: line)
+        XCTAssertNotNil(try stored, message, line: line)
         XCTAssertEqual(try ownRows(), library, message, line: line)
         let found = try b.mac.vault.syncBinding()?.isMember
         XCTAssertEqual(found, false, message, line: line)
     }
 
-    func assertItWaits(_ obstacle: SyncJoinObstacle? = nil, _ message: String = "", line: UInt = #line) throws {
+    /// B has read the library, and shows what a merge would do.
+    func assertItIsPlanned(_ obstacle: SyncJoinObstacle? = nil, _ message: String = "", isChanged: Bool = false,
+                           by memberName: String = "A", line: UInt = #line) throws {
+        guard let plan = join.plan else {
+            return XCTFail("\(message): \(String(describing: join.state)) is no plan", line: line)
+        }
+        XCTAssertEqual(try b.mac.vault.syncMergeDigests(), plan.digests, message, line: line)
+        try assertItIs(.plan(plan, isChanged: isChanged), obstacle, message, by: memberName, line: line)
+    }
+
+    func assertItWaits(_ obstacle: SyncJoinObstacle? = nil, _ message: String = "", by memberName: String = "A", line: UInt = #line) throws {
         guard case .awaitingAdd(let waiting) = try stored?.enrollment.state else { return XCTFail("it does not wait: \(message)", line: line) }
-        try assertItIs(.waiting(since: waiting.since), obstacle, message, line: line)
+        try assertItIs(.waiting(since: waiting.since), obstacle, message, by: memberName, line: line)
     }
 }
 
@@ -262,6 +282,11 @@ extension SyncUnfinishedJoin {
     var isWaiting: Bool { if case .awaitingAdd = enrollment.state { true } else { false } }
     /// CloudKit has not said yet that it has the confirmation.
     var isUnsent: Bool { if case .awaitingAdd(let waiting) = enrollment.state { waiting.confirmation != nil } else { false } }
+}
+
+extension SyncEnrollmentJoin {
+    /// The one on screen.
+    var plan: SyncMergePlan? { if case .plan(let plan, _)? = state?.step { plan } else { nil } }
 }
 
 private extension SyncEnrollmentJoin {

@@ -22,6 +22,8 @@ package struct SyncStoredStatus: Equatable, Sendable {
     /// The items with a version held here whose row does not open. It stays out, but the person can decide it only once it
     /// is held anew.
     package var unreadableHolds: [SyncID] = []
+    /// The departures whose Credentials to Change do not open.
+    package var unreadableDepartureCount = 0
 }
 
 /// The payload of the `last-sync` row of `sync_state`.
@@ -47,6 +49,7 @@ extension Vault {
             status.unreadableItems = try tables.scannedRecords().refused
             status.unreadableHeads = try tables.headClaims().refused
             status.unreadableHolds = try tables.unreadableHolds()
+            status.unreadableDepartureCount = try tables.unreadableDepartureCount()
             return status
         }
     }

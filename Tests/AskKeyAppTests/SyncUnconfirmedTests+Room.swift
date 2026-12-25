@@ -237,7 +237,9 @@ extension SyncUnconfirmedTests {
                 _ = try await (turn.value, rotation.value)
             }
             try await a.send()
-            XCTAssertEqual(log.items, isUpload ? [[one], [one]] : [[one]], what)
+            let saves = isUpload ? 2 : 1
+            XCTAssertEqual(Array(log.items.prefix(saves)), Array(repeating: [one], count: saves), what)
+            XCTAssertEqual(log.items.count, what == "rotate" ? saves + 1 : saves, "the last batch is what goes under the new epoch")
             // Between the two: the statement, or the head.
             XCTAssertFalse(log.batches[1].saves.contains { $0.name == one }, what)
             try await assertSame(macs)

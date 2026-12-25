@@ -33,7 +33,7 @@ enum SyncCoordinatorError: Error, Equatable {
 /// Keychain and then in its row, asks for no permit, because it outlives the binding.
 actor SyncCoordinator {
     /// Anything may read it. A sync row is written only inside `Turn.checked`, or by what checks `Turn.permit` itself, but
-    /// for the counters'.
+    /// for the counters' and the digests of a merge plan, whose transaction checks that this binding still waits to merge.
     let vault: Vault
     let clock: any DeviceClock
     private let identity: any DeviceIdentity
@@ -136,8 +136,10 @@ actor SyncCoordinator {
                 failing: stored.failures.filter { $0.value >= SyncItemPass.failureLimit }.keys.sorted(),
                 failedOfferCount: report?.failedOffers ?? 0, unreadableItems: stored.unreadableItems,
                 unreadableHeads: stored.unreadableHeads, unreadableHolds: stored.unreadableHolds,
+                unreadableDepartureCount: stored.unreadableDepartureCount,
                 isCounterMarkRefused: report?.isCounterMarkRefused ?? false, isStorageFailing: isStorageFailing,
                 waitingCount: sends.waiting.count, repairCount: repairs.waiting, repeatedRepairCount: repairs.repeated,
+                membersBehind: try pass?.membersBehind(in: vault) ?? [], olderEpochCount: try pass?.olderEpochCount(in: vault) ?? 0,
                 confirmedCount: sends.confirmedCount, itemCount: sends.itemCount,
                 notSynced: try notSynced(sends), unreadableSendCount: sends.unreadableCount,
                 isBuildFailing: sending.buildFailure != nil || report?.buildFailure != nil,
@@ -191,6 +193,8 @@ actor SyncCoordinator {
                 throw error
             }
             _ = try self.items.get()
+            // It keeps nothing from being sent.
+            try? self.retireEpochs(turn)
         }
     }
 
@@ -238,7 +242,7 @@ actor SyncCoordinator {
     /// `isCovered` is asked at every check, under the gate lock, and last: the binding is read on the database
     /// queue, and a grant that ends while the check waits there must count. One that ends after the check has
     /// ended after the handoff.
-    private func permit(while isCovered: @escaping @Sendable () -> Bool = { true }) throws -> SyncPermit {
+    func permit(while isCovered: @escaping @Sendable () -> Bool = { true }) throws -> SyncPermit {
         do {
             let send = try vault.deviceAccess.permit { [sink] in
                 try !sink.isStopped && sink.vault.isSyncBindingLive(sink.binding) && isCovered()

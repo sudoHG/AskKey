@@ -57,7 +57,7 @@ final class SyncUnconfirmedTests: SyncCoordinatorTestCase {
             try await b.remove(macs[2].admission)
             try await a.coordinator.refresh()
             for hold in try a.vault.syncHolds() {
-                try a.vault.decideSyncHold(hold, choice: .keep, renameSuffix: { "(\($0))" }, using: .allow)
+                try a.vault.decideSyncHold(hold, choice: .keep, renameSuffix: { "(\($0))" }, using: .accepted)
             }
             return [a, b]
         case .resolution, .copy, .branch:

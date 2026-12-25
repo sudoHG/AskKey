@@ -46,7 +46,7 @@ In the test graph, `AskKeyTestSupport` depends on `AskKeyAppKit`, `AskKeyVault`,
 
 The management window uses [VaultViewModel](../Sources/AskKeyAppKit/VaultViewModel.swift) and [SessionPolicy](../Sources/AskKeyAppKit/SessionPolicy.swift) to coordinate human access. [ManagementAuthenticationProcess](../Sources/AskKeyAppKit/ManagementAuthenticationProcess.swift) provides the system-authentication boundary. Vault operations apply management-session checks and operation-specific authentication. The guarded first-credential onboarding path verifies an empty library without granting general management access; subsequent creation requires the management session and authentication.
 
-[VaultStore](../Sources/AskKeyVault/Storage/VaultStore.swift) owns database access. [VaultCrypto](../Sources/AskKeyVault/Crypto/VaultCrypto.swift) protects payloads, and [CredentialRecordAuthentication](../Sources/AskKeyVault/Crypto/CredentialRecordAuthentication.swift) authenticates record contents and metadata. [AppKeyStore](../Sources/AskKeyVault/Keychain/AppKeyStore.swift) and [KeychainStore](../Sources/AskKeyVault/Keychain/KeychainStore.swift) keep key handling on the application side. The helper cannot open this storage through its module dependencies or public protocol.
+[VaultStore](../Sources/AskKeyVault/Storage/VaultStore.swift) owns database access. [VaultCrypto](../Sources/AskKeyVault/Crypto/VaultCrypto.swift) protects payloads, and [CredentialRecordAuthentication](../Sources/AskKeyVault/Crypto/CredentialRecordAuthentication.swift) authenticates record contents and metadata. [AppKeyStore](../Sources/AskKeyVault/Keychain/AppKeyStore.swift) and [AppKeychainAccess](../Sources/AskKeyVault/Keychain/AppKeychainAccess.swift) keep key handling on the application side. The helper cannot open this storage through its module dependencies or public protocol.
 
 Management access, pausing Agent access, and each credential's Allow / Ask / Hidden permission are separate states. Ask is the default; Hidden credentials are omitted from the Agent catalog. Groups organize credentials and do not grant permission. [AgentAccessGate](../Sources/AskKeyVault/AgentAccessGate.swift) coordinates Agent reads with exclusive library changes.
 
@@ -84,3 +84,40 @@ Protocol version and database schema have separate compatibility checks. A modul
 [ADR 0013](adr/0013-device-identity-and-pairing.md) and [ADR 0014](adr/0014-remote-approval.md) describe pairing and remote approval. [CloudKitGate](../Sources/AskKeyAppKit/Devices/CloudKitGate.swift) lets the App create the CloudKit transport only when its Info.plist declares `CloudKitContainerIdentifier` and its signed entitlements contain that container and the CloudKit service. [build-app.sh](../scripts/build-app.sh) adds both to every `Release` build and to `Local` builds on request ([CloudKit signing](testing.md#cloudkit-signing-for-release-and-local-builds)); Debug, E2E and CI builds never create a CloudKit container; without a backend the Devices section stays hidden, and only E2E device scenarios show it, with fake device services.
 
 [AppDelegate+Devices](../Sources/AskKeyAppKit/App/AppDelegate+Devices.swift) starts [DeviceCoordinator](../Sources/AskKeyAppKit/Devices/DeviceCoordinator.swift), which opens the device services only for a stored identity. Until someone starts pairing with **Pair a Device…**, which creates the identity, the App makes no CloudKit request, and it registers for remote notifications only once an identity exists. The coordinator's remote approval extensions seal read requests for approvers and apply the first verified decision through the Vault and the Broker's remote decision path; `AskKeyBroker` and `AskKeyHelper` still do not depend on `AskKeyDevices`. The iPhone app and its notification extension live in `iOS/` and link `AskKeyDevices`.
+
+## Sync between Macs
+
+[ADR 0017](adr/0017-credential-sync-between-macs.md) decides how a person's Macs keep the same credentials, and the [specification](specs/credential-sync.md) holds the rules. This section says where the code is and how it runs. No release has sync yet; the [feature inventory](features.md#sync-between-macs) says which parts exist.
+
+- [AskKeyDevices/Sync](../Sources/AskKeyDevices/Sync): the records with their sealing and signatures, the chain of membership statements, and the contract of the transport, [SyncTransport](../Sources/AskKeyDevices/Sync/TransportSeam.swift). The CloudKit transport is in [AskKeyDevices/CloudKit](../Sources/AskKeyDevices/CloudKit); nothing above the contract depends on `CKSyncEngine`.
+- [AskKeyVault/Sync](../Sources/AskKeyVault/Sync): the `sync_*` tables, and the rules for applying a change, for permissions, names, conflicts and held versions, and for what this Mac publishes.
+- [AskKeyAppKit/Sync](../Sources/AskKeyAppKit/Sync): what runs, that is the owner, the coordinator, its schedule, and the flows a person starts.
+
+`AskKeyBroker` and `AskKeyHelper` have no sync code and no sync operation.
+
+**Who starts it.** Sync needs the device services, so a build with CloudKit on macOS 26 or later. [SyncServices](../Sources/AskKeyAppKit/Sync/SyncServices.swift) owns it. `DeviceCoordinator` calls it whenever the device identity, the iCloud account or the device gate ([DeviceUpgradeAccess](../Sources/AskKeyDevices/Transport/DeviceUpgradeAccess.swift)) may have changed. It makes a coordinator, a schedule and a transport only while this Mac is a member of a library, its identity is open, and the gate is open for the iCloud account of that library. A Mac in no library therefore has no sync transport and makes no request for sync. A flow that founds or joins a library is given the coordinator for its steps before that; the schedule comes once the Mac is a member. When the gate closes, the membership ends, or a reset, a local erase or a quit begins, all three stop at once. The next ones are made only after every call of the old ones has returned.
+
+**One operation at a time.** [SyncCoordinator](../Sources/AskKeyAppKit/Sync/Coordinator.swift) works for one library and has one transport; the process never has more than one `CKSyncEngine`. Its operations (a fetch and what it brings, a batch to send, a statement to append) queue, and each runs in a *turn* of its own. A turn has a *permit* ([SyncPermit](../Sources/AskKeyDevices/Sync/TransportPermits.swift)), which holds until the gate closes, the account changes, or the *binding*, this Mac's record of its membership, ends. An operation writes sync rows only after checking the permit under the gate lock, so an answer that arrives too late changes nothing. Only the reservation of counters needs no permit. [SyncSchedule](../Sources/AskKeyAppKit/Sync/Schedule.swift) decides when to fetch and to send ([Schedule](specs/credential-sync.md#4-sending-counters-heads-and-repair)).
+
+**A change from another Mac** is fetched and *staged*: each page is stored in `sync_inbound` as it came. Then the coordinator follows the chain of statements, reads the heads, and checks each item: that it opens, that the chain admits the Mac that signed it, and that its content is valid. `Vault.applySyncItems` applies what passes, one arrival after another, each in one transaction under a *background* exclusive change of [AgentAccessGate](../Sources/AskKeyVault/AgentAccessGate.swift). An agent operation that starts meanwhile waits up to 10 seconds instead of failing. Afterwards the credential's pending requests, timed allowances and delivered files end, as after a change made here. [Receiving](specs/credential-sync.md#3-receiving) says what is held, set aside or shown as a conflict instead.
+
+**A change on this Mac** leaves an *intent* in the transaction that writes it, whichever path of the Vault that is. After the commit the schedule starts a send cycle: a fetch, then one batch in each turn. A turn builds a signed *version* from the intent and stores it in `sync_outbound`, which clears the intent, and hands it to the transport. The version stays queued until CloudKit confirms it or a fetch brings it back. If CloudKit has a record under that name that this Mac has not seen, that one goes through Receiving first.
+
+**Locks** are taken in this order. A step can leave one out, but never goes back:
+
+1. the coordinator's turn;
+2. the exclusive change of `AgentAccessGate`;
+3. the gate lock, which `Turn.checked` and `SyncPermit.checked` hold, and which device storage and phone approvals take too;
+4. the database.
+
+A local change can hold the exclusive change while it waits for the gate lock, so asking for them the other way round can deadlock. Inside `Turn.checked`, never call what takes the exclusive change: applying, building and confirming versions, and the purge of the Recycle Bin. These take `Turn.permit` and check it themselves. A step of an operation takes the turn as a parameter; asking for another one would wait for itself. Take the next counter outside every lock and transaction, because that may write to the Keychain, and never call `cancelAll()` inside a storage transaction.
+
+**When the App stops halfway**, nothing has to be undone. Each step commits what it finished, and the next launch finds the rest in what is stored:
+
+- Pages that the saved transport state does not cover are delivered again.
+- Staged records stay until their result is committed, and applying one again changes nothing.
+- Intents and versions stay in their tables until they are confirmed.
+- A statement is stored before it is sent, so the next launch settles that one before it signs another.
+- A founding, or the adding of a Mac, goes on from its last stored step, with the person's authentication where the specification asks for it.
+
+What was only in memory, such as the wait after a slow upload, starts over ([Lifetime](specs/credential-sync.md#transport-seam)).

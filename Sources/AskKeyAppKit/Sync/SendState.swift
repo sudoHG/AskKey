@@ -60,8 +60,8 @@ struct SyncSendState {
     var isOutOfSpace: Bool { resting[.storage] != nil }
     /// The first item that could not be built in the last turn.
     var buildFailure: (any Error)?
-    /// The item records to repair that were not handed over yet, as found after the last pass over the items; nil after a new
-    /// one (`Repair.swift`).
+    /// The item records to repair or rewrap that were not handed over yet, as found after the last pass over the items; nil
+    /// after a new one, and when they are to be looked for again (`Repair.swift`).
     var repairs: [SyncQueuedSend]?
     /// What the last read of the whole zone did not name.
     var unnamed: [SyncRecordName] = []
@@ -89,11 +89,12 @@ struct SyncSendState {
     func mayDelete(_ envelope: SyncDigest) -> Bool { resting[.deletion(envelope)] == nil }
 
     /// `queue`, which is by class and size, with the versions that made room after the others of their class and kind, and
-    /// the repairs after both.
+    /// the repairs after both. The rewraps go after all else of their class, uploads too, because a large library sends all
+    /// of its own again.
     func ordered(_ queue: [SyncQueuedSend]) -> [SyncQueuedSend] {
-        func place(_ index: Int) -> (Int, Int, Int, Int) {
-            let send = queue[index]
-            return (send.restricts ? 0 : 1, send.usesAsset ? 1 : 0, send.isRepair ? 2 : yielded.contains(send.digest) ? 1 : 0, index)
+        func place(_ index: Int) -> (Int, Int, Int, Int, Int) {
+            let send = queue[index], isLast = send.isRepair && !send.isRewrap
+            return (send.restricts ? 0 : 1, send.isRewrap ? 1 : 0, send.usesAsset ? 1 : 0, isLast ? 2 : yielded.contains(send.digest) ? 1 : 0, index)
         }
         return queue.indices.sorted { place($0) < place($1) }.map { queue[$0] }
     }

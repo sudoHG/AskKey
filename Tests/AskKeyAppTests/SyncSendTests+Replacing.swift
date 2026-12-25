@@ -108,7 +108,7 @@ extension SyncSendTests {
             server.release(to: "A")
             for _ in 0..<3 {
                 guard let hold = try a.vault.syncHolds().first else { break }
-                try a.vault.decideSyncHold(hold, choice: choice, renameSuffix: { "(from C \($0))" }, using: .allow)
+                try a.vault.decideSyncHold(hold, choice: choice, renameSuffix: { "(from C \($0))" }, using: .accepted)
                 try await a.sync()
             }
             XCTAssertEqual(try a.vault.syncHolds(), [])
@@ -154,7 +154,7 @@ extension SyncSendTests {
                 XCTAssertEqual(try a.setAside, [name.text])
                 let status = try await a.status
                 XCTAssertEqual(status.notSynced.map(\.value), [.awaitsDecision])
-                XCTAssertEqual(try a.vault.ignoreSyncSetAsideRecords(using: .allow), [name.text])
+                XCTAssertEqual(try a.vault.ignoreSyncSetAsideRecords(using: .accepted), [name.text])
                 try await a.send()
                 XCTAssertEqual(try a.setAside, [], "replaced")
                 XCTAssertTrue(try a.isIdle)

@@ -36,7 +36,7 @@ struct SyncStatus: Equatable, Sendable {
     var newerFormatCount: Int
     /// The records that did not open or verify, but for those the person ignored.
     var setAsideCount: Int
-    /// The records that stay staged because the chain may still explain them.
+    /// The records that stay staged because the chain may still explain them, and are not set aside.
     var undecidedCount: Int
     /// The records whose apply has failed so often that nothing waits for them any more, by name.
     var failing: [String]
@@ -48,6 +48,8 @@ struct SyncStatus: Equatable, Sendable {
     var unreadableHeads: [SyncDigest]
     /// The items with a version held here whose row does not open, which the person can decide only once it is held anew.
     var unreadableHolds: [SyncID]
+    /// The departures whose Credentials to Change do not open. The list says so too, also without a library.
+    var unreadableDepartureCount: Int
     /// The Keychain counter mark does not open, so this Mac sends nothing until its identity is reset.
     var isCounterMarkRefused: Bool
     /// The last items could not be applied, or not to their end: the storage failed.
@@ -59,6 +61,11 @@ struct SyncStatus: Equatable, Sendable {
     var repairCount: Int
     /// Those that were damaged again after a repair and its hour: the library does not keep its records.
     var repeatedRepairCount: Int
+    /// The current members, by admission, of which no head shows the newest epoch yet: each may still write under an older one.
+    var membersBehind: Set<SyncDigest>
+    /// How many of the library's item records are still under an older epoch than the newest, so that a Mac which left or was
+    /// removed could read them.
+    var olderEpochCount: Int
     /// How many of the library's credentials and groups CloudKit has, and how many there are: the progress of the upload
     /// after founding.
     var confirmedCount: Int

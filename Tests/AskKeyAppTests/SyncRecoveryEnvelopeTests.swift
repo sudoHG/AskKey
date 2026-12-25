@@ -142,7 +142,7 @@ final class SyncRecoveryEnvelopeTests: SyncRecoveryTestCase {
             if isDamaged {
                 try await b.sync()
                 XCTAssertEqual(deletions(logs[1]), [])
-                try b.vault.ignoreSyncSetAsideRecords(using: .allow)
+                try b.vault.ignoreSyncSetAsideRecords(using: .accepted)
             }
             try await b.sync()
             XCTAssertEqual(saves(logs[1]), [try name(rotate)])
@@ -227,12 +227,15 @@ final class SyncRecoveryEnvelopeTests: SyncRecoveryTestCase {
         let macs = try await library("A", "B"), a = macs[0], person = person(a), flow = try person.begin(person.creation)
         a.transport.failNext(.send, with: .timedOut, after: 1)
         await person.proceed(flow)
+        // No fetch says so, only the read by name before the next try.
+        server.withhold(from: a.name) { $0.hasPrefix("r_") }
         server.deleteRecord(named: try XCTUnwrap(envelopes.first), in: Mac.libraryID)
         await person.proceed(flow)
         XCTAssertEqual(flow.phase, .showing)
         let isThere = try await isInCloud(a), count = try await a.status.repairCount
         XCTAssertEqual(isThere, false)
         XCTAssertEqual(count, 1)
+        server.release(to: a.name)
         await person.confirm(flow)
         try await assertRecovery(macs)
         XCTAssertEqual(envelopes.count, 1)
@@ -275,7 +278,7 @@ final class SyncRecoveryEnvelopeTests: SyncRecoveryTestCase {
             XCTAssertEqual(logs.map(deletions), [[], []])
             // B has nothing to put there.
             for mac in [b, a] {
-                try mac.vault.ignoreSyncSetAsideRecords(using: .allow)
+                try mac.vault.ignoreSyncSetAsideRecords(using: .accepted)
                 try await mac.sync()
             }
             XCTAssertEqual(logs.map(saves), [[try name(rotate)], []])

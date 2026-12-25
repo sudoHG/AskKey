@@ -92,6 +92,15 @@ final class SyncBindingTests: SyncOutboundTestCase {
         XCTAssertEqual(written as? NSDictionary, plist as NSDictionary)
     }
 
+    /// Under any other names, an update would say again what the person dismissed.
+    func testWhatWasDismissedKeepsItsNames() throws {
+        var binding = SyncBindingPayload(libraryID: .random())
+        (binding.dismissed, binding.isEndDismissed, binding.restoredAt) = ([Data([1])], true, 7)
+        let plist: [String: Any] = ["libraryID": binding.libraryID, "dismissed": [Data([1])], "isEndDismissed": true, "restoredAt": 7]
+        XCTAssertEqual(try PropertyListSerialization.propertyList(from: binding.encoded(), format: nil) as? NSDictionary, plist as NSDictionary)
+        XCTAssertEqual(try SyncBindingPayload(encoded: PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)), binding)
+    }
+
     func testABindingThisReaderCannotReadKeepsCaptureOnAndTheSettingOff() throws {
         let library = try makeLibrary(), store = try library.store
         try store.writeSyncTables { try $0.setState(.binding, Data("synthetic".utf8)) }

@@ -34,7 +34,7 @@ extension SyncUnreadableRowTests {
         let (library, macs, _, removed, id) = try await withdrawn("SYNTHETIC-ANEW")
         for isDecided in [false, true] {
             try breakHeld(library, removed)
-            XCTAssertEqual(try library.vault.syncHolds(), [])
+            XCTAssertEqual(try library.vault.syncHolds(), SyncDecisionList(missingCount: 1))
             XCTAssertEqual(try library.vault.syncHeldDigests(), [removed.version.digest])
             try withdraw(library, macs)
             XCTAssertEqual(try receive(library, macs, removed), [.ignored])
@@ -56,7 +56,7 @@ extension SyncUnreadableRowTests {
         XCTAssertEqual(try receive(library, macs, removed), [.held])
         try breakHeld(library, removed)
         try withdraw(library, macs)
-        XCTAssertEqual(try library.vault.syncHolds(), [])
+        XCTAssertEqual(try library.vault.syncHolds(), SyncDecisionList(missingCount: 1))
         XCTAssertEqual(try receive(library, macs, removed), [.held])
         XCTAssertEqual(try library.vault.syncHolds().map(\.digest), [removed.version.digest])
         XCTAssertEqual(try library.vault.syncStoredStatus().unreadableHolds, [])

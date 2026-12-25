@@ -6,8 +6,8 @@ import GRDB
 
 /// What a merge would do with what is here and what the library has (credential-sync spec → Joining and the merge plan →
 /// Plan rules). A commit does exactly this, or nothing if either has changed since. It holds names and no value, and
-/// printing, interpolating or dumping it shows only the counts.
-package struct SyncMergePlan: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+/// printing, interpolating or dumping it shows only the counts. Equal digests give the same plan.
+package struct SyncMergePlan: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     package struct Rename: Equatable, Sendable {
         package let from: String
         package let to: String
@@ -107,6 +107,8 @@ package struct SyncMergePlan: Sendable, CustomStringConvertible, CustomDebugStri
         self.digests = digests
     }
 
+    package static func == (one: Self, other: Self) -> Bool { one.digests == other.digests }
+
     package var description: String {
         "SyncMergePlan(addedHere: \(addedHere), joining: \(joining), same: \(same), renamed: \(renamed.count), "
             + "differing: \(differing.count), recycledHere: \(recycledHere.count), restoredHere: \(restoredHere.count), "
@@ -150,11 +152,12 @@ extension Vault {
 }
 
 extension SyncTables {
-    /// Only the binding that the inventory was made under, while it waits to merge, this Mac's Add is on the chain, and
-    /// nothing freezes it.
+    /// Only the binding that the inventory was made under, while this Mac's Add is on the chain, nothing freezes it, and its
+    /// enrollment waits to merge: a cancel that was first wins.
     func requireMergeable(_ inventory: SyncMergeInventory) throws {
         guard let binding = try binding(), binding.id == inventory.binding, binding.libraryID == inventory.libraryID.rawValue,
-              binding.state == .joining, binding.admission != nil, binding.freeze == nil else { throw SyncMergeError.refused }
+              binding.state == .joining, binding.admission != nil, binding.freeze == nil,
+              try ifReadable({ try enrollment() })??.state == .pendingMerge else { throw SyncMergeError.refused }
     }
 
     /// The local digest: every credential's ID and authentication tag, the permission that a link takes for it, and the

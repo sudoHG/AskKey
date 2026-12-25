@@ -251,7 +251,7 @@ final class SyncStatusTests: SyncCoordinatorTestCase {
         for count in 1...4 {
             try await b.coordinator.refresh()
             status = try await b.coordinator.status
-            XCTAssertEqual([status.newerFormatCount, status.setAsideCount, status.undecidedCount], [2, 1, 1], "pass \(count)")
+            XCTAssertEqual([status.newerFormatCount, status.setAsideCount, status.undecidedCount], [2, 2, 0], "pass \(count)")
             XCTAssertEqual(status.failing, count >= 3 ? [SyncRecordName.item(failing).text] : [], "pass \(count)")
         }
         let coordinator = b.coordinator!, hold = b.transport.holdNext(.fetch), before = status
@@ -262,13 +262,13 @@ final class SyncStatusTests: SyncCoordinatorTestCase {
         await hold.release()
         try await fetch.value
 
-        _ = try b.vault.ignoreSyncSetAsideRecords(using: .allow)
+        _ = try b.vault.ignoreSyncSetAsideRecords(using: .accepted)
         status = try await b.coordinator.status
         XCTAssertEqual(status.setAsideCount, 0, "ignored")
         // Nothing says any more that the person ignored it.
         try b.write(#"UPDATE "sync_set_aside" SET "sealed" = x'00'"#)
         status = try await b.coordinator.status
-        XCTAssertEqual(status.setAsideCount, 1, "damaged")
+        XCTAssertEqual(status.setAsideCount, 2, "damaged")
 
         try b.repair(failing)
         beyond.epoch = 1

@@ -25,7 +25,7 @@ extension SyncSendTests {
         try a.set("SYNTHETIC-hide", .hidden)
         try a.delete("SYNTHETIC-gone")
         try a.create("SYNTHETIC-new", group: "SYNTHETIC-GROUP")
-        try a.vault.createCredentialGroup("SYNTHETIC-EMPTY", using: .allow)
+        try a.vault.createCredentialGroup("SYNTHETIC-EMPTY", using: .accepted)
         a.clock.advance(by: 60)
         return macs
     }

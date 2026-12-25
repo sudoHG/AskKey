@@ -255,12 +255,49 @@ final class SyncMergePlanTests: SyncMergeTestCase {
         try library.store.writeSyncTables { try $0.endBinding(.left) }
         XCTAssertThrowsError(try library.vault.planSyncMerge(inventory)) { XCTAssertEqual($0 as? SyncMergeError, .refused) }
         // Another binding, without this Mac's Add.
-        _ = try library.vault.beginSyncBinding(libraryID: macs.libraryID, userRecordName: "synthetic-account")
+        _ = try library.vault.beginSyncBinding(libraryID: macs.libraryID, userRecordName: "synthetic-account", enrollment: enrollment(macs))
         XCTAssertThrowsError(try library.vault.planSyncMerge(inventory)) { XCTAssertEqual($0 as? SyncMergeError, .refused) }
         XCTAssertThrowsError(try library.vault.planSyncMerge(scan(library, macs, []))) {
             XCTAssertEqual($0 as? SyncMergeError, .refused)
         }
         XCTAssertNil(try library.vault.syncMergeDigests())
+    }
+
+    /// Nor has one whose join the person has cancelled, and the plan before that is gone with it, until the wait goes on.
+    func testACancelledJoinHasNoPlan() async throws {
+        let (library, macs) = try await makeJoining(), vault = library.vault
+        let inventory = try scan(library, macs, []), plan = try vault.planSyncMerge(inventory)
+        XCTAssertEqual(try vault.syncMergeDigests(), plan.digests)
+        try cancel(library)
+        XCTAssertNil(try vault.syncMergeDigests())
+        XCTAssertThrowsError(try vault.planSyncMerge(inventory)) { XCTAssertEqual($0 as? SyncMergeError, .refused) }
+        XCTAssertNil(try vault.syncMergeDigests())
+        let join = try XCTUnwrap(vault.unfinishedSyncJoin())
+        try vault.updateSyncEnrollment(join.enrollment.transcript, from: join.enrollment.state, to: .pendingMerge)
+        XCTAssertNil(try vault.syncMergeDigests())
+        XCTAssertEqual(try vault.planSyncMerge(inventory), plan)
+        // Without an enrollment nobody waits for a merge.
+        try library.store.writeSyncTables { try $0.deleteState(.enrollment) }
+        XCTAssertThrowsError(try vault.planSyncMerge(inventory)) { XCTAssertEqual($0 as? SyncMergeError, .refused) }
+    }
+
+    /// However a join ends, its plan goes with what it read of the library.
+    func testAPlanEndsWithItsJoin() async throws {
+        for (name, end) in [("the library is gone", true), ("this Mac has left", false)] {
+            let (library, macs) = try await makeJoining(), vault = library.vault
+            _ = try plan(library, macs, [])
+            if end {
+                try cancel(library)
+                let join = try XCTUnwrap(vault.unfinishedSyncJoin())
+                // As a plan that was still being made when the person cancelled would leave them.
+                try library.store.writeSyncTables { try $0.setState(.pendingPlan, Data([1])) }
+                try vault.endSyncEnrollment(join.enrollment.transcript, from: join.enrollment.state, libraryIsGone: true)
+            } else {
+                let binding = try XCTUnwrap(vault.syncBinding())
+                try library.store.writeSyncTables { try $0.endJoin(binding, as: .left) }
+            }
+            XCTAssertNil(try library.store.readSyncTables { try $0.state(.pendingPlan) }, name)
+        }
     }
 
     /// A row without its tag fails as any other read of it does.

@@ -53,6 +53,7 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
             XCTAssertEqual(try shown(library), expected, message)
             XCTAssertEqual(try events(library), [], message)
             XCTAssertNil(try library.vault.syncMergeDigests(), message)
+            XCTAssertNil(try library.vault.syncEnrollment(), message)
             XCTAssertEqual(try library.vault.syncAllowRemote(libraryID: macs.libraryID).isOn, allowRemote, message)
 
             // Only what this Mac brings is sent: nothing of a linked one, nor of the copy that was in the Recycle Bin.
@@ -489,6 +490,8 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
         XCTAssertThrowsError(try vault.planSyncMerge(inventory)) { XCTAssertEqual($0 as? SyncMergeError, .refused) }
         try vault.setSyncFreeze(false, libraryID: macs.libraryID)
 
+        try cancel(library)
+        try assertRefused(plan, inventory, "a cancelled join")
         try library.store.writeSyncTables { try $0.endBinding(.left) }
         try assertRefused(plan, inventory, "an ended binding")
         try join(library, macs)
@@ -508,6 +511,7 @@ final class SyncMergeCommitTests: SyncMergeTestCase {
     func testAChangeJustBeforeTheTransactionIsNotCommittedOver() async throws {
         let changes: [(name: String, make: (SyncPermissionLibrary) throws -> Void, isExpected: (Error) -> Bool)] = [
             ("the binding ends", { try $0.store.writeSyncTables { try $0.endBinding(.left) } }, { $0 as? SyncMergeError == .refused }),
+            ("the person cancels", { try self.cancel($0) }, { $0 as? SyncMergeError == .refused }),
             ("the session closes", { $0.vault.endManagementSession() }, { $0 is VaultError }),
             ("a credential goes", { try $0.store.db.write { try $0.execute(sql: "DELETE FROM credentials") } },
              { $0 as? SyncMergeError == .changed }),

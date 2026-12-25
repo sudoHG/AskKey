@@ -123,12 +123,26 @@ struct SyncSignatureAuthorization {
         return SyncSignatureGrant([.leave(.joinCancelled)], in: join.enrollment.libraryID) { clock.now() < consentEnds }
     }
 
-    /// The management session that was open before the prompt and still is after it.
+    /// The consent to a merge, which the Vault asks for itself (`authorizeSyncMerge`). Returns the session that its commit
+    /// needs.
+    func mergeSession() async throws -> UInt64 {
+        try await authenticatedSession(ManagementAuthenticationAction.mergeCredentials.reasonKey, []) {
+            _ = try vault.authorizeSyncMerge(using: $0)
+            return true
+        }
+    }
+
     private func authenticatedSession(_ reason: String, _ arguments: [String]) async throws -> UInt64 {
+        try await authenticatedSession(reason, arguments) { $0.confirm(reason: reason) }
+    }
+
+    /// The management session that was open before the prompt and still is after it.
+    private func authenticatedSession(_ reason: String, _ arguments: [String],
+                                      confirmedBy confirm: (ManagementAuthenticator) throws -> Bool) async throws -> UInt64 {
         guard let session = vault.managementSessionID else { throw VaultError.managementAuthenticationRequired }
         switch await authenticate(reason, arguments) {
         case .authenticated(let authenticator):
-            guard authenticator.confirm(reason: reason), !Task.isCancelled else { throw DeviceIdentityError.authenticationFailed }
+            guard try confirm(authenticator), !Task.isCancelled else { throw DeviceIdentityError.authenticationFailed }
             guard vault.managementSessionID == session else { throw VaultError.managementAuthenticationRequired }
             return session
         case .cancelled: throw DeviceIdentityError.authenticationCancelled

@@ -186,7 +186,7 @@ final class SyncEnrollmentMemberTests: SyncEnrollmentMemberTestCase {
         let (a, b) = try await pair(.founder), names = ["SYNTHETIC-A", "SYNTHETIC-ONE", "SYNTHETIC-TWO", "SYNTHETIC-LARGE"]
         for name in names.dropFirst() {
             let value = name == "SYNTHETIC-LARGE" ? large() : "synthetic-value"
-            _ = try a.mac.vault.createTextCredential(.init(name: name, value: value), using: .allow)
+            _ = try a.mac.vault.createTextCredential(.init(name: name, value: value), using: .accepted)
         }
         let result = try await confirm(a, b)
         try await take(a)
@@ -207,7 +207,7 @@ final class SyncEnrollmentMemberTests: SyncEnrollmentMemberTestCase {
     /// the head only for the first try.
     func testALargeUploadThatTimesOutHoldsNothingUp() async throws {
         let (a, b) = try await pair(.founder), hasTimedOut = Flag()
-        _ = try a.mac.vault.createTextCredential(.init(name: "SYNTHETIC-LARGE", value: large()), using: .allow)
+        _ = try a.mac.vault.createTextCredential(.init(name: "SYNTHETIC-LARGE", value: large()), using: .accepted)
         let result = try await confirm(a, b)
         a.log.onSend { batch in
             guard batch.saves.contains(where: { SyncSealing.usesAsset(sealedCount: $0.body.count) }) else { return nil }
@@ -285,6 +285,20 @@ final class SyncEnrollmentMemberTests: SyncEnrollmentMemberTestCase {
         }
         try await unlocks.value
         await settle(a)
+        a.letGo()
+        await a.enrollment.resume()
+        try await assertItIsAdded(a, b, result)
+        XCTAssertEqual(a.prompts, 1)
+    }
+
+    /// The same for certain: the read and its second try both fail. The enrollment is as it was, with its consent.
+    func testAReadThatFailsTwiceSaysNothing() async throws {
+        let (a, b, result) = try await stopped(stops[4], .member)
+        try a.mac.execute("ALTER TABLE sync_state RENAME TO synthetic")
+        XCTAssertThrowsError(try a.mac.vault.syncEnrollment()) { XCTAssertFalse($0 is SyncStorageError || $0 is VaultError, "\($0)") }
+        await a.sync.onCompare?()
+        try a.mac.execute("ALTER TABLE synthetic RENAME TO sync_state")
+        XCTAssertEqual(a.enrollment.state, .adding("B", waitingFor: .failed(.other)))
         a.letGo()
         await a.enrollment.resume()
         try await assertItIsAdded(a, b, result)

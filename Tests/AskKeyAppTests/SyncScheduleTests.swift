@@ -383,7 +383,7 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
         XCTAssertEqual(try b.credentials, recycled, "a fetch alone purges nothing")
 
         insert(try await a.item(Mac.id("first"), [(a, 2)], "SYNTHETIC-first", "synthetic-restored"))
-        XCTAssertEqual(try b.vault.purgeRecycledTextCredentials(olderThan: b.clock.now(), using: .allow), [])
+        XCTAssertEqual(try b.vault.purgeRecycledTextCredentials(olderThan: b.clock.now(), using: .accepted), [])
         try await until("one is purged") { try b.credentials.count == 1 }
         // The purge's own change is sent at once, and that may have started another read by now.
         XCTAssertGreaterThanOrEqual(reads.count, 3)

@@ -37,7 +37,7 @@ extension SyncRepairTests {
             XCTAssertEqual(status.repairCount, 0, "\(how)")
 
             for mac in [a, b] {
-                try mac.vault.decideSyncHold(try XCTUnwrap(mac.vault.syncHolds().first), choice: .discard, renameSuffix: { "(\($0))" }, using: .allow)
+                try mac.vault.decideSyncHold(try XCTUnwrap(mac.vault.syncHolds().first), choice: .discard, renameSuffix: { "(\($0))" }, using: .accepted)
             }
             try await assertSame([a, b], Self.shown, "\(how)")
         }
@@ -58,7 +58,7 @@ extension SyncRepairTests {
         var status = try await a.status
         XCTAssertEqual(status.repairCount, 0)
 
-        try a.vault.ignoreSyncSetAsideRecords(using: .allow)
+        try a.vault.ignoreSyncSetAsideRecords(using: .accepted)
         status = try await a.status
         XCTAssertEqual(status.repairCount, 1)
         // Another one comes after the fetch that a choice asks for, and nobody has ignored that.
@@ -69,7 +69,7 @@ extension SyncRepairTests {
         XCTAssertEqual(try record(subject.name).body, try refused(2).body)
         try await assertNoRepair(subject, by: macs, "set aside again")
 
-        try a.vault.ignoreSyncSetAsideRecords(using: .allow)
+        try a.vault.ignoreSyncSetAsideRecords(using: .accepted)
         try await a.sync()
         XCTAssertEqual(subject.sends, [2, 0])
         try await assertWhole(subject)
@@ -92,7 +92,7 @@ extension SyncRepairTests {
                 insert(refused)
                 for mac in macs {
                     try await mac.coordinator.refresh()
-                    if ignores { try mac.vault.ignoreSyncSetAsideRecords(using: .allow) }
+                    if ignores { try mac.vault.ignoreSyncSetAsideRecords(using: .accepted) }
                     XCTAssertEqual(try mac.setAside, [subject.name.text], what)
                 }
                 damage(subject, how)
@@ -115,7 +115,7 @@ extension SyncRepairTests {
         refused.body = Data(count: 64)
         insert(refused)
         try await a.sync()
-        try a.vault.ignoreSyncSetAsideRecords(using: .allow)
+        try a.vault.ignoreSyncSetAsideRecords(using: .accepted)
         try a.write(#"UPDATE "sync_set_aside" SET "sealed" = x'00'"#)
         try await a.sync()
         XCTAssertEqual(subject.sends, [0, 0])
@@ -343,11 +343,11 @@ extension SyncRepairTests {
             try await a.coordinator.refresh()
             if let choice {
                 let collision = try XCTUnwrap(a.vault.syncCollisions().first)
-                try a.vault.resolveSyncCollision(itemID: id, digest: collision.digest, choice: choice, renameSuffix: { "(\($0))" }, using: .allow)
+                try a.vault.resolveSyncCollision(itemID: id, digest: collision.digest, choice: choice, renameSuffix: { "(\($0))" }, using: .accepted)
             } else {
                 let credential = try XCTUnwrap(a.vault.listTextCredentials().first)
                 _ = try a.vault.updateTextCredential(id: credential.id, expectedTag: credential.rowTag,
-                                                     .init(name: "SYNTHETIC-OTHER", value: "synthetic-a"), using: .allow)
+                                                     .init(name: "SYNTHETIC-OTHER", value: "synthetic-a"), using: .accepted)
             }
             for _ in 0..<2 { try await a.sync() }
             XCTAssertEqual(try a.vault.syncCollisions().count, 0, what)

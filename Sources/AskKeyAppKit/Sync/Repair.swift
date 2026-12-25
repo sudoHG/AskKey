@@ -7,6 +7,8 @@ import Foundation
 /// applied complete fetch and never on a frozen Mac. They wait for this Mac's own changes of their class and kind, end no
 /// call that runs, and give way to a restriction like any upload.
 ///
+/// The item records to rewrap (`Rewrap.swift`) are found with those to repair, and go the same way.
+///
 /// Every save names the record last seen, so one that changed meanwhile goes through Receiving. Its commits, in order, and
 /// what a stop after each leaves:
 ///
@@ -15,12 +17,13 @@ import Foundation
 /// 2. The handover, which begins the record's hour and keeps the epoch in use. Without an answer it is due again after it.
 /// 3. The answer. If it is lost, the next fetch, or the record that the next repair meets, says the same.
 extension SyncCoordinator {
-    /// The item records to repair now. Only a pass over the items, or the end of an hour, makes more of them, and a fetch
-    /// comes sooner than that, so they are looked for once after each. A change made here since then goes itself, so its
-    /// item's is left out: `own` are those.
+    /// The item records to repair or rewrap now. Only a pass over the items, or the end of an hour, makes more of them, and a
+    /// fetch comes sooner than that, so they are looked for once after each, and after a rewrap that did not get through. A
+    /// change made here since then goes itself, so its item's is left out: `own` are those.
     func itemRepairs(_ pass: SyncChainPass, besides own: [SyncQueuedSend]) throws -> [SyncQueuedSend] {
         let due = try sending.repairs
-            ?? vault.syncRepairs(under: pass.chain.state.newestEpoch, except: itemsElsewhere(pass), at: clock.now()).due
+            ?? vault.syncRepairs(under: pass.chain.state.newestEpoch, except: itemsElsewhere(pass), rewrapping: pass.rewraps(in: vault),
+                                 at: clock.now()).due
         sending.repairs = due
         let changed = Set(own.map(\.itemID))
         return due.filter { !changed.contains($0.itemID) }

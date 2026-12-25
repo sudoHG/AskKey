@@ -15,7 +15,6 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
         XCTAssertNil(join.state, "the pairing's phase says it")
         XCTAssertEqual(join.pairing?.phase, .waitingForChallenge)
         try await confirm()
-        XCTAssertEqual(join.state?.memberName, "A")
         XCTAssertEqual(b.script.authenticationReasons, ["join a synced library"])
         XCTAssertEqual(submissions.count, 1)
         XCTAssertNil(b.devices.syncPairing, "the sheet can close")
@@ -31,7 +30,7 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
         enrollment.memberSide.finish()
         let scans = scans, add = try await add()
         try await pass(5 * 60)
-        try assertItIs(.found)
+        try assertItIsPlanned()
         XCTAssertEqual(try b.mac.admission, add.digest)
         XCTAssertEqual(self.scans, scans + 1)
         XCTAssertEqual(b.log.count(.made), 1, "one coordinator for every step")
@@ -39,7 +38,7 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
         XCTAssertEqual(b.script.authenticationReasons.count, 1)
         // It waits for the merge, and reads nothing while nothing changes.
         try await pass(Self.day)
-        try assertItIs(.found)
+        try assertItIsPlanned()
         XCTAssertEqual(self.scans, scans + 1)
         let isListed = try await isListed(add)
         XCTAssertTrue(isListed)
@@ -185,7 +184,7 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
         XCTAssertEqual(submissions, [])
     }
 
-    func execute(_ sql: String) throws { try b.mac.vault.store.db.write { try $0.execute(sql: sql) } }
+    func execute(_ sql: String) throws { try b.mac.execute(sql) }
 
     // MARK: Sending it
 
@@ -255,7 +254,7 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
                 XCTAssertEqual(verified?.transcript, enrolled.transcript, name)
                 try await add()
                 try await pass(5 * 60)
-                try assertItIs(.found, nil, name)
+                try assertItIsPlanned(nil, name)
             }
         }
     }
@@ -280,7 +279,7 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
             if comesLate {
                 try await add()
                 try await pass(5 * 60)
-                try assertItIs(.found)
+                try assertItIsPlanned()
             } else {
                 try await passToDeadline(5 * 60)
                 try await assertItEnded(.notAdded)
@@ -313,7 +312,7 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
         // The Add came although B thinks that nobody has its confirmation.
         try await add()
         try await pass(5 * 60)
-        try assertItIs(.found)
+        try assertItIsPlanned()
     }
 
     // MARK: The other Mac cancels
@@ -352,12 +351,12 @@ final class SyncEnrollmentJoinTests: SyncJoinTestCase {
         join.isWatched = true
         try await add()
         try await pass(10)
-        try assertItIs(.found)
+        try assertItIsPlanned()
         XCTAssertNotNil(join.session)
         await enrollment.memberSide.cancel()
         try await pass(10)
         XCTAssertNil(join.session, "B has heard it")
-        try assertItIs(.found)
+        try assertItIsPlanned()
     }
 
     /// The inbox is fetched for it only as long as the session lasts.

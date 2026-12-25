@@ -32,11 +32,12 @@ final class SyncRepairTests: SyncCoordinatorTestCase {
 
     static let shown = ["\(one) = synthetic-second, ask"]
 
-    /// Their fetches leave out what they save themselves, as CKSyncEngine's do.
+    /// Their fetches leave out what they save themselves, as CKSyncEngine's do. One more member never comes back, so nobody
+    /// retires the first epoch (`SyncRetirementTests`), and what the server returns under it still opens.
     func subject(_ names: String..., value: String = "synthetic-second") async throws -> Subject {
-        let macs = switch names.count {
-        case 2: try await library(names[0], names[1])
-        default: try await library(names[0], names[1], names[2])
+        let macs: [Mac] = switch names.count {
+        case 2: try await library(names[0], names[1], "Away").dropLast()
+        default: try await library(names[0], names[1], names[2], "Away").dropLast()
         }
         for mac in macs { mac.leavesOutOwnSaves = true }
         let a = macs[0], id = try a.create(Self.one)
@@ -145,7 +146,7 @@ final class SyncRepairTests: SyncCoordinatorTestCase {
         }
 
         for name in ["KEPT", "GONE", "BOTH"] { try a.create("SYNTHETIC-\(name)") }
-        try a.vault.createCredentialGroup("SYNTHETIC-GROUP", using: .allow)
+        try a.vault.createCredentialGroup("SYNTHETIC-GROUP", using: .accepted)
         try await assertSame(macs)
         note()
         try a.change("SYNTHETIC-KEPT", to: "synthetic-second")

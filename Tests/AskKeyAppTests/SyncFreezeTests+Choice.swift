@@ -16,19 +16,6 @@ extension SyncFreezeTests {
         let ofA: SyncStatement, ofB: SyncStatement
     }
 
-    /// Both statements reach the server though each names the same predecessor, `second` first. Each Mac follows its own.
-    func fork(_ mac: Mac, _ first: @escaping @MainActor () async throws -> SyncStatement,
-              _ second: () async throws -> SyncStatement) async throws -> (SyncStatement, SyncStatement) {
-        server.ignoresChangeTags = true
-        defer { server.ignoresChangeTags = false }
-        let hold = mac.transport.holdNext(.send, at: .request)
-        let task = Task { try await first() }
-        await hold.reached()
-        let other = try await second()
-        await hold.release()
-        return (try await task.value, other)
-    }
-
     func forked(refreshing: Bool = true) async throws -> Fork {
         let macs = try await library("A", "B", "C"), a = macs[0], b = macs[1], d = try mac("D"), e = try mac("E")
         insert(try await a.item(Mac.id("item"), [(a, 1)], "SYNTHETIC-ONE", permission: .allowed))
@@ -54,7 +41,7 @@ extension SyncFreezeTests {
     /// The person chooses this branch, and then the schedule fetches (`SyncSchedule.localChange`), which brings the Rotate.
     /// Its failure is none of the choice.
     func choose(_ statement: SyncStatement, on mac: Mac, fetches: Bool = true) async throws {
-        try await mac.coordinator.choose(try await branch(statement, on: mac), using: .allow)
+        try await mac.coordinator.choose(try await branch(statement, on: mac), using: .accepted)
         if fetches { try? await mac.coordinator.refresh() }
     }
 
@@ -241,10 +228,10 @@ extension SyncFreezeTests {
     /// The choice asks nobody and is done once it has applied. The Rotate comes with the next fetch. What the append itself
     /// reads first counts too, when it brings a head that shows more.
     func testTheRotateIsNoPartOfTheChoice() async throws {
-        let fork = try await forked(), (a, c) = (fork.a, fork.c), reads = Reasons(), server = server
+        let fork = try await forked(), (a, c) = (fork.a, fork.c), reads = SyncReasons(), server = server
         let head = try await a.head(at: 9, digest: Mac.digest("other"))
         try await c.relaunch { SyncObservedReads(base: $0, starting: { _ in
-            _ = reads.append("read")
+            reads.append("read")
             if reads.values.count == 3 { server.insert(head, in: Mac.libraryID) }
         }) }
         try await c.coordinator.refresh()
@@ -267,10 +254,10 @@ extension SyncFreezeTests {
     func testAFailedRotateDoesNotHideTheItems() async throws {
         for failsItems in [true, false] {
             try await startOver()
-            let fork = try await forked(), c = fork.c, reads = Reasons()
+            let fork = try await forked(), c = fork.c, reads = SyncReasons()
             try await choose(fork.ofA, on: c, fetches: false)
             try await c.relaunch { base in
-                SyncObservedReads(base: base, starting: { _ in _ = reads.append("read") }, then: { _ = reads.append("then") })
+                SyncObservedReads(base: base, starting: { _ in reads.append("read") }, then: { reads.append("then") })
             }
             // After the first read, the chain is the last thing that is stored.
             let stop = SyncCommitObserver()
@@ -301,8 +288,8 @@ extension SyncFreezeTests {
                 insert(bare)
             }
             let (ofA, _) = try await fork(a, { try await a.add(d) }, { try await b.add(e) })
-            let reads = Reasons()
-            try await c.relaunch { SyncObservedReads(base: $0, starting: { _ in _ = reads.append("read") }) }
+            let reads = SyncReasons()
+            try await c.relaunch { SyncObservedReads(base: $0, starting: { _ in reads.append("read") }) }
             try await c.coordinator.refresh()
             c.transport.failNext(.fetch, with: .other)
             await assertThrows(SyncTransportError.other) { try await c.coordinator.refresh() }
@@ -384,7 +371,7 @@ extension SyncFreezeTests {
         try await assertFreeze(.fork, on: c)
         let shown = try await branch(removal, on: c)
         XCTAssertFalse(shown.members.contains { $0.digest == own })
-        try await c.coordinator.choose(shown, using: .allow)
+        try await c.coordinator.choose(shown, using: .accepted)
         let ended = try await c.pass.update.ended, count = statementCount
         XCTAssertEqual(ended, .removed)
         XCTAssertEqual(try c.vault.syncBinding()?.state, .removed)
@@ -515,23 +502,23 @@ extension SyncFreezeTests {
         let fork = try await forked(), c = fork.c, shown = try await branch(fork.ofA, on: c)
         await assertThrows(VaultError.managementAuthenticationRequired) { try await c.coordinator.choose(shown, using: .deny) }
         c.vault.endManagementSession()
-        await assertThrows(VaultError.managementAuthenticationRequired) { try await c.coordinator.choose(shown, using: .allow) }
-        try c.vault.beginManagementSession(using: .allow)
+        await assertThrows(VaultError.managementAuthenticationRequired) { try await c.coordinator.choose(shown, using: .accepted) }
+        try c.vault.beginManagementSession(using: .accepted)
 
         let hold = c.transport.holdNext(.fetch)
         let refresh = Task { try await c.coordinator.refresh() }
         await hold.reached()
-        let choice = Task { try await c.coordinator.choose(shown, using: .allow) }
+        let choice = Task { try await c.coordinator.choose(shown, using: .accepted) }
         while await c.coordinator.waiting.isEmpty { await Task.yield() }
         c.vault.endManagementSession()
-        try c.vault.beginManagementSession(using: .allow)
+        try c.vault.beginManagementSession(using: .accepted)
         await hold.release()
         try await refresh.value
         await assertThrows(VaultError.managementAuthenticationRequired) { try await choice.value }
         try await assertFreeze(.fork, on: c)
         XCTAssertNil(try c.vault.syncBinding()?.chosen)
-        let reasons = Reasons()
-        try await c.coordinator.choose(shown, using: ManagementAuthenticator { reasons.append($0) })
+        let reasons = SyncReasons()
+        try await c.coordinator.choose(shown, using: reasons.authenticator)
         XCTAssertEqual(reasons.values, [SyncChoiceCopy.reason])
         try await assertFreeze(nil, on: c)
     }
@@ -544,7 +531,7 @@ extension SyncFreezeTests {
         let hold = c.transport.holdNext(.fetch)
         let fetch = Task { try await coordinator.refresh() }
         await hold.reached()
-        try await coordinator.choose(shown, using: .allow)
+        try await coordinator.choose(shown, using: .accepted)
         try await assertFreeze(nil, on: c)
         await assertThrows(SyncTransportError.cancelled) { try await fetch.value }
     }
@@ -570,15 +557,5 @@ extension SyncFreezeTests {
             XCTAssertTrue(binding.chosen != nil || binding.freeze == .fork, message)
             XCTAssertEqual(try c.credentials.contains { $0.hasSuffix("allowed") }, binding.freeze == nil, message)
         }
-    }
-}
-
-private final class Reasons: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [String] = []
-    var values: [String] { lock.withLock { stored } }
-    func append(_ reason: String) -> Bool {
-        lock.withLock { stored.append(reason) }
-        return true
     }
 }

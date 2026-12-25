@@ -375,7 +375,7 @@ extension SyncSendTests {
         XCTAssertTrue(try a.isIdle)
         XCTAssertEqual(try record(name), stands)
         XCTAssertEqual(log.headCount, 0)
-        XCTAssertEqual(try a.vault.ignoreSyncSetAsideRecords(using: .allow), [name.text])
+        XCTAssertEqual(try a.vault.ignoreSyncSetAsideRecords(using: .accepted), [name.text])
         try await a.send()
         XCTAssertEqual(log.headCount, 1)
         XCTAssertEqual(try a.setAside, [])

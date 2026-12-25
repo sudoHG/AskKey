@@ -11,6 +11,7 @@ enum ManagementAuthenticationAction: CaseIterable {
     case exportBackup, importBackup, pairDevice, addSyncMac, mergeCredentials
     case joinSync, cancelSyncJoin
     case createRecoveryKey, replaceRecoveryKey, removeRecoveryKey
+    case resolveSyncConflict, ignoreSyncRecords, chooseMacList, useSyncedAllow
 
     var reasonKey: String {
         switch self {
@@ -39,6 +40,10 @@ enum ManagementAuthenticationAction: CaseIterable {
         case .createRecoveryKey: "create a recovery key"
         case .replaceRecoveryKey: "replace the recovery key"
         case .removeRecoveryKey: "remove the recovery key"
+        case .resolveSyncConflict: SyncResolutionCopy.resolveReason
+        case .ignoreSyncRecords: SyncSetAsideCopy.ignoreReason
+        case .chooseMacList: SyncChoiceCopy.reason
+        case .useSyncedAllow: SyncPermissionCopy.turnOnReason
         }
     }
 

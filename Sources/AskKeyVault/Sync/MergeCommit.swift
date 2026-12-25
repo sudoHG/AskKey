@@ -106,7 +106,7 @@ private struct SyncMergeTransaction {
                                                       allowRemote: environment.allowRemote)
             if change.changed { changed.insert(addition.credentialID) }
         }
-        try tables.deleteState(.pendingPlan)
+        for key in [SyncStateKey.pendingPlan, .enrollment] { try tables.deleteState(key) }
     }
 
     // MARK: This Mac's credentials

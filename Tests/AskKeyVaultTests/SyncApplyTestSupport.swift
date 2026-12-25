@@ -88,6 +88,13 @@ final class SyncApplyMacs {
         return head
     }
 
+    /// `signer` rotates, which settles every pending Leave.
+    func rotate(by signer: String) async throws {
+        let state = try state
+        try await sign(.rotate(leaves: state.pendingLeaves, newEpoch: state.newestEpoch + 1, departed: [], recoveryKey: .keep),
+                       by: signer, envelopes: state.members.map(\.digest))
+    }
+
     /// A version `writer` signs under its admission, with the counters each named Mac holds, and those of `others`,
     /// device IDs of no Mac here. Nil content is a tombstone.
     func item(_ writer: String, _ itemID: SyncID, _ counters: [String: UInt64], kind: SyncItemKind = .credential,

@@ -214,6 +214,8 @@ extension SyncTables {
               enrollment.state == state else { throw SyncEnrollmentChanged() }
         guard let next else { return try end(enrollment, of: binding, libraryIsGone: libraryIsGone) }
         if next == .pendingMerge, binding.admission == nil { throw SyncEnrollmentChanged() }
+        // A plan ends with the wait for its merge. If that goes on after all, the library is read anew.
+        if case .cancelled = next { try deleteState(.pendingPlan) }
         enrollment.state = next
         try save(enrollment, for: binding)
     }
