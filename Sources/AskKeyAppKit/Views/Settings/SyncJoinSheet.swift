@@ -78,7 +78,12 @@ struct SyncJoinSheet: View {
     @ViewBuilder
     private func button(_ button: SyncSheetPresentation.Button, isBusy: Bool) -> some View {
         switch button {
-        case .cancel: SyncSheetButton(title: "Cancel", identifier: "cancel", role: .cancel, action: actions.cancel)
+        case .cancel:
+            SyncSheetButton(title: "Cancel", identifier: "cancel", role: .cancel) {
+                // The camera doesn't wait until the sheet is closed.
+                scanner.end()
+                actions.cancel()
+            }
         case .close: SyncSheetButton(title: "Close", identifier: "close", role: .cancel, action: actions.close)
         case .done: SyncSheetButton(title: "Done", identifier: "done", role: .primary, action: actions.close)
         case .open:

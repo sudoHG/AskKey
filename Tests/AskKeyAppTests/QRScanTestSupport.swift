@@ -13,6 +13,8 @@ final class QRScanTestCamera: QRScanCamera {
     private let allowed: QRScanPermission
     private let opens: Bool
     private let picture: NSImage?
+    /// Another view than the drawn picture's.
+    var view: NSView?
     private(set) var calls: [String] = []
     private var scans: [(onFrame: @Sendable (CVPixelBuffer) -> Void, onFailure: @MainActor @Sendable () -> Void)] = []
     private var question: CheckedContinuation<Bool, Never>?
@@ -51,14 +53,15 @@ final class QRScanTestCamera: QRScanCamera {
 
     func makePicture() -> NSView {
         calls.append("makePicture")
-        return Picture(image: picture)
+        return view ?? Picture(image: picture)
     }
 
     // MARK: What a test makes it do
 
-    /// Until the scanner has asked.
+    /// Until the scanner has asked, for five seconds at most.
     func waitForQuestion() async {
-        while question == nil { await Task.yield() }
+        for _ in 0..<500 where question == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(question != nil, "the scanner did not ask")
     }
 
     func answer(_ isAllowed: Bool) async {
@@ -111,22 +114,35 @@ final class QRScanTestCamera: QRScanCamera {
 }
 
 enum QRScanFrames {
+    /// CI has no GPU to rely on.
+    private static let context = CIContext(options: [.useSoftwareRenderer: true])
+
+    static func qrCode(_ message: Data) -> CIImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        (filter.message, filter.correctionLevel) = (message, "M")
+        return filter.outputImage
+    }
+
+    static func aztecCode(_ message: Data) -> CIImage? {
+        let filter = CIFilter.aztecCodeGenerator()
+        filter.message = message
+        return filter.outputImage
+    }
+
     /// Frames of a camera, 1920 × 1080 pixels, with codes of 4 pixels per module that are slightly turned.
-    static func frame(_ codes: [Data]) throws -> CVPixelBuffer {
+    static func frame(_ messages: [Data], drawnBy draw: (Data) -> CIImage? = QRScanFrames.qrCode) throws -> CVPixelBuffer {
         let area = CGRect(x: 0, y: 0, width: 1920, height: 1080)
         var image = CIImage(color: CIColor(red: 0.55, green: 0.5, blue: 0.45)).cropped(to: area)
-        for (index, code) in codes.enumerated() {
-            let filter = CIFilter.qrCodeGenerator()
-            (filter.message, filter.correctionLevel) = (code, "M")
+        for (index, message) in messages.enumerated() {
             let place = CGAffineTransform(scaleX: 4, y: 4).rotated(by: index.isMultiple(of: 2) ? 0.06 : -0.09)
                 .concatenating(CGAffineTransform(translationX: 260 + 640 * CGFloat(index), y: 420))
-            image = try XCTUnwrap(filter.outputImage).samplingNearest().transformed(by: place).composited(over: image)
+            image = try XCTUnwrap(draw(message)).samplingNearest().transformed(by: place).composited(over: image)
         }
         var buffer: CVPixelBuffer?
         CVPixelBufferCreate(nil, 1920, 1080, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                             [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
         let frame = try XCTUnwrap(buffer)
-        CIContext().render(image, to: frame)
+        context.render(image, to: frame)
         return frame
     }
 
@@ -135,6 +151,15 @@ enum QRScanFrames {
     static let webAddress = "https://example.com/pair"
     static let link = SyncScreenStates.link(expiresAt: Date().addingTimeInterval(299)).text
     static let expiredLink = SyncScreenStates.link(expiresAt: SyncScreenStates.synced.addingTimeInterval(-86_400)).text
+
+    /// As long as a sync link, for a purpose that nothing has yet.
+    static var otherPurposeLink: String {
+        get throws {
+            var bytes = try SyncEnrollmentLink(text: link).bytes
+            bytes[PairingQRPayload.byteCount] = SyncEnrollmentLink.purpose + 1
+            return PairingQRPayload.prefix + Base64URL.encode(bytes)
+        }
+    }
 
     /// The code that pairs an iPhone.
     static var phoneLink: String {
@@ -165,6 +190,7 @@ final class QRScanTestSheet {
     let window: QRScanTestWindow
     let view: NSHostingView<SyncJoinSheet>
     private(set) var opened: [String] = []
+    private(set) var cancels = 0
 
     init(_ stage: SyncJoinValues.Stage = .link(nil), camera: QRScanTestCamera, link: String = "",
          appearance: NSAppearance.Name = .aqua) {
@@ -181,9 +207,13 @@ final class QRScanTestSheet {
 
     /// Other values for the same sheet. What it keeps itself, the link too, stays.
     func show(_ stage: SyncJoinValues.Stage, link: String = "") {
-        view.rootView = SyncJoinSheet(values: SyncScreenStates.join(stage), actions: .opening { [weak self] in self?.opened.append($0) },
-                                      camera: camera, link: link)
+        view.rootView = SyncJoinSheet(values: SyncScreenStates.join(stage), actions: actions, camera: camera, link: link)
         settle()
+    }
+
+    private var actions: SyncJoinActions {
+        SyncJoinActions(open: { [weak self] in self?.opened.append($0) }, enter: { _ in }, confirm: {}, setAllowRemote: { _ in },
+                        merge: {}, cancel: { [weak self] in self?.cancels += 1 }, close: {})
     }
 
     func settle() {
@@ -224,11 +254,5 @@ final class QRScanTestSheet {
                 (SyncSettingsRenderTests.accessibility(element, "Identifier") as? String).map { ($0, element) }
             }) { first, _ in first })
         }
-    }
-}
-
-extension SyncJoinActions {
-    static func opening(_ open: @escaping (String) -> Void) -> Self {
-        Self(open: open, enter: { _ in }, confirm: {}, setAllowRemote: { _ in }, merge: {}, cancel: {}, close: {})
     }
 }

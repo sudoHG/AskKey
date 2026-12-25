@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import XCTest
 @testable import AskKeyAppKit
@@ -170,16 +171,25 @@ final class QRScanTests: AskKeyAppTestCase {
     }
 
     func testALateAnswerCountsForNothing() async throws {
-        for isAllowed in [true, false] {
-            let camera = QRScanTestCamera(.notAsked), scanner = scanner(camera)
-            begin(scanner)
-            await camera.waitForQuestion()
-            scanner.end()
-            XCTAssertTrue(scanner.canBegin)
-            await camera.answer(isAllowed)
-            XCTAssertFalse(scanner.isScanning)
-            XCTAssertEqual([camera.starts, camera.stops, log.count], [0, 0, 0])
+        let ends: [(QRScanner) -> Void] = [{ $0.end() }, { $0.linkWasOpened() }]
+        for end in ends {
+            for isAllowed in [true, false] {
+                let camera = QRScanTestCamera(.notAsked), scanner = scanner(camera)
+                begin(scanner)
+                await camera.waitForQuestion()
+                end(scanner)
+                XCTAssertTrue(scanner.canBegin)
+                await camera.answer(isAllowed)
+                XCTAssertFalse(scanner.isScanning)
+                XCTAssertEqual([camera.starts, camera.stops, log.count], [0, 0, 0])
+            }
         }
+        // The sheet is gone before the App has asked.
+        let unasked = QRScanTestCamera(.notAsked), closed = scanner(unasked)
+        begin(closed)
+        closed.end()
+        await QRScanTestCamera.settle()
+        XCTAssertEqual(unasked.calls.count { $0 == "ask" }, 0)
         // The sheet is gone while the App comes back.
         let camera = QRScanTestCamera(.notAsked), scanner = scanner(camera, isActive: { false }, retryDelays: [0.2])
         begin(scanner)
@@ -235,13 +245,14 @@ final class QRScanTests: AskKeyAppTestCase {
         where file.pathExtension == "swift" {
             let text = try String(contentsOf: file, encoding: .utf8)
             if text.contains("import AVFoundation") { importing.append(file.lastPathComponent) }
-            guard file.lastPathComponent.hasPrefix("QRScan") else { continue }
+            // The Join sheet takes the link.
+            guard file.lastPathComponent.hasPrefix("QRScan") || file.lastPathComponent == "SyncJoinSheet.swift" else { continue }
             scanner += 1
-            XCTAssertNil(text.range(of: #"\b(print|debugPrint|dump|NSLog|os_log|Logger|UserDefaults|write)\b\("#, options: .regularExpression),
-                         file.lastPathComponent)
+            let words = #"\b(print|debugPrint|dump|NSLog|os_log|Logger|OSLog|UserDefaults|NSPasteboard|FileManager)\b|import os\b"#
+            XCTAssertNil(text.range(of: words, options: .regularExpression), file.lastPathComponent)
         }
         XCTAssertEqual(importing, ["QRScanMacCamera.swift"])
-        XCTAssertEqual(scanner, 5)
+        XCTAssertEqual(scanner, 6)
     }
 
     // MARK: The sheet
@@ -284,6 +295,10 @@ final class QRScanTests: AskKeyAppTestCase {
 
     func testTheCameraStopsWithTheSheetItsStepAndItsWindow() {
         let ends: [(String, (QRScanTestSheet) -> Void)] = [
+            ("Cancel, and the sheet is still there", { sheet in
+                sheet.press("sync-cancel")
+                XCTAssertEqual(sheet.cancels, 1)
+            }),
             ("the sheet is closed", { $0.close() }),
             ("the App shows another step", { $0.show(.refused(.device(.managementRequired))) }),
             ("the window is hidden, minimized or covered", { $0.window.isSeen = false }),
@@ -315,6 +330,35 @@ final class QRScanTests: AskKeyAppTestCase {
         asking.settle()
         XCTAssertEqual(asking.isEnabled("sync-scan"), true)
         XCTAssertEqual(asking.camera.starts, 0)
+        // Continue ends the question, also when the sheet stays on this step.
+        asking.press("sync-scan")
+        await asking.camera.waitForQuestion()
+        asking.press("sync-continue")
+        XCTAssertEqual(asking.opened, ["typed before"])
+        XCTAssertEqual(asking.isEnabled("sync-scan"), true)
+        await asking.camera.answer(false)
+    }
+
+    /// The layer that shows the Mac's own camera, here without one, laid out by SwiftUI as in the sheet.
+    func testTheCamerasLayerIsAsLargeAsThePicture() throws {
+        let camera = QRScanTestCamera(), scanner = scanner(camera)
+        let layer = AVCaptureVideoPreviewLayer(sessionWithNoConnection: AVCaptureSession())
+        let picture = QRScanMacCamera.view(showing: layer)
+        camera.view = picture
+        let window = QRScanTestWindow(contentRect: CGRect(x: 0, y: 0, width: 512, height: 400), styleMask: .borderless,
+                                      backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: QRScanStep(scanner: scanner) { Text(verbatim: "Field") })
+        window.settle()
+        begin(scanner)
+        for width: CGFloat in [512, 320, 640] {
+            window.setContentSize(CGSize(width: width, height: 400))
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.settle()
+            XCTAssertEqual(picture.bounds.size, CGSize(width: width, height: width * 9 / 16))
+            XCTAssertTrue(picture.layer === layer)
+            XCTAssertEqual(layer.bounds, picture.bounds)
+        }
     }
 
     /// The App does not come to the front for a sheet that is gone.

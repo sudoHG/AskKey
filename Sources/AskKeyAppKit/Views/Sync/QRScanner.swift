@@ -70,8 +70,12 @@ final class QRScanner {
         }
     }
 
-    /// **Continue**: from now on the sheet's own line counts again.
-    func linkWasOpened() { line = .sheet }
+    /// **Continue**: from now on the sheet's own line counts again. The prompt may still be open, and its answer opens no
+    /// scanner over that line.
+    func linkWasOpened() {
+        end()
+        line = .sheet
+    }
 
     /// Shows the field again as it was. It may be called more than once.
     func end() {
@@ -94,6 +98,8 @@ final class QRScanner {
         step = .asking
         let scan = ended
         Task {
+            // The sheet may be gone by now.
+            guard scan == ended else { return }
             let isAllowed = await camera.askForPermission()
             guard scan == ended else { return }
             guard isAllowed else { return end() }

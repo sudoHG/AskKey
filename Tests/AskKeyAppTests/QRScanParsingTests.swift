@@ -22,11 +22,17 @@ final class QRScanParsingTests: AskKeyAppTestCase {
         XCTAssertEqual(QRScanReader.read(try QRScanFrames.frame(try QRScanFrames.phoneLink)), .other)
         XCTAssertEqual(QRScanReader.read(try QRScanFrames.frame(QRScanFrames.webAddress)), .other)
         XCTAssertEqual(QRScanReader.read(try QRScanFrames.frame(QRScanFrames.webAddress, try QRScanFrames.phoneLink)), .other)
+        let otherPurpose = try QRScanFrames.otherPurposeLink
+        XCTAssertEqual(otherPurpose.count, SyncEnrollmentLink.textLength)
+        XCTAssertEqual(QRScanReader.read(try QRScanFrames.frame(otherPurpose)), .other)
+        XCTAssertEqual(QRScanReader.read(try QRScanFrames.frame(otherPurpose, QRScanFrames.link)), .link(QRScanFrames.link))
         // No text at all.
         XCTAssertEqual(QRScanReader.read(try QRScanFrames.frame([Data([0xFF, 0xFE, 0x00, 0x81, 0x92, 0xC3, 0x28])])), .other)
     }
 
     func testAFrameWithoutACodeGivesNothing() throws {
         XCTAssertEqual(QRScanReader.read(try QRScanFrames.frame([])), .nothing)
+        // Only QR codes count.
+        XCTAssertEqual(QRScanReader.read(try QRScanFrames.frame([Data(QRScanFrames.link.utf8)], drawnBy: QRScanFrames.aztecCode)), .nothing)
     }
 }

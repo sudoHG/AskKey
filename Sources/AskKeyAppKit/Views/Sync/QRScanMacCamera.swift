@@ -1,14 +1,15 @@
 import AppKit
 import AVFoundation
 
-/// The Mac's default camera. No other file imports AVFoundation.
+/// The camera that the Mac itself prefers. No other file imports AVFoundation.
 @MainActor
 final class QRScanMacCamera: QRScanCamera {
-    /// Opening and closing a camera block, and a stop has to come after the start before it.
     private let queue = DispatchQueue(label: "com.sudohg.askkey.camera", qos: .userInitiated)
     private var capture: Capture?
 
-    var isPresent: Bool { AVCaptureDevice.default(for: .video) != nil }
+    deinit { capture?.stop() }
+
+    var isPresent: Bool { Capture.camera != nil }
 
     var permission: QRScanPermission {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -23,27 +24,39 @@ final class QRScanMacCamera: QRScanCamera {
     func askForPermission() async -> Bool { await AVCaptureDevice.requestAccess(for: .video) }
 
     func start(onFrame: @escaping @Sendable (CVPixelBuffer) -> Void, onFailure: @escaping @MainActor @Sendable () -> Void) {
-        let capture = Capture(onFrame: onFrame, onFailure: onFailure)
+        stop()
+        let capture = Capture(queue: queue, onFrame: onFrame, onFailure: onFailure)
         self.capture = capture
-        queue.async { capture.start() }
+        capture.start()
     }
 
     func stop() {
-        guard let capture else { return }
-        self.capture = nil
-        queue.async { capture.stop() }
+        capture?.stop()
+        capture = nil
     }
 
-    func makePicture() -> NSView {
+    func makePicture() -> NSView { Self.view(showing: capture?.picture) }
+
+    /// The layer is the view's own, so it is as large as the view.
+    static func view(showing picture: CALayer?) -> NSView {
         let view = NSView()
-        view.layer = capture?.picture
+        view.layer = picture
         view.wantsLayer = true
         return view
     }
 
-    /// One scan's session. Only the camera's queue changes it.
+    /// One scan's session. Opening and closing a camera block, so only `queue` does either, in the order of the calls.
     private final class Capture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+        /// None while it is suspended, as the built-in one is when the lid is closed.
+        static var camera: AVCaptureDevice? {
+            let camera = AVCaptureDevice.systemPreferredCamera ?? .default(for: .video)
+            return camera?.isSuspended == false ? camera : nil
+        }
+
         let picture: AVCaptureVideoPreviewLayer
+        private let queue: DispatchQueue
+        private let lock = NSLock()
+        private var wasStopped = false
         private let session = AVCaptureSession()
         private let output = AVCaptureVideoDataOutput()
         /// Lets go of a frame as soon as it was read.
@@ -52,25 +65,39 @@ final class QRScanMacCamera: QRScanCamera {
         private let onFrame: @Sendable (CVPixelBuffer) -> Void
         private let onFailure: @MainActor @Sendable () -> Void
 
-        init(onFrame: @escaping @Sendable (CVPixelBuffer) -> Void, onFailure: @escaping @MainActor @Sendable () -> Void) {
-            (self.onFrame, self.onFailure) = (onFrame, onFailure)
+        init(queue: DispatchQueue, onFrame: @escaping @Sendable (CVPixelBuffer) -> Void,
+             onFailure: @escaping @MainActor @Sendable () -> Void) {
+            (self.queue, self.onFrame, self.onFailure) = (queue, onFrame, onFailure)
             picture = AVCaptureVideoPreviewLayer(sessionWithNoConnection: session)
             picture.videoGravity = .resizeAspectFill
         }
 
-        func start() {
-            guard let camera = AVCaptureDevice.default(for: .video), let input = try? AVCaptureDeviceInput(device: camera),
-                  connect(input) else { return fail() }
+        func start() { queue.async { self.open() } }
+
+        /// A camera that is not open yet stays closed.
+        func stop() {
+            lock.withLock { wasStopped = true }
+            queue.async { self.close() }
+        }
+
+        private var isStopped: Bool { lock.withLock { wasStopped } }
+
+        private func open() {
+            guard !isStopped else { return }
+            guard let camera = Self.camera, let input = try? AVCaptureDeviceInput(device: camera), connect(input) else {
+                return fail()
+            }
             // A session also stops by itself, for example when the Mac goes to sleep.
             let center = NotificationCenter.default
-            center.addObserver(self, selector: #selector(fail), name: AVCaptureSession.runtimeErrorNotification, object: session)
-            center.addObserver(self, selector: #selector(fail), name: AVCaptureSession.didStopRunningNotification, object: session)
-            center.addObserver(self, selector: #selector(fail), name: AVCaptureDevice.wasDisconnectedNotification, object: camera)
+            center.addObserver(self, selector: #selector(ended), name: AVCaptureSession.runtimeErrorNotification, object: session)
+            center.addObserver(self, selector: #selector(ended), name: AVCaptureSession.didStopRunningNotification, object: session)
+            center.addObserver(self, selector: #selector(ended), name: AVCaptureDevice.wasDisconnectedNotification, object: camera)
+            guard !isStopped else { return }
             session.startRunning()
             if !session.isRunning { fail() }
         }
 
-        func stop() {
+        private func close() {
             NotificationCenter.default.removeObserver(self)
             output.setSampleBufferDelegate(nil, queue: nil)
             session.stopRunning()
@@ -99,7 +126,9 @@ final class QRScanMacCamera: QRScanCamera {
             return true
         }
 
-        @objc private func fail() {
+        @objc private func ended(_ notification: Notification) { fail() }
+
+        private func fail() {
             Task { @MainActor [onFailure] in onFailure() }
         }
 
