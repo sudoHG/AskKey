@@ -8639,7 +8639,7 @@
       }
     },
     "join a synced library": {
-      "extractionState": "manual",
+      "extractionState": "extracted_with_value",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "join a synced library" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "加入同步凭证库" } },
