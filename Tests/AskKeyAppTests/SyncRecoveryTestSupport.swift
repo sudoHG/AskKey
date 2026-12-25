@@ -36,7 +36,8 @@ final class SyncRecoveryPerson {
         flows = if let services {
             SyncRecoveryKeyFlows(services.sync, window: window)
         } else {
-            SyncRecoveryKeyFlows(vault: mac.vault, window: window) { [mac] step in try await step(mac.coordinator) }
+            SyncRecoveryKeyFlows(vault: mac.vault, window: window, coordinator: { [mac] in mac.coordinator },
+                                 withCoordinator: { [mac] step in try await step(mac.coordinator) })
         }
     }
 
@@ -53,9 +54,9 @@ final class SyncRecoveryPerson {
     }
 
     /// Types the last group of the key on screen.
-    func confirm(_ flow: SyncRecoveryKeyFlow) {
+    func confirm(_ flow: SyncRecoveryKeyFlow) async {
         flow.confirmation = String(flow.recoveryKey?.suffix(4) ?? "")
-        flow.confirm()
+        await flow.confirm()
     }
 
     /// All of it, up to the end.
@@ -64,7 +65,7 @@ final class SyncRecoveryPerson {
         await proceed(flow)
         if case .setting = change.kind {
             XCTAssertEqual(flow.phase, .showing, "\(String(describing: flow.failure))", file: file, line: line)
-            confirm(flow)
+            await confirm(flow)
         }
         XCTAssertEqual(flow.phase, .ended(.done), "\(String(describing: flow.failure))", file: file, line: line)
     }
@@ -108,7 +109,7 @@ extension SyncTestMac {
     var stagedEnvelopes: [String] {
         get throws { try vault.syncStagedRows(binding: XCTUnwrap(vault.syncBinding()?.id)).map(\.name).filter { $0.hasPrefix("r_") } }
     }
-    var stateKeys: Set<SyncStateKey> { get throws { try vault.store.readSyncTables { try Set(SyncStateKey.allCases.filter($0.hasState)) } } }
+    var stateKeys: Set<SyncStateKey> { get throws { try vault.store.readSyncTables { Set(SyncStateKey.allCases.filter($0.hasState)) } } }
 
     /// Hands a batch over that a request of this Mac's still held, whatever became of its flow.
     func arrive(_ batch: SyncOutboundBatch) async throws {
@@ -165,8 +166,9 @@ class SyncRecoveryTestCase: SyncCoordinatorTestCase {
 
     /// What holds after every test here, for the Macs that are members, once all of them have synced: if a key is set and no
     /// Mac says that it is unsaved, the text shown last opens everything in the zone, and if none is set, no envelope that the
-    /// path names is left there.
-    func assertRecovery(_ macs: [Mac], _ message: String = "", file: StaticString = #filePath, line: UInt = #line) async throws {
+    /// path names is left there. `text` is another one that has to open it, where a choice at a fork has brought its key back.
+    func assertRecovery(_ macs: [Mac], _ message: String = "", opening text: String? = nil, file: StaticString = #filePath,
+                        line: UInt = #line) async throws {
         try await assertSame(macs, nil, message, file: file, line: line)
         let chain = try await macs[0].pass.chain, key = chain.state.recoveryKey
         let named = chain.path.compactMap(\.recoveryEnvelope).map { SyncRecordName.recoveryEnvelope($0).text }
@@ -182,7 +184,7 @@ class SyncRecoveryTestCase: SyncCoordinatorTestCase {
             isUnsaved = isUnsaved || said?.isUnsaved == true
         }
         if key != nil, !isUnsaved {
-            let text = try XCTUnwrap(written, message, file: file, line: line)
+            let text = try XCTUnwrap(text ?? written, message, file: file, line: line)
             try assertOpensEverything(text, upTo: chain.tip.digest, message, file: file, line: line)
         }
     }
@@ -204,10 +206,14 @@ class SyncRecoveryTestCase: SyncCoordinatorTestCase {
         let opened = try XCTUnwrap(opened(by: text), "opens no envelope \(message)", file: file, line: line)
         var statements: [SyncStatement] = []
         for record in records {
-            guard let name = record.recordName, case .statement = name, let body = record.body else { continue }
-            if case .current(let statement) = try SyncStatement.open(
-                record: body, name: name, libraryID: Mac.libraryID, formatVersion: record.formatVersion, epoch: record.epoch,
-                enrollmentTag: record.enrollmentTag, membershipRecordKey: opened.membershipRecordKey) { statements.append(statement) }
+            guard let name = record.recordName, case .statement = name else { continue }
+            guard case .current(let statement) = try SyncStatement.open(
+                record: XCTUnwrap(record.body), name: name, libraryID: Mac.libraryID, formatVersion: record.formatVersion,
+                epoch: record.epoch, enrollmentTag: record.enrollmentTag, membershipRecordKey: opened.membershipRecordKey) else {
+                XCTFail("\(name) \(message)", file: file, line: line)
+                continue
+            }
+            statements.append(statement)
         }
         let found = try XCTUnwrap(statements.first { $0.kind == .found })
         let chain = try SyncChain(statements: statements, found: found.digest, chosen: [tip], following: tip)
@@ -217,11 +223,15 @@ class SyncRecoveryTestCase: SyncCoordinatorTestCase {
         XCTAssertTrue(key.anchors(setting, foundDigest: found.digest), message, file: file, line: line)
         let keys = try opened.accept(issuing, signerCard: XCTUnwrap(chain.admitted[issuing.signer]?.body.admitted?.card)).epochKeys
         for record in records {
-            guard let name = record.recordName, case .item = name, let body = record.body else { continue }
+            guard let name = record.recordName, case .item = name else { continue }
             let epoch = UInt32(record.epoch), key = try XCTUnwrap(keys[epoch], "epoch \(epoch) \(message)", file: file, line: line)
-            _ = try SyncItemVersion.open(
-                record: body, name: name, libraryID: Mac.libraryID, formatVersion: record.formatVersion, epoch: record.epoch,
-                contentKey: SyncKeys.contentKey(epochKey: key, libraryID: Mac.libraryID, epoch: epoch))
+            let version = try SyncItemVersion.open(
+                record: XCTUnwrap(record.body), name: name, libraryID: Mac.libraryID, formatVersion: record.formatVersion,
+                epoch: record.epoch, contentKey: SyncKeys.contentKey(epochKey: key, libraryID: Mac.libraryID, epoch: epoch))
+            guard case .current = version else {
+                XCTFail("\(name) \(message)", file: file, line: line)
+                continue
+            }
         }
     }
 }

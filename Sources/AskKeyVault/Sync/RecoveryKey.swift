@@ -34,10 +34,17 @@ extension Vault {
     /// Keeps the management session open while a person reads or types a key that is shown once. One that has ended stays so.
     package func renewManagementSession() throws { try requireManagementSession() }
 
-    /// The person has the key. It asks for no permit, because they may confirm it whatever has become of the account
-    /// meanwhile, but it holds the gate's lock, as every write of a pass does, so that the library is not reopened over it.
-    package func confirmSyncRecoveryKey(binding: Data) throws {
-        try deviceState.withLock { try writeSync(binding) { tables, _ in try tables.deleteState(.pendingRecoveryKey) } }
+    /// The person has the key that `statement` set. An earlier one that nobody has confirmed stays unsaved: a choice at a fork
+    /// may bring it back. It asks for no permit, because they may confirm it whatever has become of the account meanwhile,
+    /// but it holds the gate's lock, as every write of a pass does, so that the library is not reopened over it.
+    package func confirmSyncRecoveryKey(_ statement: SyncDigest, binding: Data) throws {
+        try requireManagementSession()
+        try deviceState.withLock {
+            try writeSync(binding) { tables, _ in
+                // A row that does not open goes, or no confirmation would end what it says of every key.
+                try tables.setDigests(.pendingRecoveryKey, tables.unsavedRecoveryKeys()?.subtracting([statement]) ?? [])
+            }
+        }
     }
 
     /// **Later**: the founder is not offered a recovery key any more (`SyncBindingPayload.offersRecoveryKey`), and can still

@@ -29,8 +29,8 @@ extension SyncChainPass {
     /// use, which `SyncChainDraft` seals for exactly the members left. An append asks for it again on each attempt, so that
     /// all of it comes from the chain and the library as they are then. Nil when the target is no other member any more, or
     /// the recovery key is another than the one that the person saw. While a Leave is pending a Remove throws
-    /// `leavePending`, as the chain refuses it, so a flow that removes a Mac appends the Rotate first. A Recovery throws why
-    /// it may not go now (`recoveryKeyRefusal`).
+    /// `leavePending`, so a flow that removes a Mac appends the Rotate first, and `recoveryKeySetter` unless it clears the key
+    /// that its target set. A Recovery throws why it may not go now (`recoveryKeyRefusal`).
     func draft(for rotation: SyncRotation, in vault: Vault) throws -> SyncChainDraft? {
         let state = chain.state, epoch = state.newestEpoch + 1, body: SyncStatement.Body
         var departing = Set<SyncDigest>(), newKey: SyncRecoveryKey?
@@ -42,8 +42,9 @@ extension SyncChainPass {
             body = .rotate(leaves: state.pendingLeaves, newEpoch: epoch, departed: [], recoveryKey: clears ? .clear : .keep)
         case .remove(let target, let exposure, let recoveryKey):
             guard state.isMember(target), target != update.admission else { return nil }
-            // Before the library is read and anything is signed.
+            // Before the library is read and anything is signed: the chain refuses both.
             guard state.pendingLeaves.isEmpty else { throw SyncChainViolation.leavePending }
+            if case .clear = recoveryKey {} else if state.recoveryKey?.setter == target { throw SyncChainViolation.recoveryKeySetter }
             departing = [target]
             let change: SyncStatement.RecoveryKeyChange
             switch recoveryKey {

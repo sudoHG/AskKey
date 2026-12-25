@@ -72,7 +72,7 @@ extension SyncCoordinator {
             if pass.chain.stopsAtFork { throw SyncCoordinatorError.forkOpen }
             try await store(derived, after: pass.chain.state, as: pass.update.admission,
                             membershipKey: pass.keyring.membershipKey, grant, turn)
-            if let statement = try await send(turn, grant) {
+            if let statement = try await send(turn, grant, isNew: true) {
                 settled = untold
                 return statement
             }
@@ -136,8 +136,9 @@ extension SyncCoordinator {
     /// Sends the stored append until the chain settles it. Each time it first asks where the tip is, because
     /// an earlier send may have succeeded without an answer. It signs nothing: a retry seals the same bytes
     /// anew under the tip's latest change tag. Nil if there is no append, if the chain moved and left it out,
-    /// or if no live grant covers it (`finishAppend`).
-    private func send(_ turn: borrowing Turn, _ grant: SyncSignatureGrant?) async throws -> SyncStatement? {
+    /// or if no live grant covers it (`finishAppend`). `isNew`: its draft was judged on the chain that it follows. One that was
+    /// stored before is judged again.
+    private func send(_ turn: borrowing Turn, _ grant: SyncSignatureGrant?, isNew: Bool = false) async throws -> SyncStatement? {
         let rows = try vault.syncChainRows(binding: bindingID)
         guard let append = rows.append else { return nil }
         let statement = try SyncStatement(bytes: append.statement), isFound = statement.kind == .found
@@ -171,8 +172,10 @@ extension SyncCoordinator {
             let tip = there[.tip], existing = there[statement.recordName], named = tip.flatMap { Self.named(by: $0, key, libraryID) }
             if named == .current(statement.digest) {
                 let settled = try settle(existing?.systemFields ?? Data())
-                // The tip outlived it. Whether or not that can be noted, the statement is on the chain.
-                if existing == nil { try? turn.checked { try vault.noteSyncMemberRecord(statement.recordName, .missing, binding: bindingID) } }
+                // The tip outlived them. Whether or not that can be noted, the statement is on the chain.
+                for name in [statement.recordName, recovery?.recoveryRecordName].compactMap({ $0 }) where there[name] == nil {
+                    try? turn.checked { try vault.noteSyncMemberRecord(name, .missing, binding: bindingID) }
+                }
                 return settled
             }
             let isAllowed = maySend()
@@ -180,6 +183,14 @@ extension SyncCoordinator {
                 || pass?.chain.tip.digest != statement.predecessor {
                 try await read(turn)
                 if pass?.update.appended != nil { return statement }
+                // A read leaves out what this Mac saved itself. If the tip names a statement that it let go of, and that has
+                // arrived since, this one would be another one after the same.
+                if let pass, pass.update.ended == nil, case .current(let digest)? = named, pass.chain.branch(of: digest) == nil,
+                   let late = try await fetch([.statement(digest)], turn)[.statement(digest)] {
+                    try turn.checked { try vault.replaceSyncStage([], with: [late], binding: bindingID) }
+                    try follow(turn, admission: admission)
+                    applyStaged(turn)
+                }
                 if pass?.update.ended != nil { return nil }
                 guard maySend(), pass?.chain.tip.digest == statement.predecessor else {
                     try drop(turn)
@@ -192,6 +203,7 @@ extension SyncCoordinator {
                 throw SyncCoordinatorError.needsNewerVersion
             }
             if pass?.chain.stopsAtFork == true { throw SyncCoordinatorError.forkOpen }
+            if !isNew, case .recovery = statement.body, let refusal = try pass?.recoveryKeyRefusal(in: vault) { throw refusal }
             // The grant may end before the transport hands the batch over, so that is asked there again. It is
             // also done once the statement settles, which makes this permit stale: the engine retires, and the
             // next call builds one from the last committed state.

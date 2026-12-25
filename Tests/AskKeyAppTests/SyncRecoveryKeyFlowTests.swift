@@ -46,13 +46,13 @@ final class SyncRecoveryKeyFlowTests: SyncRecoveryTestCase {
         for wrong in ["", "UUUU", String(try XCTUnwrap(written).suffix(3))] {
             flow.confirmation = wrong
             XCTAssertFalse(flow.isConfirmed)
-            flow.confirm()
+            await flow.confirm()
             XCTAssertEqual(flow.phase, .showing)
         }
         XCTAssertTrue(try a.stateKeys.contains(.pendingRecoveryKey))
         flow.confirmation = try XCTUnwrap(written).suffix(4).lowercased()
         XCTAssertTrue(flow.isConfirmed)
-        flow.confirm()
+        await flow.confirm()
         XCTAssertEqual(flow.phase, .ended(.done))
         XCTAssertNil(flow.recoveryKey)
         XCTAssertEqual(flow.confirmation, "")
@@ -127,8 +127,10 @@ final class SyncRecoveryKeyFlowTests: SyncRecoveryTestCase {
             for part in new.text.groupedText.split(separator: "-") { XCTAssertFalse(text.contains(part)) }
             XCTAssertFalse(text.contains("latticeSeed"), text)
         }
+        let binding = try XCTUnwrap(macs[0].vault.syncBinding()?.id)
         macs[0].vault.endManagementSession()
         XCTAssertThrowsError(try macs[0].vault.makeSyncRecoveryKey())
+        XCTAssertThrowsError(try macs[0].vault.confirmSyncRecoveryKey(Mac.digest("key"), binding: binding))
     }
 
     // MARK: Stops
@@ -159,7 +161,7 @@ final class SyncRecoveryKeyFlowTests: SyncRecoveryTestCase {
             let flow = try person.begin(change)
             await person.proceed(flow)
             let isShown = flow.phase == .showing
-            person.confirm(flow)
+            await person.confirm(flow)
             let isConfirmed = flow.phase == .ended(.done)
             try a.stopObserving(observer)
             // It was the issuer's to keep, whether or not a fetch ever brings it.
@@ -212,7 +214,7 @@ final class SyncRecoveryKeyFlowTests: SyncRecoveryTestCase {
                 XCTAssertNil(flow.failure, what)
                 XCTAssertEqual(person.reasons.count, 1, what)
                 XCTAssertEqual(a.identity.approvals, signed + (moves && !isSaved ? 2 : 1), what)
-                person.confirm(flow)
+                await person.confirm(flow)
                 try await assertRecovery(macs, what)
             }
         }
@@ -285,6 +287,40 @@ final class SyncRecoveryKeyFlowTests: SyncRecoveryTestCase {
         }
     }
 
+    /// The first statement is let go of for the next one, and arrives after that. The Mac's own fetches may leave it out, and
+    /// the tip names it. Two after the same one would be a fork that no other Mac has a part in.
+    func testAStatementThatArrivesAfterItWasLetGo() async throws {
+        for omitsOwn in [false, true] {
+            try await startOver()
+            let macs = try await library("A", "B"), a = macs[0], person = person(a), log = try await a.logged()
+            a.leavesOutOwnSaves = omitsOwn
+            let first = try person.begin(person.creation)
+            a.transport.failNext(.send, with: .timedOut)
+            await person.proceed(first)
+            first.end()
+            let late = try SyncStatement(bytes: XCTUnwrap(a.stored)), batch = try XCTUnwrap(log.batches.last)
+            let second = try person.begin(person.creation)
+            a.transport.failNext(.send, with: .timedOut)
+            await person.proceed(second)
+            XCTAssertNotEqual(try a.stored, late.bytes)
+            try await a.arrive(batch)
+            await person.proceed(second)
+            XCTAssertEqual(second.phase, .ended(.noLongerApplies), "omits \(omitsOwn)")
+            XCTAssertEqual(server.records(in: Mac.libraryID).count { $0.name.hasPrefix("s_") }, 3, "omits \(omitsOwn)")
+            for mac in macs {
+                try await mac.sync()
+                let forks = try await mac.coordinator.openForks
+                XCTAssertEqual(forks.count, 0, "omits \(omitsOwn)")
+            }
+            let key = try await person.key()
+            XCTAssertEqual(key.statement, late.digest)
+            XCTAssertTrue(key.isUnsaved)
+            XCTAssertNil(written)
+            try await person.carryOut(person.replacement)
+            try await assertRecovery(macs)
+        }
+    }
+
     /// Offline, and while CloudKit asks for a wait, the key and its consent stay, and one authentication is enough.
     func testCreateOfflineAndDuringAWait() async throws {
         let macs = try await library("A", "B"), a = macs[0], log = try await a.logged(), person = person(a)
@@ -309,7 +345,7 @@ final class SyncRecoveryKeyFlowTests: SyncRecoveryTestCase {
         await person.proceed(flow)
         XCTAssertEqual(flow.phase, .showing)
         XCTAssertEqual(person.reasons.count, 1)
-        person.confirm(flow)
+        await person.confirm(flow)
         try await assertRecovery(macs)
     }
 
@@ -334,7 +370,7 @@ final class SyncRecoveryKeyFlowTests: SyncRecoveryTestCase {
         await person.proceed(flow)
         XCTAssertEqual(flow.phase, .showing)
         XCTAssertEqual(person.reasons.count, 3)
-        person.confirm(flow)
+        await person.confirm(flow)
         try await assertRecovery(macs)
     }
 
@@ -385,7 +421,7 @@ final class SyncRecoveryKeyFlowTests: SyncRecoveryTestCase {
             }
             try a.vault.beginManagementSession(using: .allow)
             XCTAssertNil(flow.recoveryKey, what)
-            person.confirm(flow)
+            await person.confirm(flow)
             XCTAssertEqual(flow.phase, .ended(.closed), what)
             try await assertRecovery(macs, what)
             let isUnsaved = try await person.key().isUnsaved
@@ -416,9 +452,29 @@ final class SyncRecoveryKeyFlowTests: SyncRecoveryTestCase {
         XCTAssertIdentical(person.flows.open, flow)
         await person.proceed(flow)
         XCTAssertNil(person.flows.begin(try person.removal(of: macs[2])), "one that shows its key")
-        person.confirm(flow)
+        await person.confirm(flow)
         XCTAssertNil(person.flows.open)
         try await person.carryOut(person.removal(of: macs[2]))
         try await assertRecovery([a, macs[1]])
+    }
+
+    /// Whatever ends a flow, nobody keeps it, and its key goes with it.
+    func testAFlowThatHasEndedIsLetGo() async throws {
+        let macs = try await library("A"), person = person(macs[0])
+        weak var ended: SyncRecoveryKeyFlow?, flows: SyncRecoveryKeyFlows?
+        for confirms in [true, false] {
+            let change = confirms ? person.creation : try await person.replacement
+            do {
+                let flow = try person.begin(change)
+                ended = flow
+                await person.proceed(flow)
+                XCTAssertEqual(flow.phase, .showing)
+                if confirms { await person.confirm(flow) } else { flow.end() }
+            }
+            XCTAssertNil(ended, "confirms \(confirms)")
+        }
+        flows = person.flows
+        person.openApp()
+        XCTAssertNil(flows)
     }
 }

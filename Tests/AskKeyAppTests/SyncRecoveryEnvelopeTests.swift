@@ -10,10 +10,19 @@ import XCTest
 final class SyncRecoveryEnvelopeTests: SyncRecoveryTestCase {
     static let one = "SYNTHETIC-ONE"
 
-    /// Macs that have fetched the key that A set, and what each sends from here on.
-    func subject(_ names: String...) async throws -> (macs: [Mac], logs: [SyncSendLog], set: SyncStatement) {
+    /// Macs that have fetched the key that A set, and what each sends from here on. A key that is not shown was set by a flow
+    /// that had ended before the answer.
+    func subject(_ names: String..., isShown: Bool = true) async throws -> (macs: [Mac], logs: [SyncSendLog], set: SyncStatement) {
         let macs = names.count == 2 ? try await library(names[0], names[1]) : try await library(names[0], names[1], names[2])
-        try await person(macs[0]).carryOut(person(macs[0]).creation)
+        let person = person(macs[0])
+        if isShown {
+            try await person.carryOut(person.creation)
+        } else {
+            let flow = try person.begin(person.creation)
+            macs[0].transport.failNext(.send, with: .timedOut, after: 1)
+            await person.proceed(flow)
+            flow.end()
+        }
         try await assertRecovery(macs)
         var logs = [SyncSendLog]()
         for mac in macs { logs.append(try await mac.logged()) }
@@ -179,8 +188,9 @@ final class SyncRecoveryEnvelopeTests: SyncRecoveryTestCase {
         }
     }
 
-    /// It was missing already, and noted for repair, when another one took its place: there is nothing to delete.
-    func testAMissingOneThatIsReplacedIsGone() async throws {
+    /// It was missing already, and noted for repair, when another one took its place. Nobody has said that it is gone for good,
+    /// so it is deleted like any other, once.
+    func testAMissingOneThatIsReplacedIsDeletedOnce() async throws {
         let (macs, logs, set) = try await subject("A", "B"), a = macs[0]
         server.deleteRecord(named: try name(set).text, in: Mac.libraryID)
         try await a.coordinator.refresh()
@@ -191,7 +201,54 @@ final class SyncRecoveryEnvelopeTests: SyncRecoveryTestCase {
         count = try await a.status.repairCount
         XCTAssertEqual(count, 0)
         try await assertRecovery(macs)
-        XCTAssertEqual(logs.map(deletions), [[], []])
+        let old = try name(set)
+        XCTAssertEqual(logs.map(deletions), [[[old]], [[old]]])
+        XCTAssertEqual(logs.map(saves), [[], []])
+    }
+
+    /// This Mac has saved it again, and the answer was lost. Its own fetches leave it out, so the old note stays, and says
+    /// nothing about what is in CloudKit now.
+    func testAReplacedOneThatWasRepairedWithoutAnAnswerIsDeleted() async throws {
+        let (macs, logs, set) = try await subject("A", "B"), a = macs[0], old = try name(set)
+        a.leavesOutOwnSaves = true
+        server.deleteRecord(named: old.text, in: Mac.libraryID)
+        a.transport.failNext(.send, with: .timedOut, after: 1)
+        try await a.sync()
+        XCTAssertEqual(saves(logs[0]), [old])
+        XCTAssertEqual(envelopes, [old.text])
+        try await macs[1].rotate()
+        try await a.sync()
+        XCTAssertEqual(deletions(logs[0]), [[old]])
+        try await assertRecovery(macs)
+    }
+
+    /// The answer to the statement that issued it was lost, and by the next try CloudKit has lost the envelope alone.
+    func testOneThatIsLostBeforeItsStatementSettles() async throws {
+        let macs = try await library("A", "B"), a = macs[0], person = person(a), flow = try person.begin(person.creation)
+        a.transport.failNext(.send, with: .timedOut, after: 1)
+        await person.proceed(flow)
+        server.deleteRecord(named: try XCTUnwrap(envelopes.first), in: Mac.libraryID)
+        await person.proceed(flow)
+        XCTAssertEqual(flow.phase, .showing)
+        let isThere = try await isInCloud(a), count = try await a.status.repairCount
+        XCTAssertEqual(isThere, false)
+        XCTAssertEqual(count, 1)
+        await person.confirm(flow)
+        try await assertRecovery(macs)
+        XCTAssertEqual(envelopes.count, 1)
+    }
+
+    /// It was set aside when another one took its place: there is nothing to decide about it any more.
+    func testADamagedOneThatIsReplacedGoes() async throws {
+        let (macs, logs, set) = try await subject("A", "B"), whole = try envelope(of: set)
+        insert(damaged(whole))
+        for mac in macs {
+            try await mac.sync()
+            XCTAssertEqual(try mac.setAside, [whole.name], mac.name)
+        }
+        try await macs[1].rotate()
+        try await assertRecovery(macs)
+        for mac in macs { XCTAssertEqual(try mac.setAside, [], mac.name) }
         XCTAssertEqual(logs.map(saves), [[], []])
     }
 

@@ -16,12 +16,14 @@ extension SyncRecoveryEnvelopeTests {
     }
 
     /// A replaces the key while B rotates. Each keeps the envelope of its own branch, C that from before, and while the fork
-    /// is open nobody deletes any. The choice brings every Mac the one of the branch it chose.
+    /// is open nobody deletes any. The choice brings every Mac the one of the branch it chose. On B's branch the first key is
+    /// back, which A says is unsaved if nobody has seen it, whatever A has shown and confirmed since.
     func testAForkAndTheBranchThatIsChosen() async throws {
-        for takesReplace in [true, false] {
+        for (takesReplace, isShown) in [(true, true), (false, true), (false, false)] {
             try await startOver()
-            let (macs, logs, set) = try await subject("A", "B", "C"), (a, b, c) = (macs[0], macs[1], macs[2]), person = person(a)
-            let first = try XCTUnwrap(written), flow = try await person.begin(person.replacement)
+            let what = "takes the Replace: \(takesReplace), the first key was shown: \(isShown)"
+            let (macs, logs, set) = try await subject("A", "B", "C", isShown: isShown), (a, b, c) = (macs[0], macs[1], macs[2])
+            let person = person(a), first = written, flow = try await person.begin(person.replacement)
             server.ignoresChangeTags = true
             let hold = a.transport.holdNext(.send, at: .request), task = Task { await person.proceed(flow) }
             await hold.reached()
@@ -29,7 +31,7 @@ extension SyncRecoveryEnvelopeTests {
             await hold.release()
             await task.value
             server.ignoresChangeTags = false
-            person.confirm(flow)
+            await person.confirm(flow)
             XCTAssertEqual(flow.phase, .ended(.done))
             let ofA = try await a.pass.chain.tip, sides = [try envelope(of: ofA), try envelope(of: ofB)], before = try envelope(of: set)
             for _ in 0..<2 { for mac in macs { try await mac.sync() } }
@@ -51,9 +53,14 @@ extension SyncRecoveryEnvelopeTests {
                 XCTAssertEqual(try mac.keptEnvelope, try envelope(of: chosen).body, mac.name)
                 XCTAssertEqual(try mac.stagedEnvelopes, [], mac.name)
             }
-            // On B's branch the key is the one from before, whatever A has shown since.
-            if !takesReplace { written = first }
-            try await assertRecovery(macs, "takes the Replace: \(takesReplace)")
+            let key = try await person.key()
+            XCTAssertEqual(key.statement, takesReplace ? ofA.digest : set.digest, what)
+            XCTAssertEqual(key.isUnsaved, !takesReplace && !isShown, what)
+            try await assertRecovery(macs, what, opening: takesReplace ? nil : first)
+            // What A has shown last opens no more than what its own branch had: whoever makes the choice has to say so (T16c).
+            let shown = try opened(by: XCTUnwrap(written))
+            XCTAssertNotEqual(written, first, what)
+            XCTAssertEqual(shown?.envelopeDigest, ofA.recoveryEnvelope, what)
         }
     }
 
@@ -155,7 +162,7 @@ extension SyncRecoveryEnvelopeTests {
         try await a.coordinator.refresh()
         try damage(.recoveryEnvelope, on: a)
         try await a.sync()
-        let isThere = try await isInCloud(a)
+        var isThere = try await isInCloud(a)
         XCTAssertEqual(isThere, false)
         XCTAssertEqual(deletions(logs[0]), [])
         let rotate = try await b.rotate()
@@ -169,6 +176,19 @@ extension SyncRecoveryEnvelopeTests {
         try damage(.goneRecoveryEnvelopes, on: a)
         try await a.sync()
         XCTAssertEqual(deletions(logs[0]).map(\.count), [2, 2])
+        try await assertRecovery(macs)
+        XCTAssertEqual(deletions(logs[0]).count, 2)
+
+        // What needs repair: it may have said that the current one is missing, as here, so that is saved again.
+        server.deleteRecord(named: try name(rotate).text, in: Mac.libraryID)
+        try await a.coordinator.refresh()
+        try damage(.repairs, on: a)
+        isThere = try await isInCloud(a)
+        XCTAssertEqual(isThere, false)
+        try await a.sync()
+        XCTAssertEqual(saves(logs[0]), [try name(rotate)])
+        isThere = try await isInCloud(a)
+        XCTAssertEqual(isThere, true)
         try await assertRecovery(macs)
         XCTAssertEqual(deletions(logs[0]).count, 2)
 

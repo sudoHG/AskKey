@@ -7,7 +7,8 @@ package struct SyncRecoveryRows: Equatable, Sendable {
     /// As far as this Mac knows, CloudKit has the current envelope: this Mac keeps its bytes, and its record is neither set
     /// aside nor noted as missing or damaged.
     package let isInCloud: Bool
-    /// The envelopes that are gone from CloudKit, of those that the path has replaced.
+    /// The envelopes that are gone from CloudKit, of those that the path has replaced: a fetch or the answer to a deletion
+    /// said so. That one was noted as missing does not, because it may have been saved again.
     package let gone: Set<SyncDigest>
     /// `SyncTables.unsavedRecoveryKeys`.
     package let unsaved: Set<SyncDigest>?
@@ -60,13 +61,12 @@ extension Vault {
                 try tables.deleteState(.recoveryEnvelope)
             }
             for name in try tables.staleRecoveryMarkers(besides: settlement.current) { try tables.deleteSetAside(name) }
-            // The chain step has read the last rows of an envelope that this Mac kept until now.
-            let missing = try tables.forgetMemberRepairs { isStale($0, besides: settlement.current) }.compactMap(recoveryEnvelope)
+            try tables.forgetMemberRepairs { isStale($0, besides: settlement.current) }
             if let record = settlement.setAside { try tables.mergeSetAside(record) }
             if let current = settlement.current, let state = settlement.state {
                 try tables.noteMemberRecords([SyncRecordName.recoveryEnvelope(current).text: state])
             }
-            try tables.setDigests(.goneRecoveryEnvelopes, settlement.gone.union(missing))
+            try tables.setDigests(.goneRecoveryEnvelopes, settlement.gone)
             if settlement.endsOffer { try tables.endRecoveryKeyOffer() }
         }
     }

@@ -107,8 +107,29 @@ extension SyncRecoveryKeyFlowTests {
         XCTAssertNotEqual(key.statement, first.statement)
         XCTAssertTrue(key.isUnsaved)
         try await person.carryOut(person.replacement)
-        XCTAssertFalse(try a.stateKeys.contains(.pendingRecoveryKey))
         try await assertRecovery(macs)
+        let isUnsaved = try await person.key().isUnsaved
+        XCTAssertFalse(isUnsaved)
+        // A choice at a fork may bring either back.
+        XCTAssertEqual(try a.vault.syncRecoveryRows(current: nil).unsaved, [first.statement, key.statement])
+    }
+
+    /// Another Mac replaces the key while it is on screen. Once this Mac knows that, typing the last group saves nothing.
+    func testAKeyThatIsReplacedWhileItIsShown() async throws {
+        for knows in [true, false] {
+            try await startOver()
+            let macs = try await library("A", "B"), a = macs[0], b = person(macs[1]), person = person(a)
+            let flow = try person.begin(person.creation)
+            await person.proceed(flow)
+            let shown = try await person.key().statement
+            try await macs[1].coordinator.refresh()
+            try await b.carryOut(b.replacement)
+            if knows { try await a.coordinator.refresh() }
+            await person.confirm(flow)
+            XCTAssertEqual(flow.phase, .ended(knows ? .noLongerApplies : .done))
+            XCTAssertEqual(try a.vault.syncRecoveryRows(current: nil).unsaved, knows ? [shown] : [])
+            try await assertRecovery(macs)
+        }
     }
 
     // MARK: Members that go
@@ -161,7 +182,7 @@ extension SyncRecoveryKeyFlowTests {
             XCTAssertEqual(key.setter, try a.admission)
             let count = try await a.pass.chain.state.members.count
             XCTAssertEqual(count, 2)
-            person.confirm(flow)
+            await person.confirm(flow)
             try await assertRecovery([a, macs[1]], "frozen \(isFrozen)")
         }
     }
@@ -181,6 +202,25 @@ extension SyncRecoveryKeyFlowTests {
         let isUnsaved = try await person.key().isUnsaved
         XCTAssertTrue(isUnsaved)
         try await person.carryOut(person.replacement)
+        try await assertRecovery([a, macs[1]])
+    }
+
+    /// The key goes with the Mac that set it, so a Remove of that one neither replaces nor keeps it, and nothing is signed.
+    func testARemoveOfTheMacThatSetTheKeyOnlyClearsIt() async throws {
+        let macs = try await library("A", "B", "C"), a = macs[0], person = person(a), setter = self.person(macs[2])
+        try await setter.carryOut(setter.creation)
+        try await a.coordinator.refresh()
+        let approvals = a.identity.approvals, messages = SyncReadCount(), flow = try person.begin(person.removal(of: macs[2]))
+        a.identity.onMessageSignature { _ = messages.next() }
+        await person.proceed(flow)
+        XCTAssertEqual(flow.phase, .unfinished)
+        XCTAssertEqual(flow.failure as? SyncChainViolation, .recoveryKeySetter)
+        flow.end()
+        await assertThrows(SyncChainViolation.recoveryKeySetter) { try await self.remove(macs[2], by: a) }
+        XCTAssertNil(try a.stored)
+        XCTAssertEqual(a.identity.approvals, approvals)
+        XCTAssertEqual(messages.count, 0)
+        try await remove(macs[2], by: a, recoveryKey: .clear)
         try await assertRecovery([a, macs[1]])
     }
 
@@ -276,10 +316,54 @@ extension SyncRecoveryKeyFlowTests {
             XCTAssertNil(try a.stored, "\(obstacle)")
             guard case .frozen = obstacle else { continue }
             insert(try await macs[1].head())
+            try await a.coordinator.refresh()
             await person.proceed(flow)
             XCTAssertEqual(flow.phase, .showing)
             XCTAssertEqual(person.reasons.count, 1)
-            person.confirm(flow)
+            await person.confirm(flow)
+            try await assertRecovery(macs)
+        }
+    }
+
+    /// The App has just started, and has not followed the chain yet. That this Mac was frozen is stored.
+    func testAStoredFreezeRefusesBeforeTheAuthentication() async throws {
+        let macs = try await library("A", "B", "C"), person = person(macs[0])
+        try await bring(.frozen, by: Array(macs.dropFirst()))
+        try await macs[0].coordinator.refresh()
+        try await person.relaunch()
+        let flow = try person.begin(person.creation)
+        await person.proceed(flow)
+        XCTAssertEqual(flow.phase, .ready)
+        XCTAssertEqual(flow.failure as? SyncRecoveryKeyRefusal, .frozen)
+        XCTAssertEqual(person.reasons, [])
+    }
+
+    /// What a try has stored does not go again while this Mac is frozen, whether it knew that before the next try or another
+    /// coordinator, after the gate was closed, reads it there. The key and its consent wait for the end of it.
+    func testAStoredStatementWaitsWhileThisMacIsFrozen() async throws {
+        for knows in [true, false] {
+            try await startOver()
+            let macs = try await library("A", "B", "C"), a = macs[0], person = person(a), signed = a.identity.approvals
+            let log = try await a.logged(), flow = try person.begin(person.creation)
+            a.transport.failNext(.send, with: .timedOut)
+            await person.proceed(flow)
+            let stored = try XCTUnwrap(a.stored)
+            try await bring(.frozen, by: Array(macs.dropFirst()))
+            if knows { try await a.coordinator.refresh() } else { try await a.relaunch() }
+            log.clear()
+            await person.proceed(flow)
+            XCTAssertEqual(flow.phase, .unfinished, "knows \(knows)")
+            XCTAssertEqual(flow.failure as? SyncRecoveryKeyRefusal, .frozen, "knows \(knows)")
+            XCTAssertEqual(try a.stored, stored, "knows \(knows)")
+            XCTAssertEqual(envelopes, [], "knows \(knows)")
+            if knows { XCTAssertEqual(log.reads, []) }
+            insert(try await macs[1].head())
+            try await a.coordinator.refresh()
+            await person.proceed(flow)
+            XCTAssertEqual(flow.phase, .showing, "knows \(knows)")
+            XCTAssertEqual(person.reasons.count, 1)
+            XCTAssertEqual(a.identity.approvals, signed + 1)
+            await person.confirm(flow)
             try await assertRecovery(macs)
         }
     }
@@ -296,7 +380,7 @@ extension SyncRecoveryKeyFlowTests {
         let flow = try person.begin(person.creation)
         await person.proceed(flow)
         XCTAssertEqual(flow.phase, .showing, "\(String(describing: flow.failure))")
-        person.confirm(flow)
+        await person.confirm(flow)
         XCTAssertEqual(flow.phase, .ended(.done))
         try a.repair(Mac.id("fails"))
         try await assertRecovery(macs)
@@ -322,8 +406,8 @@ extension SyncRecoveryKeyFlowTests {
         try await remove(b, by: a, recoveryKey: .clear)
         _ = try? await b.coordinator.refresh()
         XCTAssertEqual(try b.vault.syncBinding()?.state, .removed)
-        person.confirm(flow)
-        XCTAssertEqual(flow.phase, .ended(.done), "\(String(describing: flow.failure))")
+        await person.confirm(flow)
+        XCTAssertEqual(flow.phase, .ended(.noLongerApplies), "\(String(describing: flow.failure))")
         let refused = try person.begin(person.creation)
         await person.proceed(refused)
         XCTAssertEqual(refused.phase, .ended(.noLongerApplies))

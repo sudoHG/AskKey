@@ -66,9 +66,13 @@ struct SyncRecoveryKeyChange: Sendable {
 
 private extension SyncCoordinator {
     /// Throws why this Mac may not change the key that `statement` had set, or set the first one. Before the chain was
-    /// followed for the first time in this run there is nothing to judge by, and the append reads it before it asks for a draft.
+    /// followed for the first time in this run there is only the stored freeze to judge by, and the append reads the chain
+    /// before it asks for a draft.
     func checkRecoveryKey(isSetBy statement: SyncDigest?) throws {
-        guard let pass else { return }
+        guard let pass else {
+            if try vault.syncBinding()?.freeze != nil { throw SyncRecoveryKeyRefusal.frozen }
+            return
+        }
         guard pass.update.ended == nil else { throw SyncCoordinatorError.changeNoLongerApplies }
         if let refusal = try pass.recoveryKeyRefusal(in: vault) { throw refusal }
         guard pass.chain.state.recoveryKey?.statement == statement else { throw SyncCoordinatorError.changeNoLongerApplies }
@@ -83,7 +87,7 @@ private extension SyncCoordinator {
 ///    statement is not sent any more. It stays stored until another one takes its place, because CloudKit may have it already
 ///    (`SyncCoordinator.dropOvertakenAppend`). If it is on the chain, its key is unsaved.
 /// 3. The statement on the chain. From here on the key is shown. A stop leaves it unsaved, and the person replaces it.
-/// 4. The person has typed the key's last group, and the marker goes.
+/// 4. The person has typed the key's last group, and the statement leaves the marker.
 ///
 /// Until the third step whatever fails, but for a change that no longer applies, leaves the key and its consent for another
 /// try, which asks for no authentication.
@@ -106,7 +110,7 @@ final class SyncRecoveryKeyFlow: Identifiable {
         case done
         /// The person cancelled the authentication.
         case cancelled
-        /// Another member has changed the key.
+        /// Another member has changed the key, also while it was shown: it is not to be kept then.
         case noLongerApplies
         /// The flow was closed, or its management session ended.
         case closed
@@ -121,14 +125,15 @@ final class SyncRecoveryKeyFlow: Identifiable {
     @ObservationIgnored private let change: SyncRecoveryKeyChange
     @ObservationIgnored private let flows: SyncRecoveryKeyFlows
     @ObservationIgnored private var consent: Consent?
+    @ObservationIgnored private var isConfirming = false
 
     private struct Consent {
         let grant: SyncSignatureGrant
         let key: SyncNewRecoveryKey?
         let session: UInt64
         let binding: Data
-        /// An append may have stored a statement.
-        var hasTried = false
+        /// The statement that set the key, once it is on the chain.
+        var statement: SyncDigest?
     }
 
     fileprivate init(_ change: SyncRecoveryKeyChange, _ flows: SyncRecoveryKeyFlows) { (self.change, self.flows) = (change, flows) }
@@ -183,18 +188,25 @@ final class SyncRecoveryKeyFlow: Identifiable {
         consent = Consent(grant: grant, key: key, session: session, binding: library.binding)
     }
 
-    /// Whether the statement got through is what the followed path says, whatever a call returns or throws: a statement that
-    /// was found may be another flow's, and the answer to one that is there may have been lost.
+    /// Whether the change got through is what the followed path says, whatever a call returns or throws: a statement that was
+    /// found may be another flow's, and the answer to one that is there may have been lost. An append first finishes what an
+    /// earlier try has stored, which nobody judges again, so what refuses the change is asked for before each.
     private func append() async throws {
         guard phase == .working, let consent else { return }
         let grant = consent.grant, kind = change.kind, key = consent.key?.key
-        self.consent?.hasTried = true
-        try await flows.withCoordinator { coordinator in
-            do {
-                if consent.hasTried {
-                    _ = try await coordinator.finishAppend(approvedBy: grant)
-                    if await coordinator.hasChangedRecoveryKey(kind, to: key) { return }
+        var statement: SyncDigest?
+        try await flows.withCoordinator { [change] coordinator in
+            func isDone() async -> Bool {
+                switch kind {
+                case .setting:
+                    statement = await coordinator.statement(setting: key)
+                    return statement != nil
+                case .removing(let setting, _): return await coordinator.hasNoRecoveryKey(of: setting)
                 }
+            }
+            if await isDone() { return }
+            try await change.check(coordinator)
+            do {
                 try await coordinator.append(approvedBy: grant) { pass in
                     switch kind {
                     case .setting(_, let draft): try key.flatMap { try draft(pass, $0) }
@@ -202,16 +214,17 @@ final class SyncRecoveryKeyFlow: Identifiable {
                     }
                 }
             } catch {
-                if await coordinator.hasChangedRecoveryKey(kind, to: key) { return }
+                if await isDone() { return }
                 throw error
             }
-            guard await coordinator.hasChangedRecoveryKey(kind, to: key) else { throw SyncCoordinatorError.changeNoLongerApplies }
+            guard await isDone() else { throw SyncCoordinatorError.changeNoLongerApplies }
         }
         // Closed meanwhile: then the key is unsaved.
         guard phase == .working else { return }
         guard isSessionOpen else { return end() }
         grant.end()
         guard key != nil else { return end(.done) }
+        self.consent?.statement = statement
         phase = .showing
         noteActivity()
     }
@@ -229,14 +242,24 @@ final class SyncRecoveryKeyFlow: Identifiable {
         try? flows.vault.renewManagementSession()
     }
 
-    /// The person has typed the key's last group: it is saved, and nothing keeps it any more.
-    func confirm() {
-        guard phase == .showing, let consent else { return }
+    /// The person has typed the key's last group: it is saved, and nothing keeps it any more. If this Mac has followed the chain
+    /// to another key since, there is nothing to save. Without a coordinator nobody says so, and the person has this one.
+    func confirm() async {
+        guard phase == .showing, !isConfirming, let consent, let key = consent.key?.key, let statement = consent.statement else {
+            return
+        }
         guard isSessionOpen else { return end() }
         guard isConfirmed else { return }
         noteActivity()
+        isConfirming = true
+        defer { isConfirming = false }
+        let isAnother = await flows.coordinator()?.hasAnotherRecoveryKey(than: key) ?? false
+        // Closed meanwhile.
+        guard phase == .showing else { return }
+        guard isSessionOpen else { return end() }
+        guard !isAnother else { return end(.noLongerApplies) }
         do {
-            try flows.vault.confirmSyncRecoveryKey(binding: consent.binding)
+            try flows.vault.confirmSyncRecoveryKey(statement, binding: consent.binding)
         } catch SyncStorageError.bindingEnded {
             // There is no library any more that could say "unsaved".
         } catch {
@@ -255,6 +278,7 @@ final class SyncRecoveryKeyFlow: Identifiable {
         if case .ended = phase { return }
         discard()
         phase = .ended(end)
+        flows.letGo(of: self)
     }
 
     private func discard() {
@@ -266,14 +290,18 @@ final class SyncRecoveryKeyFlow: Identifiable {
 }
 
 private extension SyncCoordinator {
-    /// Whether the followed path has the change: the key that is set is `key`, or the one that the person removed is not.
-    func hasChangedRecoveryKey(_ kind: SyncRecoveryKeyChange.Kind, to key: SyncRecoveryKey?) -> Bool {
-        guard let state = pass?.chain.state else { return false }
-        return switch kind {
-        case .setting: key != nil && state.recoveryKey?.publicKeys == key?.publicKeys
-        case .removing(let statement, _): state.recoveryKey?.statement != statement
-        }
+    /// The statement on the followed path that set `key`, while that is the one that is set.
+    func statement(setting key: SyncRecoveryKey?) -> SyncDigest? {
+        guard let current = pass?.chain.state.recoveryKey, current.publicKeys == key?.publicKeys else { return nil }
+        return current.statement
     }
+
+    /// The key that `statement` had set is not set any more.
+    func hasNoRecoveryKey(of statement: SyncDigest) -> Bool {
+        pass.map { $0.chain.state.recoveryKey?.statement != statement } ?? false
+    }
+
+    func hasAnotherRecoveryKey(than key: SyncRecoveryKey) -> Bool { pass != nil && statement(setting: key) == nil }
 }
 
 /// Opens the flows that change the recovery key, one at a time, and holds what they need.
@@ -295,33 +323,35 @@ final class SyncRecoveryKeyFlows {
     let vault: Vault
     fileprivate let window: Window
     fileprivate let withCoordinator: WithCoordinator
+    /// The same for a look at what it knows: nil, and no wait, while there is none.
+    fileprivate let coordinator: @MainActor () -> SyncCoordinator?
     /// A key is not unsaved any more.
     fileprivate let onConfirm: @MainActor () -> Void
-    private var flow: SyncRecoveryKeyFlow?
+    /// The flow that is open.
+    private(set) var open: SyncRecoveryKeyFlow?
 
-    init(vault: Vault, window: Window, onConfirm: @escaping @MainActor () -> Void = {}, withCoordinator: @escaping WithCoordinator) {
-        (self.vault, self.window, self.onConfirm, self.withCoordinator) = (vault, window, onConfirm, withCoordinator)
+    init(vault: Vault, window: Window, coordinator: @escaping @MainActor () -> SyncCoordinator?,
+         onConfirm: @escaping @MainActor () -> Void = {}, withCoordinator: @escaping WithCoordinator) {
+        (self.vault, self.window, self.coordinator) = (vault, window, coordinator)
+        (self.onConfirm, self.withCoordinator) = (onConfirm, withCoordinator)
     }
 
     /// Over the coordinator that this Mac's sync has, whichever that is at each step.
     convenience init(_ services: SyncServices, window: Window) {
-        self.init(vault: services.vault, window: window, onConfirm: { services.readStatusAgain() }) {
-            try await services.withCoordinator($0)
-        }
-    }
-
-    /// The flow that is open.
-    var open: SyncRecoveryKeyFlow? {
-        if case .ended? = flow?.phase { nil } else { flow }
+        self.init(vault: services.vault, window: window, coordinator: { services.running?.coordinator },
+                  onConfirm: { services.readStatusAgain() }, withCoordinator: { try await services.withCoordinator($0) })
     }
 
     /// Nil while another one is open.
     func begin(_ change: SyncRecoveryKeyChange) -> SyncRecoveryKeyFlow? {
         guard open == nil else { return nil }
         let flow = SyncRecoveryKeyFlow(change, self)
-        self.flow = flow
+        open = flow
         return flow
     }
+
+    /// It has ended. Each holds the other until then.
+    fileprivate func letGo(of flow: SyncRecoveryKeyFlow) { if open === flow { open = nil } }
 
     /// The management session has ended, and the open flow with it.
     func managementSessionEnded() { open?.end() }

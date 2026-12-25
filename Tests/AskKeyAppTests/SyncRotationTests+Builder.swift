@@ -263,7 +263,7 @@ extension SyncRotationTests {
                                        .remove(target, .replacedOrReset, replacingRecoveryKeyWith: keys[2].publicKeys))
         XCTAssertEqual(removed.body, .remove(target: target, exposure: .replacedOrReset, newEpoch: 4, departed: [],
                                              recoveryKey: .replace(keys[2].publicKeys)))
-        XCTAssertEqual(try removed.envelopes.map(\.recipient), [try a.admission, try b.admission].sorted())
+        XCTAssertEqual(removed.envelopes.map(\.recipient), [try a.admission, try b.admission].sorted())
         XCTAssertEqual(try epochs(for: keys[2], in: removed, signedBy: b), [2, 3, 4])
 
         let last = try await append(.removeRecoveryKey(removed.digest), .removeRecoveryKey)

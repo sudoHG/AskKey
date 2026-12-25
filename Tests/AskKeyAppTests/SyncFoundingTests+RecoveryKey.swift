@@ -45,7 +45,7 @@ extension SyncFoundingTests {
         try await rest(b, "it is said to be unsaved", made: 2) { b.status?.recoveryKey?.isUnsaved == true }
         XCTAssertEqual(b.status?.recoveryKey?.isInCloud, true)
         let events = b.log.events
-        person.confirm(flow)
+        await person.confirm(flow)
         XCTAssertEqual(flow.phase, .ended(.done))
         try await until("it is said to be saved") { b.status?.recoveryKey?.isUnsaved == false }
         XCTAssertEqual(b.log.events, events)
@@ -67,9 +67,22 @@ extension SyncFoundingTests {
             XCTAssertEqual(person.reasons.count, 1)
             XCTAssertEqual(records("s_").count, 2)
             XCTAssertFalse(try offers(b.mac))
-            person.confirm(flow)
+            await person.confirm(flow)
             XCTAssertEqual(flow.phase, .ended(.done))
         }
+    }
+
+    /// Sync stops while the key is on screen, as when the account is signed out. The person has the key all the same.
+    func testAKeyIsConfirmedWhileNothingRuns() async throws {
+        let (b, person) = try await founded(), flow = try person.begin(person.creation)
+        await person.proceed(flow)
+        b.mac.backend.accountState = .noAccount
+        await b.devices.accountMayHaveChanged()
+        try await until("nothing runs") { b.sync.running == nil && b.state == .waiting(.noAccount) }
+        XCTAssertEqual(flow.phase, .showing)
+        await person.confirm(flow)
+        XCTAssertEqual(flow.phase, .ended(.done))
+        XCTAssertEqual(try b.mac.vault.syncRecoveryRows(current: nil).unsaved, [])
     }
 
     /// **Later** ends it for good, and changes nothing else.
