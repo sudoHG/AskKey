@@ -61,11 +61,11 @@ final class E2ESyncScenarioTests: XCTestCase {
         try assertBothHaveTheSame()
         try await editOnBothSides()
         try assertNothingIsTold()
+        // The second Mac accepts its plan as soon as it is there, which can be before the transitions look.
         try assertTheTransitionsTell([
             "app: .*pairing=showingLink", "app: .*pairing=enteringJoinerCode", "app: .*pairing=showingMemberCode", "app: .*adding=added",
             "app: sync=running", "second-mac: sync=noLibrary", "second-mac: .*pairing=showingJoinerCode", "second-mac: .*pairing=confirmed",
-            "second-mac: .*joining=waiting", "second-mac: .*joining=plan", "second-mac: .*joining=merging", "second-mac: .*joining=joined",
-            "second-mac: sync=running",
+            "second-mac: .*joining=waiting", "second-mac: .*joining=merging", "second-mac: .*joining=joined", "second-mac: sync=running",
         ])
     }
 
