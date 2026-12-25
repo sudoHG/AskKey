@@ -92,10 +92,15 @@ final class SyncEarlierMembershipTests: SyncConflictTestCase {
         XCTAssertEqual(try content("SYNTHETIC-CONFLICT").components.map(\.value), [.text("synthetic-local")], message)
         XCTAssertNotNil(try content("SYNTHETIC-RECYCLED").deletedAt, message)
 
+        let admission = try XCTUnwrap(macs.admissions["Here"]), sends = try vault.syncSendQueue(as: admission, under: epoch)
+        XCTAssertEqual(sends.count, built.count, message)
+        XCTAssertEqual(Set(sends.map(\.digest)), Set(built.map(\.digest)), "\(message): exactly these are sent")
+        XCTAssertEqual(try vault.handOverSyncVersions(sends, under: epoch), Set(built.map(\.itemID)), message)
         for version in built {
             XCTAssertTrue(try vault.confirmSyncVersion(itemID: version.itemID, digest: version.digest, wrapEpoch: epoch,
                                                        systemFields: nil, permit: macs.permit), message)
         }
+        XCTAssertEqual(try vault.syncSendQueue(as: admission, under: epoch), [], message)
         XCTAssertEqual(try build(library, macs, libraryID: macs.libraryID, epoch: epoch), [], message)
         let status = try vault.syncOutboundStatus(writer: here(macs))
         XCTAssertEqual(status, { var done = SyncOutboundStatus(); (done.confirmedCount, done.itemCount) = (10, 10); return done }(), message)
@@ -107,11 +112,8 @@ final class SyncEarlierMembershipTests: SyncConflictTestCase {
         XCTAssertEqual(try vault.syncDecisionsEnding(), 3, "the conflict, the collision and the hold that opens")
         try await macs.remove("Here", by: "A")
         try await macs.add("Here", by: "A")
-        func rows() throws -> [Int?] {
-            let store = try library.store
-            return try store.db.read { db in
-                try ["records", "held", "outbound", "set_aside"].map { try Int.fetchOne(db, sql: "SELECT count(*) FROM sync_\($0)") }
-            }
+        func rows() throws -> [String: [Row]] {
+            try storedRows(library).filter { ["sync_records", "sync_held", "sync_outbound", "sync_set_aside"].contains($0.key) }
         }
         let before = try rows()
         try rejoin(library, macs.libraryID)
@@ -131,6 +133,27 @@ final class SyncEarlierMembershipTests: SyncConflictTestCase {
         let bound = try library.boundRecords()
         try library.vault.initializeSyncPermissions(libraryID: macs.libraryID, allowRemote: true, bindings: [])
         XCTAssertEqual(try library.boundRecords(), bound)
+    }
+
+    /// The clearing is part of the transaction that makes this Mac a member.
+    func testAFailedMembershipLeavesWhatTheEarlierOneLeft() async throws {
+        let (library, macs) = try await makeLeftovers(), vault = library.vault
+        try await macs.remove("Here", by: "A")
+        try await macs.add("Here", by: "A")
+        try vault.recordSyncExposures(macs.state.exposures)
+        try rejoin(library, macs.libraryID)
+        let rows = try storedRows(library)
+        for table in ["sync_records", "sync_held", "sync_outbound", "sync_set_aside", "sync_exposures"] {
+            XCTAssertNotEqual(rows[table]?.count, 0, table)
+        }
+        XCTAssertThrowsError(try vault.initializeSyncPermissions(
+            libraryID: macs.libraryID, allowRemote: true,
+            bindings: [.init(credentialID: "synthetic-unknown", itemID: .random(), binding: .local)])) { XCTAssertTrue($0 is VaultError, "\($0)") }
+        XCTAssertEqual(try storedRows(library), rows)
+        XCTAssertEqual(try vault.syncBinding()?.state, .joining)
+
+        try becomeMember(library, of: macs.libraryID)
+        try assertPublishedOnce(library, macs, epoch: 3, "after one that failed")
     }
 
     func testAFoundingAfterAnotherLibraryPublishesEverythingIntoItsOwn() async throws {
@@ -191,8 +214,24 @@ final class SyncEarlierMembershipTests: SyncConflictTestCase {
         try await macs.remove("B", by: "A")
         XCTAssertEqual(try receive(library, macs, late), [.held])
         try decide(.keep)
-        try build(library, macs)
+        XCTAssertEqual(try vault.syncDecisionsEnding(), 1, "this Mac's change waits to go on a branch, which no list shows yet")
+        XCTAssertEqual(try vault.syncDecisionsEnding(joining: library.libraryID), 1)
+        let kept = try XCTUnwrap(try build(library, macs).first { $0.kind == .branch })
         try assertEnding(1, "this Mac's change, on a branch that waits")
+        XCTAssertEqual(try vault.syncDecisionsEnding(joining: library.libraryID), 1, "its own library does not have it")
+        XCTAssertTrue(try vault.confirmSyncVersion(itemID: kept.itemID, digest: kept.digest, wrapEpoch: 1, systemFields: nil,
+                                                   permit: macs.permit))
+        XCTAssertEqual(try vault.syncDecisionsEnding(joining: library.libraryID), 0, "now it has")
+        try assertEnding(1, "the branch")
+    }
+
+    /// The version that B wrote in a newer format reads after an update. Until it is tried again nobody is asked about it.
+    func testAHoldForANewerFormatThatReadsNowAsksNothing() async throws {
+        let (library, macs) = try await makeMember()
+        let understood = try macs.item("B", Macs.id("newer"), ["B": 1], content: Macs.credential("SYNTHETIC-NEWER"))
+        try library.store.writeSyncTables { try $0.hold(understood, reason: .newerFormat) }
+        XCTAssertEqual([try library.vault.syncHolds().count, try library.vault.syncCollisions().count], [0, 0])
+        XCTAssertEqual(try library.vault.syncDecisionsEnding(), 0)
     }
 
     /// B's deletion met an edit here, so the credential went into the Recycle Bin and waits there for the person. Only the
@@ -236,13 +275,7 @@ final class SyncEarlierMembershipTests: SyncConflictTestCase {
         }
         try breakRow(library, "sync_records", "item_id", Macs.id("SYNTHETIC-BROKEN").rawValue)
         let removedB = try XCTUnwrap(macs.admissions["B"]), removedC = try XCTUnwrap(macs.admissions["C"])
-        func shown() throws -> [String: Bool] {
-            let departure = try XCTUnwrap(try vault.syncCredentialsToChange().first { $0.admission == removedB })
-            return Dictionary(departure.entries.map { ($0.name, $0.replacementSaved) }) { first, _ in
-                XCTFail("two entries of one name")
-                return first
-            }
-        }
+        func shown() throws -> [String: Bool] { try shownEntries(library, removedB) }
         var expected = ["SYNTHETIC-RENAMED": true, "SYNTHETIC-STILL": false, "SYNTHETIC-BROKEN": false]
         XCTAssertEqual(try shown(), expected)
 
@@ -281,6 +314,66 @@ final class SyncEarlierMembershipTests: SyncConflictTestCase {
         XCTAssertEqual(Set(removedD.entries.map(\.name)), ["SYNTHETIC-RENAMED", "SYNTHETIC-ELSEWHERE", "SYNTHETIC-BROKEN", "SYNTHETIC-OWN"],
                        "what this library had when it was sent, and nothing from the earlier one")
         XCTAssertEqual(removedD.entries.count, 4)
+    }
+
+    /// The list shows a new name before it is sent, and keeps it.
+    func testAnEntryKeepsARenameThatWasNotSent() async throws {
+        let (library, macs) = try await makeMember(), vault = library.vault
+        let (built, builtID) = try remoteCredential(library, macs, "SYNTHETIC-BUILT")
+        let (queued, queuedID) = try remoteCredential(library, macs, "SYNTHETIC-QUEUED")
+        try await macs.remove("B", by: "A", listing: [built.version, queued.version])
+        try vault.recordSyncExposures(macs.state.exposures)
+        // One that no Mac has confirmed yet is listed since its first send.
+        let ownID = try library.create("SYNTHETIC-OWN", .ask)
+        XCTAssertEqual(try build(library, macs).count, 1)
+        let sends = try vault.syncSendQueue(as: XCTUnwrap(macs.admissions["Here"]), under: 1)
+        XCTAssertEqual(try vault.handOverSyncVersions(sends, under: 1).count, 1)
+        _ = try vault.updateTextCredential(id: ownID, .init(name: "SYNTHETIC-OWN-NEXT", value: "synthetic-next"), using: .allow)
+        _ = try vault.updateTextCredential(id: builtID, .init(name: "SYNTHETIC-BUILT-NEXT", value: "synthetic-value"), using: .allow)
+        XCTAssertEqual(try build(library, macs).count, 2)
+        _ = try vault.updateTextCredential(id: queuedID, .init(name: "SYNTHETIC-QUEUED-NEXT", value: "synthetic-value"), using: .allow)
+        let removed = try XCTUnwrap(macs.admissions["B"])
+        let expected = ["SYNTHETIC-OWN-NEXT": false, "SYNTHETIC-BUILT-NEXT": false, "SYNTHETIC-QUEUED-NEXT": false]
+        XCTAssertEqual(try shownEntries(library, removed), expected)
+
+        let next = try Macs(libraryID: .random())
+        try await next.found("Here")
+        try rejoin(library, next.libraryID)
+        try becomeMember(library, of: next.libraryID)
+        XCTAssertEqual(try shownEntries(library, removed), expected)
+    }
+
+    /// Item IDs are random, but nothing says that one library never has another's.
+    func testAnItemOfAnotherLibraryWithTheSameIDSaysNothingOfAnEntry() async throws {
+        let (library, macs) = try await makeMember(), vault = library.vault
+        let (item, id) = try remoteCredential(library, macs, "SYNTHETIC-SHARED")
+        try await macs.remove("B", by: "A", listing: [item.version])
+        try vault.recordSyncExposures(macs.state.exposures)
+        let removed = try XCTUnwrap(macs.admissions["B"])
+        XCTAssertEqual(try shownEntries(library, removed), ["SYNTHETIC-SHARED": false])
+
+        let next = try Macs(libraryID: .random())
+        try await next.found("Here")
+        try rejoin(library, next.libraryID)
+        try vault.initializeSyncPermissions(libraryID: next.libraryID, allowRemote: true,
+                                            bindings: [.init(credentialID: id, itemID: item.version.itemID, binding: .local)])
+        _ = try vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-ELSEWHERE", value: "synthetic-elsewhere"), using: .allow)
+        XCTAssertEqual(try shownEntries(library, removed), ["SYNTHETIC-SHARED": false], "a change that waits")
+        // Written above the epoch at which B was removed.
+        let version = try XCTUnwrap(try build(library, next, libraryID: next.libraryID, epoch: 3).first)
+        XCTAssertEqual(try shownEntries(library, removed), ["SYNTHETIC-SHARED": false], "a version that waits")
+        XCTAssertTrue(try vault.confirmSyncVersion(itemID: version.itemID, digest: version.digest, wrapEpoch: 3, systemFields: nil,
+                                                   permit: next.permit))
+        XCTAssertEqual(try shownEntries(library, removed), ["SYNTHETIC-SHARED": false], "a version of the other library")
+    }
+
+    /// What the list of Credentials to Change shows for the Mac that departed: each name, and whether its replacement is saved.
+    private func shownEntries(_ library: SyncPermissionLibrary, _ admission: SyncDigest) throws -> [String: Bool] {
+        let departure = try XCTUnwrap(try library.vault.syncCredentialsToChange().first { $0.admission == admission })
+        return Dictionary(departure.entries.map { ($0.name, $0.replacementSaved) }) { first, _ in
+            XCTFail("two entries of one name")
+            return first
+        }
     }
 
     /// The digests of a plan that was given up are not for the next binding.

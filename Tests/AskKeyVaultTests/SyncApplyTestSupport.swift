@@ -206,6 +206,19 @@ class SyncApplyTestCase: SyncPermissionTestCase {
         }
     }
 
+    /// Every row that a change of membership may write, as stored, so that a row that is written again is another one.
+    func storedRows(_ library: SyncPermissionLibrary) throws -> [String: [Row]] {
+        let store = try library.store
+        return try store.db.read { db in
+            var rows: [String: [Row]] = [:]
+            for table in ["credentials", "config", "sync_records", "sync_held", "sync_outbound", "sync_events", "sync_recycle",
+                          "sync_set_aside", "sync_exposures", "sync_state"] {
+                rows[table] = try Row.fetchAll(db, sql: "SELECT * FROM \(table) ORDER BY rowid")
+            }
+            return rows
+        }
+    }
+
     /// The credential's local recycle clock.
     func clockRow(_ library: SyncPermissionLibrary, _ id: String) throws -> String? {
         try library.store.readSyncTables { try $0.recycleClock(credentialID: id) }

@@ -209,7 +209,8 @@ extension SyncTables {
         }
     }
 
-    /// Stores in every entry the name and *Replacement saved* that it shows now, before the records that both come from go.
+    /// Stores in every entry the name and *Replacement saved* that it shows now, before the records that both come from go,
+    /// and while the changes of their library that were not sent still read.
     func keepShownExposures() throws {
         try updateReadableExposures { _, payload in
             for index in payload.entries.indices {
@@ -278,15 +279,19 @@ extension SyncTables {
 
     /// What an entry shows now. The name is the credential's current one, resolved when listed, so a rename that applied
     /// outside the departure's epochs shows too (#464 Astra R1-10); the stored name when it has none here, or when its row
-    /// does not open.
+    /// does not open. A record says nothing of an entry of another library, whose item may have the same ID.
     private func shown(_ entry: SyncExposurePayload.Entry, in payload: SyncExposurePayload) throws
         -> (name: String, isReplaced: Bool) {
-        let record = try SyncID(rawValue: entry.itemID).flatMap { item in try ifReadable { try itemRecord(item) } ?? nil }
+        let record = try ifReadable { () throws -> SyncItemRecord? in
+            guard let item = SyncID(rawValue: entry.itemID), let record = try itemRecord(item),
+                  let version = try record.payload.applied?.version() ?? builtVersion(item)?.value.version() else { return nil }
+            return payload.covers(version.libraryID) ? record : nil
+        } ?? nil
         return (try readableName(record) ?? entry.name, try replacementSaved(entry, record, after: payload.lastEpoch))
     }
 
-    /// Whether the item's current version was first written above `L` and holds another value for the component. An item is
-    /// of one library, so one without a version here shows what a later membership stored before it cleared the record.
+    /// Whether the item's current version was first written above `L` and holds another value for the component. Without a
+    /// version of the departure's library here, what a later membership stored before it cleared the record.
     private func replacementSaved(_ entry: SyncExposurePayload.Entry, _ record: SyncItemRecord?,
                                   after lastEpoch: UInt32) throws -> Bool {
         guard let current = try record?.payload.applied?.version() else { return entry.replaced ?? false }

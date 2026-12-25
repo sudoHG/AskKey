@@ -10,7 +10,7 @@ package struct SyncServerRecord: Codable, Equatable, Sendable {
     package let systemFields: Data
     package let version: SyncVersionReference
     package let wrapEpoch: UInt32
-    /// The library that the record is in. The row stays when this Mac joins another one.
+    /// The library that the record is in. The row stays until this Mac is a member of another one.
     package let library: Data?
 
     /// Nil when the item carries no system fields.

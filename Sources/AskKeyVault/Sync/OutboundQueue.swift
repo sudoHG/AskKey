@@ -130,7 +130,8 @@ extension SyncTables {
     }
 
     /// Whether nothing here is this library's: the version this Mac has of the item is an earlier library's, and no change
-    /// has been recorded since. A Hide intent or a conflict that it left is not published into this one.
+    /// has been recorded since. A Hide intent or a conflict that it left is not published into this one. It is a second
+    /// guard, because becoming a member clears such records.
     func isLeftOver(_ record: SyncItemRecord) throws -> Bool {
         guard let library = try boundLibraryID(), let applied = try record.payload.applied?.version(),
               applied.libraryID != library else { return false }
