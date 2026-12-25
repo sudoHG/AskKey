@@ -571,7 +571,7 @@ The Devices section gains a Sync group, and the first-run page gains **Join a Sy
 | code entry | Enter the code shown on “%@”. | 输入“%@”上显示的代码。 |
 | code shown | Enter this code on “%@”. | 在“%@”上输入此代码。 |
 | consent | “%@” will be able to read every credential. Removing it later can't take that back. · Add | “%@”将能读取全部凭证，之后移除也无法收回。· 添加 |
-| auth: add | add a Mac to sync | 添加一台 Mac 同步 |
+| auth: add | add a Mac to sync | 将一台 Mac 添加到同步 |
 | uploading | Uploading %1$lld of %2$lld… | 正在上传 %1$lld/%2$lld… |
 | done | “%@” was added. Finish on that Mac. | 已添加“%@”，请在那台 Mac 上完成。 |
 | limit | Sync already has 8 Macs. | 同步已有 8 台 Mac。 |

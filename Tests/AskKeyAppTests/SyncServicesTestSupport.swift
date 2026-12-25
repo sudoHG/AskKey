@@ -102,10 +102,10 @@ final class SyncServicesMac {
     }
 
     /// A new process of the App: the gate is closed until its account check has ended.
-    func launch() async {
+    func launch(automaticPolling: Bool = false) async {
         await mac.coordinator?.stop()
         mac.vault.deviceAccess.invalidateAccount()
-        let devices = DeviceCoordinatorHarness.makeCoordinator(vault: mac.vault, backend: mac.backend, script: script, automaticPolling: false)
+        let devices = DeviceCoordinatorHarness.makeCoordinator(vault: mac.vault, backend: mac.backend, script: script, automaticPolling: automaticPolling)
         self.devices = devices
         mac.vault.setDeviceServicesStopHandler { MainActor.assumeIsolated { devices.stopForLocalErase() } }
         devices.start()

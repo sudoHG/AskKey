@@ -11,7 +11,7 @@ public enum SyncEnrollmentPhase: Hashable, Sendable {
     /// Member: ask the person to type code 1, which the joining Mac shows.
     case enteringJoinerCode(peer: PairingPeer, attemptsRemaining: Int)
     /// Member: code 1 matched and no further entry is taken. Ask for consent with fresh system
-    /// authentication, then call `acceptSyncEnrollmentConsent()`.
+    /// authentication, then call `acceptSyncEnrollmentConsent(toAdd:)`.
     case consent(peer: PairingPeer)
     /// Member: show code 2, which the person types on the joining Mac, until its kind 3 arrives.
     case showingMemberCode(PairingCode, peer: PairingPeer)

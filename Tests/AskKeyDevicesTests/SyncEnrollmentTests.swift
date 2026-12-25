@@ -33,7 +33,7 @@ final class SyncEnrollmentTests: XCTestCase {
         await XCTAssertEqualAsync(await pair.member.syncPhase(), .consent(peer: joinerPeer), "no code 2 before consent")
         await XCTAssertThrowsAsync(try await pair.member.messenger.enterSyncEnrollmentCode(code1.formatted),
                                         DeviceMessengerError.codeAlreadyAccepted)
-        try await pair.member.messenger.acceptSyncEnrollmentConsent()
+        try await pair.member.consent()
         guard case .showingMemberCode(let code2, joinerPeer) = await pair.member.syncPhase() else {
             return XCTFail("the member shows code 2 after consent")
         }
@@ -49,7 +49,7 @@ final class SyncEnrollmentTests: XCTestCase {
         XCTAssertNil(pair.harness.transport.lastSent(.pairingConfirmation, from: pair.joiner.id), "the caller persists kind 3 first")
         let sealed = try XCTUnwrap(joined.sealedConfirmation)
         XCTAssertEqual(sealed.expiresAt, link.qrExpiry.addingTimeInterval(5 * 60), "resubmittable until the session's original expiry")
-        try await pair.joiner.messenger.submitSyncEnrollmentConfirmation(sealed)
+        try await pair.joiner.submit(sealed)
         try await pair.member.poll()
         let added = try await XCTUnwrapAsync(await pair.member.syncResult())
 
@@ -72,7 +72,7 @@ final class SyncEnrollmentTests: XCTestCase {
         await XCTAssertEqualAsync(try await pair.joiner.devices().count, 0)
 
         // Resubmitting the same record changes nothing, and the card publication is cleaned up.
-        try await pair.joiner.messenger.submitSyncEnrollmentConfirmation(sealed)
+        try await pair.joiner.submit(sealed)
         let replay = try await pair.member.poll()
         XCTAssertEqual(replay.refusals, [.replayed])
         await XCTAssertEqualAsync(await pair.member.syncResult(), added)
@@ -158,7 +158,7 @@ final class SyncEnrollmentTests: XCTestCase {
         let joined = try await pair.joiner.messenger.confirmSyncEnrollment(approvalReason: "Join")
         // The member cancels before it fetched kind 3, so it will append no Add.
         await pair.member.messenger.cancelSyncEnrollment()
-        try await pair.joiner.messenger.submitSyncEnrollmentConfirmation(try XCTUnwrap(joined.sealedConfirmation))
+        try await pair.joiner.submit(try XCTUnwrap(joined.sealedConfirmation))
         try await pair.joiner.poll()
         await XCTAssertEqualAsync(await pair.joiner.syncPhase(), .ended(.cancelledByPeer))
         let report = try await pair.member.poll()
@@ -190,12 +190,12 @@ final class SyncEnrollmentTests: XCTestCase {
         let code2 = try await XCTUnwrapAsync(await pair.joiner.messenger.testingSyncMemberCode())
         try await pair.joiner.messenger.enterSyncEnrollmentCode(code2.formatted)
         let joined = try await pair.joiner.messenger.confirmSyncEnrollment(approvalReason: "Join")
-        try await pair.joiner.messenger.submitSyncEnrollmentConfirmation(try XCTUnwrap(joined.sealedConfirmation))
+        try await pair.joiner.submit(try XCTUnwrap(joined.sealedConfirmation))
         let held = try await pair.member.poll()
         XCTAssertEqual(held.held, 1)
         XCTAssertEqual(Array(held.outcomes.values), [.keptForSession])
         guard case .consent = await pair.member.syncPhase() else { return XCTFail("the member still asks for consent") }
-        try await pair.member.messenger.acceptSyncEnrollmentConsent()
+        try await pair.member.consent()
         try await pair.member.poll()
         await XCTAssertEqualAsync(await pair.member.syncResult()?.confirmation, joined.confirmation)
     }
@@ -230,12 +230,13 @@ final class SyncEnrollmentPair {
     let joiner: SimulatedDevice
     let link: SyncEnrollmentLink
 
-    init() async throws {
-        let harness = DeviceHarness()
+    init(_ harness: DeviceHarness = DeviceHarness(), member: SimulatedDevice? = nil,
+         onConfirmation: (@Sendable (SyncEnrollmentResult) async throws -> Void)? = nil) async throws {
         self.harness = harness
-        member = try harness.makeDevice(.macOS)
+        self.member = try member ?? harness.makeDevice(.macOS)
         joiner = try harness.makeDevice(.macOS)
-        link = try await member.messenger.startSyncEnrollment(libraryID: SyncTestData.library, displayName: "Studio Mac")
+        link = try await self.member.messenger.startSyncEnrollment(libraryID: SyncTestData.library, displayName: "Studio Mac",
+                                                                   onConfirmation: onConfirmation)
         // `PairingRuleTests.seal` and `open` find the session's pre-shared key here.
         harness.qr = link.pairing
     }
@@ -252,19 +253,19 @@ final class SyncEnrollmentPair {
     /// The person types code 1 on the member and consents. Returns code 2.
     func consentAndShowCode2(code1: PairingCode) async throws -> PairingCode {
         try await member.messenger.enterSyncEnrollmentCode(code1.formatted)
-        try await member.messenger.acceptSyncEnrollmentConsent()
+        try await member.consent()
         guard case .showingMemberCode(let code2, _) = await member.syncPhase() else { throw DeviceMessengerError.notAwaitingConfirmation }
         return code2
     }
 
     /// Runs every step until the member verified kind 3; returns the joining Mac's result.
-    func complete() async throws -> SyncEnrollmentResult {
+    func complete(confirms: Bool = true) async throws -> SyncEnrollmentResult {
         let code2 = try await consentAndShowCode2(code1: try await exchangeToCodes())
         try await joiner.messenger.enterSyncEnrollmentCode(code2.formatted)
         let joined = try await joiner.messenger.confirmSyncEnrollment(approvalReason: "Join")
-        try await joiner.messenger.submitSyncEnrollmentConfirmation(try XCTUnwrap(joined.sealedConfirmation))
+        try await joiner.submit(try XCTUnwrap(joined.sealedConfirmation))
         try await member.poll()
-        _ = try await XCTUnwrapAsync(await member.syncResult())
+        if confirms { _ = try await XCTUnwrapAsync(await member.syncResult()) }
         return joined
     }
 }
@@ -275,6 +276,15 @@ extension SimulatedDevice {
     func shownJoinerCode() async -> PairingCode? {
         if case .showingJoinerCode(let code, _, _) = await syncPhase() { return code }
         return nil
+    }
+
+    /// The member's person agrees to add the Mac whose code 1 matched.
+    func consent() async throws {
+        try await messenger.acceptSyncEnrollmentConsent(toAdd: try await XCTUnwrapAsync(await messenger.syncEnrollmentJoiner))
+    }
+
+    func submit(_ confirmation: DeviceEnvelope) async throws {
+        try await messenger.submitSyncEnrollmentConfirmation(confirmation, permit: messenger.upgradeAccess.permit())
     }
 
     func syncResult() async -> SyncEnrollmentResult? {

@@ -75,18 +75,19 @@ final class SyncTestMac {
     /// The bytes of a statement stored and not yet settled.
     var stored: Data? { get throws { try vault.store.readSyncTables { try $0.pendingAppend()?.statement } } }
 
-    init(_ name: String, on server: InMemorySyncServer) throws {
+    /// `inbox` carries what device services send each other, so Macs that pair have to share it.
+    init(_ name: String, on server: InMemorySyncServer, inbox: InMemoryDeviceTransport = InMemoryDeviceTransport()) throws {
         guard #available(macOS 26, *) else { throw XCTSkip("Hybrid device cards require macOS 26") }
         (self.name, self.server) = (name, server)
         library = try AgentAccessPolicyTestLibrary()
         try identity.base.freeze(platform: .macOS)
-        backend = FakeDeviceServicesBackend(clock: clock)
+        backend = FakeDeviceServicesBackend(transport: inbox, clock: clock)
         try vault.beginManagementSession(using: .allow)
         openGate()
         backend.syncTransport = { [weak self, awake] state in
             let transport = InMemorySyncTransport(server: server, device: name, state: state?.data, clock: awake)
-            XCTAssertEqual(state?.library ?? Self.libraryID, Self.libraryID)
             MainActor.assumeIsolated {
+                if let state { XCTAssertEqual(state.library.rawValue, try? self?.vault.syncBinding()?.libraryID) }
                 transport.leavesOutOwnSaves = self?.leavesOutOwnSaves ?? false
                 self?.transport = transport
             }
@@ -245,6 +246,7 @@ private extension SyncDigest {
 @MainActor
 class SyncCoordinatorTestCase: XCTestCase {
     private(set) var server = InMemorySyncServer()
+    private(set) var inbox = InMemoryDeviceTransport()
     private(set) var macs: [SyncTestMac] = []
 
     override func setUp() async throws {
@@ -261,11 +263,11 @@ class SyncCoordinatorTestCase: XCTestCase {
     /// Closes every Mac and empties the account.
     func startOver() async throws {
         for mac in macs { try await mac.close() }
-        (macs, server) = ([], InMemorySyncServer())
+        (macs, server, inbox) = ([], InMemorySyncServer(), InMemoryDeviceTransport())
     }
 
     func mac(_ name: String, on other: InMemorySyncServer? = nil) throws -> SyncTestMac {
-        let mac = try SyncTestMac(name, on: other ?? server)
+        let mac = try SyncTestMac(name, on: other ?? server, inbox: inbox)
         macs.append(mac)
         return mac
     }

@@ -84,7 +84,7 @@ final class SyncEnrollmentRuleTests: XCTestCase {
         let code2 = try await pair.consentAndShowCode2(code1: code1)
         try await pair.joiner.messenger.enterSyncEnrollmentCode(code2.formatted)
         let joined = try await pair.joiner.messenger.confirmSyncEnrollment(approvalReason: "Join")
-        try await pair.joiner.messenger.submitSyncEnrollmentConfirmation(try XCTUnwrap(joined.sealedConfirmation))
+        try await pair.joiner.submit(try XCTUnwrap(joined.sealedConfirmation))
         try await pair.member.poll()
         await XCTAssertEqualAsync(await pair.member.syncResult()?.transcript, joined.transcript)
         await XCTAssertEqualAsync(try await pair.member.devices().map(\.deviceID), [phone.id], "only the phone is on the list")

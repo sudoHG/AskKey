@@ -208,21 +208,24 @@ extension Vault {
         try store.readSyncTables { (try? $0.liveBinding(id)) != nil }
     }
 
-    /// Starts a binding for founding or joining a library, while no other stands. What the chain, the
-    /// transport and the inbound queue held for an earlier one goes. The item mapping stays, and so do the
-    /// earlier library's unsent versions and intents in `sync_outbound`, which are not for this one.
-    package func beginSyncBinding(libraryID: SyncID, userRecordName: String,
-                                  founder: SyncStatement.Member? = nil) throws -> SyncBindingPayload {
+    /// Starts a binding for founding or joining a library, while no other stands, and in the same transaction the
+    /// `enrollment` that it belongs to, if there is one: a joining Mac's own, or that of the first Mac a founder adds. What
+    /// the chain, the transport, the inbound queue and an enrollment held for an earlier one goes. The item mapping stays,
+    /// and so do the earlier library's unsent versions and intents in `sync_outbound`, which are not for this one.
+    package func beginSyncBinding(libraryID: SyncID, userRecordName: String, founder: SyncStatement.Member? = nil,
+                                  enrollment: SyncEnrollment? = nil) throws -> SyncBindingPayload {
         try requireManagementSession()
         return try writeSyncTables { tables in
             if let stored = try tables.state(.binding), (try? SyncBindingPayload(encoded: stored))?.hasEnded != true {
                 throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
             }
             try tables.deleteLibraryState()
+            try tables.deleteState(.enrollment)
             var binding = SyncBindingPayload(libraryID: libraryID)
             (binding.state, binding.id, binding.userRecordName) = (.joining, SyncID.random().rawValue, userRecordName)
             binding.founder = founder.map(SyncFounderPayload.init)
             try tables.setState(.binding, binding.encoded())
+            if let enrollment { try tables.beginEnrollment(enrollment, for: binding) }
             return binding
         }
     }
@@ -252,17 +255,18 @@ extension Vault {
         }
     }
 
-    /// Starts founding the library as `founder`, while no other binding stands. The person's answer to Use Allow from other
-    /// Macs is kept first, so that a founding which goes on after a relaunch still has it.
-    package func beginSyncFounding(libraryID: SyncID, as founder: SyncStatement.Member, allowRemote: Bool,
-                                   userRecordName: String) throws -> SyncBindingPayload {
+    /// Starts founding the library as `founder`, while no other binding stands, for the `enrollment` of the first other Mac
+    /// if there is one. The person's answer to Use Allow from other Macs is kept first, so that a founding which goes on
+    /// after a relaunch still has it.
+    package func beginSyncFounding(libraryID: SyncID, as founder: SyncStatement.Member, allowRemote: Bool, userRecordName: String,
+                                   enrollment: SyncEnrollment? = nil) throws -> SyncBindingPayload {
         try requireManagementSession()
         // The answer would take the place of the one that a standing library has.
         if let binding = try requireReadableSyncBinding(), !binding.hasEnded {
             throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
         }
         try saveSyncAllowRemote(allowRemote, libraryID: libraryID)
-        return try beginSyncBinding(libraryID: libraryID, userRecordName: userRecordName, founder: founder)
+        return try beginSyncBinding(libraryID: libraryID, userRecordName: userRecordName, founder: founder, enrollment: enrollment)
     }
 
     /// Lets go of the founding that began the binding `id`, with everything stored for it. False, and nothing goes, once
@@ -274,7 +278,7 @@ extension Vault {
             guard binding.state == .joining, binding.founder != nil, binding.admission == nil,
                   try tables.pendingAppend()?.statement == absent else { return false }
             try tables.deleteLibraryState()
-            try tables.deleteState(.binding)
+            for key in [SyncStateKey.enrollment, .binding] { try tables.deleteState(key) }
             return true
         }
     }
