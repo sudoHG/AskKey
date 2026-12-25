@@ -6,10 +6,15 @@ import Foundation
 enum SyncSentRecord {
     case version(SyncQueuedSend)
     case head(SyncHead)
+    /// A repair of an item's record, or of a statement's or the recovery envelope. When its record may be saved once more is
+    /// for its hour to say, whatever the answer.
+    case repair(SyncQueuedSend)
+    case member(SyncRecordName)
 
     var name: SyncRecordName {
         switch self {
-        case .version(let send): send.name
+        case .version(let send), .repair(let send): send.name
+        case .member(let name): name
         case .head(let head): .head(head.headID)
         }
     }
@@ -76,6 +81,9 @@ extension SyncCoordinator {
                 settlement.verified = [sent.name.text]
                 try turn.checked { try vault.settleSyncHeads(settlement, binding: bindingID) }
                 sending.confirmHead()
+            case .repair(let send):
+                try turn.checked { try vault.confirmSyncRepair(itemID: send.itemID, wrapEpoch: epoch, systemFields: systemFields) }
+            case .member(let name): try turn.checked { try vault.noteSyncMemberRecord(name, .whole, binding: bindingID) }
             }
         }
     }
@@ -88,6 +96,8 @@ extension SyncCoordinator {
                 try turn.checked { try vault.forgetSyncServerRecord(itemID: send.itemID) }
                 sending.meet(send)
             case .head: sending.meetHead(leaving: nil)
+            case .repair(let send): try turn.checked { try vault.forgetSyncServerRecord(itemID: send.itemID) }
+            case .member(let name): try turn.checked { try vault.noteSyncMemberRecord(name, .missing, binding: bindingID) }
             }
         }
     }
@@ -100,6 +110,7 @@ extension SyncCoordinator {
             switch sent {
             case .version(let send): try turn.checked { try vault.refuseSyncVersion(itemID: send.itemID, digest: send.digest) }
             case .head: leave(sent, .tooLarge)
+            case .repair, .member: break
             }
         }
     }
@@ -110,6 +121,7 @@ extension SyncCoordinator {
         switch sent {
         case .version(let send): sending.leaveUnanswered(send, error, hasYielded: hasYielded, at: clock.now())
         case .head: sending.restHead()
+        case .repair, .member: break
         }
     }
 
@@ -128,6 +140,7 @@ extension SyncCoordinator {
         for (sent, record) in met {
             switch sent {
             case .head: sending.meetHead(leaving: record.systemFields)
+            case .repair, .member: break
             case .version(let send):
                 // Counted first: whatever fails below must not let a server keep the cycle busy.
                 sending.meet(send)

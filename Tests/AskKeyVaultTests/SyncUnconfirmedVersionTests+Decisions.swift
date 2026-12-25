@@ -50,7 +50,7 @@ extension SyncUnconfirmedVersionTests {
                 let restriction = try XCTUnwrap(build(library, macs, frozen: true).first, what)
                 seen.append(restriction.vector)
                 if step == "sent" {
-                    XCTAssertEqual(try library.vault.handOverSyncVersions(queue(library, macs), under: 1), [restriction.itemID], what)
+                    XCTAssertEqual(try library.vault.handOverSyncVersions(queue(library, macs), under: 1, at: Date()), [restriction.itemID], what)
                 }
             }
             try delete(library, id)

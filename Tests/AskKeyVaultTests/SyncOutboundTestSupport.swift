@@ -44,12 +44,12 @@ class SyncOutboundTestCase: SyncApplyTestCase {
         return try library.vault.applySyncItems(items, context: macs.context(frozen: frozen, excluded: excluded, here: "Here"))
     }
 
-    /// Builds what is due as this Mac, under epoch 1, with this test's counters unless `counter` is given.
+    /// Builds what is due as this Mac, under epoch 1 unless `epoch` is given, with this test's counters unless `counter` is.
     @discardableResult
     func build(_ library: SyncPermissionLibrary, _ macs: SyncApplyMacs, frozen: Bool = false, libraryID: SyncID? = nil,
-               counter: (() -> UInt64)? = nil) throws -> [SyncItemVersion] {
+               epoch: UInt32 = 1, counter: (() -> UInt64)? = nil) throws -> [SyncItemVersion] {
         let context = SyncBuildContext(permit: try macs.permit, libraryID: libraryID ?? library.libraryID,
-                                       writerAdmission: try XCTUnwrap(macs.admissions["Here"]), epoch: 1,
+                                       writerAdmission: try XCTUnwrap(macs.admissions["Here"]), epoch: epoch,
                                        identity: try macs.identity("Here"), frozen: frozen,
                                        nextCounter: counter ?? { [counters] in counters.next() })
         return try library.vault.buildSyncVersions(context).map { try $0.version() }

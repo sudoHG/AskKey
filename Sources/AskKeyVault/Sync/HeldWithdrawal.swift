@@ -12,22 +12,27 @@ import GRDB
 /// while it is, but still open to a newer eligible version of it (Astra R2-1); an applied group returns to its
 /// eligible fallback, or to none, and its automatic Discard follows at the next build. This Mac's own unsent
 /// recycle and expiry stay in every row it recomputes (Astra R1-7). A held name collision it wrote becomes a hold too
-/// (#477 Neon R1-2), so no choice for a collision applies it.
+/// (#477 Neon R1-2), so no choice for a collision applies it. A choice at a fork withdraws the same way what the Macs
+/// of the branch left wrote (`SyncEligibility.withdraws`).
 extension Vault {
     /// Withdraws, under the background exclusive change and in one transaction, what the chain view in `context`
     /// no longer makes eligible; the receiver calls it at the chain step, after a Remove or the Rotate that lists a
-    /// Leave and before the fetch's items apply. It records Credentials to Change for every departure first, while
-    /// the versions current at the departure are still current here (Fable R1-5). Every credential it restricts
-    /// is revalidated. Replayed, it finds the same versions held and changes nothing. An item whose own row does not open
-    /// is passed over, since nothing says who wrote its version (`syncUnreadableRecords`). Returns the withdrawn
-    /// versions' digests, without the collisions', which were never accepted here.
+    /// Leave and before the fetch's items apply. `leaving` is the state at the fork while the branch this Mac followed
+    /// before a choice is not settled yet (`SyncTables.recordExposure`). It records Credentials to Change for every
+    /// departure first, while the versions current at the departure are still current here (Fable R1-5). Every
+    /// credential it restricts is revalidated. Replayed, it finds the same versions held and changes nothing. An item
+    /// whose own row does not open is passed over, since nothing says who wrote its version (`syncUnreadableRecords`).
+    /// Returns the withdrawn versions' digests, without the collisions', which were never accepted here.
     @discardableResult
-    package func withdrawSyncVersions(context: SyncApplyContext) throws -> [SyncDigest] {
+    package func withdrawSyncVersions(context: SyncApplyContext, leaving: SyncChainState? = nil) throws -> [SyncDigest] {
         guard try isSyncStorageAvailable else { throw SyncStorageError.unavailable }
         var withdrawn: [SyncDigest] = []
         _ = try applySyncStep(context: context) { store, db, environment in
             guard let tables = try store.syncTables(in: db) else { throw SyncStorageError.unavailable }
-            for exposure in environment.eligibility.state.exposures { try tables.recordExposure(exposure) }
+            let state = environment.eligibility.state
+            for exposure in state.exposures { try tables.recordExposure(exposure, leaving: leaving) }
+            // The branch left had removed them, and the one chosen has not.
+            for member in state.members { try tables.delete(.exposures, where: ["entry_id": member.digest.rawValue]) }
             var changed = Set<String>()
             var groupsChanged = false
             for record in try tables.readableRecords(kind: .credential) {
@@ -73,7 +78,7 @@ extension VaultStore {
                                   environment: SyncApplyEnvironment) throws -> (version: SyncItemVersion, covered: Bool)? {
         guard let stored else { return nil }
         let version = try stored.version()
-        guard case .held = environment.eligibility.verdict(for: version, wrapEpoch: stored.wrapEpoch) else { return nil }
+        guard environment.eligibility.withdraws(version, wrapEpoch: stored.wrapEpoch) else { return nil }
         // One whose row does not open is held anew, undecided.
         let existing = try tables.ifReadable { try tables.heldRow(itemID: version.itemID, digest: version.digest) } ?? nil
         if existing?.arrival.decided == true { return nil }
@@ -99,8 +104,7 @@ extension VaultStore {
     private func dropIneligibleFallback(_ tables: SyncTables, _ record: inout SyncItemRecord,
                                         environment: SyncApplyEnvironment) throws {
         guard let fallback = record.payload.fallback,
-              case .held = environment.eligibility.verdict(for: try fallback.version(), wrapEpoch: fallback.wrapEpoch)
-        else { return }
+              environment.eligibility.withdraws(try fallback.version(), wrapEpoch: fallback.wrapEpoch) else { return }
         record.payload.fallback = nil
         try tables.save(record)
     }
@@ -114,7 +118,7 @@ extension VaultStore {
         var withdrawn: [SyncStoredVersion] = []
         for stored in conflicts {
             let version = try stored.version()
-            guard case .held = environment.eligibility.verdict(for: version, wrapEpoch: stored.wrapEpoch) else {
+            guard environment.eligibility.withdraws(version, wrapEpoch: stored.wrapEpoch) else {
                 kept.append(stored)
                 continue
             }
@@ -159,11 +163,15 @@ extension VaultStore {
     /// An open branch from the departing admission: held and withdrawn, so it is no conflict while it is, its
     /// `conflict` reason lifted from its original's credential and its recycle and shorter expiry taken out of that
     /// row. One that an eligible version of its original, or a conflict side of it, already covers opens no hold, as
-    /// it would be ignored on arrival (Astra R1-8).
+    /// it would be ignored on arrival (Astra R1-8). One withdrawn before whose held row does not open is held anew.
     fileprivate func withdrawBranch(_ tables: SyncTables, _ record: SyncItemRecord, environment: SyncApplyEnvironment,
                                     changed: inout Set<String>) throws -> SyncDigest? {
-        guard record.payload.closed != true, record.payload.withdrawn != true, record.payload.createdHere != true,
-              let stored = record.payload.applied else { return nil }
+        guard record.payload.closed != true, record.payload.createdHere != true, let stored = record.payload.applied else { return nil }
+        if record.payload.withdrawn == true {
+            let digest = try stored.version().digest
+            let opens = try tables.ifReadable { try tables.heldRow(itemID: record.itemID, digest: digest) } != nil
+            if opens { return nil }
+        }
         // The branch is withdrawn though its original's row does not open.
         let origin = try tables.ifReadable { try stored.version().originID.flatMap { try tables.itemRecord($0) } } ?? nil
         guard let withdrawn = try withdrawnVersion(tables, stored, of: origin, environment: environment) else { return nil }

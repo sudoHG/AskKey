@@ -138,8 +138,7 @@ extension SyncTables {
     /// = Fable R1-2). This Mac's own side is not such a branch.
     func republishDominatedBranches(of version: SyncItemVersion) throws {
         guard version.kind == .credential, let origin = try itemRecord(version.itemID) else { return }
-        for var branch in try branchRecords(origin: version.itemID) where branch.payload.closed != true
-            && branch.payload.withdrawn != true && branch.payload.createdHere != true {
+        for var branch in try openBranches(of: origin) where branch.payload.createdHere != true {
             guard try heldPlan(branchID: branch.itemID) == nil,
                   let own = try newestOwn(branch.itemID, applied: branch.payload.applied),
                   own.writerDevice == version.writerDevice, version.vector.compare(own.vector) == .dominates else { continue }

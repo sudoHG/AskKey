@@ -27,10 +27,13 @@ enum SyncCoordinatorError: Error, Equatable {
 /// created only once `Vault.beginSyncBinding` has started a binding, and works for that binding alone.
 ///
 /// Its operations run one at a time, each in a `Turn` of its own and under one permit, which checks the gate, the
-/// iCloud account and the binding. Every storage write happens inside `Turn.checked`, so once any of the three ends,
-/// or the coordinator stops, what an operation still learns is dropped and it throws `stalePermit` or `cancelled`.
+/// iCloud account and the binding. A sync row is written only inside `Turn.checked`, or by what checks `Turn.permit`
+/// itself, so once any of the three ends, or the coordinator stops, what an operation still learns is dropped and it throws
+/// `stalePermit` or `cancelled`. The counters are the exception, on purpose: what `SyncCounterSource` reserves, first in the
+/// Keychain and then in its row, asks for no permit, because it outlives the binding.
 actor SyncCoordinator {
-    /// Anything may read it. A sync row is written only inside `Turn.checked`, or by what checks `Turn.permit` itself.
+    /// Anything may read it. A sync row is written only inside `Turn.checked`, or by what checks `Turn.permit` itself, but
+    /// for the counters'.
     let vault: Vault
     let clock: any DeviceClock
     private let identity: any DeviceIdentity
@@ -72,7 +75,7 @@ actor SyncCoordinator {
     var sending = SyncSendState()
     /// By member, or by a Mac that left with a final head, the items its last head lists in a version that is not here, each
     /// since the applied fetch that first missed it. Empty until a fetch of this run is applied.
-    private var missing: [SyncDigest: [SyncID: Date]] = [:]
+    private(set) var missing: [SyncDigest: [SyncID: Date]] = [:]
     /// Since when each pending Leave waits for its final head, or for a version that one names (`Rotation.swift`).
     var leaveWaits: [SyncDigest: Date] = [:]
     /// How many pages had been committed when a pass last processed all that was staged.
@@ -123,6 +126,7 @@ actor SyncCoordinator {
             let isStorageFailing = if case .failure(let error) = reported { !(error is SyncTransportError) } else { false }
             let isBound = vault.deviceAccess.isVerified(account: userRecordName)
             let isWaiting = processedPages != vault.deviceAccess.serialized { sink.pages }
+            let repairs = try repairCounts
             return SyncStatus(
                 account: isBound.map { $0 ? .bound : .other } ?? .unverified, fetchFailure: fetchFailure, isOverQuota: sending.isOverQuota,
                 isSlow: fetchLimit > SyncTransportDeadline.standard, lastSync: stored.lastSync,
@@ -133,7 +137,8 @@ actor SyncCoordinator {
                 failedOfferCount: report?.failedOffers ?? 0, unreadableItems: stored.unreadableItems,
                 unreadableHeads: stored.unreadableHeads, unreadableHolds: stored.unreadableHolds,
                 isCounterMarkRefused: report?.isCounterMarkRefused ?? false, isStorageFailing: isStorageFailing,
-                waitingCount: sends.waiting.count, confirmedCount: sends.confirmedCount, itemCount: sends.itemCount,
+                waitingCount: sends.waiting.count, repairCount: repairs.waiting, repeatedRepairCount: repairs.repeated,
+                confirmedCount: sends.confirmedCount, itemCount: sends.itemCount,
                 notSynced: try notSynced(sends), unreadableSendCount: sends.unreadableCount,
                 isBuildFailing: sending.buildFailure != nil || report?.buildFailure != nil,
                 missingChanges: isWaiting ? [] : Set(missing.filter { _, items in
@@ -276,10 +281,12 @@ actor SyncCoordinator {
     func read(_ turn: borrowing Turn, within limit: Duration = SyncTransportDeadline.standard) async throws {
         try wait.check(at: clock.now())
         (completed, items) = (nil, .success(.init()))
-        var failure: (any Error)?
+        var failure: (any Error)?, extent = SyncFetchExtent.changes
         do {
             if try vault.syncBinding()?.isMember == true {
-                try await fetch(within: limit) { try await transport.fetch(zone: libraryID, permit: turn.permit, limit: limit, sink: sink) }
+                try await fetch(within: limit) {
+                    extent = try await transport.fetch(zone: libraryID, permit: turn.permit, limit: limit, sink: sink)
+                }
             } else {
                 try turn.checked { try vault.clearSyncStage(binding: bindingID) }
                 try await fetch(within: limit) {
@@ -304,6 +311,7 @@ actor SyncCoordinator {
         }
         applyStaged(turn)
         if let failure { throw failure }
+        if case .wholeZone(let named) = extent, let pass { try noteUnnamed(named, pass) }
     }
 
     /// Runs a fetch or scan and sets the next one's deadline: twice this one's after a timeout that committed no page, up
@@ -363,7 +371,7 @@ actor SyncCoordinator {
             }
             items = .success(report)
         } catch { items = .failure(error) }
-        reported = items
+        (reported, sending.repairs) = (items, nil)
     }
 
     /// Whatever has arrived ends its wait, and only an applied fetch starts one: what the members' heads list, and the final
@@ -419,9 +427,9 @@ actor SyncCoordinator {
         }
     }
 
-    /// Stages records that a call other than a fetch returned, for the next pass.
-    func stage(_ records: [SyncFetchedRecord], _ turn: borrowing Turn) throws {
-        try turn.checked { try sink.stage(SyncInboundPage(records: records)) }
+    /// Stages what a call other than a fetch said of records, for the next pass.
+    func stage(_ records: [SyncFetchedRecord], deletions: [SyncRecordName] = [], _ turn: borrowing Turn) throws {
+        try turn.checked { try sink.stage(SyncInboundPage(records: records, deletions: deletions.map(\.text))) }
     }
 
     /// What the error of any call says for the others: how long nothing may start, and what ends completeness until a
@@ -442,9 +450,14 @@ actor SyncCoordinator {
         try await call { try await transport.createZone(libraryID, permit: turn.permit) }
     }
 
-    /// Reads by name, and ends no completeness when that fails (`fetch`).
+    /// Reads by name. A failure ends completeness only where `note` says so for every call, as when the zone is missing;
+    /// with `fetch`, any does.
     func fetchRecords(named names: [SyncRecordName], _ turn: borrowing Turn) async throws -> [SyncRecordName: SyncFetchedRecord] {
         try await call { try await transport.fetchRecords(named: names, zone: libraryID, permit: turn.permit) }
+    }
+
+    func missingRecords(named names: [SyncRecordName], _ turn: borrowing Turn) async throws -> Set<SyncRecordName> {
+        try await call { try await transport.missingRecords(named: names, zone: libraryID, permit: turn.permit) }
     }
 
     /// Hands `batch` over, which is made once the permit for it stands. The transport asks `isCovered` as well, up to the
@@ -472,15 +485,17 @@ actor SyncCoordinator {
     /// one runs within an operation, and nothing else runs meanwhile that takes one.
     ///
     /// These need none, on purpose: what only reads (`status`, `openForks`, `foundingMember`); `makeHead`, which writes
-    /// nothing but its counter, and whose head goes nowhere without a turn; what ends the call that has the turn instead of
-    /// waiting for it (`makeRoom`, `noteChange`); and what `choose` and `finishAppend` do before they ask for theirs. `stop`
-    /// waits in the queue like every operation, but under no permit, because it has to work whatever has ended.
+    /// nothing but its counter, and whose head goes nowhere without a turn; `signer`, which signs and stores nothing itself;
+    /// what ends the call that has the turn instead of waiting for it (`makeRoom`, `noteChange`); and what `choose` and
+    /// `finishAppend` do before they ask for theirs. Nor does what only keeps the state in memory, as `note`, `call` around a
+    /// call that has its permit already, and `headDue`: the compiler watches over the steps that take a turn, not over that
+    /// state. `stop` waits in the queue like every operation, but under no permit, because it has to work whatever has ended.
     struct Turn: ~Copyable {
-        /// The one part that can be copied, so the compiler does not keep it here: it goes only into what checks it itself,
-        /// and never outlives the turn, but for `completed`. What takes the exclusive change, as `buildSyncVersions`,
-        /// `confirmSyncVersion` and the purge do, checks it within that change. Never call these inside `checked`, which
-        /// holds the gate lock: a local change can hold the exclusive change while it waits for that lock, and neither would
-        /// ever go on.
+        /// The one part that can be copied, so the compiler does not keep it here: it goes only into what checks it itself.
+        /// Two keep it: `completed`, also after the turn, and the transport, which holds one derived from it until its own
+        /// call has ended. What takes the exclusive change, as `buildSyncVersions`, `confirmSyncVersion` and the purge do,
+        /// checks it within that change. Never call these inside `checked`, which holds the gate lock: a local change can
+        /// hold the exclusive change while it waits for that lock, and neither would ever go on.
         let permit: SyncPermit
 
         fileprivate init(_ permit: SyncPermit) { self.permit = permit }

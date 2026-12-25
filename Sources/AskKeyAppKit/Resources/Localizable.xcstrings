@@ -7934,6 +7934,14 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Pair an iPhone that can approve Agent requests!!]" } }
       }
     },
+    "add a Mac to sync": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "add a Mac to sync" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "将一台 Mac 添加到同步" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!add a Mac to sync!!]" } }
+      }
+    },
     "Dismiss error": {
       "extractionState": "extracted_with_value",
       "localizations": {

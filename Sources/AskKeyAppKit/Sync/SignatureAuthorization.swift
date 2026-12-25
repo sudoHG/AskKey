@@ -40,25 +40,27 @@ enum SyncApprovedOperation: Hashable, Sendable {
 /// phone pairing's authorization, and nothing on the Broker's side can reach it.
 final class SyncSignatureGrant: @unchecked Sendable {
     private let libraryID: SyncID
-    private let isLive: @Sendable () -> Bool
+    private let isAllowed: @Sendable () -> Bool
     private let lock = NSLock()
     /// Each operation still covered, with the position it was last signed at.
     private var operations: [SyncApprovedOperation: UInt32?]
     private var hasEnded = false
 
-    fileprivate init(_ operations: Set<SyncApprovedOperation>, in libraryID: SyncID, isLive: @escaping @Sendable () -> Bool) {
+    fileprivate init(_ operations: Set<SyncApprovedOperation>, in libraryID: SyncID, while isAllowed: @escaping @Sendable () -> Bool) {
         self.operations = Dictionary(uniqueKeysWithValues: operations.map { ($0, nil) })
         self.libraryID = libraryID
-        self.isLive = isLive
+        self.isAllowed = isAllowed
     }
 
     /// The flow ended: its sheet closed or it was cancelled.
     func end() { lock.withLock { hasEnded = true } }
 
+    var isLive: Bool { lock.withLock { !hasEnded && isAllowed() } }
+
     /// The grant is live and allows this statement, signed under it or an earlier one, to be sent.
     func covers(_ statement: SyncStatement) -> Bool {
         lock.withLock {
-            !hasEnded && isLive() && statement.libraryID == libraryID
+            !hasEnded && isAllowed() && statement.libraryID == libraryID
                 && SyncApprovedOperation(statement.body).map(operations.keys.contains) == true
         }
     }
@@ -71,7 +73,7 @@ final class SyncSignatureGrant: @unchecked Sendable {
     /// Takes the signature of the Mac `signer` over exactly these bytes, or throws and nothing is signed.
     fileprivate func take(_ data: Data, by signer: DeviceID?) throws {
         try lock.withLock {
-            guard !hasEnded, isLive() else { throw DeviceIdentityError.authenticationCancelled }
+            guard !hasEnded, isAllowed() else { throw DeviceIdentityError.authenticationCancelled }
             for case .enrollmentConfirmation(let joinerID, let transcript) in operations.keys
             where joinerID == signer
                 && data == SyncEnrollmentDerivation.confirmationBytes(libraryID: libraryID, joinerID: joinerID, transcript: transcript) {
@@ -86,7 +88,7 @@ final class SyncSignatureGrant: @unchecked Sendable {
     }
 
     fileprivate func requireLive() throws {
-        guard lock.withLock({ !hasEnded && isLive() }) else { throw DeviceIdentityError.authenticationCancelled }
+        guard isLive else { throw DeviceIdentityError.authenticationCancelled }
     }
 }
 
@@ -101,6 +103,13 @@ struct SyncSignatureAuthorization {
                arguments: [String] = []) async throws -> SyncSignatureGrant {
         let session = try await authenticatedSession(reason, arguments)
         return SyncSignatureGrant(operations, in: libraryID) { [vault] in vault.managementSessionID == session }
+    }
+
+    /// The same for the Add of an enrollment, which also ends at `end`.
+    func grant(_ operations: Set<SyncApprovedOperation>, in libraryID: SyncID, until end: Date, clock: any DeviceClock,
+               reason: String) async throws -> SyncSignatureGrant {
+        let session = try await authenticatedSession(reason, [])
+        return SyncSignatureGrant(operations, in: libraryID) { [vault] in vault.managementSessionID == session && clock.now() < end }
     }
 
     /// A cancelled join's one Leave. It outlives the session, and ends at the enrollment's `deadline`.
@@ -127,8 +136,11 @@ struct SyncSignatureAuthorization {
 /// This Mac's identity as credential sync uses it: its approval key signs only what the grant covers,
 /// and nothing without one.
 struct SyncSigningIdentity: DeviceIdentity {
-    let base: any DeviceIdentity
-    let grant: SyncSignatureGrant?
+    // Private, because the base would sign without asking the grant.
+    private let base: any DeviceIdentity
+    private let grant: SyncSignatureGrant?
+
+    init(base: any DeviceIdentity, grant: SyncSignatureGrant?) { (self.base, self.grant) = (base, grant) }
 
     var messagePublicKey: P256.Signing.PublicKey { base.messagePublicKey }
     var agreementPublicKey: P256.KeyAgreement.PublicKey { base.agreementPublicKey }

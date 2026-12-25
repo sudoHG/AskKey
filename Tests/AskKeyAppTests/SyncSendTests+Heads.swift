@@ -84,45 +84,106 @@ extension SyncSendTests {
         XCTAssertEqual(log.batches.map { $0.saves.map(\.name) }, [[.item(small)], [.head(a.member.headID)], [.item(large)]])
     }
 
-    /// An Add names a counter that this Mac's head must reach before the new one can sync, so the head goes at once,
-    /// before everything else, and within a minute of the last one.
-    func testAHeadThatAnAddWaitsForGoesFirst() async throws {
-        let macs = try await library("A", "B"), a = macs[0], log = try await a.logged(isFresh: true), c = try mac("C")
-        try a.create("SYNTHETIC-ONE")
-        try await a.send()
-        // The Add of B in `library` waited for one, too.
-        XCTAssertEqual(log.batches.map(isOnlyHead), [true, false])
-        log.clear()
-        try a.create("SYNTHETIC-TWO")
-        try a.set("SYNTHETIC-ONE", .hidden)
-        let counter = 1 + (try await headOnServer(a)?.counter ?? 0)
-        let consent = try await a.consent(toAdd: c)
-        _ = try await a.coordinator.append(approvedBy: consent) { [member = c.member] pass in
-            SyncChainDraft(body: .add(member, enrollmentTag: SyncEnrollmentDerivation.enrollmentTag(transcript: Mac.transcript("C")),
-                                      enrollerHeadCounter: counter),
-                           epochKeys: pass.keyring.epochKeys, transcript: Mac.transcript("C"))
+    /// The new Mac takes the library to be what the head lists that its Add names. So that one goes once CloudKit has all that
+    /// the Mac that adds it can still send, whether that one founded the library or not, and then within a minute of the last.
+    func testAHeadThatAnAddNamesListsEverything() async throws {
+        let macs = try await library("A", "B")
+        var items: Set<SyncID> = []
+        for (mac, other) in zip(macs, ["C", "D"]) {
+            let log = try await mac.logged()
+            let small = try mac.create("SYNTHETIC-\(other)"), big = try mac.create("SYNTHETIC-LARGE \(other)", large())
+            items.formUnion([small, big])
+            let counter = try await addNamingTheNextHead(mac, self.mac(other))
+            log.clear()
+            try await mac.send()
+            XCTAssertEqual(log.batches.map { $0.saves.map(\.name) }, [[.item(small)], [.item(big)], [.head(mac.member.headID)]], mac.name)
+            let head = try await headOnServer(mac)
+            XCTAssertGreaterThanOrEqual(head?.counter ?? 0, counter, mac.name)
+            XCTAssertEqual(head.map { Set($0.versions.map(\.itemID)) }, items, mac.name)
         }
-        log.clear()
-        try await a.send()
-        XCTAssertEqual(log.batches.map(isOnlyHead), [true, false])
-        let head = try await headOnServer(a)
-        XCTAssertGreaterThanOrEqual(head?.counter ?? 0, counter)
     }
 
-    /// Adds C, naming the counter that this Mac's next head has at least.
-    private func addNamingTheNextHead(_ a: Mac, _ c: Mac) async throws {
+    /// CloudKit may have a version whose send had no answer, or not. The head waits until a scheduled fetch has brought that one
+    /// or let it go again, and no other head goes before that.
+    func testAHeadThatAnAddNamesWaitsForAnAnswer() async throws {
+        for error in [SyncTransportError.timedOut, .cancelled, .other] {
+            for isSaved in [false, true] {
+                try await startOver()
+                let a = try await library("A", "B")[0], log = try await a.logged(), what = "\(error), saved: \(isSaved)"
+                let one = try a.create("SYNTHETIC-ONE")
+                try await addNamingTheNextHead(a, mac("C"))
+                log.clear()
+                a.transport.failNext(.send, with: error, after: isSaved ? 1 : 0)
+                try await a.send()
+                a.clock.advance(by: 120)
+                try await a.send()
+                XCTAssertEqual(log.items, [[.item(one)]], what)
+                XCTAssertEqual(log.headCount, 0, what)
+                try await a.sync()
+                XCTAssertEqual(log.items.count, isSaved ? 1 : 2, what)
+                XCTAssertEqual(log.headCount, 1, what)
+                let head = try await headOnServer(a)
+                XCTAssertEqual(head?.versions.map(\.itemID), [one], what)
+            }
+        }
+    }
+
+    /// An upload that has reached its deadline may do so each time. The head goes without it, and before its next try, also
+    /// where that is a restriction.
+    func testAHeadThatAnAddNamesGoesWithoutALateUpload() async throws {
+        let a = try await library("A", "B")[0], log = try await a.logged(), transport = a.transport!
+        let small = try a.create("SYNTHETIC-SMALL"), big = try a.create("SYNTHETIC-LARGE", large())
+        log.onSend { if $0.saves.contains(where: { $0.name == .item(big) }) { transport.failNext(.send, with: .timedOut) } }
+        let own = SyncRecordName.head(a.member.headID)
+        let rounds: [(String, [[SyncRecordName]])] = [
+            ("C", [[.item(small)], [.item(big)], [own]]), ("D", [[.item(big)], [own]]), ("E", [[own], [.item(big)]]),
+        ]
+        for (name, sent) in rounds {
+            // A new version, so it gets a try of its own.
+            if name == "D" { try a.set("SYNTHETIC-LARGE", .hidden) }
+            try await addNamingTheNextHead(a, mac(name))
+            log.clear()
+            try await a.send()
+            XCTAssertEqual(log.batches.map { $0.saves.map(\.name) }, sent, name)
+            let head = try await headOnServer(a)
+            XCTAssertEqual(head?.versions.map(\.itemID), [small], name)
+            a.clock.advance(by: 3_600)
+        }
+    }
+
+    /// While the storage is full no head goes, however often a fetch lets something be tried again.
+    func testAFullStorageHoldsBackAHeadThatAnAddNames() async throws {
+        let a = try await library("A", "B")[0], log = try await a.logged(), transport = a.transport!
+        try a.create("SYNTHETIC-ONE")
+        try await addNamingTheNextHead(a, mac("C"))
+        log.clear()
+        log.onSend { _ in transport.failNext(.send, with: .quotaExceeded) }
+        for _ in 0..<2 {
+            try await a.sync()
+            a.clock.advance(by: 300)
+        }
+        XCTAssertEqual(log.batches.map(isOnlyHead), [false, false])
+        log.onSend(nil)
+        try await a.sync()
+        XCTAssertEqual(log.batches.map(isOnlyHead), [false, false, false, true])
+    }
+
+    /// Adds C, naming the counter that this Mac's next head has at least, and returns it.
+    @discardableResult
+    private func addNamingTheNextHead(_ a: Mac, _ c: Mac) async throws -> UInt64 {
         let counter = 1 + (try a.keptHead(a.admission)?.counter ?? 0), consent = try await a.consent(toAdd: c), name = c.name
         _ = try await a.coordinator.append(approvedBy: consent) { [member = c.member] pass in
             SyncChainDraft(body: .add(member, enrollmentTag: SyncEnrollmentDerivation.enrollmentTag(transcript: Mac.transcript(name)),
                                       enrollerHeadCounter: counter),
                            epochKeys: pass.keyring.epochKeys, transcript: Mac.transcript(name))
         }
+        return counter
     }
 
     /// An earlier head that was lost holds up neither the one that a new Add waits for nor, once that one is lost too, the
     /// one that the next Add does. For the same Add, the next head goes a minute later, without a scheduled fetch and
-    /// without holding an item up. That holds for one that cannot be made as well.
-    func testALostHeadDoesNotHoldUpWhatAnAddWaitsFor() async throws {
+    /// without holding an item up, and still after all of them. That holds for one that cannot be made as well.
+    func testALostHeadDoesNotHoldUpTheOneThatAnAddNames() async throws {
         for error in [SyncTransportError.timedOut, .cancelled, .other, .tooLarge, nil] {
             try await startOver()
             let macs = try await library("A", "B"), a = macs[0], log = try await a.logged(), what = "\(String(describing: error))"
@@ -153,12 +214,13 @@ extension SyncSendTests {
             try await a.send()
             XCTAssertEqual(log.batches.map(isOnlyHead), [false], what)
             a.clock.advance(by: 1)
+            try a.create("SYNTHETIC-THREE")
             log.clear()
             try await a.send()
-            XCTAssertEqual(log.batches.map(isOnlyHead), [true], what)
+            XCTAssertEqual(log.batches.map(isOnlyHead), [false, true], what)
             let head = try await headOnServer(a)
             XCTAssertEqual(try a.keptHead(a.admission), head, what)
-            XCTAssertEqual(head?.versions.count, 2, what)
+            XCTAssertEqual(head?.versions.count, 3, what)
         }
     }
 

@@ -182,7 +182,7 @@ extension Vault {
             for id in try tables.recordedItems() {
                 try autoreleasepool {
                     guard let record = try tables.ifReadable({ try tables.itemRecord(id) }) ?? nil,
-                          let version = try tables.savedVersion(of: record, in: libraryID) else { return }
+                          let version = try tables.savedVersion(of: record, in: libraryID)?.version else { return }
                     versions.append(.init(itemID: id, vector: version.vector, digest: version.digest))
                     // Whatever closes a branch says so, a cleanup too; a tombstone alone is an open branch of a deletion.
                     if record.payload.closed != true, let origin = version.originID { branches.append(.init(originID: origin, branchID: id)) }
@@ -270,18 +270,18 @@ extension SyncTables {
     /// The newest version of the item that CloudKit has saved, as far as this Mac may list it. That is the applied one: a
     /// version built here takes its place only once it is confirmed. One held from an ended admission gives way to the
     /// eligible one it replaced. The other side of an open conflict was fetched, or is this Mac's confirmed Hide over it,
-    /// so it counts instead if it dominates that one.
-    fileprivate func savedVersion(of record: SyncItemRecord, in libraryID: SyncID) throws -> SyncItemVersion? {
+    /// so it counts instead if it dominates that one. Repair saves this very version again (`Repair.swift`).
+    func savedVersion(of record: SyncItemRecord, in libraryID: SyncID) throws -> (version: SyncItemVersion, wrapEpoch: UInt32)? {
         // One that this Mac cannot tell to be free of a hold counts as held.
-        func eligible(_ stored: SyncStoredVersion) throws -> SyncItemVersion? {
-            try ifReadable { () -> SyncItemVersion? in
+        func eligible(_ stored: SyncStoredVersion) throws -> (version: SyncItemVersion, wrapEpoch: UInt32)? {
+            try ifReadable { () -> (version: SyncItemVersion, wrapEpoch: UInt32)? in
                 let version = try stored.version()
-                return try version.libraryID != libraryID || isHeldFromEndedAdmission(version) ? nil : version
+                return try version.libraryID != libraryID || isHeldFromEndedAdmission(version) ? nil : (version, stored.wrapEpoch)
             } ?? nil
         }
         var newest = try record.payload.applied.flatMap(eligible) ?? record.payload.fallback.flatMap(eligible)
         for side in try (record.payload.conflicts ?? []).compactMap(eligible)
-        where newest.map({ side.vector.compare($0.vector) == .dominates }) ?? true { newest = side }
+        where newest.map({ side.version.vector.compare($0.version.vector) == .dominates }) ?? true { newest = side }
         return newest
     }
 }

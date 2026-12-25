@@ -325,11 +325,12 @@ struct SyncObservedReads: SyncTransport {
         try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
         then()
     }
-    func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
+    func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) -> SyncFetchExtent {
         starting(limit)
         handing(sink)
-        try await base.fetch(zone: zone, permit: permit, limit: limit, sink: sink)
+        let extent = try await base.fetch(zone: zone, permit: permit, limit: limit, sink: sink)
         then()
+        return extent
     }
     func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome] {
         await base.send(batch, permit: permit)
@@ -337,6 +338,10 @@ struct SyncObservedReads: SyncTransport {
     func fetchRecords(named names: [SyncRecordName], zone: SyncID,
                       permit: SyncPermit) async throws(SyncTransportError) -> [SyncRecordName: SyncFetchedRecord] {
         try await base.fetchRecords(named: names, zone: zone, permit: permit)
+    }
+    func missingRecords(named names: [SyncRecordName], zone: SyncID,
+                        permit: SyncPermit) async throws(SyncTransportError) -> Set<SyncRecordName> {
+        try await base.missingRecords(named: names, zone: zone, permit: permit)
     }
     func createZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) { try await base.createZone(zone, permit: permit) }
     func deleteZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) { try await base.deleteZone(zone, permit: permit) }

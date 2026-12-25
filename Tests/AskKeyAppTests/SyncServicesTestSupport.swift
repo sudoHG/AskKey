@@ -16,12 +16,32 @@ final class SyncTransportLog: @unchecked Sendable {
 
     private let lock = NSLock()
     private var noted: [Event] = []
+    private var handed: [SyncRecordName] = []
 
+    /// The name of every record that was to be saved, in order.
+    var saves: [SyncRecordName] { lock.withLock { handed } }
     var events: [Event] { lock.withLock { noted } }
     func count(_ event: Event) -> Int { events.count { $0 == event } }
     /// The transport made last has been asked for a fetch.
     var hasFetched: Bool { events.reversed().prefix { $0 != .made }.contains(.fetch) }
+
+    /// What becomes of one batch instead of being sent.
+    struct Fault {
+        /// `isSaved`: CloudKit has it all the same, and only the answer is lost.
+        let error: SyncTransportError, isSaved: Bool
+    }
+    private var faulting: (@Sendable (SyncOutboundBatch) async -> Fault?)?
+    /// Runs with each batch, before CloudKit has it.
+    func onSend(_ body: (@Sendable (SyncOutboundBatch) async -> Fault?)?) { lock.withLock { faulting = body } }
+    fileprivate func fault(for batch: SyncOutboundBatch) async -> Fault? { await lock.withLock { faulting }?(batch) }
+    private var failing: SyncTransportError?
+    /// What every fetch and every scan fails with while this is set.
+    var fetchError: SyncTransportError? {
+        get { lock.withLock { failing } }
+        set { lock.withLock { failing = newValue } }
+    }
     fileprivate func note(_ event: Event) { lock.withLock { noted.append(event) } }
+    fileprivate func note(_ batch: SyncOutboundBatch) { lock.withLock { handed += batch.saves.map(\.name) } }
 }
 
 private struct SyncCountedTransport: SyncTransport {
@@ -30,22 +50,31 @@ private struct SyncCountedTransport: SyncTransport {
 
     func scanZone(zone: SyncID, permit: SyncAccountPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
         log.note(.scan)
+        if let error = log.fetchError { throw error }
         try await base.scanZone(zone: zone, permit: permit, limit: limit, sink: sink)
     }
-    func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) {
+    func fetch(zone: SyncID, permit: SyncPermit, limit: Duration, sink: any SyncInboundSink) async throws(SyncTransportError) -> SyncFetchExtent {
         log.note(.fetch)
         defer { log.note(.returned) }
-        try await base.fetch(zone: zone, permit: permit, limit: limit, sink: sink)
+        if let error = log.fetchError { throw error }
+        return try await base.fetch(zone: zone, permit: permit, limit: limit, sink: sink)
     }
     func send(_ batch: SyncOutboundBatch, permit: SyncPermit) async -> [SyncRecordName: SyncSendOutcome] {
         log.note(.send)
+        log.note(batch)
         defer { log.note(.returned) }
-        return await base.send(batch, permit: permit)
+        guard let fault = await log.fault(for: batch) else { return await base.send(batch, permit: permit) }
+        if fault.isSaved { _ = await base.send(batch, permit: permit) }
+        return Dictionary(uniqueKeysWithValues: batch.saves.map { ($0.name, .failed(fault.error)) })
     }
     func fetchRecords(named names: [SyncRecordName], zone: SyncID,
                       permit: SyncPermit) async throws(SyncTransportError) -> [SyncRecordName: SyncFetchedRecord] {
         log.note(.read)
         return try await base.fetchRecords(named: names, zone: zone, permit: permit)
+    }
+    func missingRecords(named names: [SyncRecordName], zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) -> Set<SyncRecordName> {
+        log.note(.read)
+        return try await base.missingRecords(named: names, zone: zone, permit: permit)
     }
     func createZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) {
         log.note(.createZone)
@@ -88,6 +117,9 @@ final class SyncServicesMac {
             return status?.waitingCount == 0 && (try? mac.isIdle) == true
         }
     }
+
+    /// What the approval keys of the services' identities have been asked to sign, over every launch.
+    var approvals: Int { mac.backend.restoredIdentities.reduce(0) { $0 + $1.approvalReasons.count } }
 
     init(_ mac: SyncTestMac) {
         self.mac = mac
@@ -139,7 +171,7 @@ final class SyncServicesMac {
     func erase() throws { try mac.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow) }
 }
 
-private extension SyncSchedule {
+extension SyncSchedule {
     var isResting: Bool { !isFetching && cycle == nil }
 }
 

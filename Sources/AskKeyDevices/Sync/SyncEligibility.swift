@@ -44,14 +44,15 @@ public struct SyncEligibility: Sendable {
     public let state: SyncChainState
     /// Each accepted final head's version list, by the leaver's admission.
     private let finalHeads: [SyncDigest: Set<SyncHead.Version>]
-    private let departureExclusions: Set<SyncDigest>
+    private var departureExclusions: Set<SyncDigest>
 
     /// - `finalHeads`: heads this Mac opened. Only a head that a Leave on the chain names counts
     ///   (`isFinalHead`); a Mac that cannot open one, such as one that joined after its epoch
     ///   retired, passes none and holds what no Rotate lists.
     /// - `departureExclusions`: digests of the versions this Mac already holds from ended admissions,
     ///   never those held for another reason, such as a name collision or a newer format. Exclusions are
-    ///   final: a version held at one departure never becomes eligible through a later statement or head.
+    ///   final: a version held at one departure never becomes eligible through a later statement or head, and
+    ///   it stays held where a choice at a fork leaves its writer or its epoch out of the chain.
     public init(state: SyncChainState, finalHeads: [SyncHead] = [], departureExclusions: Set<SyncDigest> = []) {
         self.state = state
         var heads = [SyncDigest: Set<SyncHead.Version>]()
@@ -62,18 +63,27 @@ public struct SyncEligibility: Sendable {
         self.departureExclusions = departureExclusions
     }
 
+    /// The same view with `digests` among its exclusions.
+    public func excluding(_ digests: some Sequence<SyncDigest>) -> SyncEligibility {
+        var view = self
+        view.departureExclusions.formUnion(digests)
+        return view
+    }
+
     /// The head is the one a Leave on the chain names: the leaver's exact head ID, admission,
     /// counter and digest, signed by the leaver's card. A Leave with counter 0 names no head.
     public func isFinalHead(_ head: SyncHead) -> Bool { Self.leaver(namedBy: head, in: state) != nil }
 
     public func verdict(for version: SyncItemVersion, wrapEpoch: UInt32) -> Verdict {
         guard version.libraryID == state.libraryID else { return .setAside(.wrongLibrary) }
-        guard let admission = state.admission(version.writerAdmission) else { return .setAside(.unknownWriter) }
+        // A digest covers everything that is signed, so one excluded names the version that verified when it was held.
+        let isExcluded = departureExclusions.contains(version.digest)
+        guard let admission = state.admission(version.writerAdmission) else { return isExcluded ? .held : .setAside(.unknownWriter) }
         guard admission.card.deviceID == version.writerDevice else { return .setAside(.wrongWriter) }
         guard version.hasValidSignature(from: admission.card) else { return .setAside(.badSignature) }
+        if isExcluded { return .held }
         guard let range = state.epochRange(of: admission.digest), range.contains(version.firstEpoch),
               version.firstEpoch <= wrapEpoch else { return .setAside(.epochOutsideRange) }
-        if departureExclusions.contains(version.digest) { return .held }
         guard let departure = admission.departure else { return .eligible(.current) }
         let entry = SyncStatement.DepartedVersion(writerAdmission: admission.digest, itemID: version.itemID,
                                                   versionDigest: version.digest)
@@ -84,6 +94,17 @@ public struct SyncEligibility: Sendable {
         // Until the Rotate, the leaver's other versions wait for it; with no member left to
         // append one, they are held.
         return departure.rotate == nil && !state.members.isEmpty ? .staged : .held
+    }
+
+    /// Whether a version this Mac accepted before counts no more, so that it is withdrawn (credential-sync spec →
+    /// Freeze and branch choice → Choosing): it is held, or a choice at a fork left its writer or its epoch out of the
+    /// chain. A current member's stays, whatever its epoch: that Mac writes it again.
+    public func withdraws(_ version: SyncItemVersion, wrapEpoch: UInt32) -> Bool {
+        switch verdict(for: version, wrapEpoch: wrapEpoch) {
+        case .held: true
+        case .setAside(.unknownWriter), .setAside(.epochOutsideRange): !state.isMember(version.writerAdmission)
+        case .setAside, .staged, .eligible: false
+        }
     }
 
     private static func leaver(namedBy head: SyncHead, in state: SyncChainState) -> SyncDigest? {

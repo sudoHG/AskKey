@@ -40,13 +40,15 @@ final class SyncFetchReport: @unchecked Sendable {
     fileprivate(set) var completion = SyncFetchCompletion(.fetch)
     fileprivate(set) var isTokenExpired = false
     fileprivate(set) var didFetch = false
+    /// The names that its pages had, if it reads the zone from no state (`SyncFetchExtent`).
+    fileprivate var named: Set<String>?
 
     init(sink: any SyncInboundSink) { self.sink = sink }
 }
 
 /// How a fetch that reported no failure ended.
 enum SyncEngineFetchEnd: Sendable {
-    case complete
+    case complete(SyncFetchExtent)
     /// Nothing the engine has reported so far says that the zone exists.
     case zoneNotSeen
     /// The transport state no longer serves. The next engine reads the whole zone.
@@ -85,6 +87,8 @@ final class SyncEngineDelegate: @unchecked Sendable {
     func begin(_ report: SyncFetchReport) throws {
         try delivery.checked {
             fetch = report
+            // An engine that has had a page goes on after it, even if no state was committed yet.
+            if !hasSeenZone { report.named = [] }
             position.sink = report.sink
         }
     }
@@ -103,7 +107,7 @@ final class SyncEngineDelegate: @unchecked Sendable {
         if let failure = report.completion.failure(callError: callError.map(SyncErrorMapping.transportError)) { throw failure }
         // Without an account the engine can return at once, having fetched nothing.
         guard report.didFetch else { throw SyncTransportError.other }
-        return try delivery.checked { hasSeenZone } ? .complete : .zoneNotSeen
+        return try delivery.checked { hasSeenZone ? .complete(report.named.map(SyncFetchExtent.wholeZone) ?? .changes) : .zoneNotSeen }
     }
 
     func begin(_ report: SyncSendReport, _ batch: CKSyncEngine.RecordZoneChangeBatch) throws {
@@ -177,6 +181,7 @@ final class SyncEngineDelegate: @unchecked Sendable {
             guard let sink = fetch?.sink ?? position.sink else { throw SyncTransportError.other }
             try sink.stage(page)
             hasSeenZone = true
+            fetch?.named?.formUnion(page.names)
             fetch?.completion.record(.page(nil))
         }
     }

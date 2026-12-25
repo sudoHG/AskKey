@@ -22,16 +22,19 @@ extension SyncCoordinator {
             self.sending.next = nil
             guard let scope = self.sendScope, let pass = self.pass else { return false }
             try self.build(pass, turn)
-            let now = self.clock.now()
-            let queue = try self.sending.ordered(self.vault.syncSendQueue(as: pass.update.admission, under: pass.chain.state.newestEpoch)
-                .filter { (scope == .everything || $0.restrictionOnly) && self.sending.mayOffer($0, at: now) })
-            let head = scope == .everything ? try self.headDue(pass) : nil
-            guard head != nil || !queue.isEmpty else { return false }
+            let now = self.clock.now(), sendsAll = scope == .everything
+            let own = try self.vault.syncSendQueue(as: pass.update.admission, under: pass.chain.state.newestEpoch)
+            let queue = try self.sending.ordered((own + self.itemRepairs(pass, besides: own))
+                .filter { (sendsAll || $0.restrictionOnly) && self.sending.mayOffer($0, at: now) })
+            // Also one that rests is an upload still to come. A repair is none: it saves again what a head lists already.
+            let head = sendsAll ? try self.headDue(pass, uploads: own.contains { !self.sending.isLate($0) }) : nil
+            let member = sendsAll ? try self.memberRepairDue(pass) : nil
+            guard head != nil || member != nil || !queue.isEmpty || sendsAll && self.sending.looksForUnnamed else { return false }
             // Something is due. If a wait ends the cycle here or in this turn, the next one starts at the wait's end.
             self.sending.next = now
             if self.isWaiting { return false }
             do {
-                let goesOn = try await self.turn(queue, head, pass, turn)
+                let goesOn = try await self.turn(queue, head, member, pass, turn)
                 self.sending.next = nil
                 return goesOn
             } catch {
@@ -41,13 +44,16 @@ extension SyncCoordinator {
         }
     }
 
-    private func turn(_ queue: [SyncQueuedSend], _ head: SyncDueHead?, _ pass: SyncChainPass, _ turn: borrowing Turn) async throws -> Bool {
-        // A head that a statement waits for is of the first class. Any other is of the last, before the bodies that take
-        // long: it is small, unless the library is very large.
+    private func turn(_ queue: [SyncQueuedSend], _ head: SyncDueHead?, _ member: SyncOutboundRecord?, _ pass: SyncChainPass,
+                      _ turn: borrowing Turn) async throws -> Bool {
+        // A Mac that joins needs every statement before it can read anything else.
+        if let member, head?.awaitedBy == nil, queue.first?.restricts != true { return try await repair(member, turn) }
+        // A head that an Add waits for goes before the uploads that are late, and there are no others. Any other is of the
+        // last class, before the bodies that take long: it is small, unless the library is very large.
         if let head, head.awaitedBy != nil || (queue.first.map { !$0.restricts && $0.usesAsset } ?? true) {
             return try await sendHead(over: head, pass, turn)
         }
-        guard let first = queue.first else { return false }
+        guard let first = queue.first else { return try await lookForUnnamed(turn) }
         if first.target == .unread { return try await readRecord(of: first, turn) }
         return try await send(first.usesAsset ? [first] : queue.prefix { !$0.usesAsset }.filter { $0.target != .unread }, pass, turn)
     }
@@ -71,15 +77,18 @@ extension SyncCoordinator {
     /// Sends as many of `sends` as one batch takes.
     private func send(_ sends: [SyncQueuedSend], _ pass: SyncChainPass, _ turn: borrowing Turn) async throws -> Bool {
         // Sealed one at a time, because the batch says how many it takes, and all of them may be far more.
-        var rest = sends.prefix(sending.recordLimit), hasFailed = false
+        var rest = sends.prefix(sending.recordLimit), hasDropped = false
         let queue = AnyIterator<SyncOutboundRecord> {
             while let send = rest.popFirst() {
                 do {
                     if let record = try self.sealed(send, pass) { return record }
+                    guard send.isRepair else { continue }
+                    // The item has another version since the pass that found the repair.
+                    self.sending.repairs?.removeAll { $0.itemID == send.itemID }
                 } catch {
-                    hasFailed = true
                     self.sending.rest(send)
                 }
+                hasDropped = true
             }
             return nil
         }
@@ -87,21 +96,24 @@ extension SyncCoordinator {
         let taken = sends.filter { send in chosen.saves.contains { $0.name == send.name } }
         // The last word before the transport: a restriction, a deletion or a decision may have taken a version back since it
         // was chosen. Nothing here waits between this and the call, so one recorded later finds the call and ends it.
-        let wanted = try turn.checked { try vault.handOverSyncVersions(taken, under: pass.chain.state.newestEpoch) }
+        sending.repairs?.removeAll { repair in taken.contains { $0.itemID == repair.itemID } }
+        let wanted = try turn.checked { try vault.handOverSyncVersions(taken, under: pass.chain.state.newestEpoch, at: clock.now()) }
         let sent = taken.filter { wanted.contains($0.itemID) }
         // Whatever took all of them back has announced itself, so the cycle goes round again for the rest. What cannot be
         // sealed rests, and the others are next.
-        guard !sent.isEmpty else { return hasFailed }
+        guard !sent.isEmpty else { return hasDropped }
         let batch = SyncOutboundBatch.records(from: chosen.saves.filter { record in sent.contains { $0.name == record.name } })
-        let (outcomes, hasYielded) = await carry(batch, sent, as: sent[0].restricts ? .restriction : .other, turn)
-        return try await settle(outcomes, of: sent.map(SyncSentRecord.version), under: pass.chain.state.newestEpoch,
+        let isRestriction = sent[0].restricts && !sent[0].isRepair
+        let (outcomes, hasYielded) = await carry(batch, sent.filter { !$0.isRepair }, as: isRestriction ? .restriction : .other, turn)
+        return try await settle(outcomes, of: sent.map { $0.isRepair ? .repair($0) : .version($0) }, under: pass.chain.state.newestEpoch,
                                 hasYielded: hasYielded, turn)
     }
 
     /// Nil when the item no longer has that version.
     private func sealed(_ send: SyncQueuedSend, _ pass: SyncChainPass) throws -> SyncOutboundRecord? {
         try autoreleasepool {
-            guard let version = try vault.syncBuiltVersion(itemID: send.itemID, digest: send.digest) else { return nil }
+            guard let version = try send.isRepair ? vault.syncSavedVersion(itemID: send.itemID, digest: send.digest)
+                : vault.syncBuiltVersion(itemID: send.itemID, digest: send.digest) else { return nil }
             let epoch = pass.chain.state.newestEpoch
             let fields: Data? = if case .replacing(let fields) = send.target { fields } else { nil }
             return SyncOutboundRecord(name: send.name, epoch: epoch,

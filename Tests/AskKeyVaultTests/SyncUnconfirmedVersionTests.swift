@@ -31,7 +31,7 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
     @discardableResult
     func sendWithoutAnswer(_ library: SyncPermissionLibrary, _ macs: Macs) throws -> [SyncItemVersion] {
         let built = try build(library, macs), sends = try queue(library, macs)
-        XCTAssertEqual(try library.vault.handOverSyncVersions(sends, under: 1), Set(sends.map(\.itemID)))
+        XCTAssertEqual(try library.vault.handOverSyncVersions(sends, under: 1, at: Date()), Set(sends.map(\.itemID)))
         return built
     }
 
@@ -93,12 +93,12 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
         let (library, macs) = try await makeMember(), id = try library.create(Self.name, .allowed)
         try build(library, macs)
         XCTAssertNil(try waiting(library).sentEpochs)
-        for epoch in [1, 1, 3] { XCTAssertEqual(try library.vault.handOverSyncVersions(queue(library, macs), under: UInt32(epoch)).count, 1) }
+        for epoch in [1, 1, 3] { XCTAssertEqual(try library.vault.handOverSyncVersions(queue(library, macs), under: UInt32(epoch), at: Date()).count, 1) }
         XCTAssertEqual(try waiting(library).sentEpochs, [1, 3])
         try save(library, id, value: "synthetic-second")
         try build(library, macs)
         XCTAssertEqual(try waiting(library).sentEpochs, [1, 3])
-        XCTAssertEqual(try library.vault.handOverSyncVersions(queue(library, macs), under: 4).count, 1)
+        XCTAssertEqual(try library.vault.handOverSyncVersions(queue(library, macs), under: 4, at: Date()).count, 1)
         XCTAssertEqual(try waiting(library).sentEpochs, [1, 3, 4])
         XCTAssertEqual(try library.vault.syncWrapEpochs(libraryID: library.libraryID).items, [1, 3, 4])
 
@@ -125,7 +125,7 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
             try assertFresh(restriction, over: seen, macs)
             XCTAssertEqual(try object(restriction.content).components.map(\.value), [.text("synthetic-value")])
             XCTAssertEqual(try object(restriction.content).permission, isHidden ? .hidden : .ask)
-            XCTAssertEqual(try library.vault.handOverSyncVersions(queue(library, macs), under: 1), [restriction.itemID])
+            XCTAssertEqual(try library.vault.handOverSyncVersions(queue(library, macs), under: 1, at: Date()), [restriction.itemID])
             XCTAssertEqual(try intents(library).count, 1)
             XCTAssertEqual(try build(library, macs, frozen: true), [], "once")
             let next = try XCTUnwrap(build(library, macs).first)
@@ -143,7 +143,7 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
         let (library, macs) = try await makeMember(), (remote, id) = try remoteCredential(library, macs, Self.name, permission: .allowed)
         try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow)
         let hide = try XCTUnwrap(build(library, macs, frozen: true).first)
-        XCTAssertEqual(try library.vault.handOverSyncVersions(queue(library, macs), under: 1), [hide.itemID])
+        XCTAssertEqual(try library.vault.handOverSyncVersions(queue(library, macs), under: 1, at: Date()), [hide.itemID])
         try library.vault.updateCredentialPermission(id: id, permission: .ask, using: .allow)
         XCTAssertEqual(try build(library, macs, frozen: true), [])
         XCTAssertEqual(try queue(library, macs).map(\.digest), [hide.digest])
@@ -204,7 +204,7 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
             try assertFresh(next, over: seen.map(\.vector), macs)
             XCTAssertEqual(try groupObject(next.content).present, present)
             XCTAssertFalse(send.restricts)
-            XCTAssertEqual(try vault.handOverSyncVersions([send], under: 1), [next.itemID])
+            XCTAssertEqual(try vault.handOverSyncVersions([send], under: 1, at: Date()), [next.itemID])
             seen.append(next)
         }
     }
@@ -323,7 +323,7 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
             XCTAssertFalse(try vault.hasSupersededSend(sends.filter { $0.itemID != item.itemID }), step.what)
             XCTAssertEqual(try queue(library, macs).contains { $0.itemID == item.itemID }, !step.isSuperseded, step.what)
             XCTAssertEqual(try vault.syncSendsDue().count, step.isSuperseded ? 1 : 2, step.what)
-            XCTAssertEqual(try vault.handOverSyncVersions(sends, under: 1).count, step.isSuperseded ? 1 : 2, step.what)
+            XCTAssertEqual(try vault.handOverSyncVersions(sends, under: 1, at: Date()).count, step.isSuperseded ? 1 : 2, step.what)
             // One that is gone from the queue, or no longer the one that the send has, counts too.
             try build(library, macs)
             XCTAssertEqual(try vault.hasSupersededSend(sends), step.what != "nothing", step.what)
@@ -336,7 +336,7 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
             let (library, macs) = try await makeMember(), (_, _, id) = try conflictOnTheOriginal(library, macs, Self.name)
             let branch = try XCTUnwrap(build(library, macs).first), sends = try queue(library, macs)
             XCTAssertEqual(branch.kind, .branch)
-            XCTAssertEqual(try library.vault.handOverSyncVersions(sends, under: 1), [branch.itemID])
+            XCTAssertEqual(try library.vault.handOverSyncVersions(sends, under: 1, at: Date()), [branch.itemID])
             if hides { try library.vault.updateCredentialPermission(id: id, permission: .hidden, using: .allow) }
             XCTAssertEqual(try library.vault.hasSupersededSend(sends), hides)
             XCTAssertEqual(try library.vault.hasRestrictionToBuild(as: here(macs), frozen: false), hides)
@@ -381,7 +381,7 @@ final class SyncUnconfirmedVersionTests: SyncConflictTestCase {
             XCTAssertEqual(try object(hide.content).permission, .hidden, older)
             XCTAssertEqual(sends.map(\.digest), [hide.digest], older)
             XCTAssertFalse(try vault.hasSupersededSend(sends), older)
-            XCTAssertEqual(try vault.handOverSyncVersions(sends, under: 1), [hide.itemID], older)
+            XCTAssertEqual(try vault.handOverSyncVersions(sends, under: 1, at: Date()), [hide.itemID], older)
             XCTAssertEqual(try build(library, macs), [], "once, \(older)")
             let kept = try XCTUnwrap(intents(library).first)
             XCTAssertEqual(try object(kept.revision).components.map(\.value), [.text("synthetic-large")], older)

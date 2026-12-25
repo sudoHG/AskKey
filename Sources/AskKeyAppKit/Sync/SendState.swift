@@ -22,7 +22,7 @@ struct SyncSendState {
     static let uploadInterval: TimeInterval = 3_600
 
     /// What waits for the next scheduled fetch.
-    private enum Rest: Hashable {
+    enum Rest: Hashable {
         /// A version whose last send had no answer, or that met too much.
         case version(SyncDigest)
         case head
@@ -31,6 +31,8 @@ struct SyncSendState {
         /// How often this version, or nil for the head, has met something else.
         case meetings(SyncDigest?)
         case recordLimit
+        /// The look for what a read of the whole zone did not name (`Repair.swift`).
+        case unnamed
     }
 
     /// Each with how many fetches had been asked for when it began (`ask`).
@@ -56,6 +58,14 @@ struct SyncSendState {
     var isOutOfSpace: Bool { resting[.storage] != nil }
     /// The first item that could not be built in the last turn.
     var buildFailure: (any Error)?
+    /// The item records to repair that were not handed over yet, as found after the last pass over the items; nil after a new
+    /// one (`Repair.swift`).
+    var repairs: [SyncQueuedSend]?
+    /// What the last read of the whole zone did not name.
+    var unnamed: [SyncRecordName] = []
+    /// As many of them as one call takes.
+    var nextUnnamed: [SyncRecordName] { Array(unnamed.prefix(SyncOutboundBatch.maximumRecordCount)) }
+    var looksForUnnamed: Bool { !unnamed.isEmpty && resting[.unnamed] == nil }
 
     /// When this Mac last tried to send a head, whatever became of it, and the statement that waited for that one. Nil lets
     /// the next one go at once.
@@ -71,11 +81,15 @@ struct SyncSendState {
         resting[.version(send.digest)] == nil && late[send.digest].map { now >= $0 } ?? true
     }
 
-    /// `queue`, which is by class and size, with the versions that made room after the others of their class and kind.
+    /// Whether its upload has reached its deadline, also once it may be tried again.
+    func isLate(_ send: SyncQueuedSend) -> Bool { late[send.digest] != nil }
+
+    /// `queue`, which is by class and size, with the versions that made room after the others of their class and kind, and
+    /// the repairs after both.
     func ordered(_ queue: [SyncQueuedSend]) -> [SyncQueuedSend] {
         func place(_ index: Int) -> (Int, Int, Int, Int) {
             let send = queue[index]
-            return (send.restricts ? 0 : 1, send.usesAsset ? 1 : 0, yielded.contains(send.digest) ? 1 : 0, index)
+            return (send.restricts ? 0 : 1, send.usesAsset ? 1 : 0, send.isRepair ? 2 : yielded.contains(send.digest) ? 1 : 0, index)
         }
         return queue.indices.sorted { place($0) < place($1) }.map { queue[$0] }
     }
@@ -113,7 +127,7 @@ struct SyncSendState {
         (late[send.digest], _) = (nil, yielded.remove(send.digest))
     }
 
-    private mutating func begin(_ rest: Rest) { resting[rest] = asked }
+    mutating func begin(_ rest: Rest) { resting[rest] = asked }
 
     /// It was sent, and CloudKit may have it or not. `hasYielded` says that it was cancelled for something else, which costs
     /// it only its place in the queue.

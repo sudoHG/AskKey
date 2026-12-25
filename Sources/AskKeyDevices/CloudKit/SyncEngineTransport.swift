@@ -78,24 +78,26 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     // MARK: Engine calls
 
     public func fetch(zone: SyncID, permit: SyncPermit, limit: Duration,
-                      sink: any SyncInboundSink) async throws(SyncTransportError) {
+                      sink: any SyncInboundSink) async throws(SyncTransportError) -> SyncFetchExtent {
         let account = try permit.accountPermit(for: zone)
         lock.withLock { _ = fetchedLibraries.insert(zone) }
-        try await call {
-            let (end, engine) = try await self.onEngine(permit, limit: limit) { handle in
+        return try await call {
+            let (end, engine) = try await self.onEngine(permit, limit: limit) { handle -> SyncEngineFetchEnd? in
                 let report = SyncFetchReport(sink: sink)
                 try handle.delegate.begin(report)
                 let options = CKSyncEngine.FetchChangesOptions(scope: .zoneIDs([CKRecordZone.ID(library: zone)]),
                                                                operationGroup: .sync(limit: limit))
                 let end = try handle.delegate.end(report, await handle.call { try await $0.fetchChanges(options) })
-                return end == .tokenExpired ? nil : end
+                if case .tokenExpired = end { return nil }
+                return end
             }
-            guard end == .complete else {
+            guard case .complete(let extent) = end else {
                 // To the engine a zone it has never seen is one without changes.
                 engine.retire()
                 throw try await self.zones(account).contains(zone) ? SyncTransportError.other : .zoneMissing
             }
             self.checkSubscription(of: engine, account)
+            return extent
         }
     }
 
@@ -222,12 +224,24 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
         }
     }
 
-    /// One operation. A name that CloudKit says has no record is nil; every name has an answer.
+    public func missingRecords(named names: [SyncRecordName], zone: SyncID,
+                               permit: SyncPermit) async throws(SyncTransportError) -> Set<SyncRecordName> {
+        let account = try permit.accountPermit(for: zone)
+        return try await call {
+            let answers = try await self.plain(account) { try await self.records(names, in: zone, fields: [], under: $0, account) }
+            return Set(answers.filter { if case .success(nil) = $0.value { true } else { false } }.keys)
+        }
+    }
+
+    /// One operation, for all fields unless it names some. A name that CloudKit says has no record is nil; every name has an
+    /// answer.
     private func records(
-        _ names: [SyncRecordName], in library: SyncID, under authority: any SyncTransportAuthority, _ permit: SyncAccountPermit
+        _ names: [SyncRecordName], in library: SyncID, fields: [CKRecord.FieldKey]? = nil, under authority: any SyncTransportAuthority,
+        _ permit: SyncAccountPermit
     ) async throws -> [SyncRecordName: Result<SyncFetchedRecord?, any Error>] {
         let zoneID = CKRecordZone.ID(library: library)
         let operation = CKFetchRecordsOperation(recordIDs: names.map { CKRecord.ID(recordName: $0.text, zoneID: zoneID) })
+        operation.desiredKeys = fields
         let results: [CKRecord.ID: Result<CKRecord, any Error>] = try await cloudKit.results(of: operation, under: authority, permit) { item, done in
             operation.perRecordResultBlock = item
             operation.fetchRecordsResultBlock = done

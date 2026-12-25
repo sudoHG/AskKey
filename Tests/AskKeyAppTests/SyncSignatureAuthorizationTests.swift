@@ -9,6 +9,12 @@ final class SyncSignatureAuthorizationTests: SyncCoordinatorTestCase {
     @MainActor
     private func sign(_ mac: SyncTestMac, _ grant: SyncSignatureGrant?, _ body: SyncStatement.Body = .leave(.leaveSync, finalHead: nil),
                       at position: UInt32 = 1, in library: SyncID = SyncTestMac.libraryID) async -> Bool {
+        await statement(mac, grant, body, at: position, in: library) != nil
+    }
+
+    @MainActor
+    private func statement(_ mac: SyncTestMac, _ grant: SyncSignatureGrant?, _ body: SyncStatement.Body, at position: UInt32,
+                           in library: SyncID = SyncTestMac.libraryID) async -> SyncStatement? {
         let before = mac.identity.approvals
         let statement = try? await SyncStatement.make(
             libraryID: library, position: position, predecessor: SyncTestMac.digest("\(position)"), signer: SyncTestMac.digest("signer"),
@@ -16,7 +22,7 @@ final class SyncSignatureAuthorizationTests: SyncCoordinatorTestCase {
             envelopes: body.admitted == nil ? [] : [.init(recipient: .zero, digest: SyncTestMac.digest("envelope"))], recoveryEnvelope: nil,
             identity: SyncSigningIdentity(base: mac.identity, grant: grant), approvalReason: "")
         XCTAssertEqual(mac.identity.approvals - before, statement == nil ? 0 : 1)
-        return statement != nil
+        return statement
     }
 
     private func assert(_ expected: Bool, _ signed: Bool, _ message: String, line: UInt = #line) {
@@ -60,6 +66,21 @@ final class SyncSignatureAuthorizationTests: SyncCoordinatorTestCase {
         assert(true, await sign(a, cancellation, .leave(.joinCancelled, finalHead: nil)), "it outlives the session")
         a.clock.advance(by: 60)
         assert(false, await sign(a, cancellation, .leave(.joinCancelled, finalHead: nil), at: 2), "and ends at the deadline")
+    }
+
+    /// From its end on the grant for an Add signs nothing, and what it signed is not sent.
+    func testAGrantEndsAtItsTime() async throws {
+        let a = try mac("A"), b = try mac("B"), tag = SyncTestMac.digest("tag"), end = a.clock.now().addingTimeInterval(60)
+        let add = SyncStatement.Body.add(b.member, enrollmentTag: tag, enrollerHeadCounter: 1)
+        let grant = try await a.authorization.grant([.add(b.member, enrollmentTag: tag)], in: SyncTestMac.libraryID, until: end,
+                                                    clock: a.clock, reason: "synthetic")
+        a.clock.advance(by: 59)
+        let made = await statement(a, grant, add, at: 1), signed = try XCTUnwrap(made)
+        XCTAssertTrue(grant.covers(signed))
+        a.clock.advance(by: 1)
+        XCTAssertFalse(grant.covers(signed))
+        XCTAssertFalse(grant.isLive)
+        assert(false, await sign(a, grant, add, at: 2), "at its end")
     }
 
     func testAGrantNeedsAFreshAuthenticationInAnOpenSession() async throws {

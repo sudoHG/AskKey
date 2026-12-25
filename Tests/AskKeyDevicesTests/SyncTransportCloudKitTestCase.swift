@@ -19,6 +19,8 @@ class SyncTransportCloudKitTestCase: XCTestCase {
         let access = DeviceUpgradeAccess(enabled: true)
         let transport: CKSyncEngineSyncTransport
         let sink = Sink()
+        /// What the last fetch read, if it was complete.
+        private(set) var extent: SyncFetchExtent?
 
         init(_ cloudKit: FakeSyncCloudKit, _ slot: SyncEngineSlot<SyncEngineHandle>, _ clock: ManualAwakeClock, uploads: URL, state: String?) {
             transport = CKSyncEngineSyncTransport(cloudKit: cloudKit, state: state.map { (SyncSample.library, Data($0.utf8)) }, sink: sink,
@@ -33,8 +35,9 @@ class SyncTransportCloudKitTestCase: XCTestCase {
 
         /// Nil when the fetch was complete.
         func fetch(_ library: SyncID = SyncSample.library) async throws -> SyncTransportError? {
+            extent = nil
             do {
-                try await transport.fetch(zone: library, permit: permit(library), sink: sink)
+                extent = try await transport.fetch(zone: library, permit: permit(library), sink: sink)
                 return nil
             } catch { return error as? SyncTransportError ?? .other }
         }

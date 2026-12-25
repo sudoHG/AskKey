@@ -145,10 +145,10 @@ extension Vault {
     /// Initialization on every binding (founding, merge, Start Over, a restore's
     /// founding): writes Use Allow from other Macs for the new library first, on unless
     /// the person turned it off in that authenticated flow, then, in one transaction,
-    /// stores the library binding, binds each credential with the base and synced
-    /// permission the table gives its row's permission, and gives every stored group an
-    /// item created here. From that commit on, every local change records its intent. A
-    /// failure after the Keychain write binds nothing.
+    /// stores the library binding, clears what an earlier membership left, binds each
+    /// credential with the base and synced permission the table gives its row's permission,
+    /// and gives every stored group an item created here. From that commit on, every local
+    /// change records its intent. A failure after the Keychain write binds nothing.
     @discardableResult
     package func initializeSyncPermissions(libraryID: SyncID, allowRemote: Bool,
                                            bindings: [SyncPermissionBinding]) throws -> [SyncPermissionChange] {
@@ -165,10 +165,9 @@ extension Vault {
                                              allowRemote: syncAllowRemote(libraryID: founding.libraryID).isOn) { tables in
             let binding = try tables.liveBinding(id)
             guard binding.state == .joining, binding.admission != nil else { throw SyncStorageError.bindingEnded }
+            // Each gets a new item: what an earlier library had ends with this transaction.
             return try String.fetchAll(tables.db, sql: #"SELECT "id" FROM "credentials" ORDER BY "id""#).map { id in
-                // An earlier library's mapping stands, so its item does too.
-                let itemID = try tables.boundRecord(credentialID: id)?.itemID ?? .random()
-                return .init(credentialID: id, itemID: itemID, binding: .local)
+                .init(credentialID: id, itemID: .random(), binding: .local)
             }
         }
     }
@@ -183,7 +182,7 @@ extension Vault {
             changes = try store.db.write { db in
                 guard let tables = try store.syncTables(in: db) else { throw SyncStorageError.unavailable }
                 let bindings = try list(tables)
-                try store.storeSyncBinding(db, libraryID: libraryID)
+                try store.storeSyncBinding(db, libraryID: libraryID, now: currentDate)
                 let bound = try bindings.map {
                     try store.bindSyncPermission(db, credentialID: $0.credentialID, itemID: $0.itemID,
                                                  binding: $0.binding, allowRemote: allowRemote)

@@ -39,15 +39,23 @@ struct SyncExposurePayload: Codable, Equatable {
         /// Fingerprints of the values the departed Mac could read, inside the row's seal.
         var values: [Data]
         var revoked: Bool
+        /// What *Replacement saved* showed when a later membership cleared the item's record; nil until then.
+        var replaced: Bool?
     }
 
-    let statement: Data
-    let lastEpoch: UInt32
+    var statement: Data
+    var lastEpoch: UInt32
+    /// The library of the departure, since epochs compare only within one. Nil in a row from before there was a stamp,
+    /// which counts as every library's.
+    var library: Data?
     /// The Remove's signed answer; nil after a Leave.
     var answer: UInt8?
     /// The answer given here after a Leave; never set where the Remove signed one.
     var localAnswer: UInt8?
     var entries: [Entry]
+
+    /// Whether versions of `other` compare with this departure.
+    func covers(_ other: SyncID) -> Bool { library.map { $0 == other.rawValue } ?? true }
 }
 
 /// What a version says of one component's value.
@@ -126,14 +134,27 @@ extension SyncTables {
         }
     }
 
-    func recordExposure(_ exposure: SyncExposure) throws {
-        let new = {
-            SyncExposurePayload(statement: exposure.statement.rawValue, lastEpoch: exposure.lastEpoch,
-                                answer: exposure.answer?.rawValue, entries: [])
+    /// The binding's library is the departure's. What an earlier one left here never counts for it.
+    ///
+    /// A row that names another statement than the chain does has it from the branch that a choice at a fork left: it takes
+    /// this one's statement, `L` and answer, and keeps its entries and the answer given here. With `leaving`, the state at
+    /// that fork, a new row of a Mac that was a member there lists everything: on the branch left that Mac may have
+    /// read it, whatever its epoch.
+    func recordExposure(_ exposure: SyncExposure, leaving: SyncChainState? = nil) throws {
+        let library = try binding()?.libraryID
+        func isOfThisLibrary(_ version: SyncItemVersion) -> Bool { library.map { $0 == version.libraryID.rawValue } ?? true }
+        var isNew = false
+        guard var payload = try recordable(exposure.admission, new: {
+            isNew = true
+            return SyncExposurePayload(statement: exposure.statement.rawValue, lastEpoch: exposure.lastEpoch, library: library,
+                                       answer: exposure.answer?.rawValue, entries: [])
+        }) else { return }
+        if payload.statement != exposure.statement.rawValue {
+            (payload.statement, payload.lastEpoch) = (exposure.statement.rawValue, exposure.lastEpoch)
+            payload.answer = exposure.answer?.rawValue
         }
-        guard var payload = try recordable(exposure.admission, new: new) else { return }
-        if payload.answer == nil { payload.answer = exposure.answer?.rawValue }
-        for (itemID, versions) in try heldVersionsByCredential() {
+        let coversAll = isNew && leaving?.isMember(exposure.admission) == true
+        for (itemID, versions) in try heldVersionsByCredential(where: isOfThisLibrary) {
             // Nil when the item's row does not open: what this Mac holds of it elsewhere is recorded all the same, and an
             // entry keeps the credential it names.
             let found: SyncItemRecord?? = try ifReadable { try itemRecord(itemID) }
@@ -143,14 +164,15 @@ extension SyncTables {
                 if let current { payload.entries[index].name = current }
                 if found != nil { payload.entries[index].credentialID = record?.credentialID }
             }
-            for version in versions where exposure.covers(version) {
+            for version in versions where coversAll || exposure.covers(version) {
                 Self.add(version, item: itemID, credentialID: record?.credentialID, name: current, to: &payload)
             }
         }
         // CloudKit may still have a version that a later one, unconfirmed as well, has replaced here.
         for built in try builtVersions() {
             let version = try built.value.version(), itemID = version.originID ?? version.itemID
-            for replaced in built.value.replaced ?? [] where replaced.firstEpoch <= exposure.lastEpoch {
+            guard isOfThisLibrary(version) else { continue }
+            for replaced in built.value.replaced ?? [] where coversAll || replaced.firstEpoch <= exposure.lastEpoch {
                 let credential = try ifReadable { try itemRecord(itemID)?.credentialID } ?? nil
                 Self.add(replaced.values, item: itemID, credentialID: credential, name: replaced.name, to: &payload)
             }
@@ -180,12 +202,31 @@ extension SyncTables {
         guard version.kind != .group, let itemID = version.kind == .branch ? version.originID : version.itemID else { return }
         let record = try itemRecord(itemID)
         let name = try currentName(record)
+        try updateReadableExposures { admission, payload in
+            guard payload.covers(version.libraryID),
+                  version.firstEpoch <= payload.lastEpoch || version.writerAdmission == admission else { return }
+            Self.add(version, item: itemID, credentialID: record?.credentialID, name: name, to: &payload)
+        }
+    }
+
+    /// Stores in every entry the name and *Replacement saved* that it shows now, before the records that both come from go,
+    /// and while the changes of their library that were not sent still read.
+    func keepShownExposures() throws {
+        try updateReadableExposures { _, payload in
+            for index in payload.entries.indices {
+                let shown = try shown(payload.entries[index], in: payload)
+                (payload.entries[index].name, payload.entries[index].replaced) = (shown.name, shown.isReplaced)
+            }
+        }
+    }
+
+    /// Changes the rows that open, and passes over the others.
+    private func updateReadableExposures(_ change: (SyncDigest, inout SyncExposurePayload) throws -> Void) throws {
         for scanned in try scannedRows(.exposures) {
             guard case .blob(let raw) = scanned.columns[0].storage, let admission = SyncDigest(rawValue: raw),
                   let row = scanned.opened, var payload = try? Self.exposurePayload(row.payload) else { continue }
-            guard version.firstEpoch <= payload.lastEpoch || version.writerAdmission == admission else { continue }
             let before = payload
-            Self.add(version, item: itemID, credentialID: record?.credentialID, name: name, to: &payload)
+            try change(admission, &payload)
             if payload != before { try saveExposure(payload, admission: admission) }
         }
     }
@@ -225,13 +266,9 @@ extension SyncTables {
                 guard let itemID = SyncID(rawValue: entry.itemID) else {
                     throw SyncStorageError.rowRefused(table: SyncTable.exposures.rawValue)
                 }
-                // The credential's current name, resolved when listed, so a rename that applied outside the
-                // departure's epochs shows too (#464 Astra R1-10); the stored name when it has none here.
-                // So does the name of one whose row does not open, which has no replacement that this Mac knows.
-                let record = try ifReadable { try itemRecord(itemID) } ?? nil
-                return SyncExposureEntry(itemID: itemID, credentialID: entry.credentialID, name: try readableName(record) ?? entry.name,
-                                         component: entry.component,
-                                         replacementSaved: try replacementSaved(entry, record, after: payload.lastEpoch))
+                let shown = try shown(entry, in: payload)
+                return SyncExposureEntry(itemID: itemID, credentialID: entry.credentialID, name: shown.name,
+                                         component: entry.component, replacementSaved: shown.isReplaced)
             }
             return SyncDepartureExposure(admission: admission, statement: statement, lastEpoch: payload.lastEpoch,
                                          answer: (payload.answer ?? payload.localAnswer)
@@ -240,10 +277,25 @@ extension SyncTables {
         }
     }
 
-    /// Whether the item's current version was first written above `L` and holds another value for the component.
-    private func replacementSaved(_ entry: SyncExposurePayload.Entry, _ record: SyncItemRecord?, after lastEpoch: UInt32) throws -> Bool {
-        guard let current = try record?.payload.applied?.version(), current.firstEpoch > lastEpoch,
-              let credential = try Self.credential(of: current),
+    /// What an entry shows now. The name is the credential's current one, resolved when listed, so a rename that applied
+    /// outside the departure's epochs shows too (#464 Astra R1-10); the stored name when it has none here, or when its row
+    /// does not open. A record says nothing of an entry of another library, whose item may have the same ID.
+    private func shown(_ entry: SyncExposurePayload.Entry, in payload: SyncExposurePayload) throws
+        -> (name: String, isReplaced: Bool) {
+        let record = try ifReadable { () throws -> SyncItemRecord? in
+            guard let item = SyncID(rawValue: entry.itemID), let record = try itemRecord(item),
+                  let version = try record.payload.applied?.version() ?? builtVersion(item)?.value.version() else { return nil }
+            return payload.covers(version.libraryID) ? record : nil
+        } ?? nil
+        return (try readableName(record) ?? entry.name, try replacementSaved(entry, record, after: payload.lastEpoch))
+    }
+
+    /// Whether the item's current version was first written above `L` and holds another value for the component. Without a
+    /// version of the departure's library here, what a later membership stored before it cleared the record.
+    private func replacementSaved(_ entry: SyncExposurePayload.Entry, _ record: SyncItemRecord?,
+                                  after lastEpoch: UInt32) throws -> Bool {
+        guard let current = try record?.payload.applied?.version() else { return entry.replaced ?? false }
+        guard current.firstEpoch > lastEpoch, let credential = try Self.credential(of: current),
               let component = credential.components.first(where: { $0.name == entry.component }) else { return false }
         return !entry.values.contains(Self.fingerprint(component.value))
     }
@@ -258,14 +310,14 @@ extension SyncTables {
     /// `currentName`, or nil when a row it comes from does not open.
     private func readableName(_ record: SyncItemRecord?) throws -> String? { try ifReadable { try currentName(record) } ?? nil }
 
-    /// Every version this Mac holds of each credential item, by item: the applied version, the fallback, open
+    /// Every version that `counts` this Mac holds of each credential item, by item: the applied version, the fallback, open
     /// conflict sides, open branches under their original, held versions other than a newer format's, and the versions
     /// built here that a send has carried.
-    private func heldVersionsByCredential() throws -> [(SyncID, [SyncItemVersion])] {
+    private func heldVersionsByCredential(where counts: (SyncItemVersion) -> Bool) throws -> [(SyncID, [SyncItemVersion])] {
         var versions: [SyncID: [SyncItemVersion]] = [:]
         func add(_ version: SyncItemVersion) {
             let target = version.kind == .branch ? version.originID : version.itemID
-            guard version.kind != .group, let target else { return }
+            guard version.kind != .group, let target, counts(version) else { return }
             versions[target, default: []].append(version)
         }
         for record in try readableRecords(kind: .credential) {

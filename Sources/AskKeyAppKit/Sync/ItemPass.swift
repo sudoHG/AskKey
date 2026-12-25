@@ -7,15 +7,19 @@ import Foundation
 /// anywhere is made good by the next one, of this process or another. Its commits, in order, and what a stop after
 /// each leaves:
 ///
-/// 1. The chain step (`SyncCoordinator.follow`), and the heads (`SyncHeadPass`). The departures the chain brought are
-///    not settled yet, which the binding says (`departuresSettled` is not the tip), so the next pass withdraws first.
-/// 2. The withdrawal's own steps, which replayed find the same versions held, then the mark that settles it.
+/// 1. The chain step (`SyncCoordinator.follow`), and the heads (`SyncHeadPass`). The departures the chain brought, or a
+///    choice, are not settled yet, which the binding says (`departuresSettled` is not the tip), so the next pass
+///    withdraws first.
+/// 2. The withdrawal's own steps, which replayed find the same versions held, then the mark that settles it. After a
+///    choice that left the branch this Mac had followed, step 6 sets the mark, and each pass until then withdraws again.
 /// 3. For each batch, one transaction per arrival, then one that lets their rows go. An arrival whose row is still
 ///    there is offered again, and changes nothing: it is the applied version, a stored conflict side or held already.
 /// 4. The offers from this Mac's own rows, one transaction each, whose rows stay until one of them decides it; then,
 ///    as in step 3, the staged branches that met no original before.
 /// 5. The thaw, if a freeze has ended. Until then each pass offers again what it held back (`SyncFreeze`).
-/// 6. One transaction per branch, which stores the branch with the conflict it answers.
+/// 6. After such a choice, one transaction that queues this Mac's own versions from the branch left again and sets the
+///    mark, so that each is queued once.
+/// 7. One transaction per branch, which stores the branch with the conflict it answers.
 ///
 /// Every one of them runs under `permit`. When that ends, or the storage fails, the pass throws, and what it has not
 /// reached stays staged.
@@ -54,22 +58,34 @@ struct SyncItemPass {
     /// The most sealed bytes it holds at once.
     let budget: Int
 
-    /// Records Credentials to Change, and withdraws what a new departure ends. It comes before any item: applied
-    /// first, an item could replace the version that covers a hold, or one that the departed Mac could read. A held row
-    /// that does not open is a reason to look again: what this Mac still has of the version is held anew, so that the
-    /// person can decide it.
-    func settleDepartures() throws {
-        let state = chain.chain.state
-        guard !state.exposures.isEmpty else { return }
-        guard try vault.syncBinding()?.departuresSettled != state.digest.rawValue || !vault.syncUnreadableHolds().isEmpty else {
-            return try permit.checked { try vault.recordSyncExposures(state.exposures) }
+    /// Records Credentials to Change, and withdraws what a new departure ends, or a choice that left the branch this Mac
+    /// had followed. It comes before any item: applied first, an item could replace the version that covers a hold, or one
+    /// that the departed Mac could read. The row of a hold on an ended admission's version that does not open is a reason to
+    /// look again: what this Mac still has of the version is held anew, so that the person can decide it.
+    ///
+    /// Returns the state at the fork while the branch left is not settled: only `run` settles it, once this Mac may write
+    /// its own versions again, and until then every pass withdraws, which finds the same versions held. The mark follows
+    /// every new tip, whatever the statement says, because it is what names the branch that this Mac followed.
+    @discardableResult
+    func settleDepartures() throws -> SyncChainState? {
+        let state = chain.chain.state, settled = try vault.syncBinding()?.departuresSettled
+        let left = settled.flatMap(SyncDigest.init(rawValue:)).flatMap { mark in
+            chain.chain.branch(of: mark) == .rejected ? chain.chain.sharedState(with: mark) : nil
         }
-        try vault.withdrawSyncVersions(context: context())
-        try permit.checked { try vault.saveSyncDeparturesSettled(state.digest, binding: binding) }
+        let isDue = try left != nil || !vault.syncUnreadableHolds(reason: .endedAdmission).isEmpty
+        if isDue || (settled != state.digest.rawValue && !state.exposures.isEmpty) {
+            try vault.withdrawSyncVersions(context: context(), leaving: left)
+        } else if !state.exposures.isEmpty {
+            try permit.checked { try vault.recordSyncExposures(state.exposures) }
+        }
+        if left == nil, settled != state.digest.rawValue {
+            try permit.checked { try vault.saveSyncDeparturesSettled(state.digest, binding: binding) }
+        }
+        return left
     }
 
     func run() throws -> Report {
-        try settleDepartures()
+        let left = try settleDepartures()
         let context = try context()
         var stage = Stage(rows: try vault.syncStagedRows(binding: binding).filter(Self.reads), failures: try vault.syncApplyFailures())
         try offer(stage.rows, context, &stage)
@@ -90,8 +106,12 @@ struct SyncItemPass {
         var report = Report(isProcessed: isProcessed, isApplied: isComplete && isProcessed,
                             failedOffers: offers.count { $0 == .failed }, undecided: stage.undecided.count,
                             newerFormats: stage.newer.count, isCounterMarkRefused: counters.isMarkRefused)
-        // While frozen, the build itself makes no branch.
         guard report.isApplied, chain.allowsBuilding else { return report }
+        // Before the build, so that a resolution it makes now is not written twice.
+        if let left, !freeze.isFrozen {
+            try permit.checked { try vault.saveSyncDeparturesSettled(chain.chain.state.digest, leaving: left, binding: binding) }
+        }
+        // While frozen, the build itself makes no branch.
         do {
             try vault.buildSyncConflictSides(SyncBuildContext(
                 permit: permit, libraryID: chain.chain.libraryID, writerAdmission: chain.update.admission,

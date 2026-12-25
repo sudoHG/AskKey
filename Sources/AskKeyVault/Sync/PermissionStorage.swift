@@ -10,7 +10,7 @@ package struct SyncServerRecord: Codable, Equatable, Sendable {
     package let systemFields: Data
     package let version: SyncVersionReference
     package let wrapEpoch: UInt32
-    /// The library that the record is in. The row stays when this Mac joins another one.
+    /// The library that the record is in. The row stays until this Mac is a member of another one.
     package let library: Data?
 
     /// Nil when the item carries no system fields.
@@ -20,6 +20,11 @@ package struct SyncServerRecord: Codable, Equatable, Sendable {
         version = SyncVersionReference(item.version)
         wrapEpoch = item.wrapEpoch
         library = item.version.libraryID.rawValue
+    }
+
+    /// The record as a repair has saved it.
+    init(_ repair: SyncItemRepair, under wrapEpoch: UInt32, systemFields: Data) {
+        (self.systemFields, version, self.wrapEpoch, library) = (systemFields, repair.version, wrapEpoch, repair.library)
     }
 }
 
@@ -34,8 +39,12 @@ package struct SyncRecordPayload: Codable, Equatable, Sendable {
     package var applied: SyncStoredVersion?
     /// The version the applied one replaced, kept when another admission wrote it.
     package var fallback: SyncStoredVersion?
-    /// What CloudKit last held under this item's name, as far as this Mac knows.
-    package var server: SyncServerRecord?
+    /// What CloudKit last held under this item's name, as far as this Mac knows. Nil once it is known to be missing.
+    package var server: SyncServerRecord? {
+        didSet { if let server { repair?.meet(server) } }
+    }
+    /// This Mac's last repair of that record (`Repair.swift`).
+    package var repair: SyncItemRepair?
     /// Concurrent versions of the original record still open as conflicts here.
     package var conflicts: [SyncStoredVersion]?
     /// A branch closed by a resolution naming it or by its cleanup tombstone.

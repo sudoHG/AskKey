@@ -180,16 +180,4 @@ final class SyncUnreadableRowTests: SyncConflictTestCase {
         let store = try library.store
         try store.db.write { try $0.execute(sql: "UPDATE credentials SET updated_at = 'synthetic' WHERE id = ?", arguments: [id]) }
     }
-
-    /// Flips a byte of the sealed payload, as damage on disk would, so the row no longer opens.
-    func breakRow(_ library: SyncPermissionLibrary, _ table: String, _ column: String,
-                          _ key: DatabaseValueConvertible) throws {
-        let store = try library.store
-        try store.db.write { db in
-            var sealed = try XCTUnwrap(try Data.fetchOne(db, sql: "SELECT sealed FROM \(table) WHERE \(column) = ?", arguments: [key]))
-            sealed[sealed.count - 1] ^= 1
-            try db.execute(sql: "UPDATE \(table) SET sealed = ? WHERE \(column) = ?", arguments: [sealed, key])
-            XCTAssertEqual(db.changesCount, 1)
-        }
-    }
 }

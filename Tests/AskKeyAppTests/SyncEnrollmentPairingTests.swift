@@ -167,6 +167,20 @@ final class SyncEnrollmentPairingTests: SyncEnrollmentTestCase {
         await shown.cancel()
     }
 
+    /// Its codes go with it, also if what hears of its end holds it.
+    func testNothingHoldsASessionThatHasEnded() async throws {
+        let a = try await idle("A")
+        for ends: @MainActor (SyncEnrollmentPairing) async -> Void in [{ await $0.cancel() }, { $0.finish() }] {
+            var pairing: SyncEnrollmentPairing? = try a.devices.beginSyncPairing(), hasHeard = false
+            pairing?.onEnd = { [pairing] in hasHeard = pairing != nil }
+            weak var ended = pairing
+            if let pairing { await ends(pairing) }
+            pairing = nil
+            XCTAssertTrue(hasHeard)
+            try await until("it is gone") { ended == nil }
+        }
+    }
+
     /// The person closes the sheet while the account is asked for, before the new identity is stored.
     func testACancelWhileTheIdentityIsCreated() async throws {
         let mac = try mac("B"), b = services(on: mac), checking = SyncGate()
@@ -307,7 +321,7 @@ final class SyncEnrollmentPairingTests: SyncEnrollmentTestCase {
 }
 
 /// Holds whoever passes until it is open.
-private actor SyncGate {
+actor SyncGate {
     private var isOpen = false
     private var hasArrived = false
     private var waiting: [CheckedContinuation<Void, Never>] = []

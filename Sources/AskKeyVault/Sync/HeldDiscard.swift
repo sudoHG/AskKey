@@ -128,20 +128,10 @@ extension SyncTables {
     func waitingSend(_ record: SyncItemRecord) throws -> SyncIntent? {
         var intent = try pendingIntent(record.itemID)?.value
         guard let built = try builtVersion(record.itemID) else { return intent }
-        let version = try built.value.version()
-        var object: BackupSnapshot.Credential?
-        if case .credential(let credential)? = try? SyncItemContent(version) { object = credential }
-        // A version built from a change of only the permission or recycle state is that change again (Astra R2-1).
-        let revisionless: Bool = built.value.restrictionOnly || built.value.withoutRevision == true
+        let version = try built.value.version(), object = Self.credentialContent(of: version)
+        let revisionless = built.value.isRevisionless
         if intent == nil {
-            intent = SyncIntent(
-                itemID: record.itemID.rawValue, kind: SyncItemKind.credential.rawValue,
-                credentialID: record.credentialID, base: SyncVersionReference(version),
-                action: object == nil ? .delete : .update,
-                revision: revisionless ? nil : try object.map(SyncObjectCoding.encode),
-                permission: object?.permission, recycledAt: object?.deletedAt.map { sharedDateFormatter.string(from: $0) },
-                resolves: version.resolves.isEmpty ? nil : version.resolves.map(\.rawValue), decision: built.value.decision,
-                choosesPermission: built.value.choosesPermission)
+            intent = try self.intent(publishing: version, built: built.value, of: record)
         } else if revisionless, intent?.action != .delete, intent?.revision == nil, intent?.resolves == nil,
                   intent?.choosesPermission != true, built.value.choosesPermission == true, let object {
             // A permission chosen in the built change stays the person's under a later recycle (Fable R1-8). A
@@ -158,6 +148,48 @@ extension SyncTables {
                                                       recycledAt: recycle)
             }
         }
+        return intent
+    }
+
+    /// A version of this Mac's as the intent that publishes it once more: the one `built` here, or without it the applied
+    /// one, whose content the build takes from there.
+    private func intent(publishing version: SyncItemVersion, built: SyncBuiltVersion?, of record: SyncItemRecord) throws -> SyncIntent {
+        let object = Self.credentialContent(of: version)
+        let content = built?.isRevisionless == false ? try object.map(SyncObjectCoding.encode) : nil
+        return SyncIntent(
+            itemID: record.itemID.rawValue, kind: record.kind.rawValue, credentialID: record.credentialID,
+            base: SyncVersionReference(version), action: version.contentFormat == SyncItemVersion.tombstoneFormat ? .delete : .update,
+            revision: record.kind == .group ? version.content : content, permission: object?.permission,
+            recycledAt: object?.deletedAt.map { sharedDateFormatter.string(from: $0) },
+            resolves: version.resolves.isEmpty ? nil : version.resolves.map(\.rawValue), decision: built?.decision,
+            choosesPermission: built?.choosesPermission)
+    }
+
+    private static func credentialContent(of version: SyncItemVersion) -> BackupSnapshot.Credential? {
+        if case .credential(let credential)? = try? SyncItemContent(version) { credential } else { nil }
+    }
+
+    /// Queues again, unchanged, each version that this Mac wrote under `admission` and an epoch above `epoch`, the fork's,
+    /// and that is still its newest of the item (credential-sync spec → Freeze and branch choice → Choosing). A change
+    /// that is pending on the item is written under the branch chosen anyway, and is only marked, so that it also is if the
+    /// person takes it back. So is what follows from an open decision. A version still unconfirmed stays until the build
+    /// replaces it.
+    func queueVersionsAgain(by admission: SyncDigest, above epoch: UInt32) throws {
+        for record in try readableRecords(kind: .credential) + readableRecords(kind: .group) {
+            _ = try ifReadable {
+                guard let version = try ownVersion(record), version.writerAdmission == admission, version.firstEpoch > epoch,
+                      var intent = try pendingIntent(record.itemID)?.value ?? republication(of: version, record) else { return }
+                intent.republishes = true
+                try saveIntent(intent)
+            }
+        }
+    }
+
+    private func republication(of version: SyncItemVersion, _ record: SyncItemRecord) throws -> SyncIntent? {
+        guard try !hasOpenDecision(record) else { return nil }
+        var intent = try intent(publishing: version, built: builtVersion(record.itemID)?.value, of: record)
+        // An outstanding Hide is published whatever the version said.
+        intent.permission = intent.permission.map { record.payload.permission?.publishing($0) ?? $0 }
         return intent
     }
 
@@ -178,4 +210,9 @@ extension SyncTables {
         return Self.isValidContent(content)
             && SyncWriterCap.fits(vectorCount: (base?.entries.count ?? 0) + 1, contentCount: content.count)
     }
+}
+
+private extension SyncBuiltVersion {
+    /// A version built from a change of only the permission or recycle state is that change again (Astra R2-1).
+    var isRevisionless: Bool { restrictionOnly || withoutRevision == true }
 }

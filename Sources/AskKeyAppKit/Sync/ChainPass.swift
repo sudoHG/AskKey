@@ -50,6 +50,8 @@ struct SyncChainPass: Sendable {
     /// Statements on the path that owe this Mac an envelope it has not received or could not accept, so
     /// it lacks an epoch key.
     let missingEnvelopes: Set<SyncDigest>
+    /// By name, the last row over all windows so far that said something of a record.
+    private let lastRows: [String: Int64]
     /// This Mac's envelopes as opened, by digest, so that the next pass need not use its keys again.
     private let opened: [SyncDigest: SyncOpenedEnvelope]
     var update: SyncChainUpdate
@@ -71,15 +73,23 @@ struct SyncChainPass: Sendable {
         // The tip is only a hint, read when appending.
         var processed = rows.staged.filter { $0.name == SyncRecordName.tip.text }.map(\.sequence)
         var setAside = [SyncSetAsideRecord](), newer = earlier?.needsNewerVersion ?? false, damaged = earlier?.damaged ?? []
+        // What the last row of each record says of it. The windows are not in fetch order.
+        var lastRows = earlier?.lastRows ?? [:], records = [String: SyncMemberRecordState]()
+        @discardableResult func note(_ name: String, _ state: SyncMemberRecordState, _ sequence: Int64?) -> Bool {
+            guard sequence ?? .max >= lastRows[name] ?? .min else { return false }
+            (lastRows[name], records[name]) = (sequence ?? .max, state)
+            return true
+        }
         for row in window {
             guard let staged = try Self.readable(row, load) else {
                 // Its own name says which statement it was. Under a name of no kind the server has nothing to say.
                 if SyncRecordName(text: row.name) == nil { processed.append(row.sequence) } else { damaged.append(row) }
                 continue
             }
-            // A deletion never forgets a statement.
+            // A deletion never forgets a statement, which is saved again.
             guard let record = staged.record else {
                 processed.append(row.sequence)
+                note(row.name, .missing, row.sequence)
                 continue
             }
             do {
@@ -89,7 +99,7 @@ struct SyncChainPass: Sendable {
                 }
             } catch {
                 processed.append(row.sequence)
-                setAside.append(.init(recordName: row.name, systemFields: record.systemFields))
+                if note(row.name, .setAside, row.sequence) { setAside.append(.init(recordName: row.name, systemFields: record.systemFields)) }
             }
         }
         if let arriving, case .current(let statement)? = try? open(arriving) { copies.append((statement, arriving, nil)) }
@@ -128,6 +138,12 @@ struct SyncChainPass: Sendable {
             } else if chain.admitted[digest] == nil {
                 setAside.append(.init(recordName: record.name, systemFields: record.systemFields))
             }
+            if let admitted = chain.admitted[digest] {
+                // Another copy than the one admitted has another pair, and nobody new could follow one that does not verify.
+                let verifies = admitted.bytes == statement.bytes
+                    || Self.signerCard(of: statement, on: chain).map(statement.hasValidSignatures(from:)) == true
+                note(record.name, verifies && statement.isWhole(record) ? .whole : .damaged(systemFields: record.systemFields), sequence)
+            }
             if let sequence { processed.append(sequence) }
         }
         var unsettled: SyncStatement?
@@ -145,6 +161,26 @@ struct SyncChainPass: Sendable {
             }
         }
 
+        // This Mac needs no copy of the recovery envelope that it keeps. Any other stays staged (T14a).
+        if isLast, let own = rows.recoveryEnvelope.flatMap({ try? SyncEnvelope(bytes: $0) }) {
+            for row in rows.staged where row.name == own.recoveryRecordName.text {
+                let staged = try Self.readable(row, load), record = staged?.record
+                if let record, record.formatVersion > Int64(SyncLabel.formatVersion) { continue }
+                processed.append(row.sequence)
+                guard staged != nil else { continue }
+                let isOwn = record?.body == own.bytes
+                if let record, !isOwn { setAside.append(.init(recordName: row.name, systemFields: record.systemFields)) }
+                note(row.name, record == nil ? .missing : isOwn ? .whole : .setAside, row.sequence)
+            }
+        }
+        update.records = records.filter { name, _ in
+            switch SyncRecordName(text: name) {
+            case .statement(let digest)?: chain.admitted[digest] != nil
+            case .recoveryEnvelope?: true
+            case .item?, .head?, .tip?, nil: false
+            }
+        }
+        self.lastRows = lastRows
         unsettledAppend = unsettled
         self.opened = Dictionary(opened.map { ($0.envelopeDigest, $0) }, uniquingKeysWith: { first, _ in first })
         (keyring, missingEnvelopes) = try Self.accept(zip(held, opened).map { ($0, $1) }, on: chain, records: kept, admission: admission,
@@ -285,7 +321,7 @@ struct SyncChainPass: Sendable {
         for statement in chain.path.drop(while: { $0.digest != admission }) {
             let recipient = statement.digest == admission ? SyncDigest.zero : admission
             guard let entry = statement.envelopes.first(where: { $0.recipient == recipient }) else { continue }
-            let signer = statement.kind == .found ? statement.body.admitted?.card : chain.state.admission(statement.signer)?.card
+            let signer = signerCard(of: statement, on: chain)
             guard let (own, opened) = byDigest[entry.digest]
                     ?? records[statement.digest].flatMap({ statement.envelope(entry.digest, in: $0, for: identity) }),
                   let signer, let keys = try? opened.accept(statement, signerCard: signer),
@@ -301,15 +337,18 @@ struct SyncChainPass: Sendable {
         return (keyring, missing)
     }
 
+    private static func signerCard(of statement: SyncStatement, on chain: SyncChain) -> DeviceCard? {
+        statement.kind == .found ? statement.body.admitted?.card : chain.state.admission(statement.signer)?.card
+    }
 }
 
-private extension SyncStatement {
+extension SyncStatement {
     /// The record carries every envelope the statement lists.
     func isWhole(_ record: SyncFetchedRecord) -> Bool {
         envelopes.isEmpty || record.envelopes.map { (try? envelopes(fromField: $0)) != nil } ?? false
     }
 
-    func envelope(_ digest: SyncDigest, in record: SyncFetchedRecord, for identity: any DeviceIdentity)
+    fileprivate func envelope(_ digest: SyncDigest, in record: SyncFetchedRecord, for identity: any DeviceIdentity)
         -> (SyncOwnEnvelope, SyncOpenedEnvelope)? {
         guard let field = record.envelopes, let envelope = (try? envelopes(fromField: field))?.first(where: { $0.digest == digest }),
               let opened = try? envelope.open(identity: identity, purpose: .member, transcript: nil, libraryID: libraryID) else {

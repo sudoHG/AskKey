@@ -15,8 +15,8 @@ package struct SyncOutboundPayload: Codable, Equatable, Sendable {
     package var held: SyncHeldPlan?
     /// A statement on its way to the server, under its own record name (`ChainStorage.swift`).
     package var append: SyncPendingAppend?
-    /// The library that an item's row is for. What an earlier one left stays in the table, and nothing reads it while this
-    /// Mac is a member of the next: it is neither built nor sent there.
+    /// The library that an item's row is for. What an earlier one left goes when this Mac becomes a member again
+    /// (`storeSyncBinding`). Should any stay, a member of another library neither builds nor sends it.
     package var library: Data?
 
     init(intent: SyncIntent? = nil, built: SyncBuiltVersion? = nil, plan: SyncResolutionPlan? = nil,
@@ -103,8 +103,8 @@ extension SyncTables {
         try ofThisLibrary(rows(.outbound, where: ["record_name": SyncRecordName.item(itemID).text]).map(Self.queued))
     }
 
-    /// Leaves out what an earlier library left, while this Mac is a member of another one. A row stored without its library
-    /// counts as this one's.
+    /// Leaves out an earlier library's rows while this Mac is a member of another one. It is a second guard, because
+    /// becoming a member clears them. A row stored without its library counts as this one's.
     func ofThisLibrary(_ rows: [SyncQueued<SyncOutboundPayload>]) throws -> [SyncQueued<SyncOutboundPayload>] {
         guard rows.contains(where: { $0.value.library != nil }), let library = try boundLibraryID()?.rawValue else { return rows }
         return rows.filter { $0.value.library ?? library == library }

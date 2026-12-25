@@ -7,7 +7,7 @@ import Foundation
 /// same device name and the state its sink committed.
 public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     public enum Call: Hashable, Sendable {
-        case fetch, send, fetchRecords, scanZone, createZone, deleteZone, libraryZones
+        case fetch, send, fetchRecords, missingRecords, scanZone, createZone, deleteZone, libraryZones
     }
 
     /// A call that waits until it is released or, unless it ignores that, cancelled.
@@ -151,7 +151,8 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
 
     /// Records that this device's plain operations fail to read, by name. A scan leaves them out of
     /// their page and goes on. Fetching one by name fails, as does the look at the server's record
-    /// that a refused save needs when its body is in an asset.
+    /// that a refused save needs when its body is in an asset. Asking whether one is missing has no
+    /// answer for it.
     public var unreadableRecords: [String: SyncTransportError] {
         get { lock.withLock { unreadable } }
         set { lock.withLock { unreadable = newValue } }
@@ -182,16 +183,16 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     // MARK: SyncTransport
 
     public func fetch(zone: SyncID, permit: SyncPermit, limit: Duration,
-                      sink: any SyncInboundSink) async throws(SyncTransportError) {
+                      sink: any SyncInboundSink) async throws(SyncTransportError) -> SyncFetchExtent {
         _ = try permit.accountPermit(for: zone)
-        try await onEngine(.fetch, permit, limit: limit) { run, engine in
+        return try await onEngine(.fetch, permit, limit: limit) { run, engine in
             let state = self.lock.withLock {
                 self.hasFetched = true
                 engine.sink = sink
                 self.lastEngine = engine
                 return engine.state
             }
-            try await self.read(run, zone: zone, from: state, restarts: true, leavingOutOwn: self.leavesOutOwnSaves) { page, state in
+            return try await self.read(run, zone: zone, from: state, restarts: true, leavingOutOwn: self.leavesOutOwnSaves) { page, state in
                 let staged = Result { try run.stage(page, in: sink) }
                 // It moves past a page that was dropped as well, and is then refused itself.
                 self.lock.withLock { engine.state = state }
@@ -206,7 +207,7 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         let unreadable = unreadableRecords
         try await plain(.scanZone, permit, limit: limit) { run in
             var failed: SyncTransportError?
-            try await self.read(run, zone: zone, from: nil) { page, _ in
+            _ = try await self.read(run, zone: zone, from: nil) { page, _ in
                 var page = page
                 failed = failed ?? page.records.lazy.compactMap { unreadable[$0.name] }.first
                 page.records.removeAll { unreadable[$0.name] != nil }
@@ -256,6 +257,15 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         return try await request(.fetchRecords, permit.accountPermit(for: zone)) {
             if let error = names.lazy.compactMap({ unreadable[$0.text] }).first { throw error }
             return try self.server.records(named: names, in: zone, for: self.device)
+        }
+    }
+
+    public func missingRecords(named names: [SyncRecordName], zone: SyncID,
+                               permit: SyncPermit) async throws(SyncTransportError) -> Set<SyncRecordName> {
+        let unreadable = unreadableRecords
+        return try await request(.missingRecords, permit.accountPermit(for: zone)) {
+            let there = try self.server.records(named: names, in: zone, for: self.device)
+            return Set(names.filter { unreadable[$0.text] == nil && there[$0] == nil })
         }
     }
 
@@ -337,7 +347,8 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
     /// Reads the zone's changes since `from`, page by page. When a token expires it starts over, once
     /// and only if `restarts`: what a scan has staged may be gone from the server.
     private func read(_ run: Run, zone: SyncID, from: Data?, restarts: Bool = false, leavingOutOwn: Bool = false,
-                      commit: (SyncInboundPage, Data) throws -> Void) async throws {
+                      commit: (SyncInboundPage, Data) throws -> Void) async throws -> SyncFetchExtent {
+        var named: Set<String>? = from == nil ? [] : nil
         var token = from
         var mayRestart = restarts
         var pages = 0
@@ -348,15 +359,17 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
                 try server.changes(in: zone, for: device, since: token, limit: pageSize, leavingOutOwn: leavingOutOwn)
             }) else {
                 guard mayRestart else { throw SyncTransportError.other }
-                (token, mayRestart) = (nil, false)
+                (token, mayRestart, named) = (nil, false, [])
                 continue
             }
             try commit(changes.page, changes.token)
+            named?.formUnion(changes.page.names)
             token = changes.token
             pages += 1
             moreComing = changes.moreComing
         }
         try run.failIfAsked()
+        return named.map(SyncFetchExtent.wholeZone) ?? .changes
     }
 }
 

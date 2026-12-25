@@ -96,18 +96,34 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
         await schedule.stop()
     }
 
-    /// The head that an Add waits for goes at once too.
-    func testAnAddSendsTheHead() async throws {
-        let a = try await library("A", "B")[0], c = try mac("C"), (schedule, log) = try await started(a)
-        let last = try XCTUnwrap(a.keptHead(a.admission)).counter, consent = try await a.consent(toAdd: c)
-        _ = try await a.coordinator.append(approvedBy: consent) { [member = c.member] pass in
-            SyncChainDraft(body: .add(member, enrollmentTag: SyncEnrollmentDerivation.enrollmentTag(transcript: Mac.transcript("C")),
-                                      enrollerHeadCounter: last + 1),
-                           epochKeys: pass.keyring.epochKeys, transcript: Mac.transcript("C"))
+    /// The head that an Add names goes by itself: at once, or after the scheduled fetch that lets go what comes before it.
+    func testAnAddSendsTheHeadAfterTheUploads() async throws {
+        for waits in [false, true] {
+            try await startOver()
+            let a = try await library("A", "B")[0], c = try mac("C"), (schedule, log) = try await started(a)
+            if waits {
+                a.transport.failNext(.send, with: .other)
+                try a.create("SYNTHETIC-ONE")
+                try await until("it has no answer") { log.items.count == 1 }
+                try await rest(schedule)
+            }
+            let last = try XCTUnwrap(a.keptHead(a.admission)).counter, consent = try await a.consent(toAdd: c)
+            _ = try await a.coordinator.append(approvedBy: consent) { [member = c.member] pass in
+                SyncChainDraft(body: .add(member, enrollmentTag: SyncEnrollmentDerivation.enrollmentTag(transcript: Mac.transcript("C")),
+                                          enrollerHeadCounter: last + 1),
+                               epochKeys: pass.keyring.epochKeys, transcript: Mac.transcript("C"))
+            }
+            if waits {
+                try await rest(schedule)
+                XCTAssertEqual(log.headCount, 0)
+                a.clock.advance(by: 300)
+            }
+            try await until("the head is there") { (try a.keptHead(a.admission)?.counter ?? 0) > last }
+            XCTAssertEqual(log.headCount, 1)
+            XCTAssertEqual(log.items.count, waits ? 2 : 0)
+            XCTAssertEqual(try a.keptHead(a.admission)?.versions.count, waits ? 1 : 0)
+            await schedule.stop()
         }
-        try await until("the head is there") { (try a.keptHead(a.admission)?.counter ?? 0) > last }
-        XCTAssertEqual(log.headCount, 1)
-        await schedule.stop()
     }
 
     /// Changes that come together share one fetch and one batch.
@@ -195,8 +211,9 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
         await hold.reached()
         let coordinator = a.coordinator!, append = Task { try await a.rotate() }
         try await until("the append waits") { await !coordinator.waiting.isEmpty }
-        try a.set("SYNTHETIC-second", .hidden)
+        // The Hide ends the upload at once, so what is to go with it is there before.
         let small = try a.create("SYNTHETIC-SMALL")
+        try a.set("SYNTHETIC-second", .hidden)
         await hold.release()
         let statement = try await append.value
         try await until("all is sent") { try a.isIdle }

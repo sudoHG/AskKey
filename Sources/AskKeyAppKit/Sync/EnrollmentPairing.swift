@@ -34,7 +34,7 @@ final class SyncEnrollmentPairing {
     /// Names the session to the messenger, which holds one at a time.
     @ObservationIgnored private let attempt = UUID()
     @ObservationIgnored private var hold: SessionExpiryHold?
-    /// Called once, when it has ended for whatever reason.
+    /// Called once, when it has ended for whatever reason, and then let go.
     @ObservationIgnored var onEnd: (@MainActor () -> Void)?
 
     fileprivate init(_ devices: DeviceCoordinator) {
@@ -120,7 +120,9 @@ final class SyncEnrollmentPairing {
         if let reason, phase != nil { phase = .ended(reason) }
         hold?.release()
         if devices?.syncPairing === self { devices?.syncPairing = nil }
-        onEnd?()
+        let tell = onEnd
+        onEnd = nil
+        tell?()
         return true
     }
 

@@ -379,6 +379,27 @@ final class SyncTransportCloudKitOperationTests: SyncTransportCloudKitTestCase {
         }
     }
 
+    /// It asks for no field, and only CloudKit's word that there is no record counts.
+    func testMissingRecordsAreAskedForWithoutTheirFields() async throws {
+        cloudKit.onOperation = {
+            Self.answerRead($0) { id in
+                switch id.recordName {
+                case SyncRecordName.tip.text: .success(SyncSample.record(.tip))
+                case SyncSample.statement.text: .failure(CKError(.unknownItem))
+                default: .failure(CKError(.networkFailure))
+                }
+            }
+        }
+        let names = [SyncRecordName.tip, SyncSample.statement, SyncSample.items[0]]
+        let missing = try await mac.transport.missingRecords(named: names, zone: SyncSample.library, permit: mac.permit())
+        XCTAssertEqual(missing, [SyncSample.statement])
+        XCTAssertEqual(cloudKit.operations(CKFetchRecordsOperation.self).map(\.desiredKeys), [[]])
+        cloudKit.onOperation = { ($0 as? CKFetchRecordsOperation)?.fetchRecordsResultBlock?(.failure(CKError(.networkFailure))) }
+        await assertThrows(.networkUnavailable) {
+            try await self.mac.transport.missingRecords(named: [.tip], zone: SyncSample.library, permit: self.mac.permit())
+        }
+    }
+
     func testZones() async throws {
         let transport = mac.transport, permit = try mac.permit()
         let deletion = Box<any Error>()

@@ -74,11 +74,13 @@ extension Vault {
     }
 
     /// Puts what the server holds by name in the place of staged rows that do not open, in one transaction, so that a stop
-    /// never leaves neither. A record the server does not have leaves nothing.
+    /// never leaves neither. One that it does not have is staged as deleted, which a statement of the path is repaired for.
     package func replaceSyncStage(_ rows: [SyncStagedRow], with records: [SyncFetchedRecord], binding: Data) throws {
         try writeSync(binding) { tables, _ in
             for row in rows { try tables.delete(.inbound, where: ["sequence": row.sequence]) }
             for record in records { try tables.stage(record) }
+            let there = Set(records.map(\.name))
+            for name in Set(rows.map(\.name)).subtracting(there).sorted() { try tables.append(.inbound, [name], payload: Data()) }
         }
     }
 
@@ -110,13 +112,19 @@ extension Vault {
     }
 
     /// The items with a version held here whose row does not open.
-    package func syncUnreadableHolds() throws -> [SyncID] { try store.readSyncTables { try $0.unreadableHolds() } }
+    package func syncUnreadableHolds(reason: SyncHeldReason? = nil) throws -> [SyncID] {
+        try store.readSyncTables { try $0.unreadableHolds(reason: reason) }
+    }
 
     /// The departures on the chain up to the statement `tip` have been applied to what this Mac held
-    /// (`SyncBindingPayload.departuresSettled`).
-    package func saveSyncDeparturesSettled(_ tip: SyncDigest, binding id: Data) throws {
+    /// (`SyncBindingPayload.departuresSettled`). With `leaving`, the state at the fork where a choice left the branch this
+    /// Mac had followed, its own versions from there are queued again in the same transaction (`queueVersionsAgain`).
+    package func saveSyncDeparturesSettled(_ tip: SyncDigest, leaving: SyncChainState? = nil, binding id: Data) throws {
         try writeSync(id) { tables, binding in
             var binding = binding
+            if let leaving, let own = binding.admission.flatMap(SyncDigest.init(rawValue:)) {
+                try tables.queueVersionsAgain(by: own, above: leaving.newestEpoch)
+            }
             binding.departuresSettled = tip.rawValue
             try tables.setState(.binding, binding.encoded())
         }
@@ -183,8 +191,15 @@ extension SyncTables {
                           arguments: [name, sequence]) == true
     }
 
-    /// The server has no record of the item. An item row that does not open keeps no usable system fields either.
+    /// The server has no record of the item, so nor has it the one that was set aside. An item row that does not open keeps
+    /// no usable system fields either.
     func forgetServerRecord(_ itemID: SyncID) throws {
+        try deleteSetAside(SyncRecordName.item(itemID).text)
+        // A held version that applies later would bring back the record that it came in.
+        for var row in try heldRows(on: itemID) where row.arrival.version.systemFields != nil {
+            row.arrival.version.systemFields = nil
+            try saveHeld(row)
+        }
         do {
             guard var record = try itemRecord(itemID), record.payload.server != nil else { return }
             record.payload.server = nil

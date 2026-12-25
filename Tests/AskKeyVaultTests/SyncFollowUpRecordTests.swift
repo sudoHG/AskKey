@@ -91,6 +91,28 @@ final class SyncFollowUpRecordTests: SyncConflictTestCase {
                        [SyncSetAsideRecord(recordName: name, systemFields: Data([3]), ignored: true)])
     }
 
+    /// #467 Astra R1-6 = Fable R1-4: another record that came under the name later is the one set aside, with the Ignore the
+    /// person chose for it, so a send or a repair goes over that one. Only a marker that does not open is replaced.
+    func testTheNewerFormatRetryLeavesTheMarkerOfALaterRecord() async throws {
+        for isDamaged in [false, true] {
+            let (library, macs) = try await makeMember()
+            let item = Macs.id("later marker"), name = SyncRecordName.item(item).text
+            let invalid = try macs.item("A", item, ["A": 1], content: Data("{}".utf8))
+            try library.store.writeSyncTables {
+                try $0.hold(SyncInboundItem(version: invalid.version, wrapEpoch: 1, systemFields: Data([3])), reason: .newerFormat)
+            }
+            let later = SyncSetAsideRecord(recordName: name, systemFields: Data([4]), ignored: true)
+            try library.vault.setSyncRecordsAside([later])
+            if isDamaged {
+                try await library.store.db.write { try $0.execute(sql: #"UPDATE "sync_set_aside" SET "sealed" = x'00'"#) }
+            }
+            let context = try macs.context(excluded: try library.vault.syncHeldDigests(), here: "Here")
+            XCTAssertEqual(try library.vault.retrySyncNewerFormats(context: context), [.setAside])
+            XCTAssertEqual(try library.vault.syncSetAsideRecords(),
+                           [isDamaged ? SyncSetAsideRecord(recordName: name, systemFields: Data([3])) : later])
+        }
+    }
+
     /// #459 Fable R1-6: an item whose intent cannot build (its recycle time does not read) stops only itself. The
     /// next item still builds, the failure is thrown once the pass ends, and the broken intent stays.
     func testOneItemThatFailsToBuildStopsOnlyItself() async throws {

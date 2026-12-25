@@ -115,8 +115,9 @@ extension VaultStore {
     /// Makes this Mac a member in the caller's transaction, the one that binds the library's
     /// credentials, so every local change from that commit on records its intent. A binding to this
     /// library that stands is kept, and one that was joining becomes a member's. One to another
-    /// library, one that has ended, or one this reader cannot read is refused.
-    func storeSyncBinding(_ db: Database, libraryID: SyncID) throws {
+    /// library, one that has ended, or one this reader cannot read is refused. A Mac that was no
+    /// member until now starts without what an earlier membership left.
+    func storeSyncBinding(_ db: Database, libraryID: SyncID, now: Date) throws {
         guard let tables = try syncTables(in: db) else { throw SyncStorageError.unavailable }
         var binding = SyncBindingPayload(libraryID: libraryID)
         if let stored = try tables.state(.binding) {
@@ -127,11 +128,55 @@ extension VaultStore {
             binding.state = .member
             if binding.founder != nil { (binding.founder, binding.offersRecoveryKey) = (nil, true) }
         }
+        // Before the binding: a name may come from a change that was never sent, and a member of this library reads none that
+        // was made for another one.
+        try tables.keepShownExposures()
         try tables.setState(.binding, binding.encoded())
+        try tables.clearEarlierMembership(now: now)
     }
 }
 
 extension SyncTables {
+    /// What an earlier membership left ends with the transaction that makes this Mac a member (credential-sync spec →
+    /// Local storage → Becoming a member): under the new admission an old version would count as confirmed, an old item
+    /// would keep its credential from being published, and an old intent would publish old content. The rows go by their
+    /// columns alone, so one that does not open stops nothing. A recycled credential that had a record, which may hold the
+    /// conflict that kept it from the purge, gets its 30 days again first. Credentials to Change has kept what it shows
+    /// (`keepShownExposures`).
+    fileprivate func clearEarlierMembership(now: Date) throws {
+        let recycled = try String.fetchAll(db, sql: """
+            SELECT "id" FROM "credentials" WHERE "deleted_at" IS NOT NULL
+                AND "id" IN (SELECT "credential_id" FROM "sync_records")
+            """)
+        for id in recycled { try startRecycleClock(credentialID: id, at: now) }
+        for table in [SyncTable.records, .held, .setAside] { try delete(table) }
+        try deleteItemSends()
+    }
+
+    /// The decisions that end once this Mac becomes a member of `library`: the undecided conflicts, holds and collisions of
+    /// another library, or every one for a library that is founded and has no ID yet. A change of this Mac's that a Keep put
+    /// on a branch counts whatever the library, until it is confirmed: no library has it. Rows that do not open are passed
+    /// over.
+    func decisionsEnding(joining library: SyncID?) throws -> Int {
+        func ends(_ version: SyncItemVersion) -> Bool { library == nil || version.libraryID != library }
+        var versions = try readableRecords(kind: .credential).flatMap { try ($0.payload.conflicts ?? []).map { try $0.version() } }
+        var onlyHere = 0
+        for branch in try readableRecords(kind: .branch)
+        where branch.payload.closed != true && branch.payload.withdrawn != true && branch.payload.createdHere != true {
+            if let applied = try branch.payload.applied?.version() {
+                versions.append(applied)
+            } else if try ifReadable({ try builtVersion(branch.itemID) != nil || heldPlan(branchID: branch.itemID) != nil }) == true {
+                onlyHere += 1
+            }
+        }
+        for row in try heldRows() where !row.arrival.decided && row.reason != .newerFormat {
+            let version = try row.version
+            // A group is decided without the person, and nothing decides a newer format, whatever it is held for.
+            if version.kind != .group, version.meaning != .newerContent { versions.append(version) }
+        }
+        return versions.filter(ends).count + onlyHere
+    }
+
     /// Whether this Mac is a member of a library: only then does a local change record an intent. A
     /// binding this reader cannot read counts, so that no change goes unrecorded.
     func isBound() throws -> Bool {
@@ -181,7 +226,7 @@ extension SyncTables {
     /// What the chain, the transport and the inbound queue hold for one binding.
     fileprivate func deleteLibraryState() throws {
         for table in [SyncTable.chain, .envelopes, .heads, .inbound] { try delete(table) }
-        for key in [SyncStateKey.transport, .failing, .lastSync] { try deleteState(key) }
+        for key in [SyncStateKey.transport, .failing, .lastSync, .repairs] { try deleteState(key) }
         try deleteAppend()
     }
 }
@@ -208,10 +253,18 @@ extension Vault {
         try store.readSyncTables { (try? $0.liveBinding(id)) != nil }
     }
 
+    /// How many undecided conflicts, holds and collisions end once this Mac founds a library, or joins `library`: some hold
+    /// content that exists nowhere else, so the person may decide them first. Those of the library that it joins again are
+    /// still there, except a change of this Mac's own that is not confirmed.
+    package func syncDecisionsEnding(joining library: SyncID? = nil) throws -> Int {
+        try store.readSyncTables { try $0.decisionsEnding(joining: library) }
+    }
+
     /// Starts a binding for founding or joining a library, while no other stands, and in the same transaction the
     /// `enrollment` that it belongs to, if there is one: a joining Mac's own, or that of the first Mac a founder adds. What
-    /// the chain, the transport, the inbound queue and an enrollment held for an earlier one goes. The item mapping stays,
-    /// and so do the earlier library's unsent versions and intents in `sync_outbound`, which are not for this one.
+    /// the chain, the transport, the inbound queue and an enrollment held for an earlier one goes, and so does a merge plan
+    /// made under it. The item mapping stays, and so do the earlier library's versions, decisions, unsent changes and
+    /// intents: until this Mac is a member (`storeSyncBinding`) it can still give up, and a merge reads the mapping.
     package func beginSyncBinding(libraryID: SyncID, userRecordName: String, founder: SyncStatement.Member? = nil,
                                   enrollment: SyncEnrollment? = nil) throws -> SyncBindingPayload {
         try requireManagementSession()
@@ -220,7 +273,7 @@ extension Vault {
                 throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
             }
             try tables.deleteLibraryState()
-            try tables.deleteState(.enrollment)
+            for key in [SyncStateKey.enrollment, .pendingPlan] { try tables.deleteState(key) }
             var binding = SyncBindingPayload(libraryID: libraryID)
             (binding.state, binding.id, binding.userRecordName) = (.joining, SyncID.random().rawValue, userRecordName)
             binding.founder = founder.map(SyncFounderPayload.init)
