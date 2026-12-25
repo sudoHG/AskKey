@@ -100,6 +100,8 @@ enum SyncStop: Equatable {
     case storageFull
     case libraryGone
     case full
+    /// Until the person has chosen a list.
+    case fork
 }
 
 /// What the views of the group call. What is nil has no flow yet, and its button is not drawn.
@@ -115,13 +117,17 @@ struct SyncSettingsActions {
     let addMac: () -> Void
     let joinLibrary: (() -> Void)?
     let continueAdd: () -> Void
-    let reviewMerge: (() -> Void)?
+    let reviewMerge: () -> Void
     let cancelBegun: () -> Void
     let dismiss: (Dismissal) -> Void
-    let ignoreSetAside: (() -> Void)?
+    let ignoreSetAside: () -> Void
     let setAllowRemote: (Bool) -> Void
     /// Opens the sheet of `SyncConflictViewModel` for a row.
     var decide: (SyncDecisionRow) -> Void = { _ in }
+    /// Opens the sheet of `SyncChooserModel`.
+    var chooseList: () -> Void = {}
+    /// Of the Mac that is gone.
+    var markRevoked: (SyncDigest, [SyncExposureEntry]) -> Void = { _, _ in }
     /// What `SyncSettingsValues.library` adds.
     var perform: (SyncGroupAction) -> Void = { _ in }
 }

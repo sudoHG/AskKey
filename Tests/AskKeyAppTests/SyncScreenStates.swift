@@ -18,12 +18,14 @@ enum SyncScreenStates {
 
     static let library = SyncID(rawValue: Data(repeating: 3, count: 16))!
 
+    private static func device(_ index: Int) -> DeviceID { DeviceID(rawValue: Data(repeating: UInt8(index + 1), count: DeviceID.byteCount))! }
+
     static func digest(_ index: Int) -> SyncDigest { SyncDigest(rawValue: Data(repeating: UInt8(index + 1), count: 32))! }
 
-    /// A chain in which the first name founds and adds the second, which adds the others.
+    /// A chain in which the first name founds and adds the second, which adds the others. The same name is the same Mac.
     static func admissions(_ names: [String]) -> [SyncMemberList.Entry] {
         names.enumerated().map { index, name in
-            SyncMemberList.Entry(library: library, admission: digest(index), device: card.deviceID, name: name,
+            SyncMemberList.Entry(library: library, admission: digest(index), device: device(names.firstIndex(of: name)!), name: name,
                                  admittedAt: synced.addingTimeInterval(TimeInterval(index - 12) * 86_400), position: UInt32(index),
                                  signer: index == 0 ? nil : digest(index == 1 ? 0 : 1), departure: nil, isOnPath: true)
         }
@@ -129,8 +131,10 @@ enum SyncScreenStates {
             ("joining, update needed", joining(.waiting(.library), stop: .needsNewerVersion)),
             ("joining, not responding", joining(.waiting(.library), stop: .notResponding)),
             ("joining, library gone", joining(.waiting(.library), stop: .libraryGone)),
+            ("joining, the Mac list split", joining(.waiting(.library), stop: .fork)),
             ("join taken back, no Add", joining(.cancelled)),
             ("join taken back, leaving", joining(.leaving)),
+            ("join taken back, the Mac list split", joining(.leaving, stop: .fork)),
             ("waiting, another account", waiting(.accountChanged) { $0.notices = [recoveryKeyChanged(by: 1)] }),
             ("waiting for iCloud", waiting(.noAccount)),
             ("waiting for a moment", waiting(.unknown)),
@@ -145,7 +149,8 @@ enum SyncScreenStates {
             ("storage full", member(status { ($0.isOverQuota, $0.waitingCount) = (true, 1) })),
             ("storage failing", member(status { $0.isStorageFailing = true })),
             ("counter unreadable", member(status { $0.isCounterMarkRefused = true })),
-            ("frozen", member(status { ($0.freeze, $0.waitingCount) = (.fork, 2) })),
+            ("the list split", member(status { ($0.freeze, $0.waitingCount) = (.fork, 2) })),
+            ("changes held back", member(status { ($0.freeze, $0.waitingCount) = (.ahead, 2) })),
             ("not updated yet", member(status { $0.unreadableHeads = [digest(2)] }) { $0.behind = [digest(1)] }),
             ("Add not ended", member(status()) { $0.begun = SyncBegun(step: .adding(mac: "iMac")) }),
             ("Add stopped by the keys", member(status()) {
@@ -310,6 +315,7 @@ enum SyncScreenStates {
             ("changes missing", join(.waiting(.changes(from: studio))), "", ""),
             ("library, waiting for iCloud", join(.waiting(.library), stop: .iCloud), "", ""),
             ("library gone", join(.waiting(.library), stop: .libraryGone), "", ""),
+            ("the Mac list split", join(.waiting(.library), stop: .fork), "", ""),
             ("plan", join(.plan(plan, isChanged: false)), "", ""),
             ("plan, without Allow", join(.plan(plan, isChanged: false), usesAllowRemote: false), "", ""),
             ("plan, changed", join(.plan(plan, isChanged: true)), "", ""),

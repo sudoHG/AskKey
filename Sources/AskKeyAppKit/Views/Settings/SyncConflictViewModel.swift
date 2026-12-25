@@ -13,6 +13,8 @@ final class SyncConflictViewModel {
 
     private(set) var decisions = SyncDecisions()
     private(set) var sheet: SyncDecisionSheet?
+    /// The choice at a fork of the library that this Mac is a member of.
+    let chooser: SyncChooserModel
 
     private let calls: SyncDecisionCalls
     private let hasSession: () -> Bool
@@ -30,6 +32,7 @@ final class SyncConflictViewModel {
     init(calls: SyncDecisionCalls, hasSession: @escaping () -> Bool,
          authenticate: @escaping (String) async -> ManagementAuthenticationResult, noteActivity: @escaping () -> Void = {}) {
         self.calls = calls
+        chooser = SyncChooserModel(calls: calls.fork, authenticate: authenticate)
         self.hasSession = hasSession
         self.authenticate = authenticate
         self.noteActivity = noteActivity
@@ -65,6 +68,7 @@ final class SyncConflictViewModel {
         session += 1
         needsAnotherRead = false
         close()
+        chooser.close()
         decisions = SyncDecisions()
     }
 
@@ -261,7 +265,7 @@ final class SyncConflictViewModel {
         .init(text: appLocalized("Something changed. Review it again."), isWarning: false)
     }
 
-    private static func feedback(_ result: ManagementAuthenticationResult) -> DevicesPresentation.Notice? {
+    static func feedback(_ result: ManagementAuthenticationResult) -> DevicesPresentation.Notice? {
         let feedback: PairingFeedback? = switch result {
         case .authenticated: nil
         case .cancelled: .authenticationCancelled
@@ -270,7 +274,7 @@ final class SyncConflictViewModel {
         return PairingSheetPresentation.authenticationFeedback(feedback).map { .init(text: $0, isWarning: true) }
     }
 
-    private static func feedback(_ error: any Error) -> DevicesPresentation.Notice {
+    static func feedback(_ error: any Error) -> DevicesPresentation.Notice {
         .init(text: error is VaultError ? UserFacingCopy.message(for: error) : appLocalized("That didn't work. Try again."),
               isWarning: true)
     }

@@ -11,6 +11,9 @@ struct SyncDecisions: Equatable {
     var conflicts: [SyncConflict] = []
     /// By the ID of the credential.
     var recycled: [String: SyncRecycledCredential] = [:]
+    /// What the Macs that are gone could read, and is not marked as revoked.
+    var exposures: [SyncDepartureExposure] = []
+    var hasUnreadableExposure = false
 
     /// The rows of the sync group, or those of one credential. What waits for another decision has none until that one is
     /// made.

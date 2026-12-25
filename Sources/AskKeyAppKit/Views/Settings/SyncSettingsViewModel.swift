@@ -118,7 +118,6 @@ final class SyncSettingsViewModel {
         }
     }
 
-    /// A closure without a flow yet is nil, and its button is not drawn: **Ignore…** comes with the rest of T16a, part 2.
     var actions: SyncSettingsActions {
         SyncSettingsActions(
             addMac: { Task { await self.addMac() } },
@@ -127,9 +126,11 @@ final class SyncSettingsViewModel {
             reviewMerge: { self.reviewMerge() },
             cancelBegun: { Task { await self.cancelBegun() } },
             dismiss: { dismissal in Task { await self.dismiss(dismissal) } },
-            ignoreSetAside: nil,
+            ignoreSetAside: { Task { await self.window?.ignoreSyncSetAsideRecords() } },
             setAllowRemote: { isOn in Task { await self.setAllowRemote(isOn) } },
-            decide: { self.window?.syncDecisions.open($0) })
+            decide: { self.window?.syncDecisions.open($0) },
+            chooseList: { self.window?.syncDecisions.chooser.open() },
+            markRevoked: { admission, entries in Task { await self.window?.markSyncEntriesRevoked(admission, entries) } })
     }
 
     // MARK: A visit

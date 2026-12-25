@@ -719,8 +719,8 @@ The sentence on undecided changes is left out without any. An open Join sheet go
 | auth: resolve | resolve a sync conflict | 处理同步冲突 |
 | decide first | Resolve this credential's sync conflict or held changes first. | 请先处理此凭证的同步冲突或待定更改。 |
 | changes title | Credentials to Change | 需要更换的凭证 |
-| changes line | %@ could read these. Change them at their services. | %@ 能读取这些凭证，请到对应服务更换。 |
-| changes row | Replacement saved · Mark as Revoked · %1$lld credentials %2$@ could read | 已保存新值 · 标记为已作废 · %2$@ 能读取的 %1$lld 份凭证 |
+| changes line | “%@” could read these. Change them at their services. | “%@”能读取这些凭证，请到对应服务更换。 |
+| changes row | Replacement saved · Mark as Revoked · %1$lld credentials “%2$@” could read | 已保存新值 · 标记为已作废 · “%2$@”能读取的 %1$lld 份凭证 |
 | recycle note | Deleted on “%@” | 已在“%@”上删除 |
 
 **Freeze, removal, leave**
@@ -729,7 +729,7 @@ The sentence on undecided changes is left out without any. An open Join sheet go
 |---|---|---|
 | banner | Sync is paused: the Mac list split. · Choose… | 同步已暂停：Mac 列表出现分叉。· 选择… |
 | withheld | This Mac may have been removed, or changes are being held back. | 本机可能已被移除，或有更改被扣留。 |
-| chooser (also the restore's) | Choose the Right List · Pick the list that matches your Macs. · Signed by %@ · Recovery key changed by %@ · Use This List | 选择正确的列表 · 选择与你实际拥有的 Mac 一致的列表。· 由 %@ 签署 · %@ 更改了恢复密钥 · 采用此列表 |
+| chooser (also the restore's) | Choose the Right List · Pick the list that matches your Macs. · Signed by “%@” · Recovery key changed by “%@” · Use This List | 选择正确的列表 · 选择与你实际拥有的 Mac 一致的列表。· 由“%@”签署 · “%@”更改了恢复密钥 · 采用此列表 |
 | auth: choose | choose the Mac list | 选择 Mac 列表 |
 | remove title | Remove “%@”? | 移除“%@”？ |
 | lost question | Is this Mac lost or out of your control? · Yes · No, It Was Replaced or Reset | 这台 Mac 丢失了，或已不在你掌控中吗？· 是 · 否，已更换或重置 |

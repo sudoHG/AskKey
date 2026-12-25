@@ -584,7 +584,7 @@ final class SyncSettingsJoinTests: SyncSettingsJoinTestCase {
             (.unavailable(.waiting(.accountChanged)), .otherAccount), (.unavailable(.waiting(.noAccount)), .iCloud),
             (.unavailable(.unreadable), .iCloud), (.needsUpdate, .needsNewerVersion), (.libraryGone, .libraryGone),
             (.failed(.notResponding), .notResponding), (.failed(.quotaExceeded), .storageFull), (.failed(.networkUnavailable), .iCloud),
-            (.failed(.other), .iCloud), (.forkOpen([]), nil), (.mergeFailed, nil),
+            (.failed(.other), .iCloud), (.forkOpen([]), .fork), (.mergeFailed, nil),
         ]
         for (obstacle, stop) in cases { XCTAssertEqual(SyncStop(obstacle), stop, "\(obstacle)") }
     }

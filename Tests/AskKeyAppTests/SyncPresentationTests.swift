@@ -26,7 +26,12 @@ final class SyncPresentationTests: AskKeyAppTestCase {
     /// The lines of the first row, and whether **Add a Mac to Sync…** can be clicked; nil without the button.
     private func status(_ rows: [Row]) -> (lines: [String], canAdd: Bool?)? {
         guard case .status(let lines, let add)? = rows.first else { return nil }
-        return (lines.map(\.text), add?.isEnabled)
+        return (lines.map(\.text), add?.choosesList == true ? nil : add?.isEnabled)
+    }
+
+    /// Whether **Choose…** stands in the place of **Add a Mac to Sync…**.
+    private func choosesList(_ rows: [Row]) -> Bool {
+        if case .status(_, let add?)? = rows.first { add.choosesList && add.isEnabled } else { false }
     }
 
     func line(_ text: String, isWarning: Bool = false) -> SyncSettingsPresentation.Line { .init(text: text, isWarning: isWarning) }
@@ -163,6 +168,7 @@ final class SyncPresentationTests: AskKeyAppTestCase {
             ("The synced library is gone from iCloud.", { $0.fetchFailure = .zoneMissing }),
             ("This library needs a newer Ask Key.", { $0.needsNewerVersion = true }),
             ("Sync stopped responding. Quit and reopen Ask Key.", { $0.fetchFailure = .notResponding }),
+            ("Sync is paused: the Mac list split.", { $0.freeze = .fork }),
             ("iCloud storage is full. Changes are waiting.", { $0.isOverQuota = true }),
             ("Sync is unavailable: the library couldn't be updated.", { $0.isStorageFailing = true }),
             ("This Mac's sync data couldn't be read.", { $0.isCounterMarkRefused = true }),
@@ -171,10 +177,10 @@ final class SyncPresentationTests: AskKeyAppTestCase {
             let shown = rows { status in
                 // This one and all that are less pressing, one of them from the other call.
                 for later in problems[index...].reversed() { later.1(&status) }
-                status.freeze = .fork
+                status.lastSync = nil
             }
             XCTAssertEqual(status(shown)?.lines, [problem.0])
-            XCTAssertEqual(status(shown)?.canAdd, false)
+            XCTAssertEqual(status(shown)?.canAdd, problem.0.contains("split") ? nil : false)
         }
         XCTAssertEqual(status(rows { _ in })?.canAdd, true)
         // What only the network or a wait explains is no line.
@@ -185,12 +191,17 @@ final class SyncPresentationTests: AskKeyAppTestCase {
     }
 
     func testAFrozenMacNeverSaysThatItSynced() {
-        for reason in [SyncFreezeReason.fork, .differs, .ahead, .unopened] {
-            let shown = status(rows { ($0.freeze, $0.waitingCount) = (reason, 2) })
-            XCTAssertEqual(shown?.lines, ["2 changes waiting to send"])
-            XCTAssertEqual(shown?.canAdd, false)
-            XCTAssertEqual(status(rows { ($0.freeze, $0.lastSync) = (reason, nil) })?.lines, [])
-            XCTAssertEqual(SyncSettingsPresentation.attention(States.status { $0.freeze = reason }), .frozen(reason))
+        let withheld = "This Mac may have been removed, or changes are being held back."
+        for (reason, sentence) in [(SyncFreezeReason.fork, "Sync is paused: the Mac list split."), (.differs, withheld), (.ahead, withheld),
+                                   (.unopened, withheld)] {
+            let shown = rows { ($0.freeze, $0.waitingCount) = (reason, 2) }
+            XCTAssertEqual(status(shown)?.lines, [sentence, "2 changes waiting to send"])
+            // Only at a fork is there something that the person can do.
+            XCTAssertEqual(status(shown)?.canAdd, reason == .fork ? nil : false)
+            XCTAssertEqual(choosesList(shown), reason == .fork)
+            XCTAssertEqual(status(rows { ($0.freeze, $0.lastSync) = (reason, nil) })?.lines, [sentence])
+            // The library is gone, so nothing can be chosen.
+            XCTAssertFalse(choosesList(rows { ($0.freeze, $0.fetchFailure) = (reason, .zoneMissing) }))
         }
     }
 
@@ -343,11 +354,20 @@ final class SyncPresentationTests: AskKeyAppTestCase {
             (.joining(.waiting(.merge)), "Merging…", .cancel),
             (.joining(.leaving), "Cancelling…", .none),
         ]
+        let split = line("Sync is paused: the Mac list split.", isWarning: true)
         for (step, text, buttons) in steps {
             // The binding may not be written yet, or an earlier one may have ended.
             for state in [SyncServicesState.unfinished, .noLibrary, .ended(.removed)] {
                 XCTAssertEqual(rows(States.values(state) { $0.begun = SyncBegun(step: step) }),
                                [intro, .begun(line(text), stop: nil, buttons)])
+                // A join waits for the choice, whether it goes on or is taken back. Nothing else offers one.
+                let atAFork: SyncSettingsPresentation.BegunButtons = switch step {
+                case .joining(.waiting): .chooseList(canCancel: true)
+                case .joining(.leaving): .chooseList(canCancel: false)
+                default: buttons
+                }
+                XCTAssertEqual(rows(States.values(state) { $0.begun = SyncBegun(step: step, stop: .fork) }),
+                               [intro, .begun(line(text), stop: split, atAFork)])
             }
         }
         XCTAssertEqual(rows(States.joining(.cancelled)), rows(States.values(.noLibrary)),
@@ -360,7 +380,8 @@ final class SyncPresentationTests: AskKeyAppTestCase {
                              (.notResponding, "Sync stopped responding. Quit and reopen Ask Key."),
                              (.identityUnusable, "This Mac's device keys no longer work; reset the device identity in Settings."),
                              (.storageFull, "iCloud storage is full. Changes are waiting."),
-                             (.libraryGone, "The synced library is gone from iCloud."), (.full, "Sync already has 8 Macs.")] {
+                             (.libraryGone, "The synced library is gone from iCloud."), (.full, "Sync already has 8 Macs."),
+                             (.fork, "Sync is paused: the Mac list split.")] {
             let shown = rows(States.values(.unfinished) { $0.begun = SyncBegun(step: .adding(mac: States.air), stop: stop) })
             // Waiting for iCloud passes by itself, so it is no warning.
             let reason = line(text, isWarning: stop != .iCloud)
@@ -376,11 +397,11 @@ final class SyncPresentationTests: AskKeyAppTestCase {
         let stopped = Row.begun(line("“iMac” isn't added yet."), stop: nil, .continueAdd(isEnabled: false))
         XCTAssertEqual(rows(States.waiting(.accountChanged) { $0.begun = begun }).last, stopped)
         XCTAssertTrue(rows(States.member(States.status { $0.needsNewerVersion = true }) { $0.begun = begun }).contains(stopped))
-        // Nothing above says it: for a moment, while nothing was read, and in a freeze, which has its own words (T16a).
+        XCTAssertTrue(rows(States.member(States.status { $0.freeze = .fork }) { $0.begun = begun }).contains(stopped))
+        // Nothing above says it: for a moment, and while nothing was read.
         let alone = Row.begun(line("“iMac” isn't added yet."), stop: line("This Mac uses a different Apple Account, so sync stopped.",
                                                                           isWarning: true), .continueAdd(isEnabled: false))
-        for values in [States.waiting(.unknown), States.waiting(.available), States.member(nil), States.member(States.status()),
-                       States.member(States.status { $0.freeze = .fork })] {
+        for values in [States.waiting(.unknown), States.waiting(.available), States.member(nil), States.member(States.status())] {
             var values = values
             values.begun = begun
             XCTAssertTrue(rows(values).contains(alone))

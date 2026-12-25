@@ -11,7 +11,8 @@ struct SyncSettingsPresentation: Equatable {
         case intro(String)
         /// **Add a Mac to Sync…** and **Join a Synced Library…** of a Mac in no library.
         case start(isEnabled: Bool, beside: [SyncGroupButton] = [])
-        /// What stops sync, then how far it is. `add` is **Add a Mac to Sync…**, and nil where the group has no such button.
+        /// What stops sync, then how far it is. `add` is **Add a Mac to Sync…**, or at a fork **Choose…**, and nil where the
+        /// group has no such button.
         case status([Line], add: AddButton?)
         case member(Member)
         case begun(Line, stop: Line?, BegunButtons)
@@ -34,6 +35,8 @@ struct SyncSettingsPresentation: Equatable {
 
     struct AddButton: Equatable {
         let isEnabled: Bool
+        /// The Mac list split: first the person chooses one.
+        var choosesList = false
     }
 
     struct Member: Equatable {
@@ -54,14 +57,16 @@ struct SyncSettingsPresentation: Equatable {
         /// Of what is being cancelled already.
         case cancelAgain(isEnabled: Bool)
         case continueAdd(isEnabled: Bool)
+        /// The Mac list split, so a join waits for the person's choice, and so does its end.
+        case chooseList(canCancel: Bool)
         case reviewMerge
     }
 
     /// The line above the status, the most pressing first.
     enum Attention: Equatable {
-        case libraryGone, needsNewerVersion, notResponding, storageFull, storageFailing, syncDataUnreadable
-        /// T16a gives it its words and **Choose…**, and decides where it stands in this order.
+        case libraryGone, needsNewerVersion, notResponding
         case frozen(SyncFreezeReason)
+        case storageFull, storageFailing, syncDataUnreadable
     }
 
     let rows: [Row]
@@ -159,18 +164,18 @@ struct SyncSettingsPresentation: Equatable {
     private static func running(_ status: SyncStatus, _ values: SyncSettingsValues) -> [Row] {
         let isFull = values.admissions.filter { $0.departure == nil }.count >= SyncChainState.memberLimit
         let attention = attention(status)
-        let reason = attention.flatMap { text($0) }
-        var lines = reason.map { [Line(text: $0, isWarning: true)] } ?? []
+        var lines = attention.map { [Line(text: text($0), isWarning: true)] } ?? []
         lines += statusLines(status, listed: notSynced(status, values)).map { Line(text: $0, isWarning: false) }
         if isFull { lines.append(Line(text: appLocalized("Sync already has 8 Macs."), isWarning: false)) }
-        // The first fetch. A freeze has its own words (T16a).
-        if lines.isEmpty, status.freeze == nil { lines.append(Line(text: text(of: .library), isWarning: false)) }
+        // The first fetch.
+        if lines.isEmpty { lines.append(Line(text: text(of: .library), isWarning: false)) }
         // This Mac keeps one enrollment at a time.
         let canAdd = attention == nil && !isFull && values.begun == nil && !values.isActing
+        let button = attention == .frozen(.fork) ? AddButton(isEnabled: true, choosesList: true) : AddButton(isEnabled: canAdd)
         let library = SyncLibraryPresentation(values, status)
-        return (library?.startOver(below: lines) ?? [.status(lines, add: AddButton(isEnabled: canAdd))])
+        return (library?.startOver(below: lines) ?? [.status(lines, add: button)])
             + membership(values, status, isStopped: attention != nil,
-                         isReasonSaid: reason != nil || isFull && values.begun?.stop == .full) + details(status, values)
+                         isReasonSaid: attention != nil || isFull && values.begun?.stop == .full) + details(status, values)
             + (values.allowRemote.map { [.allowRemote(SyncAllowRemotePresentation($0))] } ?? [])
             + (library.map { $0.recoveryKey() + $0.deleteAndLeave() } ?? [])
     }
@@ -179,13 +184,13 @@ struct SyncSettingsPresentation: Equatable {
         if status.fetchFailure == .zoneMissing { return .libraryGone }
         if status.needsNewerVersion { return .needsNewerVersion }
         if status.fetchFailure == .notResponding { return .notResponding }
+        if let freeze = status.freeze { return .frozen(freeze) }
         if status.isOverQuota { return .storageFull }
         if status.isStorageFailing { return .storageFailing }
-        if status.isCounterMarkRefused { return .syncDataUnreadable }
-        return status.freeze.map(Attention.frozen)
+        return status.isCounterMarkRefused ? .syncDataUnreadable : nil
     }
 
-    private static func text(_ attention: Attention) -> String? {
+    private static func text(_ attention: Attention) -> String {
         switch attention {
         case .libraryGone: appLocalized("The synced library is gone from iCloud.")
         case .needsNewerVersion: text(of: .needsNewerVersion)
@@ -193,7 +198,10 @@ struct SyncSettingsPresentation: Equatable {
         case .storageFull: appLocalized("iCloud storage is full. Changes are waiting.")
         case .storageFailing: appLocalized("Sync is unavailable: the library couldn't be updated.")
         case .syncDataUnreadable: appLocalized("This Mac's sync data couldn't be read.")
-        case .frozen: nil
+        case .frozen(.fork): text(of: .fork)
+        // It ends by itself.
+        case .frozen(.differs), .frozen(.ahead), .frozen(.unopened):
+            appLocalized("This Mac may have been removed, or changes are being held back.")
         }
     }
 
@@ -320,10 +328,11 @@ struct SyncSettingsPresentation: Equatable {
         case .adding(let mac): (appLocalizedFormat("“%@” isn't added yet.", mac), .continueAdd(isEnabled: !isStopped))
         // Nothing asks CloudKit again by itself before this Mac is a member, so **Continue** is on whatever has stopped it.
         case .founding(let isRunning): (foundingText, isRunning ? .working : .continueAdd(isEnabled: true))
-        case .joining(.waiting(let wait)): (self.text(of: wait), .cancel)
+        case .joining(.waiting(let wait)): (self.text(of: wait), begun.stop == .fork ? .chooseList(canCancel: true) : .cancel)
         case .joining(.planReady(let mac)): (appLocalizedFormat("“%@” added this Mac.", mac), .reviewMerge)
         case .cancellingAdd: (appLocalized("Cancelling…"), isMember ? .none : .cancelAgain(isEnabled: !begun.isCancelling))
-        case .joining(.cancelled), .joining(.leaving): (appLocalized("Cancelling…"), .none)
+        case .joining(.cancelled): (appLocalized("Cancelling…"), .none)
+        case .joining(.leaving): (appLocalized("Cancelling…"), begun.stop == .fork ? .chooseList(canCancel: false) : .none)
         }
         return .begun(Line(text: text, isWarning: false), stop: begun.stop.map(line(of:)), buttons)
     }
@@ -351,6 +360,7 @@ struct SyncSettingsPresentation: Equatable {
         case .storageFull: appLocalized("iCloud storage is full. Changes are waiting.")
         case .libraryGone: appLocalized("The synced library is gone from iCloud.")
         case .full: appLocalized("Sync already has 8 Macs.")
+        case .fork: appLocalized("Sync is paused: the Mac list split.")
         }
     }
 

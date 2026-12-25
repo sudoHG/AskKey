@@ -141,7 +141,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
                 // The spacing and the insets are those of the Settings page.
                 let page = Self.host(VStack(alignment: .leading, spacing: Theme.Spacing.xl) {
                     devices
-                    SyncSettingsSection(values: values, actions: .built)
+                    SyncSettingsSection(values: values, actions: .none)
                 }.padding(Theme.Spacing.xxl).frame(width: width).background(Theme.windowBackground))
                 let alone = Self.host(devices.padding(Theme.Spacing.xxl).frame(width: width))
                 XCTAssertGreaterThan(page.bounds.height, alone.bounds.height + 100, "\(name) \(tag)")
@@ -192,7 +192,7 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
         let names: Set<String> = ["no library", "every notice at once", "joining, plan ready", "Allow setting unreadable",
                                   "link expired", "code 1, wrong", "consent, founder", "uploading", "link, not a sync link",
                                   "both codes", "authentication cancelled", "plan, changed", "joined",
-                                  "every kind to decide", "every field", "rename", "of each kind"]
+                                  "every kind to decide", "every field", "rename", "of each kind", "two Macs", "two lists"]
         var compared = Set<String>()
         for part in Self.parts() {
             for screen in part.screens where names.contains(screen.name) {
@@ -248,21 +248,6 @@ final class SyncSettingsRenderTests: AskKeyAppTestCase {
                     XCTAssertEqual(Self.accessibility(field, "Label") as? String, "Enter the code shown on “\(mac)”.")
                 }
             }
-        }
-    }
-
-    /// What the App has no flow for yet is not offered.
-    func testAButtonWithoutAFlowIsNotDrawn() throws {
-        let groups = Dictionary(uniqueKeysWithValues: SyncScreenStates.group().map { ($0.name, $0.values) })
-        for (state, missing, others) in [
-            ("every notice at once", "settings-sync-ignore", ["settings-sync-add", "settings-sync-continue", "settings-sync-dismiss"]),
-        ] {
-            let values = try XCTUnwrap(groups[state])
-            let all = Set(Self.accessibilityTexts(in: Self.host(SyncSettingsSection(values: values, actions: .none))))
-            let built = Set(Self.accessibilityTexts(in: Self.host(SyncSettingsSection(values: values, actions: .built))))
-            XCTAssertTrue(all.isSuperset(of: others + [missing]), state)
-            XCTAssertTrue(built.isSuperset(of: others), state)
-            XCTAssertFalse(built.contains(missing), state)
         }
     }
 
@@ -446,12 +431,6 @@ extension SyncSettingsActions {
     static var none: Self {
         Self(addMac: {}, joinLibrary: {}, continueAdd: {}, reviewMerge: {}, cancelBegun: {}, dismiss: { _ in },
              ignoreSetAside: {}, setAllowRemote: { _ in })
-    }
-
-    /// Those that the App has a flow for.
-    static var built: Self {
-        Self(addMac: {}, joinLibrary: {}, continueAdd: {}, reviewMerge: {}, cancelBegun: {}, dismiss: { _ in },
-             ignoreSetAside: nil, setAllowRemote: { _ in })
     }
 }
 

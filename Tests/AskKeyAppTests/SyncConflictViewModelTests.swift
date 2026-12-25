@@ -124,7 +124,7 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
                         stored.holds.removeAll { $0.digest == hold.digest }
                         decided?(&stored)
                     }
-                })
+                }, markRevoked: { _, _ in }, ignoreSetAside: { _ in })
         }
     }
 

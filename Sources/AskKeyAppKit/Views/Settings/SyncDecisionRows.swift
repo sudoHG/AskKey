@@ -10,9 +10,7 @@ struct SyncDecisionRows: View {
         let _ = AppLanguage.store.resolved
         Group {
             if rows.count > Self.unscrolledRows {
-                ScrollView { content }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .frame(maxHeight: BackupSheetMetrics.listMaxHeight)
+                SyncDecisionScroll(maxHeight: BackupSheetMetrics.listMaxHeight) { content }
             } else {
                 content
             }

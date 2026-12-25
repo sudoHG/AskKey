@@ -25,7 +25,9 @@ struct SyncForkBranch: Equatable, Sendable {
     /// Those that signed its statements, in the order of their first, also when they are no members any more.
     let signers: [SyncAdmission]
     let recoveryKeyChanges: [RecoveryKeyChange]
+}
 
+extension SyncForkBranch {
     /// `chain` follows `child`.
     init(_ child: SyncDigest, on chain: SyncChain) {
         let statements = chain.path.drop { $0.digest != child }

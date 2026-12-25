@@ -244,8 +244,9 @@ extension SyncStop {
         case .failed(let error): self.init(SyncEnrollmentMember.Obstacle.failed(error))
         case .needsUpdate: self = .needsNewerVersion
         case .libraryGone: self = .libraryGone
-        // The words for a fork come with T16a, and a plan says itself that its merge failed.
-        case .forkOpen, .mergeFailed: return nil
+        case .forkOpen: self = .fork
+        // The plan says it itself.
+        case .mergeFailed: return nil
         }
     }
 }

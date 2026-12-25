@@ -23,7 +23,18 @@ extension SyncSettingsRenderTests {
                 let (credentials, decisions) = SyncScreenStates.recycled()
                 return page("recycled", .recycleBin, [], credentials, decisions)
             }()], false),
+            ("to-change", SyncScreenStates.exposureGroups().map { state in
+                Screen(name: state.name, view: AnyView(
+                    SyncExposureSection(presentation: SyncExposurePresentation(state.values), opened: state.opened, markRevoked: { _, _ in })
+                        .frame(width: groupWidth).padding(Theme.Spacing.lg).background(Theme.windowBackground)))
+            }, false),
+            ("chooser", SyncScreenStates.choosers().map { Screen(name: $0.name, view: AnyView(chooser($0.content, isChoosing: $0.isChoosing))) }, true),
         ]
+    }
+
+    private static func chooser(_ content: SyncChooserSheet.Content, isChoosing: Bool = false,
+                                choose: @escaping (SyncDigest) -> Void = { _ in }, close: @escaping () -> Void = {}) -> SyncChooserSheet {
+        SyncChooserSheet(content: content, isChoosing: isChoosing, choose: choose, close: close)
     }
 
     /// A page of the management window, which has read what is open.
@@ -78,6 +89,32 @@ extension SyncSettingsRenderTests {
         for count in [7, 40] { XCTAssertEqual(height(count), min(BackupSheetMetrics.listMaxHeight, height(1) + CGFloat(count - 1) * row), accuracy: 1) }
     }
 
+    /// The chooser stays as tall as it is while a choice waits and when it has failed.
+    func testTheChooserKeepsItsHeight() throws {
+        let states = SyncScreenStates.choosers()
+        func height(_ name: String) throws -> CGFloat {
+            let state = try XCTUnwrap(states.first { $0.name == name }, name)
+            return Self.host(Self.chooser(state.content, isChoosing: state.isChoosing)).bounds.height
+        }
+        for name in ["a choice waits", "a list changed"] { XCTAssertEqual(try height(name), try height("two lists"), name) }
+    }
+
+    /// The first row of a departure is as tall as the one that restored the click to a button (#299), and more than six rows
+    /// scroll.
+    func testCredentialsToChangeGrowUpToSixRows() {
+        func height(_ count: Int) -> CGFloat {
+            let values = SyncScreenStates.values(.noLibrary) {
+                $0.decisions.exposures = [SyncScreenStates.exposure(1, SyncScreenStates.many(count))]
+            }
+            return Self.host(SyncSettingsSection(values: values, actions: .none).frame(width: Self.groupWidth)).bounds.height
+        }
+        let row = height(2) - height(1)
+        XCTAssertGreaterThan(row, 40)
+        XCTAssertEqual(height(6), height(1) + 5 * row, accuracy: 1)
+        XCTAssertLessThan(height(100), height(6))
+        XCTAssertEqual(height(100), height(40))
+    }
+
     // MARK: Secrets
 
     /// Before the reveal no value, file name or note is in anything that VoiceOver reads, or in an identifier.
@@ -114,7 +151,8 @@ extension SyncSettingsRenderTests {
 
     private func press(_ identifier: String, _ index: Int = 0, in view: NSView, line: UInt = #line) throws {
         try Self.withAccessibilityElements(of: view) { elements in
-            let found = elements.filter { Self.accessibility($0, "Identifier") as? String == identifier }
+            // The elements come from the last to the first.
+            let found = Array(elements.filter { Self.accessibility($0, "Identifier") as? String == identifier }.reversed())
             let button = try XCTUnwrap(found.indices.contains(index) ? found[index] : nil, "no \(identifier)", line: line)
             button.perform(NSSelectorFromString("accessibilityPerformPress"))
         }
@@ -199,6 +237,32 @@ extension SyncSettingsRenderTests {
         try press("credential-b", in: view)
         Self.turn { reads.count("list") > before }
         XCTAssertEqual(reads.count("list"), before + 1)
+    }
+
+    func testTheButtonsOfAForkAndOfWhatHasToBeChanged() throws {
+        var chosen: [SyncDigest] = [], closed = 0
+        let fork = SyncScreenStates.fork
+        let view = Self.host(Self.chooser(.init(lists: SyncScreenStates.lists(fork)), choose: { chosen.append($0) }, close: { closed += 1 }))
+        for index in 0...1 { try press("sync-use-list", index, in: view) }
+        try press("sync-close", in: view)
+        XCTAssertEqual(chosen, fork.branches.map(\.child))
+        XCTAssertEqual(closed, 1)
+        let waiting = Self.host(Self.chooser(.init(lists: SyncScreenStates.lists(fork)), isChoosing: true))
+        XCTAssertEqual(isEnabled("sync-use-list", in: waiting), false)
+        XCTAssertEqual(isEnabled("sync-close", in: waiting), true)
+
+        var marked: [[SyncExposureEntry]] = [], opened = 0
+        var actions = SyncSettingsActions.none
+        actions.markRevoked = { marked.append($0 == SyncScreenStates.digest(1) ? $1 : []) }
+        actions.chooseList = { opened += 1 }
+        let group = Self.host(SyncSettingsSection(values: SyncScreenStates.member(SyncScreenStates.status { $0.freeze = .fork }) {
+            $0.decisions.exposures = [SyncScreenStates.exposure(1, SyncScreenStates.toChange)]
+        }, actions: actions).frame(width: Self.groupWidth))
+        for index in 0...2 { try press("settings-sync-revoked", index, in: group) }
+        try press("settings-sync-choose", in: group)
+        XCTAssertEqual(marked, [[3], [4], [0, 1, 2]].map { $0.map { SyncScreenStates.toChange[$0] } })
+        XCTAssertEqual(opened, 1)
+        XCTAssertNil(isEnabled("settings-sync-add", in: group))
     }
 
     func testTheButtonsOfAPageFollowWhatIsOpen() throws {

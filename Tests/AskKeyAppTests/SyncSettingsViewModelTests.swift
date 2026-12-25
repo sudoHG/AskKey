@@ -502,6 +502,9 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
         var calls = SyncDecisionCalls.none
         calls.list = { open }
         calls.conflictSides = { _ in SyncScreenStates.components.masked }
+        calls.fork = .init(read: { nil }, choose: { _, _ in }, keepSession: { true })
+        let ignored = ReadCounter()
+        calls.ignoreSetAside = { _ in ignored.add() }
         let page = try SyncTestPage(a, decisions: calls)
         pages.append(page)
         page.model.pageOpened(in: page.window)
@@ -512,6 +515,12 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
         page.model.actions.decide(open.rows()[0])
         XCTAssertEqual(page.window.syncDecisions.sheet?.subject, open.rows()[0].subject)
         page.window.syncDecisions.close()
+        page.model.actions.chooseList()
+        XCTAssertNotNil(page.window.syncDecisions.chooser.sheet)
+        page.window.syncDecisions.chooser.close()
+        page.model.actions.ignoreSetAside()
+        try await until("the records are ignored") { ignored.count == 1 }
+        XCTAssertEqual(page.reasons, [SyncSetAsideCopy.ignoreReason])
     }
 
     /// The page itself opens and ends the visit, and shows the group below the paired devices.

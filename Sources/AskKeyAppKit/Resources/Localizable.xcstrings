@@ -353,6 +353,110 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!(from %1$@ %2$lld)!!]" } }
       }
     },
+    "Credentials to Change": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Credentials to Change" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "需要更换的凭证" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Credentials to Change!!]" } }
+      }
+    },
+    "“%@” could read these. Change them at their services.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "“%@” could read these. Change them at their services." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%@”能读取这些凭证，请到对应服务更换。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!“%@” could read these. Change them at their services.!!]" } }
+      }
+    },
+    "Replacement saved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Replacement saved" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已保存新值" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Replacement saved!!]" } }
+      }
+    },
+    "Mark as Revoked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Mark as Revoked" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "标记为已作废" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Mark as Revoked!!]" } }
+      }
+    },
+    "%1$lld credentials “%2$@” could read": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%1$lld credentials “%2$@” could read" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%2$@”能读取的 %1$lld 份凭证" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%1$lld credentials “%2$@” could read!!]" } }
+      }
+    },
+    "%1$lld credential “%2$@” could read": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%1$lld credential “%2$@” could read" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%2$@”能读取的 %1$lld 份凭证" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%1$lld credential “%2$@” could read!!]" } }
+      }
+    },
+    "Sync is paused: the Mac list split.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sync is paused: the Mac list split." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "同步已暂停：Mac 列表出现分叉。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Sync is paused: the Mac list split.!!]" } }
+      }
+    },
+    "This Mac may have been removed, or changes are being held back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This Mac may have been removed, or changes are being held back." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机可能已被移除，或有更改被扣留。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This Mac may have been removed, or changes are being held back.!!]" } }
+      }
+    },
+    "Choose the Right List": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Choose the Right List" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择正确的列表" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Choose the Right List!!]" } }
+      }
+    },
+    "Pick the list that matches your Macs.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Pick the list that matches your Macs." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择与你实际拥有的 Mac 一致的列表。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Pick the list that matches your Macs.!!]" } }
+      }
+    },
+    "Signed by “%@”": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Signed by “%@”" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "由“%@”签署" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Signed by “%@”!!]" } }
+      }
+    },
+    "Recovery key changed by “%@”": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Recovery key changed by “%@”" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“%@”更改了恢复密钥" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Recovery key changed by “%@”!!]" } }
+      }
+    },
+    "Use This List": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use This List" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "采用此列表" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Use This List!!]" } }
+      }
+    },
     "Sync": {
       "extractionState": "manual",
       "localizations": {

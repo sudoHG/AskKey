@@ -80,7 +80,7 @@ struct SyncDecisionSheetContent: View {
     }
 }
 
-/// The frame of the three sheets: what failed has a line of its own from the start, so that nothing moves when it is said.
+/// The frame of the three sheets.
 private struct SyncDecisionFrame<Content: View, Actions: View>: View {
     let title: String
     let message: String?
@@ -110,13 +110,14 @@ private struct SyncDecisionFrame<Content: View, Actions: View>: View {
 
 /// As tall as its content, up to the height from which it scrolls. A table with every field has room, and the sheet is
 /// never taller than the management window.
-private struct SyncDecisionScroll<Content: View>: View {
+struct SyncDecisionScroll<Content: View>: View {
+    var maxHeight: CGFloat = 360
     @ViewBuilder let content: Content
 
     var body: some View {
         ScrollView { content }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: 360)
+            .frame(maxHeight: maxHeight)
             .fixedSize(horizontal: false, vertical: true)
     }
 }

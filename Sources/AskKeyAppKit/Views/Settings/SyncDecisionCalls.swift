@@ -1,3 +1,4 @@
+import AskKeyDevices
 import AskKeyVault
 import Foundation
 
@@ -15,6 +16,11 @@ struct SyncDecisionCalls {
     var resolve: (SyncConflict, SyncResolutionChoice, ManagementAuthenticator) throws -> Void
     var rename: (SyncCollision, String, ManagementAuthenticator) throws -> Void
     var decide: (SyncHold, SyncHoldChoice, ManagementAuthenticator) throws -> Void
+    var markRevoked: (SyncDigest, [SyncExposureEntry]) throws -> Void
+    /// The records of sync that did not open.
+    var ignoreSetAside: (ManagementAuthenticator) throws -> Void
+    /// These run on the main thread, where the coordinator is.
+    var fork = SyncChooserModel.Calls.none
 
     /// A library that never synced, for views without a Vault.
     static let none = SyncDecisionCalls(
@@ -22,17 +28,20 @@ struct SyncDecisionCalls {
         heldSides: { _ in throw SyncResolutionError.notOpen }, revealConflict: { _, _ in throw SyncResolutionError.notOpen },
         revealHeld: { _, _ in throw SyncResolutionError.notOpen }, freeName: { _ in throw SyncResolutionError.notOpen },
         resolve: { _, _, _ in throw SyncResolutionError.notOpen }, rename: { _, _, _ in throw SyncResolutionError.notOpen },
-        decide: { _, _, _ in throw SyncResolutionError.notOpen })
+        decide: { _, _, _ in throw SyncResolutionError.notOpen }, markRevoked: { _, _ in throw SyncResolutionError.notOpen },
+        ignoreSetAside: { _ in throw SyncResolutionError.notOpen })
 
-    static let live = Self.vault(.shared)
+    static let live = Self.vault(.shared, fork: .live)
 
-    static func vault(_ vault: Vault) -> Self {
+    static func vault(_ vault: Vault, fork: SyncChooserModel.Calls = .none) -> Self {
         SyncDecisionCalls(
             list: {
-                SyncDecisions(
+                let exposures = try vault.syncCredentialsToChange()
+                return SyncDecisions(
                     isInLibrary: try vault.syncBinding()?.isMember == true, holds: try vault.syncHolds().elements,
                     collisions: try vault.syncCollisions().elements, conflicts: try vault.syncConflicts().elements,
-                    recycled: Dictionary(uniqueKeysWithValues: try vault.syncRecycledCredentials().map { ($0.credentialID, $0) }))
+                    recycled: Dictionary(uniqueKeysWithValues: try vault.syncRecycledCredentials().map { ($0.credentialID, $0) }),
+                    exposures: exposures.elements, hasUnreadableExposure: exposures.missingCount > 0)
             },
             conflictSides: { SyncSides(try vault.syncSides(of: $0)) },
             heldSides: { try vault.syncSides(of: $0).map(SyncSides.init) },
@@ -50,7 +59,9 @@ struct SyncDecisionCalls {
             decide: { hold, choice, authenticator in
                 try vault.decideSyncHold(hold, choice: choice, renameSuffix: SyncDecisionText.renameSuffix(mac: hold.macName),
                                          using: authenticator)
-            })
+            },
+            markRevoked: { try vault.markSyncExposuresRevoked(admission: $0, $1) },
+            ignoreSetAside: { try vault.ignoreSyncSetAsideRecords(using: $0) }, fork: fork)
     }
 }
 

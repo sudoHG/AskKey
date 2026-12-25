@@ -285,6 +285,7 @@ extension SyncScreenStates {
             ("to decide with everything else", {
                 var values = group().first { $0.name == "every notice at once" }!.values
                 values.decisions = decisions
+                values.decisions.exposures = [exposure(1, toChange), exposure(2, mac: studio, .replacedOrReset, toChange)]
                 return values
             }()),
         ]

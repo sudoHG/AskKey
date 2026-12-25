@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Settings → Devices → Sync (credential-sync spec → Mac App and copy): a second group below the paired devices, drawn from
-/// values. Without rows there is no group.
+/// values, and Credentials to Change below it. Without rows there is no group.
 ///
 /// No group here with a button or a switch has a single row: on macOS 26 the button got no clicks then (#299). The members
 /// or, in no library, the intro stand beside it. The status alone above **Leave Sync…** is as tall as the row that restored the
@@ -13,16 +13,23 @@ struct SyncSettingsSection: View {
     var body: some View {
         // A separate view keeps its body across the parent's redraw, so it subscribes to the language itself.
         let _ = AppLanguage.store.resolved
-        let rows = SyncSettingsPresentation(values).rows
+        let rows = SyncSettingsPresentation(values).rows, exposures = SyncExposurePresentation(values)
+        if !rows.isEmpty || !exposures.isEmpty {
+            VStack(alignment: .leading, spacing: Theme.Spacing.xl) {
+                if !rows.isEmpty { group(rows) }
+                if !exposures.isEmpty { SyncExposureSection(presentation: exposures, markRevoked: actions.markRevoked) }
+            }
+        }
+    }
+
+    private func group(_ rows: [SyncSettingsPresentation.Row]) -> some View {
         // An open question changes no height above it.
         let standing = rows.filter { if case .question = $0 { false } else { true } }
         let isAlone = if standing.count == 2, case .library = standing[1] { true } else { false }
-        if !rows.isEmpty {
-            GroupedList(header: appLocalized("Sync")) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                    if index > 0 { GroupedListSeparator() }
-                    content(row, minHeight: isAlone && index == 0 ? SyncRow.besideAButton : Theme.rowHeight)
-                }
+        return GroupedList(header: appLocalized("Sync")) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                if index > 0 { GroupedListSeparator() }
+                content(row, minHeight: isAlone && index == 0 ? SyncRow.besideAButton : Theme.rowHeight)
             }
         }
     }
@@ -44,7 +51,9 @@ struct SyncSettingsSection: View {
             .modifier(SyncRow())
         case .status(let lines, let add):
             status(lines, minHeight: minHeight) {
-                if let add {
+                if let add, add.choosesList {
+                    button("Choose…", "choose", actions.chooseList)
+                } else if let add {
                     button("Add a Mac to Sync…", "add", actions.addMac).dimmedAndDisabled(!add.isEnabled)
                 }
             }
@@ -107,7 +116,7 @@ struct SyncSettingsSection: View {
         case .notSynced(let lists):
             BackupNameLists(lists: lists, hugsContent: true).modifier(SyncRow())
         case .setAside(let text):
-            line(text, isWarning: true) { if let ignore = actions.ignoreSetAside { button("Ignore…", "ignore", ignore) } }
+            line(text, isWarning: true) { button("Ignore…", "ignore", actions.ignoreSetAside) }
         case .unreadable(let text, let names):
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                 primary(text)
@@ -169,13 +178,15 @@ struct SyncSettingsSection: View {
         switch buttons {
         case .none: EmptyView()
         case .working: ProgressView().controlSize(.small)
-        case .cancel, .cancelAgain, .continueAdd, .reviewMerge:
+        case .chooseList(canCancel: false): EmptyView()
+        case .cancel, .cancelAgain, .continueAdd, .reviewMerge, .chooseList:
             button("Cancel", "cancel", actions.cancelBegun).dimmedAndDisabled(buttons == .cancelAgain(isEnabled: false))
         }
         switch buttons {
         case .none, .working, .cancel, .cancelAgain: EmptyView()
         case .continueAdd(let isEnabled): button("Continue", "continue", actions.continueAdd).dimmedAndDisabled(!isEnabled)
-        case .reviewMerge: if let review = actions.reviewMerge { button("Review the Merge…", "review-merge", review) }
+        case .chooseList: button("Choose…", "choose", actions.chooseList)
+        case .reviewMerge: button("Review the Merge…", "review-merge", actions.reviewMerge)
         }
     }
 
