@@ -40,6 +40,67 @@ extension SyncUnreadableRowTests {
         XCTAssertEqual(try library.vault.syncUnreadableRecords(), [SyncUnreadableRecord(itemID: original.itemID, credentialID: id)])
     }
 
+    /// The held row of a branch that a departure withdrew does not open. The next withdrawal holds the branch anew, whether
+    /// or not it has arrived again, and the person can decide it.
+    func testAWithdrawnBranchWhoseHeldRowDoesNotOpenIsHeldAnew() async throws {
+        for arrives in [false, true] {
+            let (library, macs) = try await makeMember()
+            let (original, branch, id) = try branch(library, macs, of: "SYNTHETIC-HELD", Macs.credential("SYNTHETIC-HELD", value: "b"))
+            try await macs.remove("B", by: "A")
+            try withdraw(library, macs)
+            let holds = try library.vault.syncHolds()
+            XCTAssertEqual(holds.map(\.digest), [branch.digest])
+            try breakRow(library, "sync_held", "digest", branch.digest.rawValue)
+            XCTAssertEqual(try library.vault.syncHolds(), [])
+            if arrives { try receive(library, macs, arrival(branch)) }
+            try withdraw(library, macs)
+            XCTAssertEqual(try library.vault.syncHolds(), holds)
+            try library.vault.decideSyncHold(try XCTUnwrap(holds.first), choice: .discard, renameSuffix: { "\($0)" }, using: .allow)
+            // Decided, it is not asked about again.
+            try withdraw(library, macs)
+            XCTAssertEqual(try library.vault.syncHolds(), [])
+            XCTAssertEqual(try value(library, id), "synthetic-value", "\(original.itemID)")
+        }
+    }
+
+    /// A branch that this Mac built, for its side of a conflict or from a change that a Keep set aside, does not open before
+    /// CloudKit has it. Only its original waits: another item is built, and is written again after a choice.
+    func testABuiltBranchThatDoesNotOpenStopsOnlyItsOriginal() async throws {
+        for isKept in [false, true] {
+            let (library, macs) = try await makeMember(), admission = try XCTUnwrap(macs.admissions["Here"])
+            let (other, otherID) = try remoteCredential(library, macs, "SYNTHETIC-OTHER")
+            func edit(_ value: String) throws {
+                _ = try library.vault.updateTextCredential(id: otherID, .init(name: "SYNTHETIC-OTHER", value: value), using: .allow)
+            }
+            try edit("synthetic-here")
+            try send(library, macs)
+            let (remote, id) = try remoteCredential(library, macs, "SYNTHETIC-ORIGIN"), origin = remote.version.itemID
+            _ = try library.vault.updateTextCredential(id: id, .init(name: "SYNTHETIC-ORIGIN", value: "synthetic-here"), using: .allow)
+            let theirs = try macs.item("B", origin, ["B": 2], content: Macs.credential("SYNTHETIC-ORIGIN", value: "synthetic-b"))
+            if isKept {
+                try await macs.remove("B", by: "A")
+                XCTAssertEqual(try receive(library, macs, theirs), [.held])
+                let hold = try XCTUnwrap(library.vault.syncHolds().first { $0.digest == theirs.version.digest })
+                try library.vault.decideSyncHold(hold, choice: .keep, renameSuffix: { "\($0)" }, using: .allow)
+            } else {
+                XCTAssertEqual(try receive(library, macs, theirs), [.conflict])
+            }
+            let built = try build(library, macs), branch = try XCTUnwrap(built.first { $0.kind == .branch })
+            XCTAssertEqual(branch.originID, origin)
+            try confirm(library, built.filter { $0.kind != .branch })
+            XCTAssertEqual(try record(library, branch.itemID)?.payload.createdHere, isKept ? nil : true)
+            try breakRow(library, "sync_outbound", "record_name", SyncRecordName.item(branch.itemID).text)
+
+            let isOpen = try library.store.readSyncTables { try $0.hasOpenDecision(XCTUnwrap($0.itemRecord(origin))) }
+            XCTAssertTrue(isOpen, "kept: \(isKept)")
+            try library.store.writeSyncTables { try $0.queueVersionsAgain(by: admission, above: 0) }
+            XCTAssertEqual(try intents(library).map(\.credentialID), [otherID], "kept: \(isKept)")
+            try edit("synthetic-later")
+            _ = try? build(library, macs)
+            XCTAssertEqual(try library.vault.syncSendsDue().map { try $0.version().itemID }, [other.version.itemID], "kept: \(isKept)")
+        }
+    }
+
     /// The original opens, but the version of it that this Mac built, which might cover B's branch, does not. The branch is
     /// withdrawn as one that nothing covers.
     func testADepartureWithdrawsABranchBesideABuiltVersionThatDoesNotOpen() async throws {

@@ -13,13 +13,13 @@ extension SyncFreezeTests {
 
     private func intents(_ mac: Mac) throws -> [SyncID] { try mac.vault.syncPendingIntents().map { try $0.item } }
 
-    /// An edit, a Hide, a deletion, a group and a version that never reached CloudKit, from a branch with one epoch more and
-    /// with three, are all on the other Mac after the Rotate, each written once.
+    /// An edit, a Hide, a deletion, one in the Recycle Bin, a resolution, a group and a version that never reached CloudKit,
+    /// from a branch with one epoch more and with three, are all on the other Mac after the Rotate, each written once.
     func testOwnVersionsAreWrittenAgain() async throws {
         for rotations in [1, 3] {
             try await startOver()
             let sides = try await sides(prepare: { macs in
-                for (index, name) in ["EDIT", "HIDE", "GONE", "KEPT"].enumerated() {
+                for (index, name) in ["EDIT", "HIDE", "GONE", "KEPT", "BIN", "SOLVED"].enumerated() {
                     self.insert(try await macs[0].item(Mac.id(name), [(macs[0], UInt64(index + 1))], "SYNTHETIC-\(name)", permission: .allowed))
                 }
                 for mac in macs { try await mac.coordinator.refresh() }
@@ -33,6 +33,14 @@ extension SyncFreezeTests {
             try c.delete("SYNTHETIC-GONE")
             try c.create("SYNTHETIC-OWN", permission: .allowed)
             try c.vault.createCredentialGroup("SYNTHETIC-GROUP", using: .allow)
+            try c.change("SYNTHETIC-BIN", to: "synthetic-second")
+            try c.recycle("SYNTHETIC-BIN")
+            try c.change("SYNTHETIC-SOLVED", to: "synthetic-second")
+            try await c.sync()
+            insert(try await b.item(Mac.id("SOLVED"), [(a, 6), (b, 1)], "SYNTHETIC-SOLVED", "synthetic-theirs", permission: .allowed,
+                                    epoch: UInt32(rotations + 1)))
+            try await c.coordinator.refresh()
+            try c.decide(.keepThisMacs)
             try await c.sync()
             XCTAssertTrue(try c.isIdle)
             try c.create("SYNTHETIC-UNSENT")
@@ -44,24 +52,29 @@ extension SyncFreezeTests {
             let ofA = try await meet(sides) { try await $0.add(added) }
             let log = try await c.logged(isFresh: true)
             try await leave(sides, for: ofA)
-            XCTAssertEqual(try intents(c).count, 6)
+            XCTAssertEqual(try intents(c).count, 8)
             XCTAssertEqual(try c.vault.syncPendingIntents().count { $0.revision != nil }, 2, "the group's, and the unsent change of content")
             XCTAssertFalse(try intents(c).contains(Mac.id("KEPT")))
             try await c.sync()
             XCTAssertTrue(try c.isIdle)
-            XCTAssertEqual(log.items.flatMap { $0 }.count, 6)
+            XCTAssertEqual(log.items.flatMap { $0 }.count, 8)
+            let solved = try await onServer(Mac.id("SOLVED"), for: c)
+            XCTAssertEqual(solved?.resolves.count, 2)
             try await a.coordinator.refresh()
             try await choose(ofA, on: a)
             try await assertSame([a, c], [
                 "SYNTHETIC-EDIT = synthetic-second, allowed", "SYNTHETIC-HIDE = synthetic-value, hidden",
                 "SYNTHETIC-KEPT = synthetic-first, allowed", "SYNTHETIC-OWN = synthetic-value, allowed",
-                "SYNTHETIC-UNSENT = synthetic-value, ask", "group SYNTHETIC-GROUP"
+                "SYNTHETIC-SOLVED = synthetic-second, allowed", "SYNTHETIC-UNSENT = synthetic-value, ask", "group SYNTHETIC-GROUP"
             ], "\(rotations) epochs")
-            XCTAssertTrue(try a.credentials.contains("SYNTHETIC-GONE = synthetic-value, allowed (deleted)"))
+            for name in ["GONE = synthetic-value", "BIN = synthetic-second"] {
+                XCTAssertTrue(try a.credentials.contains("SYNTHETIC-\(name), allowed (deleted)"), name)
+            }
             log.clear()
             try await c.relaunch()
             try await c.sync()
             XCTAssertEqual(try intents(c), [], "once")
+            XCTAssertEqual(log.items, [], "once")
         }
     }
 
@@ -103,6 +116,30 @@ extension SyncFreezeTests {
         try await choose(ofA, on: a)
         try await assertSame([a, c], ["SYNTHETIC-AGREED = synthetic-own, hidden", "SYNTHETIC-CONFLICT = synthetic-own, ask",
                                       "SYNTHETIC-PENDING = synthetic-later, ask", "SYNTHETIC-REPLACED = synthetic-newer, ask"])
+    }
+
+    /// A change that the person takes back, made before the choice or after it, leaves the version to be written again.
+    func testAChangeTakenBackLeavesTheVersionToWrite() async throws {
+        for isBefore in [true, false] {
+            try await startOver()
+            let sides = try await sides(prepare: { macs in
+                self.insert(try await macs[0].item(Mac.id("item"), [(macs[0], 1)], "SYNTHETIC-ONE"))
+            }), (a, b, c) = (sides.a, sides.b, sides.c), added = try mac("D")
+            try await b.rotate()
+            try await c.coordinator.refresh()
+            try c.change("SYNTHETIC-ONE", to: "synthetic-own")
+            try await c.sync()
+            let ofA = try await meet(sides) { try await $0.add(added) }
+            if isBefore { try c.change("SYNTHETIC-ONE", to: "synthetic-later") }
+            try await leave(sides, for: ofA)
+            XCTAssertEqual(try intents(c), [Mac.id("item")])
+            if !isBefore { try c.change("SYNTHETIC-ONE", to: "synthetic-later") }
+            try c.change("SYNTHETIC-ONE", to: "synthetic-own")
+            try await c.sync()
+            try await a.coordinator.refresh()
+            try await choose(ofA, on: a)
+            try await assertSame([a, c], ["SYNTHETIC-ONE = synthetic-own, ask"], "before: \(isBefore)")
+        }
     }
 
     /// While this Mac may not write, for a Rotate that it still owes, for another freeze or after an incomplete fetch,

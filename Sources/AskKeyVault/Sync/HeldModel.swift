@@ -66,9 +66,9 @@ extension SyncTables {
         }
     }
 
-    /// The items of the held rows that `heldRows` passes over, in key order.
-    func unreadableHolds() throws -> [SyncID] {
-        let items = try scannedRows(.held).filter { scanned in
+    /// The items of the held rows, or of those of `reason`, that `heldRows` passes over, in key order.
+    func unreadableHolds(reason: SyncHeldReason? = nil) throws -> [SyncID] {
+        let items = try scannedRows(.held, where: reason.map { ["reason": $0.rawValue] } ?? [:]).filter { scanned in
             try scanned.opened.flatMap { row in try ifReadable { try Self.heldRow(row) } } == nil
         }
         return Set(items.compactMap { Data.fromDatabaseValue($0.columns[0]).flatMap(SyncID.init(rawValue:)) }).sorted()
@@ -105,15 +105,17 @@ extension SyncTables {
 
     /// A held arrival offered again under a newer wrap epoch takes its wrap epoch and system fields, and under
     /// the same one any system fields it carries, as the wrapping rule refreshes an applied version (#457 Fable
-    /// R1-6); under an older one nothing changes. Its decision stays.
+    /// R1-6); under an older one nothing changes. Its decision stays, and so do the bytes that verified when it was held:
+    /// the digest that finds the row says nothing about the signatures of this copy.
     func refreshHeldWrapping(_ item: SyncInboundItem) throws {
         guard var row = try ifReadable({ try heldRow(itemID: item.version.itemID, digest: item.version.digest) }) ?? nil
         else { return }
-        let stored = row.arrival.version
+        var stored = row.arrival.version
         let newer = item.wrapEpoch > stored.wrapEpoch
         let fields = item.wrapEpoch == stored.wrapEpoch && item.systemFields != nil && item.systemFields != stored.systemFields
         guard newer || fields else { return }
-        row.arrival.version = SyncStoredVersion(item)
+        (stored.wrapEpoch, stored.systemFields) = (item.wrapEpoch, item.systemFields)
+        row.arrival.version = stored
         try saveHeld(row)
     }
 

@@ -110,7 +110,9 @@ extension Vault {
     }
 
     /// The items with a version held here whose row does not open.
-    package func syncUnreadableHolds() throws -> [SyncID] { try store.readSyncTables { try $0.unreadableHolds() } }
+    package func syncUnreadableHolds(reason: SyncHeldReason? = nil) throws -> [SyncID] {
+        try store.readSyncTables { try $0.unreadableHolds(reason: reason) }
+    }
 
     /// The departures on the chain up to the statement `tip` have been applied to what this Mac held
     /// (`SyncBindingPayload.departuresSettled`). With `leaving`, the state at the fork where a choice left the branch this

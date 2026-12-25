@@ -163,11 +163,15 @@ extension VaultStore {
     /// An open branch from the departing admission: held and withdrawn, so it is no conflict while it is, its
     /// `conflict` reason lifted from its original's credential and its recycle and shorter expiry taken out of that
     /// row. One that an eligible version of its original, or a conflict side of it, already covers opens no hold, as
-    /// it would be ignored on arrival (Astra R1-8).
+    /// it would be ignored on arrival (Astra R1-8). One withdrawn before whose held row does not open is held anew.
     fileprivate func withdrawBranch(_ tables: SyncTables, _ record: SyncItemRecord, environment: SyncApplyEnvironment,
                                     changed: inout Set<String>) throws -> SyncDigest? {
-        guard record.payload.closed != true, record.payload.withdrawn != true, record.payload.createdHere != true,
-              let stored = record.payload.applied else { return nil }
+        guard record.payload.closed != true, record.payload.createdHere != true, let stored = record.payload.applied else { return nil }
+        if record.payload.withdrawn == true {
+            let digest = try stored.version().digest
+            let opens = try tables.ifReadable { try tables.heldRow(itemID: record.itemID, digest: digest) } != nil
+            if opens { return nil }
+        }
         // The branch is withdrawn though its original's row does not open.
         let origin = try tables.ifReadable { try stored.version().originID.flatMap { try tables.itemRecord($0) } } ?? nil
         guard let withdrawn = try withdrawnVersion(tables, stored, of: origin, environment: environment) else { return nil }

@@ -60,8 +60,8 @@ struct SyncItemPass {
 
     /// Records Credentials to Change, and withdraws what a new departure ends, or a choice that left the branch this Mac
     /// had followed. It comes before any item: applied first, an item could replace the version that covers a hold, or one
-    /// that the departed Mac could read. A held row that does not open is a reason to look again: what this Mac still has
-    /// of the version is held anew, so that the person can decide it.
+    /// that the departed Mac could read. The row of a hold on an ended admission's version that does not open is a reason to
+    /// look again: what this Mac still has of the version is held anew, so that the person can decide it.
     ///
     /// Returns the state at the fork while the branch left is not settled: only `run` settles it, once this Mac may write
     /// its own versions again, and until then every pass withdraws, which finds the same versions held. The mark follows
@@ -72,7 +72,7 @@ struct SyncItemPass {
         let left = settled.flatMap(SyncDigest.init(rawValue:)).flatMap { mark in
             chain.chain.branch(of: mark) == .rejected ? chain.chain.sharedState(with: mark) : nil
         }
-        let isDue = try left != nil || !vault.syncUnreadableHolds().isEmpty
+        let isDue = try left != nil || !vault.syncUnreadableHolds(reason: .endedAdmission).isEmpty
         if isDue || (settled != state.digest.rawValue && !state.exposures.isEmpty) {
             try vault.withdrawSyncVersions(context: context(), leaving: left)
         } else if !state.exposures.isEmpty {

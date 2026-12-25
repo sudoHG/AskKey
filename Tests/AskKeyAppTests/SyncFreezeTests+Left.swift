@@ -182,6 +182,28 @@ extension SyncFreezeTests {
         try await assertSame([a, c], ["SYNTHETIC-ONE = synthetic-value, allowed"])
     }
 
+    /// A copy of a held version whose signatures do not verify, from a writer that this chain does not know, refreshes how the
+    /// held one is wrapped, and never takes its place.
+    func testACopyWithOtherSignaturesDoesNotReplaceAHeldVersion() async throws {
+        let sides = try await sides(), (c, e) = (sides.c, sides.e), added = try mac("D")
+        let version = try e.version(Mac.id("item"), [(e, 1)], content: Mac.content("SYNTHETIC-ONE"))
+        insert(try await e.sealed(version))
+        try await c.coordinator.refresh()
+        try await leave(sides, for: try await meet(sides) { try await $0.add(added) })
+        func held() throws -> SyncStoredVersion? { try c.vault.store.readSyncTables { try $0.heldRows() }.first?.arrival.version }
+        let before = try XCTUnwrap(held())
+        XCTAssertEqual(before.bytes, version.bytes)
+        var bytes = version.bytes
+        bytes[bytes.count - HybridSignature.byteCount] ^= 1
+        let copy = try SyncItemVersion(bytes: bytes)
+        XCTAssertEqual(copy.digest, version.digest)
+        insert(try await e.sealed(copy))
+        try await c.coordinator.refresh()
+        let after = try XCTUnwrap(held())
+        XCTAssertNotEqual(after.systemFields, before.systemFields)
+        XCTAssertEqual(after.bytes, version.bytes)
+    }
+
     /// Two Adds end nobody's admission. A held row that stops opening is made anew all the same.
     func testAHeldRowThatStopsOpeningAfterAChoice() async throws {
         let sides = try await sides(), (c, e) = (sides.c, sides.e), added = try mac("D")
@@ -270,8 +292,8 @@ extension SyncFreezeTests {
         XCTAssertEqual(Set(try c.vault.syncHolds().map(\.itemID)), [Mac.id("before"), Mac.id("item")])
     }
 
-    /// The side that C chooses forks once more. What it left is withdrawn at the first choice, and stays so; its own
-    /// version is written again after the second, once the Mac is not frozen any more.
+    /// The side that C chooses forks once more, over B's Remove. What it left is withdrawn at the first choice, and stays so;
+    /// its own version is written again after the second, once the Mac is not frozen any more. B could read that one too.
     func testTwoForksChosenOneAfterTheOther() async throws {
         let sides = try await sides(), (b, c, e) = (sides.b, sides.c, sides.e), d = try mac("D")
         insert(try await e.item(Mac.id("item"), [(e, 1)], "SYNTHETIC-LEFT", permission: .allowed))
@@ -285,7 +307,7 @@ extension SyncFreezeTests {
             self.server.withhold(from: "D") { $0 == sides.ofB.recordName.text }
             try await d.join(addedBy: a)
             try await a.coordinator.refresh()
-            second = try await self.fork(a, { try await a.rotate() }, { try await d.rotate() }).0
+            second = try await self.fork(a, { try await a.remove(b.admission) }, { try await d.rotate() }).0
             return ofA
         }
         try await choose(ofA, on: c)
@@ -297,6 +319,10 @@ extension SyncFreezeTests {
         try await leave(sides, for: try XCTUnwrap(second))
         XCTAssertEqual(try c.vault.syncHolds().map(\.itemID), [Mac.id("item")])
         XCTAssertEqual(try c.vault.syncPendingIntents().count, 1)
+        let exposed = try c.vault.syncCredentialsToChange()
+        XCTAssertEqual(exposed.map(\.admission), [try b.admission])
+        XCTAssertEqual(exposed.first?.lastEpoch, 1)
+        XCTAssertEqual(exposed.first?.entries.map(\.name).sorted(), ["SYNTHETIC-LEFT", "SYNTHETIC-OWN"])
         try await c.sync()
         XCTAssertTrue(try c.isIdle)
         let own = try await onServer(try c.item("SYNTHETIC-OWN"), for: c), tip = try await c.pass.chain.tip

@@ -17,6 +17,14 @@ extension SyncFreezeTests {
         try mac.vault.store.readSyncTables { try $0.exposure(admission) }?.entries.first { $0.name == name }?.values.count
     }
 
+    /// A Remove at epoch 1 with another answer than `SyncTestMac.remove` signs.
+    private func removeLost(_ target: SyncDigest, by mac: Mac) async throws -> SyncStatement {
+        try await mac.coordinator.append { pass in
+            SyncChainDraft(body: .remove(target: target, exposure: .lostOrOutOfControl, newEpoch: 2, departed: [], recoveryKey: .keep),
+                           epochKeys: pass.keyring.epochKeys.merging([2: .init(size: .bits256)]) { $1 })
+        }
+    }
+
     /// The chosen side alone removed B. On the other one B could read all that C wrote there, whatever its epoch: what
     /// CloudKit has, and what it may have. What never left C, and what comes later, B could not.
     func testARemoveOfTheChosenSideListsWhatTheOtherSideShowed() async throws {
@@ -76,10 +84,7 @@ extension SyncFreezeTests {
             XCTAssertEqual(names(row), ["SYNTHETIC-BEFORE", "SYNTHETIC-LEFT"])
             let ofA = try await meet(sides) { a in
                 if leaves { return try await n.leave() }
-                return try await a.coordinator.append { pass in
-                    SyncChainDraft(body: .remove(target: target, exposure: .lostOrOutOfControl, newEpoch: 2, departed: [], recoveryKey: .keep),
-                                   epochKeys: pass.keyring.epochKeys.merging([2: .init(size: .bits256)]) { $1 })
-                }
+                return try await self.removeLost(target, by: a)
             }
             if leaves {
                 try await choose(ofA, on: c, fetches: false)
@@ -92,6 +97,27 @@ extension SyncFreezeTests {
             XCTAssertEqual(row.answer, leaves ? nil : .lostOrOutOfControl)
             XCTAssertEqual(names(row), ["SYNTHETIC-BEFORE", "SYNTHETIC-LEFT"])
         }
+    }
+
+    /// N left on the branch left, where the person said here what became of it. The chosen one says it in a signed answer,
+    /// which counts, and the one given here stays beside it.
+    func testAnAnswerGivenHereStaysUnderASignedOne() async throws {
+        let sides = try await sides("N"), c = sides.c, n = try XCTUnwrap(macs.first { $0.name == "N" }), target = try n.admission
+        server.release(to: "N")
+        try await n.coordinator.refresh()
+        let left = try await n.leave()
+        try await c.coordinator.refresh()
+        try c.vault.answerSyncDeparture(admission: target, exposure: .replacedOrReset)
+        var row = try XCTUnwrap(departure(target, on: c))
+        XCTAssertEqual(row.statement, left.digest)
+        XCTAssertEqual(row.answer, .replacedOrReset)
+        let ofA = try await meet(sides) { try await self.removeLost(target, by: $0) }
+        try await leave(sides, for: ofA)
+        row = try XCTUnwrap(departure(target, on: c))
+        XCTAssertEqual(row.statement, ofA.digest)
+        XCTAssertEqual(row.answer, .lostOrOutOfControl)
+        let stored = try c.vault.store.readSyncTables { try $0.exposure(target) }
+        XCTAssertEqual(stored?.localAnswer, SyncStatement.Exposure.replacedOrReset.rawValue)
     }
 
     /// The branch left alone removed N, which is a member on the chosen one: its row goes. The rows of a Mac that only the

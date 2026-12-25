@@ -94,11 +94,13 @@ extension SyncTables {
 
     /// The open branches of the original `record`. A branch this Mac built no longer counts once it stopped
     /// standing for this Mac's side (Fable R1-11): a version that took it in applied, and only its cleanup,
-    /// which other Macs need, is still to come.
+    /// which other Macs need, is still to come. One whose original does not read, because the version built for it does
+    /// not open, is passed over, so that it stops no other item. Its own original still has its `conflict` reason.
     func openBranches(of record: SyncItemRecord) throws -> [SyncItemRecord] {
-        try branchRecords(origin: record.itemID).filter { branch in
+        try readableRecords(kind: .branch).filter { branch in
             guard branch.payload.closed != true, branch.payload.withdrawn != true else { return false }
-            return branch.payload.createdHere != true || branch.itemID.rawValue == record.payload.ownBranch
+            if branch.payload.createdHere == true { return branch.itemID.rawValue == record.payload.ownBranch }
+            return try (ifReadable { try branchOrigin(branch) } ?? nil) == record.itemID
         }
     }
 }

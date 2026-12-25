@@ -175,11 +175,13 @@ extension VaultStore {
 extension SyncTables {
     /// Whether an update would publish exactly the version it builds on, this Mac's newest: the same content,
     /// permission and recycle state. A resolution, a decision's covering version, a create or a deletion always
-    /// publishes something, and so does an update on a version this Mac no longer stands on.
+    /// publishes something, and so does an update on a version this Mac no longer stands on, or on one that it has to
+    /// publish again.
     func returnsToBase(_ intent: SyncIntent, record: SyncItemRecord) throws -> Bool {
         // A decision's covering version stays even once a content edit cleared its mark (#467 Fable R1-1 = Astra R1-2),
         // and so does the side of a local-only conflict, which no other Mac holds (#467 Astra R1-3).
-        guard intent.action == .update, intent.resolves == nil, intent.decision == nil, try !isCoveringIntent(intent),
+        guard intent.action == .update, intent.republishes != true, intent.resolves == nil, intent.decision == nil,
+              try !isCoveringIntent(intent),
               record.payload.permission?.reasons.contains(where: \.isLocalOnly) != true,
               // Nor the pending side of an open conflict on the original, which its build resolves (#467 Astra R2-1).
               (record.payload.conflicts ?? []).isEmpty, let base = intent.base,

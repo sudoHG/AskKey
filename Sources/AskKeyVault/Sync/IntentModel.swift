@@ -92,6 +92,9 @@ package struct SyncIntent: Codable, Equatable, Sendable {
     /// content or recycle state. Only a choice is the person's to keep over a version a decision or a covering
     /// version brings (`HeldDecisionStore.swift`, `HeldCovered.swift`).
     package var choosesPermission: Bool?
+    /// The version it builds on has to be published again whatever becomes of the change, because a choice at a fork left
+    /// the branch whose Macs alone can read it (`queueVersionsAgain`). So a change that is taken back does not cancel it.
+    package var republishes: Bool?
 
     package var item: SyncID {
         get throws {

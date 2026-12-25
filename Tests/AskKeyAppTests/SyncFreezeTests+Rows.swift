@@ -215,6 +215,31 @@ extension SyncFreezeTests {
         XCTAssertEqual(try b.credentials, ["SYNTHETIC-ONE = synthetic-value, hidden"])
     }
 
+    /// The withdrawal makes no other held row anew, so one of a collision that does not open is no reason to repeat it: a
+    /// pass does what it does without the row.
+    func testACollisionWhoseRowDoesNotOpenIsNoReasonToWithdraw() async throws {
+        let macs = try await library("A", "B"), a = macs[0], b = macs[1]
+        for (name, counter) in [("item", UInt64(1)), ("clash", 2)] {
+            insert(try await a.item(Mac.id(name), [(a, counter)], "SYNTHETIC-ONE"))
+            try await b.coordinator.refresh()
+        }
+        XCTAssertEqual(try b.vault.syncCollisions().count, 1)
+        func commits() async throws -> Int {
+            let observer = SyncCommitObserver()
+            try b.observe(observer)
+            try await b.coordinator.refresh()
+            try b.stopObserving(observer)
+            return observer.count
+        }
+        try b.write(#"UPDATE "sync_held" SET "sealed" = x'00'"#)
+        let withRow = try await commits()
+        let unreadable = try await b.coordinator.status.unreadableHolds
+        XCTAssertEqual(unreadable, [Mac.id("clash")])
+        try b.write(#"DELETE FROM "sync_held""#)
+        let without = try await commits()
+        XCTAssertEqual(withRow, without)
+    }
+
     // MARK: Windows
 
     /// Two children of one statement, each in a window of its own, and what follows from the first alone: that this Mac is

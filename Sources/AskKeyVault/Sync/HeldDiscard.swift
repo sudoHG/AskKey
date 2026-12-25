@@ -170,20 +170,27 @@ extension SyncTables {
     }
 
     /// Queues again, unchanged, each version that this Mac wrote under `admission` and an epoch above `epoch`, the fork's,
-    /// and that is still its newest of the item (credential-sync spec → Freeze and branch choice → Choosing). No change
-    /// or decision may be open on the item: what follows from that one is written under the branch chosen anyway. A
-    /// version still unconfirmed stays until the build replaces it.
+    /// and that is still its newest of the item (credential-sync spec → Freeze and branch choice → Choosing). A change
+    /// that is pending on the item is written under the branch chosen anyway, and is only marked, so that it also is if the
+    /// person takes it back. So is what follows from an open decision. A version still unconfirmed stays until the build
+    /// replaces it.
     func queueVersionsAgain(by admission: SyncDigest, above epoch: UInt32) throws {
         for record in try readableRecords(kind: .credential) + readableRecords(kind: .group) {
             _ = try ifReadable {
                 guard let version = try ownVersion(record), version.writerAdmission == admission, version.firstEpoch > epoch,
-                      try pendingIntent(record.itemID) == nil, try !hasOpenDecision(record) else { return }
-                var intent = try intent(publishing: version, built: builtVersion(record.itemID)?.value, of: record)
-                // An outstanding Hide is published whatever the version said.
-                intent.permission = intent.permission.map { record.payload.permission?.publishing($0) ?? $0 }
+                      var intent = try pendingIntent(record.itemID)?.value ?? republication(of: version, record) else { return }
+                intent.republishes = true
                 try saveIntent(intent)
             }
         }
+    }
+
+    private func republication(of version: SyncItemVersion, _ record: SyncItemRecord) throws -> SyncIntent? {
+        guard try !hasOpenDecision(record) else { return nil }
+        var intent = try intent(publishing: version, built: builtVersion(record.itemID)?.value, of: record)
+        // An outstanding Hide is published whatever the version said.
+        intent.permission = intent.permission.map { record.payload.permission?.publishing($0) ?? $0 }
+        return intent
     }
 
     /// Whether this Mac's waiting send changes content: a revision or deletion, pending or built. A waiting change
