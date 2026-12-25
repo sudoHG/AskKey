@@ -176,7 +176,7 @@ Sync between Macs is coming in the next release. Up to 8 Macs can share one encr
 Have both Macs at hand. On each, open Settings and find **Sync** below **Devices**.
 
 1. On the first Mac, choose **Add a Mac to Sync…**, then **Copy Link**.
-2. On the new Mac, choose **Join a Synced Library…** and paste the link. You can also choose **Scan QR Code…** and use the new Mac's camera. Click **Continue**.
+2. On the new Mac, choose **Join a Synced Library…** and paste the link. Click **Continue**.
 3. Enter the new Mac's six-digit code on the first Mac and authenticate. Then enter the first Mac's code on the new Mac and authenticate there.
 4. On the new Mac, review the changes and choose **Merge**.
 
