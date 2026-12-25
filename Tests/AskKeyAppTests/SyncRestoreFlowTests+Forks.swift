@@ -98,19 +98,24 @@ extension SyncRestoreFlowTests {
         }
     }
 
-    /// The person has closed the sheet while the records are read, and nobody waits for the rest of the library.
+    /// The person has closed the sheet while the records are read, and nobody waits for the rest of the library. A choice that
+    /// got no answer can be made again.
     func testACancelledTaskEndsTheReading() async throws {
         let macs = try await restorable("A", "B"), a = macs[0], b = macs[1], c = try mac("C"), d = try mac("D")
         try a.create("SYNTHETIC-A")
         try await a.sync()
         let (ofA, _) = try await fork(a, { try await a.add(c) }, { try await b.add(d) })
-        let asked = try openFork(try await find()), side = try XCTUnwrap(asked.branches.first { $0.child == ofA.digest })
-        let reading = Task { [reader] in try await reader!.choose(side) }
-        reading.cancel()
-        guard case .failure(let error) = await reading.result else { return XCTFail("it has read them all") }
-        XCTAssertTrue(error is CancellationError, "\(error)")
-        let later = try preview(try await reader.readAgain())
+        let answer = try await find(), asked = try openFork(answer)
+        for side in asked.branches {
+            let reading = Task { [reader] in try await reader!.choose(side) }
+            reading.cancel()
+            guard case .failure(let error) = await reading.result else { return XCTFail("it has read them all") }
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        let later = try preview(try await choose(ofA, of: answer))
         XCTAssertEqual(later.credentials, 1)
+        XCTAssertEqual(Set(later.members), ["A", "B", "C"])
+        XCTAssertEqual(scans.count, 1)
     }
 
     /// The Mac that was lost signs a statement beside the Remove that ended it, and saves a copy of the Remove with another
@@ -146,8 +151,10 @@ extension SyncRestoreFlowTests {
         createOther(Self.before)
         let (ofA, ofB) = try await fork(a, { try await a.add(c) }, { try await b.add(d) })
         let sides = try openFork(try await find())
-        r.transport.failNext(.scanZone, with: .networkUnavailable)
+        r.transport.pageSize = 1
+        r.transport.failNext(.scanZone, with: .networkUnavailable, after: 1)
         await assertThrows(SyncTransportError.networkUnavailable) { try await reader.readAgain() }
+        XCTAssertEqual(try stagedRows, 1)
         for branch in sides.branches {
             await assertThrows(SyncCoordinatorError.changeNoLongerApplies) { try await reader.choose(branch) }
         }
@@ -157,21 +164,25 @@ extension SyncRestoreFlowTests {
         XCTAssertEqual(Set(first.members), ["A", "B", "D"])
         let before = scans.count
         let same = try await reader.readAgain()
-        XCTAssertEqual(try preview(same), first)
+        XCTAssertEqual(same, .preview(first, isChanged: false))
         XCTAssertEqual(scans.count, before + 1)
 
         insert(try await b.item(Mac.id("item"), [(b, 1)], "SYNTHETIC-ONE"))
         r.transport.failNext(.scanZone, with: .networkUnavailable)
         await assertThrows(SyncTransportError.networkUnavailable) { try await reader.readAgain() }
-        let later = try preview(try await reader.readAgain())
+        let next = try await reader.readAgain(), later = try preview(next)
+        XCTAssertEqual(next, .preview(later, isChanged: false), "the choice stands, whatever else is new")
         XCTAssertEqual([later.credentials, first.credentials], [1, 0])
         XCTAssertNotEqual(later.digests, first.digests)
 
         // The side that was chosen is gone, and a new one is there.
         let whole = try record(ofB.recordName)
         server.deleteRecord(named: whole.name, in: Mac.libraryID)
-        let other = try preview(try await reader.readAgain())
+        let gone = try await reader.readAgain(), other = try preview(gone)
+        XCTAssertEqual(gone, .preview(other, isChanged: true), "nobody chose this side")
         XCTAssertEqual(Set(other.members), ["A", "B", "C"])
+        let settled = try await reader.readAgain()
+        XCTAssertEqual(settled, .preview(other, isChanged: false))
         insert(whole)
         let again = try openFork(try await reader.readAgain())
         XCTAssertEqual(Set(again.branches.map(\.child)), [ofA.digest, ofB.digest])

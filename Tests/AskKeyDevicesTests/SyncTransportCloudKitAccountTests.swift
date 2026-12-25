@@ -75,7 +75,7 @@ final class SyncTransportCloudKitAccountTests: SyncTransportCloudKitTestCase {
 
     /// As the coordinator does.
     private func cancelWhenTheGateCloses(_ mac: Mac) {
-        mac.access.onSyncTrafficStop { [weak mac] in mac?.transport.cancelAll() }
+        mac.access.onSyncTrafficStop(for: mac) { [weak mac] in mac?.transport.cancelAll() }
     }
 
     /// The gate cancels under its own lock, which every call that it cancels takes too.

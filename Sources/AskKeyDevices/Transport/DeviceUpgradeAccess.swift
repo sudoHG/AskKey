@@ -36,7 +36,7 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
     private let revokeApprovers: @Sendable (PairingID?) -> Void
     private var authenticationFailureHandler: (@Sendable (UInt64) -> Void)?
     private var gateObserver: (@Sendable (DeviceGateChange) -> Void)?
-    private var syncTrafficStop: (@Sendable () -> Void)?
+    private var syncTrafficStop: (owner: ObjectIdentifier, stop: @Sendable () -> Void)?
 
     public init(revokeApprovers: @escaping @Sendable (PairingID?) -> Void = { _ in }) {
         self.revokeApprovers = revokeApprovers
@@ -105,14 +105,20 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
         serialized { gateObserver = observer }
     }
 
-    /// What cancels the sync transport's calls when traffic closes, called under the gate's lock.
-    public func onSyncTrafficStop(_ stop: (@Sendable () -> Void)?) {
-        serialized { syncTrafficStop = stop }
+    /// What cancels the sync transport's calls when traffic closes, called under the gate's lock. There is one transport at a
+    /// time, so it takes the place of any other.
+    public func onSyncTrafficStop(for owner: AnyObject, _ stop: @escaping @Sendable () -> Void) {
+        serialized { syncTrafficStop = (ObjectIdentifier(owner), stop) }
+    }
+
+    /// `owner` has stopped. If another one has the place by now, it keeps it.
+    public func endSyncTrafficStop(for owner: AnyObject) {
+        serialized { if syncTrafficStop?.owner == ObjectIdentifier(owner) { syncTrafficStop = nil } }
     }
 
     private func report(closed reason: DeviceGateReason) {
         gateObserver?(.closed(reason))
-        syncTrafficStop?()
+        syncTrafficStop?.stop()
     }
 
     /// The account probe itself will report the answer. Keep its ticket valid

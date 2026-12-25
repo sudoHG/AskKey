@@ -13,7 +13,18 @@ enum SyncRestoreAnswer: Equatable, Sendable {
     case needsNewerVersion
     /// The person has to choose a side (`SyncRestoreReader.choose`).
     case fork(SyncOpenFork)
-    case preview(SyncRestorePreview)
+    /// `isChanged`: a side that was chosen is gone since, so this is not what the choice was made for.
+    case preview(SyncRestorePreview, isChanged: Bool)
+}
+
+private extension SyncTransportError {
+    /// As the error of a single record, it says nothing about it, and another scan may get it.
+    var passes: Bool {
+        switch self {
+        case .networkUnavailable, .rateLimited: true
+        default: false
+        }
+    }
 }
 
 /// Reads a library for a restore (credential-sync spec → Recovery key, rotation and restore), while this Mac is in none. It
@@ -61,13 +72,13 @@ actor SyncRestoreReader {
         guard let transport = backend.makeSyncTransport(state: nil, sink: sink) else { return nil }
         (self.vault, self.sink, self.transport, self.userRecordName, self.ownDevice) = (vault, sink, transport, userRecordName, ownDevice)
         // Called under the gate lock, never inside a storage transaction.
-        vault.deviceAccess.onSyncTrafficStop { transport.cancelAll() }
+        vault.deviceAccess.onSyncTrafficStop(for: sink) { transport.cancelAll() }
     }
 
     /// Cancels what is running, and returns once it has ended, with an empty stage. Nothing runs afterwards.
     func stop() async {
         vault.deviceAccess.serialized { sink.isStopped = true }
-        vault.deviceAccess.onSyncTrafficStop(nil)
+        vault.deviceAccess.endSyncTrafficStop(for: sink)
         transport.cancelAll()
         await turn()
         library = nil
@@ -87,9 +98,11 @@ actor SyncRestoreReader {
             for zone in try await self.transport.libraryZones(permit: permit).sorted() {
                 let unread: Set<SyncID>
                 do throws(SyncTransportError) { unread = try await self.scan(zone, permit) } catch {
-                    let ending: [SyncTransportError] = [.cancelled, .stalePermit, .accountUnavailable, .notResponding]
-                    if ending.contains(error) { throw error }
-                    failure = failure ?? error
+                    switch error {
+                    // The next one could not be read either.
+                    case .cancelled, .stalePermit, .accountUnavailable, .notResponding, .rateLimited: throw error
+                    default: failure = failure ?? error
+                    }
                     continue
                 }
                 let answer = try self.open(key.syncKey(for: zone), unread: unread, choosing: [])
@@ -101,12 +114,21 @@ actor SyncRestoreReader {
         }
     }
 
-    /// The person picked this side of the fork that was shown last.
+    /// The person picked this side of the fork that was shown last. If this throws, they can pick again.
     func choose(_ branch: SyncForkBranch) async throws -> SyncRestoreAnswer {
-        try await serialized { _ in
-            guard self.library?.fork?.branches.contains(branch) == true else { throw SyncCoordinatorError.changeNoLongerApplies }
-            self.library?.chosen.insert(branch.child)
-            return try self.answer()
+        try await serialized { permit in
+            guard let before = self.library, before.fork?.branches.contains(branch) == true else {
+                throw SyncCoordinatorError.changeNoLongerApplies
+            }
+            do {
+                self.library?.chosen.insert(branch.child)
+                let answer = try self.answer()
+                try permit.checked {}
+                return answer
+            } catch {
+                self.library = before
+                throw error
+            }
         }
     }
 
@@ -125,7 +147,8 @@ actor SyncRestoreReader {
     // MARK: Reading
 
     /// Stages the whole zone, and returns the items that CloudKit could not hand over: there may be no Mac left to save them
-    /// again. Any other record may be a Remove or the recovery envelope, so the scan is incomplete without it.
+    /// again. An error that passes says nothing about the item, and any other record may be a Remove or the recovery envelope,
+    /// so the scan is incomplete then.
     private func scan(_ zone: SyncID, _ permit: SyncAccountPermit) async throws(SyncTransportError) -> Set<SyncID> {
         do { try permit.checked { try vault.clearSyncRestoreStage() } } catch { throw error as? SyncTransportError ?? .other }
         let limit = limit, unread: [SyncUnreadRecord]
@@ -136,7 +159,7 @@ actor SyncRestoreReader {
         }
         var items = Set<SyncID>()
         for record in unread {
-            guard case .item(let id)? = SyncRecordName(text: record.name) else { throw record.error }
+            guard case .item(let id)? = SyncRecordName(text: record.name), !record.error.passes else { throw record.error }
             items.insert(id)
         }
         return items
@@ -159,7 +182,8 @@ actor SyncRestoreReader {
         let statements = library.statements
         if statements.isNewer { return .needsNewerVersion }
         // What was chosen may be gone since. Then the person is asked again, if there still is a fork.
-        if (try? statements.chain(choosing: library.chosen)) == nil {
+        let isChanged = (try? statements.chain(choosing: library.chosen)) == nil
+        if isChanged {
             library.chosen = []
             self.library?.chosen = []
         }
@@ -169,7 +193,7 @@ actor SyncRestoreReader {
             return .fork(fork)
         }
         if let date = statements.keyEnded(on: chain) { return .keyEnded(date) }
-        return .preview(try vault.previewSyncRestore(inventory(library, on: chain)))
+        return .preview(try vault.previewSyncRestore(inventory(library, on: chain)), isChanged: isChanged)
     }
 
     private func inventory(_ library: Library, on chain: SyncChain) throws -> SyncRestoreInventory {

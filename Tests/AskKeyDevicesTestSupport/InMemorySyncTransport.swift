@@ -1,5 +1,6 @@
 import AskKeyDevices
 import Foundation
+import os
 
 /// One device's `SyncTransport` on an `InMemorySyncServer`, under the same attempts, deadline and
 /// engine slot as the CloudKit one. A fetch commits each page first and the transport state that
@@ -21,14 +22,16 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
 
         fileprivate let point: Point
         private let ignoresCancel: Bool
+        private let passes: OSAllocatedUnfairLock<Int>
         private let arrival = AsyncStream<Void>.makeStream()
         private let cancel = AsyncStream<Void>.makeStream()
         private let gate = AsyncStream<Void>.makeStream()
         private let end = AsyncStream<Void>.makeStream()
         private let engineIsStuck: @Sendable () -> Bool
 
-        fileprivate init(_ point: Point, ignoresCancel: Bool, engineIsStuck: @escaping @Sendable () -> Bool) {
+        fileprivate init(_ point: Point, after passes: Int, ignoresCancel: Bool, engineIsStuck: @escaping @Sendable () -> Bool) {
             self.point = point
+            self.passes = OSAllocatedUnfairLock(initialState: passes)
             self.ignoresCancel = ignoresCancel
             self.engineIsStuck = engineIsStuck
         }
@@ -45,6 +48,11 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         }
 
         fileprivate func wait() async {
+            let passes = passes.withLock { count in
+                count -= 1
+                return count >= 0
+            }
+            if passes { return }
             arrival.continuation.finish()
             let released = Task { [gate] in for await _ in gate.stream {} }
             await withTaskCancellationHandler { await released.value } onCancel: {
@@ -166,9 +174,9 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         lock.withLock { failures[call, default: []].append(Failure(error: error, progress: progress, reported: reported)) }
     }
 
-    /// Makes the next such call wait, a fetch or scan at its first page.
-    public func holdNext(_ call: Call, at point: Hold.Point = .reply, ignoringCancel: Bool = false) -> Hold {
-        let hold = Hold(point, ignoresCancel: ignoringCancel) { [slot] in slot.isStuck }
+    /// Makes the next such call wait, a fetch or scan at the page that follows the first `pages`.
+    public func holdNext(_ call: Call, at point: Hold.Point = .reply, after pages: Int = 0, ignoringCancel: Bool = false) -> Hold {
+        let hold = Hold(point, after: pages, ignoresCancel: ignoringCancel) { [slot] in slot.isStuck }
         lock.withLock { holds[call] = hold }
         return hold
     }

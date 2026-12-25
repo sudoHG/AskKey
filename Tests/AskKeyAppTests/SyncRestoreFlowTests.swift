@@ -15,7 +15,7 @@ final class SyncRestoreFlowTests: SyncRestoreTestCase {
         for record in server.records(in: Mac.libraryID) { server.insert(record, in: zone) }
     }
 
-    private var stagedRows: Int { get throws { try r.vault.store.readSyncTables { try $0.stagedRows(orderedBy: #""sequence""#) }.count } }
+    var stagedRows: Int { get throws { try r.vault.store.readSyncTables { try $0.stagedRows(orderedBy: #""sequence""#) }.count } }
 
     // MARK: Finding
 
@@ -86,20 +86,22 @@ final class SyncRestoreFlowTests: SyncRestoreTestCase {
         createOther(Self.before)
         createOther(Self.after)
         try await restore()
-        r.transport.failNext(.scanZone, with: .networkUnavailable)
-        var answer = try await find()
-        XCTAssertEqual(try preview(answer).members, ["A"])
-        XCTAssertEqual(scans.count, 2)
-
-        r.transport.failNext(.scanZone, with: .networkUnavailable)
-        await assertThrows(SyncTransportError.networkUnavailable) { try await find(BackupRecoveryKey.generate().groupedText) }
-        XCTAssertEqual(scans.count, 5, "every library was tried")
+        var answer = SyncRestoreAnswer.doesNotOpen
+        for (index, error) in [SyncTransportError.networkUnavailable, .timedOut].enumerated() {
+            r.transport.failNext(.scanZone, with: error)
+            answer = try await find()
+            XCTAssertEqual(try preview(answer).members, ["A"])
+            XCTAssertEqual(scans.count, 5 * index + 2)
+            r.transport.failNext(.scanZone, with: error)
+            await assertThrows(error) { try await find(BackupRecoveryKey.generate().groupedText) }
+            XCTAssertEqual(scans.count, 5 * index + 5, "every library was tried")
+        }
         // What no later one can be free of ends the search.
-        for error in [SyncTransportError.accountUnavailable, .cancelled, .notResponding] {
+        for error in [SyncTransportError.accountUnavailable, .cancelled, .notResponding, .rateLimited(retryAfter: 30)] {
             r.transport.failNext(.scanZone, with: error)
             await assertThrows(error) { try await find() }
         }
-        XCTAssertEqual(scans.count, 8)
+        XCTAssertEqual(scans.count, 14)
 
         // An envelope that only an update opens may be this key's, but a library that could not be read comes first.
         var newer = try forgedEnvelope()
@@ -152,6 +154,11 @@ final class SyncRestoreFlowTests: SyncRestoreTestCase {
         for other in others {
             r.transport.unreadableRecords = [SyncRecordName.item(item).text: .other, other.text: .quotaExceeded]
             await assertThrows(SyncTransportError.quotaExceeded) { try await find() }
+        }
+        // Another scan may get it, and an answer now would say that the credential is lost.
+        for error in [SyncTransportError.networkUnavailable, .rateLimited(retryAfter: 30)] {
+            r.transport.unreadableRecords = [SyncRecordName.item(item).text: error]
+            await assertThrows(error) { try await find() }
         }
         r.transport.unreadableRecords = [:]
         try await assertLacks(0, credentials: 2)

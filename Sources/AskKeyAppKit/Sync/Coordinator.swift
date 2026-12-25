@@ -104,7 +104,7 @@ actor SyncCoordinator {
         self.budget = budget
         counters = SyncCounterSource(vault: vault, device: DeviceID(messagePublicKey: identity.messagePublicKey))
         // Called under the gate lock, never inside a storage transaction.
-        vault.deviceAccess.onSyncTrafficStop { transport.cancelAll() }
+        vault.deviceAccess.onSyncTrafficStop(for: sink) { transport.cancelAll() }
     }
 
     /// Every page up to the server's current state is staged, and nothing has ended since. Any failed
@@ -163,7 +163,7 @@ actor SyncCoordinator {
     /// coordinator before creating the next.
     func stop() async {
         vault.deviceAccess.serialized { sink.isStopped = true }
-        vault.deviceAccess.onSyncTrafficStop(nil)
+        vault.deviceAccess.endSyncTrafficStop(for: sink)
         transport.cancelAll()
         await turn()
         passTurn()

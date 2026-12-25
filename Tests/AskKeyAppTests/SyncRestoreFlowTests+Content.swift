@@ -150,6 +150,35 @@ extension SyncRestoreFlowTests {
         try await assertLacks(1, needsUpdate: 3, credentials: 0)
     }
 
+    /// A record that changes while a scan runs arrives twice. The newest copy that verifies counts.
+    func testARecordThatArrivedTwice() async throws {
+        let a = try await restorable("A")[0], name = SyncRecordName.item(try a.create("SYNTHETIC-ONE")), headName = SyncRecordName.head(a.member.headID)
+        try await a.sync()
+        let old = try record(name), oldHead = try record(headName), oldOnly = try await preview()
+        a.clock.advance(by: 60)
+        try a.change("SYNTHETIC-ONE", to: "synthetic-later")
+        try await a.sync()
+        let new = try record(name), newHead = try record(headName), newOnly = try await preview()
+        XCTAssertNotEqual(newOnly.digests.remote, oldOnly.digests.remote)
+        XCTAssertGreaterThan(newOnly.lastActivity, oldOnly.lastActivity)
+
+        firstCopies = [old, oldHead]
+        let both = try await preview()
+        XCTAssertEqual(both, newOnly)
+        insert(damaged(new))
+        let olderItem = try await preview()
+        XCTAssertEqual(olderItem.digests.remote, oldOnly.digests.remote)
+        XCTAssertEqual([olderItem.credentials, olderItem.missing], [1, 1], "the head lists the one that does not open")
+        insert(new)
+        // The one with the higher counter, whichever came last.
+        firstCopies = [newHead]
+        for last in [oldHead, damaged(newHead)] {
+            insert(last)
+            let preview = try await preview()
+            XCTAssertEqual(preview, newOnly)
+        }
+    }
+
     // MARK: Conflicts
 
     /// An open one restores both sides, a deletion adds nothing, and one that was decided is over, also when only one of the
@@ -211,17 +240,26 @@ extension SyncRestoreFlowTests {
 
     /// Nothing is read or stored beside a library that this Mac is in, or joins.
     func testABindingThatStandsIsRefused() async throws {
-        try await restorable("A")
+        let chain = try await restorable("A")[0].pass.chain
+        let library = SyncLibraryInventory(libraryID: chain.libraryID, tip: chain.tip.digest, eligibility: .init(state: chain.state),
+                                           records: [], newerRecords: 0) { _ in throw SyncMergeError.changed }
         try await restore()
+        let inventory = SyncRestoreInventory(library: library, tipDate: chain.tip.createdAt, ownDevice: r.card.deviceID, heads: [],
+                                             unreadable: [], newer: [], otherMissing: 0, otherNewer: 0)
+        XCTAssertEqual(try r.vault.previewSyncRestore(inventory).members, ["A"])
         let answer = try await find()
         _ = try preview(answer)
-        let hold = r.transport.holdNext(.scanZone)
+        r.transport.pageSize = 1
+        let hold = r.transport.holdNext(.scanZone, after: 1)
         let running = Task { try await find() }
         await hold.reached()
+        XCTAssertEqual(try stagedRows, 1)
         _ = try r.vault.beginSyncBinding(libraryID: Mac.id("another"), userRecordName: Mac.account)
         await hold.release()
         await assertThrows(SyncTransportError.stalePermit) { try await running.value }
+        XCTAssertEqual(try stagedRows, 0)
         await assertThrows(SyncTransportError.stalePermit) { try await find() }
+        await assertThrows(SyncRestoreError.inLibrary) { try r.vault.previewSyncRestore(inventory) }
         await assertThrows(SyncRestoreError.inLibrary) { try r.vault.clearSyncRestoreStage() }
         await assertThrows(SyncRestoreError.inLibrary) { try r.vault.stageSyncRestore([]) }
         await assertThrows(SyncRestoreError.inLibrary) { try r.vault.syncRestoreRows() }
@@ -235,9 +273,11 @@ extension SyncRestoreFlowTests {
     func testAGateThatClosesEndsOnlyTheCall() async throws {
         try await restorable("A")
         try await restore()
-        for call in [InMemorySyncTransport.Call.libraryZones, .scanZone] {
-            let hold = r.transport.holdNext(call), running = Task { try await find() }
+        r.transport.pageSize = 1
+        for (call, pages) in [(.libraryZones, 0), (.scanZone, 1)] as [(InMemorySyncTransport.Call, Int)] {
+            let hold = r.transport.holdNext(call, after: pages), running = Task { try await find() }
             await hold.reached()
+            XCTAssertEqual(try stagedRows, pages)
             r.vault.deviceAccess.invalidateAccount()
             // The server would never have answered.
             await hold.cancelled()
@@ -245,7 +285,7 @@ extension SyncRestoreFlowTests {
                 _ = try await running.value
                 XCTFail("it answered")
             } catch { XCTAssertTrue([.stalePermit, .cancelled].contains(error as? SyncTransportError), "\(call): \(error)") }
-            XCTAssertEqual(try r.vault.syncRestoreRows().count, 0)
+            XCTAssertEqual(try stagedRows, pages)
             await assertThrows(SyncTransportError.stalePermit) { try await find() }
             r.openGate()
         }
@@ -261,8 +301,10 @@ extension SyncRestoreFlowTests {
     func testStoppingEndsWhatRuns() async throws {
         try await restorable("A")
         try await restore()
-        let hold = r.transport.holdNext(.scanZone), running = Task { try await find() }, waiting = Task { try await find() }
+        r.transport.pageSize = 1
+        let hold = r.transport.holdNext(.scanZone, after: 1), running = Task { try await find() }, waiting = Task { try await find() }
         await hold.reached()
+        XCTAssertEqual(try stagedRows, 1)
         await reader.stop()
         for task in [running, waiting] {
             do {
@@ -276,5 +318,15 @@ extension SyncRestoreFlowTests {
         try await openReader()
         let again = try await find()
         XCTAssertEqual(try preview(again).members, ["A"])
+        // One that is stopped late leaves the gate to the next one.
+        let late = reader!
+        reader = nil
+        try await openReader()
+        await late.stop()
+        let next = r.transport.holdNext(.scanZone), last = Task { try await find() }
+        await next.reached()
+        r.vault.deviceAccess.invalidateAccount()
+        await next.cancelled()
+        guard case .failure = await last.result else { return XCTFail("it answered") }
     }
 }

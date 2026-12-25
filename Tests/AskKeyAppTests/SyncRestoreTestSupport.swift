@@ -15,15 +15,22 @@ class SyncRestoreTestCase: SyncCoordinatorTestCase {
     /// The key that the person wrote down.
     private(set) var written = BackupRecoveryKey.generate()
     private(set) var r: Mac!
-    private(set) var reader: SyncRestoreReader!
+    var reader: SyncRestoreReader!
     /// The deadline of each scan of R's.
     private let limits = OSAllocatedUnfairLock<[Duration]>(initialState: [])
     var scans: [Duration] { limits.withLock { $0 } }
+    private let copies = OSAllocatedUnfairLock<[SyncFetchedRecord]>(initialState: [])
+    /// Other copies of what the server has, which every scan of R's returns first.
+    var firstCopies: [SyncFetchedRecord] {
+        get { copies.withLock { $0 } }
+        set { copies.withLock { $0 = newValue } }
+    }
 
     override func startOver() async throws {
         await reader?.stop()
         (reader, r, written) = (nil, nil, .generate())
         limits.withLock { $0 = [] }
+        firstCopies = []
         try await super.startOver()
     }
 
@@ -134,9 +141,13 @@ class SyncRestoreTestCase: SyncCoordinatorTestCase {
     func openReader(ownDevice: DeviceID? = nil) async throws {
         await reader?.stop()
         let make = r.backend.syncTransport!
-        r.backend.syncTransport = { [limits] state in
+        r.backend.syncTransport = { [limits, copies] state in
             XCTAssertNil(state)
-            return SyncObservedReads(base: make(state), starting: { limit in limits.withLock { $0.append(limit) } })
+            return SyncObservedReads(base: make(state), starting: { limit in limits.withLock { $0.append(limit) } }, handing: { sink in
+                let first = copies.withLock { $0 }
+                guard !first.isEmpty else { return }
+                do { try sink.stage(SyncInboundPage(records: first)) } catch { XCTFail("\(error)") }
+            })
         }
         defer { r.backend.syncTransport = make }
         reader = try XCTUnwrap(SyncRestoreReader(vault: r.vault, backend: r.backend, userRecordName: Mac.account,
@@ -154,7 +165,7 @@ class SyncRestoreTestCase: SyncCoordinatorTestCase {
     }
 
     func preview(_ answer: SyncRestoreAnswer, file: StaticString = #filePath, line: UInt = #line) throws -> SyncRestorePreview {
-        guard case .preview(let preview) = answer else {
+        guard case .preview(let preview, _) = answer else {
             XCTFail("\(answer)", file: file, line: line)
             throw CancellationError()
         }
