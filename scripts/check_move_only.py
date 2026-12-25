@@ -14,7 +14,7 @@ import re
 import subprocess
 import sys
 
-ACCESS = re.compile(r"\b(?:private|fileprivate|internal|package|public)\b[ \t]*")
+ACCESS = re.compile(r"\b(?:private|fileprivate|internal|package|public)\b(?:\(set\))?[ \t]*")
 LITERAL_START = re.compile(r'\#*(?:"""|")|\#+/')
 IDENTIFIER = r"(?:[A-Za-z_]\w*|`[^`]+`)"
 IMPORT = re.compile(

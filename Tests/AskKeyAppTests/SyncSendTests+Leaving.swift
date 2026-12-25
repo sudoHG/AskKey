@@ -6,9 +6,9 @@ import XCTest
 private extension SyncCoordinator {
     /// What a Leave does, in one operation.
     func leave(approvedBy grant: SyncSignatureGrant) async throws -> SyncHead {
-        try await serialized { permit in
-            let head = try await self.saveHead(permit), named = SyncStatement.FinalHead(counter: head.counter, digest: head.digest)
-            try await self.append(permit, approvedBy: grant) { _ in SyncChainDraft(body: .leave(.leaveSync, finalHead: named)) }
+        try await serialized { (turn: borrowing Turn) in
+            let head = try await self.saveHead(turn), named = SyncStatement.FinalHead(counter: head.counter, digest: head.digest)
+            try await self.append(turn, approvedBy: grant) { _ in SyncChainDraft(body: .leave(.leaveSync, finalHead: named)) }
             return head
         }
     }

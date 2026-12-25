@@ -61,17 +61,17 @@ extension SyncCoordinator {
     /// it, the head of a member that has followed the append would freeze this Mac over its own statement. Returns why it
     /// could not: then the rows stay, and the read counts as incomplete. A statement that the server does not have leaves
     /// nothing to wait for.
-    func readAgain(_ permit: SyncPermit, admission: SyncDigest) async throws -> (any Error)? {
+    func readAgain(_ turn: borrowing Turn, admission: SyncDigest) async throws -> (any Error)? {
         guard let pass, pass.update.ended == nil else { return nil }
         let damaged = pass.damaged, names = Set(damaged.map(\.name) + [pass.unsettledAppend?.recordName.text].compactMap { $0 })
         guard !names.isEmpty else { return nil }
         let records: [SyncRecordName: SyncFetchedRecord]
         do {
-            records = try await fetch(names.sorted().compactMap(SyncRecordName.init(text:)), permit)
-            try permit.checked { try vault.replaceSyncStage(damaged, with: Array(records.values), binding: bindingID) }
+            records = try await fetch(names.sorted().compactMap(SyncRecordName.init(text:)), turn)
+            try turn.checked { try vault.replaceSyncStage(damaged, with: Array(records.values), binding: bindingID) }
         } catch { return error }
-        try follow(permit, admission: admission)
-        try dropOvertakenRotate(permit, answered: records)
+        try follow(turn, admission: admission)
+        try dropOvertakenRotate(turn, answered: records)
         return nil
     }
 }

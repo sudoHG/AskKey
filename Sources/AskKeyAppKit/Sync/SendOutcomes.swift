@@ -21,18 +21,18 @@ extension SyncCoordinator {
     /// Returns whether the cycle goes on. `epoch` is the one that the batch was sealed under, and `hasYielded` says that the
     /// call was cancelled for something that goes before it.
     func settle(_ outcomes: [SyncRecordName: SyncSendOutcome], of sent: [SyncSentRecord], under epoch: UInt32, hasYielded: Bool,
-                _ permit: SyncPermit) async throws -> Bool {
+                _ turn: borrowing Turn) async throws -> Bool {
         noteSend(outcomes)
         var goesOn = true, met: [(sent: SyncSentRecord, record: SyncFetchedRecord)] = []
         for record in sent {
             switch outcomes[record.name] ?? .failed(.other) {
-            case .saved(let fields): try confirm(record, fields, under: epoch, permit)
+            case .saved(let fields): try confirm(record, fields, under: epoch, turn)
             case .changedOnServer(let there): met.append((record, there))
             case .deleted: leave(record, .other)
             case .failed(let error):
                 switch error {
-                case .recordMissing: try createNext(record, permit)
-                case .tooLarge: try refuse(record, among: sent.count, permit)
+                case .recordMissing: try createNext(record, turn)
+                case .tooLarge: try refuse(record, among: sent.count, turn)
                 // Nothing goes any more, and the status says why.
                 case .quotaExceeded, .zoneMissing, .accountUnavailable, .notResponding, .stalePermit: goesOn = false
                 // The next turn finds the wait and ends the cycle until then.
@@ -43,7 +43,7 @@ extension SyncCoordinator {
             }
         }
         guard goesOn else { return false }
-        if !met.isEmpty { try await receive(met, permit) }
+        if !met.isEmpty { try await receive(met, turn) }
         return true
     }
 
@@ -62,29 +62,30 @@ extension SyncCoordinator {
         if isFull { sending.noteFullStorage() } else if isSaved { sending.noteSaved() }
     }
 
-    private func confirm(_ sent: SyncSentRecord, _ systemFields: Data, under epoch: UInt32, _ permit: SyncPermit) throws {
+    private func confirm(_ sent: SyncSentRecord, _ systemFields: Data, under epoch: UInt32, _ turn: borrowing Turn) throws {
         try store(sent) {
             switch sent {
             case .version(let send):
+                // Never inside `turn.checked` (`Turn.permit`).
                 try vault.confirmSyncVersion(itemID: send.itemID, digest: send.digest, wrapEpoch: epoch, systemFields: systemFields,
-                                             permit: permit)
+                                             permit: turn.permit)
                 sending.confirm(send)
             case .head(let head):
                 var settlement = SyncHeadSettlement()
                 settlement.read[head.memberAdmission] = (head, systemFields)
                 settlement.verified = [sent.name.text]
-                try permit.checked { try vault.settleSyncHeads(settlement, binding: bindingID) }
+                try turn.checked { try vault.settleSyncHeads(settlement, binding: bindingID) }
                 sending.confirmHead()
             }
         }
     }
 
     /// CloudKit no longer has the record that this one was to replace, so the next save creates it.
-    private func createNext(_ sent: SyncSentRecord, _ permit: SyncPermit) throws {
+    private func createNext(_ sent: SyncSentRecord, _ turn: borrowing Turn) throws {
         try store(sent) {
             switch sent {
             case .version(let send):
-                try permit.checked { try vault.forgetSyncServerRecord(itemID: send.itemID) }
+                try turn.checked { try vault.forgetSyncServerRecord(itemID: send.itemID) }
                 sending.meet(send)
             case .head: sending.meetHead(leaving: nil)
             }
@@ -92,12 +93,12 @@ extension SyncCoordinator {
     }
 
     /// CloudKit refused `count` records for their size: half as many go next. One that is refused alone never goes again.
-    private func refuse(_ sent: SyncSentRecord, among count: Int, _ permit: SyncPermit) throws {
+    private func refuse(_ sent: SyncSentRecord, among count: Int, _ turn: borrowing Turn) throws {
         sending.halve(count)
         guard count == 1 else { return }
         try store(sent) {
             switch sent {
-            case .version(let send): try permit.checked { try vault.refuseSyncVersion(itemID: send.itemID, digest: send.digest) }
+            case .version(let send): try turn.checked { try vault.refuseSyncVersion(itemID: send.itemID, digest: send.digest) }
             case .head: leave(sent, .tooLarge)
             }
         }
@@ -121,9 +122,9 @@ extension SyncCoordinator {
     /// name a member, an epoch or an original that this Mac does not know yet, and must not be set aside for it. Then a
     /// version whose record is held or set aside waits with it, and the next turn sees what became of the others: the
     /// version still dominates and replaces the record, or it is this Mac's side of a conflict and is built anew.
-    func receive(_ met: [(sent: SyncSentRecord, record: SyncFetchedRecord)], _ permit: SyncPermit) async throws {
-        try stage(met.map(\.record), permit)
-        try await read(permit)
+    func receive(_ met: [(sent: SyncSentRecord, record: SyncFetchedRecord)], _ turn: borrowing Turn) async throws {
+        try stage(met.map(\.record), turn)
+        try await read(turn)
         for (sent, record) in met {
             switch sent {
             case .head: sending.meetHead(leaving: record.systemFields)
@@ -132,7 +133,7 @@ extension SyncCoordinator {
                 sending.meet(send)
                 let digest = digest(of: record, named: send.name)
                 let wait: SyncSendWait = digest.map { .held(digest: $0.rawValue) } ?? .setAside(recordName: send.name.text)
-                _ = try permit.checked { try vault.waitSyncSend(itemID: send.itemID, digest: send.digest, on: wait) }
+                _ = try turn.checked { try vault.waitSyncSend(itemID: send.itemID, digest: send.digest, on: wait) }
             }
         }
     }

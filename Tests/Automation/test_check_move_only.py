@@ -101,6 +101,20 @@ class MoveOnlyTests(unittest.TestCase):
         self.assert_pass(result)
         self.assertIn("access-only=4", result.stdout)
 
+    def test_setter_access_change_passes_both_ways(self):
+        old = ["private var isSlow = false", "private(set) var pages = 1", "public private(set) var count = 1"]
+        new = ["private(set) var isSlow = false", "private var pages = 1", "public var count = 1"]
+        self.base({"Sources/A.swift": "\n".join(old) + "\n"})
+        self.write("Sources/A.swift", "\n".join(new) + "\n")
+        result = self.check()
+        self.assert_pass(result)
+        self.assertIn("access-only=3", result.stdout)
+        # The rest of the declaration still counts.
+        self.write("Sources/A.swift", "\n".join(new).replace("pages = 1", "pages = 2") + "\n")
+        result = self.check()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("missing=1, declaration headers=0, access-only=2, other=1", result.stdout)
+
     def test_standalone_access_modifier_change_passes(self):
         self.base({"Sources/A.swift": "private\nfunc run() {\nperform()\n}\n"})
         self.write("Sources/A.swift", "internal\nfunc run() {\nperform()\n}\n")

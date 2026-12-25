@@ -89,16 +89,16 @@ extension SyncCoordinator {
 
     /// Appends the Rotate that is due after a complete read, and applies what waited for it. A Mac that is still joining
     /// writes nothing.
-    func rotateIfDue(_ permit: SyncPermit) async throws {
+    func rotateIfDue(_ turn: borrowing Turn) async throws {
         guard let pass, !pass.needsNewerVersion, try vault.syncBinding()?.isMember == true, try owesRotate(pass) else { return }
         do {
             // Judged again on what the append reads first, which may bring another Leave with a wait of its own.
-            try await append(permit) { try self.owesRotate($0) ? $0.draft(for: .rotate, in: self.vault) : nil }
+            try await append(turn) { try self.owesRotate($0) ? $0.draft(for: .rotate, in: self.vault) : nil }
         } catch SyncCoordinatorError.changeNoLongerApplies, SyncCoordinatorError.needsNewerVersion {
             // What the append read first says so: another member's Rotate, say, or a head that shows more.
             return
         }
-        applyStaged(permit)
+        applyStaged(turn)
     }
 
     /// Whether a Rotate comes next and nothing speaks against it. While frozen this Mac waits: it may have been removed, and
