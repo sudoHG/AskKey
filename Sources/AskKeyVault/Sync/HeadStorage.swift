@@ -57,7 +57,11 @@ package struct SyncOwnHead: Sendable {
 /// versions wait for the Rotate or are held, which is the stricter state.
 extension Vault {
     package func settleSyncHeads(_ settlement: SyncHeadSettlement, binding: Data) throws {
-        try writeSync(binding) { tables, _ in
+        try writeSync(binding) { tables, binding in
+            if let own = binding.admission.flatMap(SyncDigest.init(rawValue:)), let read = settlement.read[own],
+               try tables.isUnknown(read.head, of: own) {
+                try tables.noteRestoredCopy(binding)
+            }
             for (member, read) in settlement.read {
                 try tables.updateHead(member) {
                     ($0.counter, $0.head, $0.systemFields) = (read.head.counter, read.head.bytes, read.systemFields)
@@ -254,6 +258,17 @@ extension SyncTables {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         try save(.heads, [member.rawValue], payload: encoder.encode(payload))
+    }
+
+    /// Whether this Mac's own `head` is later than every one that this database knows of, sent ones included. A row that does
+    /// not open says nothing.
+    fileprivate func isUnknown(_ head: SyncHead, of member: SyncDigest) throws -> Bool {
+        try ifReadable {
+            let row = try headPayload(member)
+            // One that was set aside counts one less.
+            let read = row?.counter.map { row?.head == nil ? $0 + 1 : $0 } ?? 0
+            return head.counter > max(read, row?.sent?.counter ?? 0)
+        } ?? false
     }
 
     /// Whether the head names another original for a branch than the item here has.

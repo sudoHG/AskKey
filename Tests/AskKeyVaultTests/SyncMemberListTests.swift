@@ -37,4 +37,37 @@ final class SyncMemberListTests: SyncConflictTestCase {
         XCTAssertEqual(try library.vault.syncMemberList(), list)
         XCTAssertNil(list.name(of: Macs.digest("unknown")))
     }
+
+    /// What a library's entries do not say of its chain goes with them, and nothing of another library's does.
+    func testAPassReplacesOnlyWhatItSaysOfItsOwnChain() throws {
+        let library = try makeLibrary(), one = Macs.id("a library"), two = Macs.id("b library")
+        let first = try entry("first", of: one, at: 0), other = try entry("other", of: two, at: 0)
+        func chain(_ tip: UInt32, _ change: UInt32? = nil, astray: Set<SyncDigest> = []) -> SyncMemberList.Chain {
+            .init(tip: tip, recoveryKeyChange: change.map { .init(statement: Macs.digest("change"), signer: first.admission, position: $0) },
+                  astray: astray)
+        }
+        func save(_ entries: [SyncMemberList.Entry], _ chain: SyncMemberList.Chain?, of id: SyncID) throws {
+            try library.store.writeSyncTables { try $0.saveMembers(entries, chain: chain, of: id) }
+        }
+        try save([first], chain(4, 3, astray: [Macs.digest("x"), Macs.digest("y")]), of: one)
+        try save([other], chain(0), of: two)
+        XCTAssertEqual(try library.vault.syncMemberList().chains,
+                       [one: chain(4, 3, astray: [Macs.digest("x"), Macs.digest("y")]), two: chain(0)])
+        try save([first], chain(5), of: one)
+        try save([], nil, of: two)
+        XCTAssertEqual(try library.vault.syncMemberList(), SyncMemberList([first, other], chains: [one: chain(5), two: chain(0)]))
+    }
+
+    /// A row from before this Mac kept anything of the chain still has its entries.
+    func testARowWithoutChainsStillReads() throws {
+        let library = try makeLibrary(), one = Macs.id("a library"), first = try entry("first", of: one, at: 0)
+        try library.store.writeSyncTables { tables in
+            try tables.saveMembers([first], chain: .init(tip: 4, recoveryKeyChange: nil, astray: []), of: one)
+            let row = try XCTUnwrap(tables.state(.members))
+            var plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: row, format: nil) as? [String: Any])
+            XCTAssertNotNil(plist.removeValue(forKey: "chains"))
+            try tables.setState(.members, PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0))
+        }
+        XCTAssertEqual(try library.vault.syncMemberList(), SyncMemberList([first]))
+    }
 }

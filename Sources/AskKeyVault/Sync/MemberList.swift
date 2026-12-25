@@ -29,17 +29,38 @@ package struct SyncMemberList: Equatable, Sendable {
         package var isOnPath: Bool
     }
 
+    /// What the entries do not say of a library's chain.
+    package struct Chain: Equatable, Sendable {
+        package struct RecoveryKeyChange: Equatable, Sendable {
+            package let statement: SyncDigest
+            package let signer: SyncDigest
+            package let position: UInt32
+        }
+
+        /// The position of its last statement.
+        package let tip: UInt32
+        /// The last one that set, replaced or removed the recovery key, or cleared it with a Remove. A Rotate clears the key of
+        /// a Mac that left, which nobody decided.
+        package let recoveryKeyChange: RecoveryKeyChange?
+        /// The members whose last head is on a branch that this Mac rejected.
+        package let astray: Set<SyncDigest>
+    }
+
     /// By library, and in each by the position of the admission.
     package private(set) var entries: [Entry]
+    package private(set) var chains: [SyncID: Chain]
 
-    package init(_ entries: [Entry] = []) { self.entries = entries.sorted(by: Self.precedes) }
+    package init(_ entries: [Entry] = [], chains: [SyncID: Chain] = [:]) {
+        (self.entries, self.chains) = (entries.sorted(by: Self.precedes), chains)
+    }
 
     /// What the Mac with this admission is called.
     package func name(of admission: SyncDigest) -> String? { entries.first { $0.admission == admission }?.name }
 
     /// Takes what a pass has read of `library`, which is all that this Mac knows of its chain. An entry that it did not read
     /// is on no path any more.
-    mutating func take(_ read: [Entry], of library: SyncID) {
+    mutating func take(_ read: [Entry], chain: Chain? = nil, of library: SyncID) {
+        if let chain { chains[library] = chain }
         var known = Dictionary(entries.map { ($0.admission, $0) }) { first, _ in first }
         for (admission, entry) in known where entry.library == library { known[admission]?.isOnPath = false }
         for entry in read { known[entry.admission] = entry }
@@ -83,6 +104,20 @@ extension SyncMemberList {
     }
 }
 
+extension SyncMemberList.Chain {
+    package init(_ chain: SyncChain, astray: Set<SyncDigest>) {
+        tip = chain.tip.position
+        recoveryKeyChange = chain.path.last { statement in
+            switch statement.body {
+            case .recovery: true
+            case .remove(_, _, _, _, let change): change != .keep
+            case .found, .add, .leave, .rotate: false
+            }
+        }.map { .init(statement: $0.digest, signer: $0.signer, position: $0.position) }
+        self.astray = astray
+    }
+}
+
 extension SyncTables {
     /// A row that does not open says nothing, so that it fails no list and no pass. The next pass writes it anew.
     func memberList() throws -> SyncMemberList {
@@ -90,11 +125,11 @@ extension SyncTables {
     }
 
     /// Merges what a pass has read of `library`; nothing changes without it.
-    func saveMembers(_ read: [SyncMemberList.Entry], of library: SyncID) throws {
+    func saveMembers(_ read: [SyncMemberList.Entry], chain: SyncMemberList.Chain? = nil, of library: SyncID) throws {
         guard !read.isEmpty else { return }
         let stored = try memberList()
         var list = stored
-        list.take(read, of: library)
+        list.take(read, chain: chain, of: library)
         if list != stored { try setState(.members, list.encoded()) }
     }
 }
@@ -119,12 +154,30 @@ private struct SyncMembersPayload: Codable {
         let isOnPath: Bool
     }
 
+    struct Chain: Codable {
+        struct RecoveryKeyChange: Codable {
+            let statement: Data
+            let signer: Data
+            let position: UInt32
+        }
+
+        let library: Data
+        let tip: UInt32
+        let recoveryKeyChange: RecoveryKeyChange?
+        let astray: [Data]
+    }
+
     let entries: [Entry]
+    let chains: [Chain]?
 }
 
 private extension SyncMemberList {
     init(encoded: Data) throws {
-        self.init(try PropertyListDecoder().decode(SyncMembersPayload.self, from: encoded).entries.map(Entry.init))
+        let stored = try PropertyListDecoder().decode(SyncMembersPayload.self, from: encoded)
+        self.init(try stored.entries.map(Entry.init), chains: Dictionary(try (stored.chains ?? []).map { chain in
+            guard let library = SyncID(rawValue: chain.library) else { throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue) }
+            return (library, try Chain(chain))
+        }) { first, _ in first })
     }
 
     func encoded() throws -> Data {
@@ -136,23 +189,36 @@ private extension SyncMemberList {
             return .init(library: entry.library.rawValue, admission: entry.admission.rawValue, device: entry.device.rawValue,
                          name: entry.name, admittedAt: entry.admittedAt, position: entry.position, signer: entry.signer?.rawValue,
                          departed: entry.departure != nil, removedBy: removedBy, isOnPath: entry.isOnPath)
+        }, chains: chains.sorted { $0.key < $1.key }.map { library, chain in
+            .init(library: library.rawValue, tip: chain.tip, recoveryKeyChange: chain.recoveryKeyChange.map {
+                .init(statement: $0.statement.rawValue, signer: $0.signer.rawValue, position: $0.position)
+            }, astray: chain.astray.sorted().map(\.rawValue))
         }))
+    }
+}
+
+private func digest(_ raw: Data) throws -> SyncDigest {
+    guard let digest = SyncDigest(rawValue: raw) else { throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue) }
+    return digest
+}
+
+private extension SyncMemberList.Chain {
+    init(_ stored: SyncMembersPayload.Chain) throws {
+        tip = stored.tip
+        recoveryKeyChange = try stored.recoveryKeyChange.map {
+            .init(statement: try digest($0.statement), signer: try digest($0.signer), position: $0.position)
+        }
+        astray = Set(try stored.astray.map(digest))
     }
 }
 
 private extension SyncMemberList.Entry {
     init(_ stored: SyncMembersPayload.Entry) throws {
-        func digest(_ raw: Data?) throws -> SyncDigest? {
-            try raw.map {
-                guard let digest = SyncDigest(rawValue: $0) else { throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue) }
-                return digest
-            }
-        }
-        guard let library = SyncID(rawValue: stored.library), let device = DeviceID(rawValue: stored.device),
-              let admission = try digest(stored.admission) else { throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue) }
-        (self.library, self.admission, self.device, name) = (library, admission, device, stored.name)
-        (admittedAt, position, signer) = (stored.admittedAt, stored.position, try digest(stored.signer))
-        departure = stored.departed ? try digest(stored.removedBy).map { .removed(by: $0) } ?? .left : nil
+        guard let library = SyncID(rawValue: stored.library), let device = DeviceID(rawValue: stored.device)
+        else { throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue) }
+        (self.library, admission, self.device, name) = (library, try digest(stored.admission), device, stored.name)
+        (admittedAt, position, signer) = (stored.admittedAt, stored.position, try stored.signer.map(digest))
+        departure = stored.departed ? try stored.removedBy.map { Departure.removed(by: try digest($0)) } ?? .left : nil
         isOnPath = stored.isOnPath
     }
 }

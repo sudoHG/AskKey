@@ -71,6 +71,13 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
     package internal(set) var freezeCapsRows: Bool?
     /// The statements the person chose at forks, each the child that this Mac's path continues on.
     package internal(set) var chosen: [Data]?
+    /// The statements whose notice the person dismissed (`MemberNotices.swift`).
+    package internal(set) var dismissed: [Data]?
+    /// The person dismissed that this binding has ended.
+    package internal(set) var isEndDismissed: Bool?
+    /// This Mac's database is an older copy: CloudKit had a head of this Mac's that nothing here knew of. The position of
+    /// the chain's tip at that time, until the person dismisses it.
+    package internal(set) var restoredAt: UInt32?
 
     package init(libraryID: SyncID) {
         self.libraryID = libraryID.rawValue

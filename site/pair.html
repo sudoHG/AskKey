@@ -3,9 +3,13 @@
 <head>
   <meta charset="utf-8">
   <script>
-    // The fragment carries the Mac's pairing payload (ADR 0013 → Pairing, #304).
-    // Before anything else, take it out of the address bar and this history
-    // entry. Nothing on this page reads it or sends it anywhere.
+    // The fragment carries a Mac's pairing payload, for an iPhone (ADR 0013 →
+    // Pairing, #304), or for another Mac in a sync link (credential-sync spec →
+    // Enrollment pairing), which an iPhone's camera opens here too. A sync link
+    // has 163 characters after the "#". Before anything else, take the length,
+    // and then take the fragment out of the address bar and this history entry.
+    // Nothing on this page reads anything else of it or sends it anywhere.
+    var isSyncLink = location.hash.length === 1 + 163;
     if (location.hash) history.replaceState(null, "", location.pathname);
   </script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -67,6 +71,9 @@
       <section data-variant="other" hidden>
         <h1>Ask Key's phone app is iPhone-only for now.</h1>
       </section>
+      <section data-variant="sync" hidden>
+        <h1>Paste this link into Ask Key on your other Mac.</h1>
+      </section>
     </div>
 
     <div lang="zh-Hans" data-lang="zh" hidden>
@@ -80,6 +87,9 @@
       </section>
       <section data-variant="other" hidden>
         <h1>请旨手机版目前只支持 iPhone。</h1>
+      </section>
+      <section data-variant="sync" hidden>
+        <h1>请在另一台 Mac 的请旨中粘贴此链接。</h1>
       </section>
     </div>
   </main>
@@ -96,10 +106,11 @@
       document.querySelectorAll("[data-lang]").forEach(function (block) {
         block.hidden = block.getAttribute("data-lang") !== (zh ? "zh" : "en");
       });
-      // One line each: a device that is not an iPhone is told the app is
-      // iPhone-only, WeChat on an iPhone to use the Camera, and an iPhone
-      // otherwise to install the app.
-      var shown = !iphone ? "other" : wechat ? "wechat" : "iphone";
+      // One line each: whoever opens a sync link is told where to paste it, on
+      // every device. With a phone's link, or none, a device that is not an
+      // iPhone is told the app is iPhone-only, WeChat on an iPhone to use the
+      // Camera, and an iPhone otherwise to install the app.
+      var shown = isSyncLink ? "sync" : !iphone ? "other" : wechat ? "wechat" : "iphone";
       document.querySelectorAll("[data-variant]").forEach(function (section) {
         section.hidden = section.getAttribute("data-variant") !== shown;
       });

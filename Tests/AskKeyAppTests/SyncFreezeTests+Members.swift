@@ -75,4 +75,28 @@ extension SyncFreezeTests {
             try await c.coordinator.refresh()
         }
     }
+
+    /// B goes on along the branch that C rejected. Its last head is then no earlier than the end of C's own chain, and still
+    /// not on it.
+    func testAMemberOnTheRejectedBranchIsNotUpdated() async throws {
+        let fork = try await forked(), (a, b, c) = (fork.a, fork.b, fork.c)
+        func isBehind(_ mac: Mac) throws -> Bool { try c.vault.syncMembers().notUpdated.contains(mac.admission) }
+        try await b.add(try mac("F"))
+        insert(try await b.head())
+        try await c.coordinator.refresh()
+        XCTAssertFalse(try isBehind(b), "it knows more than C, until C has chosen")
+        try await choose(fork.ofA, on: c, fetches: false)
+        XCTAssertTrue(try isBehind(b))
+        insert(try await a.head())
+        try await c.coordinator.refresh()
+        XCTAssertTrue(try isBehind(b))
+
+        // B chooses as C did, and its next head says so.
+        try await choose(fork.ofA, on: b)
+        try await c.coordinator.refresh()
+        try await b.coordinator.refresh()
+        insert(try await b.head())
+        try await c.coordinator.refresh()
+        XCTAssertFalse(try isBehind(b))
+    }
 }

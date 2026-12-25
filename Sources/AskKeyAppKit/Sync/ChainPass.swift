@@ -206,6 +206,8 @@ struct SyncChainPass: Sendable {
         unreadableHeads = Set(chain.state.members.map(\.digest)).intersection(rows.unreadableHeads).subtracting([admission])
             .subtracting(update.heads.keys)
         update.members = SyncMemberList.entries(of: chain, stored: stored.map(\.statement))
+        let claims = rows.heads.merging(update.heads) { $1 }.compactMapValues { $0.claim.flatMap { SyncDigest(rawValue: $0.digest) } }
+        update.chain = .init(chain, astray: Set(claims.filter { rejected.contains($0.value, on: chain) }.keys))
         update.chosen = child
         switch chain.state.admission(admission)?.departure?.cause {
         case .left: update.ended = .left
