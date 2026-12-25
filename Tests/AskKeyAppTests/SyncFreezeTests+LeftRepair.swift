@@ -56,6 +56,7 @@ extension SyncFreezeTests {
             try await startOver()
             let what = "B chose first: \(isOtherFirst)", macs = try await library("A", "B", "C"), d = try mac("D")
             let (a, b, c) = (macs[0], macs[1], macs[2]), ids = try zip(macs, names).map { try $0.create($1) }
+            let vault = a.vault, target = try b.admission
             try await assertSame(macs, shown, what)
             func epochs() throws -> [Int64] { try ids.map { try record(.item($0)).epoch } }
             func minuteLater(_ macs: [Mac]) async throws {
@@ -66,7 +67,7 @@ extension SyncFreezeTests {
             }
 
             server.withhold(from: "B")
-            try await a.remove(b.admission)
+            try await a.coordinator.append { try $0.draft(for: .remove(target, exposure: .lostOrOutOfControl, recoveryKey: .keep), in: vault) }
             try await minuteLater([a, c])
             XCTAssertEqual(try epochs(), [2, 2, 2], what)
             server.ignoresChangeTags = true
@@ -82,7 +83,7 @@ extension SyncFreezeTests {
                 if mac === b, isOtherFirst {
                     let head = try XCTUnwrap(b.keptHead(b.admission))
                     XCTAssertEqual(Set(head.versions.map(\.itemID)), Set(ids), what)
-                    XCTAssertEqual(try Set(b.setAside), Set(ids.map { SyncRecordName.item($0).text }), what)
+                    XCTAssertEqual(try Set(b.setAside.filter { $0.hasPrefix("i") }), Set(ids.map { SyncRecordName.item($0).text }), what)
                 }
             }
             XCTAssertEqual(logs[0].items, [], what)
