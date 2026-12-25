@@ -13,11 +13,9 @@ enum SyncRecoveryScreenStates {
 
     // MARK: The group
 
-    static let flows = Set(SyncGroupFlow.allCases)
-
     static func values(_ state: SyncServicesState, _ change: (inout SyncSettingsValues) -> Void = { _ in }) -> SyncSettingsValues {
         Base.values(state) {
-            $0.library = SyncLibraryValues(flows: flows)
+            $0.library = SyncLibraryValues()
             change(&$0)
         }
     }
@@ -26,14 +24,14 @@ enum SyncRecoveryScreenStates {
     static func member(_ status: SyncStatus = Base.status(), _ library: (inout SyncLibraryValues) -> Void = { _ in },
                        others change: (inout SyncSettingsValues) -> Void = { _ in }) -> SyncSettingsValues {
         Base.member(status) {
-            $0.library = SyncLibraryValues(flows: flows, recoveryKey: .set(SyncSetRecoveryKey(setter: Base.digest(1))))
+            $0.library = SyncLibraryValues(recoveryKey: .set(SyncSetRecoveryKey(setter: Base.digest(1))))
             library(&$0.library!)
             change(&$0)
         }
     }
 
     static func waiting(_ account: DeviceAccountStatus, _ question: SyncQuestion? = nil) -> SyncSettingsValues {
-        Base.waiting(account) { $0.library = SyncLibraryValues(flows: flows, question: question) }
+        Base.waiting(account) { $0.library = SyncLibraryValues(question: question) }
     }
 
     /// `subject` is the open question of a member.
@@ -62,46 +60,6 @@ enum SyncRecoveryScreenStates {
         inNoLibrary() + withoutSync() + recoveryKeys() + waysOut() + [
             ("everything at once", everything(names: [studio, air, mini])),
             ("everything, names of 64 characters", everything(names: [longName, longName, longName])),
-        ] + connected()
-    }
-
-    /// The group with only the buttons that the model has connected.
-    private static func connected() -> [(name: String, values: SyncSettingsValues)] {
-        let flows: Set<SyncGroupFlow> = [.restore, .eraseLocalData, .remove, .recoveryKey, .leave, .startOver, .deleteLibrary]
-        func only(_ values: SyncSettingsValues) -> SyncSettingsValues {
-            var values = values
-            values.library?.flows = flows
-            return values
-        }
-        func set(_ isSaved: Bool) -> SyncSettingsValues {
-            only(member { $0.recoveryKey = .set(.init(setter: Base.digest(0), isSaved: isSaved)) })
-        }
-        return [
-            ("connected, no library", only(values(.noLibrary))),
-            ("connected, removed by a Mac", only(values(.ended(.removed)) {
-                ($0.admissions, $0.ownAdmission) = (Base.removed(Base.admissions([studio, air]), 1, by: 0), Base.digest(1))
-            })),
-            ("connected, no key", only(member { $0.recoveryKey = .notSet })),
-            ("connected, no key, offered", only(member { ($0.recoveryKey, $0.offersRecoveryKey) = (.notSet, true) })),
-            ("connected, key", set(true)),
-            ("connected, key, not saved", set(false)),
-            ("connected, remove the key", only(asking(.removeRecoveryKey))),
-            ("connected, remove the key, no connection", only(asking(.removeRecoveryKey, failure: .refused(.device(.iCloudUnavailable))))),
-            ("connected, library gone", only(member(gone))),
-            ("connected, library gone, Leave", only(asking(.leave(.asked), status: gone))),
-            ("connected, a Mac is being removed", only(member { $0.removals = [Base.digest(2): .running] })),
-            ("connected, a Remove that failed", only(member { $0.removals = [Base.digest(1): .failed(.refused(.device(.iCloudUnavailable)))] })),
-            ("connected, Leave", only(asking(.leave(.asked)))),
-            ("connected, Leave, 1 not sent", only(asking(.leave(.unsent(["Deploy Key"], count: 1))))),
-            ("connected, Leave, on this Mac only", only(asking(.leave(.asked), status: Base.status { $0.isOverQuota = true }))),
-            ("connected, leaving", only(asking(.leave(.asked), isRunning: true))),
-            ("connected, Leave failed", only(asking(.leave(.failed), failure: .refused(.device(.iCloudUnavailable))))),
-            ("connected, ending here", only(asking(.leave(.failed), isRunning: true, failure: .refused(.device(.iCloudUnavailable))))),
-            ("connected, a Mac left", only(member { $0.departures = [departure(3, "iMac")] })),
-            ("connected, a Mac left, answer failed", only(asking(.departure(Base.digest(3), .replacedOrReset), failure: .other) {
-                $0.departures = [departure(3, "iMac")]
-            })),
-            ("connected, another account", only(waiting(.accountChanged))),
         ]
     }
 
@@ -220,7 +178,7 @@ enum SyncRecoveryScreenStates {
         var values = Base.group().first { $0.name == "every notice at once" }!.values
         values.admissions = Base.admissions(names)
         values.library = SyncLibraryValues(
-            flows: flows, recoveryKey: .set(SyncSetRecoveryKey(setter: Base.digest(1), isInICloud: false)),
+            recoveryKey: .set(SyncSetRecoveryKey(setter: Base.digest(1), isInICloud: false)),
             removals: [Base.digest(1): .failed(.stopped(.iCloud)), Base.digest(2): .running],
             departures: [departure(3, "iMac"), departure(4, "Mac Pro")], oldLibrary: names,
             question: SyncQuestion(subject: .leave(.failed), failure: .stopped(.iCloud)))

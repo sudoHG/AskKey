@@ -61,8 +61,6 @@ struct SyncLibraryPresentation {
         (self.values, self.library, self.status) = (values, library, status)
     }
 
-    private func has(_ flow: SyncGroupFlow) -> Bool { library.flows.contains(flow) }
-
     // MARK: Which buttons are on
 
     private var attention: SyncSettingsPresentation.Attention? { status.flatMap(SyncSettingsPresentation.attention) }
@@ -122,18 +120,18 @@ struct SyncLibraryPresentation {
     // MARK: In no library
 
     func erase() -> [SyncGroupButton] {
-        !has(.eraseLocalData) ? [] : [SyncGroupButton(title: "Erase Local Data…", "erase", .eraseLocalData, .irreversible)]
+        [SyncGroupButton(title: "Erase Local Data…", "erase", .eraseLocalData, .irreversible)]
     }
 
     func restore(isEnabled: Bool) -> [SyncGroupButton] {
-        !has(.restore) ? [] : [SyncGroupButton(title: "Restore from iCloud…", "restore", .restore, isEnabled: isEnabled)]
+        [SyncGroupButton(title: "Restore from iCloud…", "restore", .restore, isEnabled: isEnabled)]
     }
 
     // MARK: The library is gone
 
     /// Takes the place of the status and of **Add a Mac to Sync…**; nil while the library is there.
     func startOver(below lines: [Line]) -> [Row]? {
-        guard isGone, has(.startOver) else { return nil }
+        guard isGone else { return nil }
         let button = SyncGroupButton(title: "Start Over…", "start-over", .startOver, isEnabled: !values.isActing)
         let sentence = appLocalized("This starts a new synced library from this Mac. Your other Macs have to join again.")
         return [.libraryGone(lines, startOver: button)]
@@ -145,7 +143,7 @@ struct SyncLibraryPresentation {
     func removal(of admission: SyncDigest) -> SyncMemberRemoval? {
         guard let own = values.ownAdmission, admission != own else { return nil }
         if library.removals[admission] == .running { return .running }
-        return !has(.remove) ? nil : .button(SyncGroupButton(title: "Remove…", "remove", .remove(admission), .irreversible, isEnabled: canRemove))
+        return .button(SyncGroupButton(title: "Remove…", "remove", .remove(admission), .irreversible, isEnabled: canRemove))
     }
 
     func failure(of admission: SyncDigest) -> Line? {
@@ -183,7 +181,6 @@ struct SyncLibraryPresentation {
     // MARK: The recovery key
 
     func recoveryKey() -> [Row] {
-        guard has(.recoveryKey) else { return [] }
         switch library.recoveryKey {
         case .unknown:
             return []
@@ -218,15 +215,14 @@ struct SyncLibraryPresentation {
         let delete = SyncGroupButton(title: "Delete Synced Library from iCloud…", "delete-library", .deleteLibrary, .irreversible,
                                      isEnabled: canDelete)
         let sentence = appLocalized("Delete the synced library from iCloud? Every Mac keeps its own credentials.")
-        let buttons = (has(.deleteLibrary) ? [delete] : []) + (has(.leave) ? [leaveButton] : [])
-        return (buttons.isEmpty ? [] : [.library(buttons)])
+        return [.library([delete, leaveButton])]
             + question(.deleteLibrary, [sentence], title: "Delete", isEnabled: canDelete) + leaveQuestion()
     }
 
     /// **Leave Sync…** alone, where nothing syncs: if that lasts, and while its question is open.
     func leave() -> [Row] {
         let question = leaveQuestion()
-        guard has(.leave), leavesHereOnly || !question.isEmpty else { return [] }
+        guard leavesHereOnly || !question.isEmpty else { return [] }
         return [.library([leaveButton])] + question
     }
 

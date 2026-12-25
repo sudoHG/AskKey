@@ -5,8 +5,6 @@ import Foundation
 /// What the group in Settings is drawn from for the recovery key and for the ways out of a library: removing a Mac, leaving,
 /// deleting the library, starting over and restoring (credential-sync spec → Mac App and copy).
 struct SyncLibraryValues: Equatable {
-    /// The buttons of the others are not drawn.
-    var flows: Set<SyncGroupFlow> = []
     var recoveryKey = SyncCurrentRecoveryKey.unknown
     /// The founding has left the offer to create one (`offersRecoveryKey`).
     var offersRecoveryKey = false
@@ -19,11 +17,6 @@ struct SyncLibraryValues: Equatable {
     /// How many changes that nobody has decided a Start Over ends (`syncDecisionsEnding()`).
     var undecidedCount = 0
     var question: SyncQuestion?
-}
-
-/// What the buttons of the group begin, as far as it is connected.
-enum SyncGroupFlow: CaseIterable {
-    case restore, eraseLocalData, remove, recoveryKey, startOver, deleteLibrary, leave
 }
 
 enum SyncCurrentRecoveryKey: Equatable {

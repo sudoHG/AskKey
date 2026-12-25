@@ -76,34 +76,6 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
         }
     }
 
-    /// The flows are connected one after the other, and no button stands there that does nothing.
-    func testOnlyWhatHasAFlowIsDrawn() {
-        let flows: [(SyncGroupFlow, Set<String>)] = [
-            (.restore, ["restore"]), (.eraseLocalData, ["erase"]), (.remove, ["remove"]),
-            (.recoveryKey, ["create-key", "decline-key", "replace-key", "remove-key"]), (.startOver, ["start-over"]),
-            (.deleteLibrary, ["delete-library"]), (.leave, ["leave"]),
-        ]
-        XCTAssertEqual(flows.map(\.0), SyncGroupFlow.allCases)
-        func shown(_ flows: Set<SyncGroupFlow>) -> Set<String> {
-            Set(States.group().flatMap { _, values -> [String] in
-                var values = values
-                guard var library = values.library else { return [] }
-                // What this Mac is told, and the open question, stand there because of their own values.
-                (library.flows, library.departures, library.oldLibrary, library.question) = (flows, [], nil, nil)
-                values.library = library
-                return buttons(values).map(\.identifier)
-            })
-        }
-        XCTAssertEqual(shown([]), [])
-        for (flow, identifiers) in flows { XCTAssertEqual(shown([flow]), identifiers) }
-        // Without them the group stands as before.
-        var gone = States.member(States.gone)
-        gone.library?.flows = []
-        XCTAssertEqual(canAdd(gone), false)
-        XCTAssertNil(recoveryKey(gone))
-        XCTAssertFalse(rows(gone).contains { if case .library = $0 { true } else { false } })
-    }
-
     func testRestoreStandsBesideTheTwoWaysIntoALibraryAndIsOnWithThem() {
         for (availability, isEnabled) in [(DeviceServicesAvailability.ready, true), (.loading, true), (.identityUnusable, false)] {
             let values = States.values(.noLibrary) { $0.availability = availability }

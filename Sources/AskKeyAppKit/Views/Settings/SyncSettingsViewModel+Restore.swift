@@ -169,7 +169,9 @@ extension SyncSettingsViewModel {
         sheet.exportFailure = nil
         Task {
             await sheet.flow.restore()
-            // Also without the sheet: as long as the last count says that nothing is here, the first-run page comes back.
+            // Also without the sheet: as long as the last count says that nothing is here, the first-run page comes back. A window
+            // that outlives the vault's session would say why it can't read the rest, so it locks first.
+            _ = hasSession()
             window?.refreshCredentialSummary()
             guard sheet.flow.phase == .restored else { return }
             // Only the membership has brought the offer.

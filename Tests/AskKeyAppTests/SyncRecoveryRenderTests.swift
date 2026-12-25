@@ -186,7 +186,7 @@ final class SyncRecoveryRenderTests: AppLanguageExperienceTestSupport {
 
     /// Without such a button the status is as tall as ever, however few rows there are (#499).
     func testTheStatusIsNoTallerAboveTheMembers() {
-        for library in [nil, SyncLibraryValues(flows: States.flows)] {
+        for library in [nil, SyncLibraryValues()] {
             let heights = (1...4).map { count in
                 let values = Base.waiting(.temporarilyUnavailable) {
                     $0.library = library

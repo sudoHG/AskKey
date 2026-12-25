@@ -52,12 +52,11 @@ extension SyncSettingsViewModel {
 
     // MARK: Values
 
-    /// What the group shows beside the members. Whatever has no flow yet is not among the flows, and no button is drawn for it.
+    /// What the group shows beside the members.
     var libraryValues: SyncLibraryValues {
-        let connected: Set<SyncGroupFlow> = [.restore, .eraseLocalData, .remove, .leave, .startOver, .deleteLibrary]
-        return SyncLibraryValues(flows: flows == nil ? connected : connected.union([.recoveryKey]), recoveryKey: currentRecoveryKey,
-                                 offersRecoveryKey: offersRecoveryKey, removals: removals, departures: departures,
-                                 undecidedCount: undecidedCount, oldLibrary: oldLibrary, question: question ?? oldLibraryQuestion)
+        SyncLibraryValues(recoveryKey: currentRecoveryKey, offersRecoveryKey: offersRecoveryKey, removals: removals,
+                          departures: departures, oldLibrary: oldLibrary, undecidedCount: undecidedCount,
+                          question: question ?? oldLibraryQuestion)
     }
 
     /// The one that the last status has. After a statement that is a moment old.
