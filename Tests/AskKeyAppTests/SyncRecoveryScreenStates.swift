@@ -13,9 +13,11 @@ enum SyncRecoveryScreenStates {
 
     // MARK: The group
 
+    static let flows = Set(SyncGroupFlow.allCases)
+
     static func values(_ state: SyncServicesState, _ change: (inout SyncSettingsValues) -> Void = { _ in }) -> SyncSettingsValues {
         Base.values(state) {
-            $0.library = SyncLibraryValues()
+            $0.library = SyncLibraryValues(flows: flows)
             change(&$0)
         }
     }
@@ -24,14 +26,14 @@ enum SyncRecoveryScreenStates {
     static func member(_ status: SyncStatus = Base.status(), _ library: (inout SyncLibraryValues) -> Void = { _ in },
                        others change: (inout SyncSettingsValues) -> Void = { _ in }) -> SyncSettingsValues {
         Base.member(status) {
-            $0.library = SyncLibraryValues(recoveryKey: .set(SyncSetRecoveryKey(setter: Base.digest(1))))
+            $0.library = SyncLibraryValues(flows: flows, recoveryKey: .set(SyncSetRecoveryKey(setter: Base.digest(1))))
             library(&$0.library!)
             change(&$0)
         }
     }
 
     static func waiting(_ account: DeviceAccountStatus, _ question: SyncQuestion? = nil) -> SyncSettingsValues {
-        Base.waiting(account) { $0.library = SyncLibraryValues(question: question) }
+        Base.waiting(account) { $0.library = SyncLibraryValues(flows: flows, question: question) }
     }
 
     /// `subject` is the open question of a member.
@@ -92,7 +94,11 @@ enum SyncRecoveryScreenStates {
             ("another account", waiting(.accountChanged)),
             ("another account, Leave", waiting(.accountChanged, .init(subject: .leave(.asked)))),
             ("another account, leaving", waiting(.accountChanged, .init(subject: .leave(.asked), isRunning: true))),
+            ("another account, not left", waiting(.accountChanged, .init(subject: .leave(.failed), failure: .other))),
             ("no account", waiting(.noAccount)),
+            ("restricted", waiting(.restricted)),
+            ("Leave, iCloud not available", waiting(.temporarilyUnavailable, .init(subject: .leave(.unsent(["Deploy Key"], count: 1))))),
+            ("Leave failed, no status", asking(.leave(.failed), failure: .stopped(.iCloud), others: { $0.state = .running(nil) })),
             ("unreadable", values(.unreadable)),
             ("unreadable, Leave", values(.unreadable) { $0.library?.question = .init(subject: .leave(.asked)) }),
         ]
@@ -151,6 +157,7 @@ enum SyncRecoveryScreenStates {
             ("not responding", member(Base.status { $0.fetchFailure = .notResponding })),
             ("frozen by a fork", member(Base.status { $0.freeze = .fork })),
             ("frozen, another history", member(Base.status { $0.freeze = .differs })),
+            ("an Add has begun", member(others: { $0.begun = SyncBegun(step: .adding(mac: "iMac")) })),
             ("this Mac alone", member(others: onlyThisMac)),
             ("eight members", member(others: {
                 $0.admissions = Base.admissions([studio, air, mini, "iMac", "Mac Pro", "Office Mac", "Travel Mac", "Test Mac"])
@@ -163,7 +170,7 @@ enum SyncRecoveryScreenStates {
         var values = Base.group().first { $0.name == "every notice at once" }!.values
         values.admissions = Base.admissions(names)
         values.library = SyncLibraryValues(
-            recoveryKey: .set(SyncSetRecoveryKey(setter: Base.digest(1), isInICloud: false)),
+            flows: flows, recoveryKey: .set(SyncSetRecoveryKey(setter: Base.digest(1), isInICloud: false)),
             removals: [Base.digest(1): .failed(.stopped(.iCloud)), Base.digest(2): .running],
             departures: [departure(3, "iMac"), departure(4, "Mac Pro")], oldLibrary: names,
             question: SyncQuestion(subject: .leave(.failed), failure: .stopped(.iCloud)))
@@ -174,7 +181,7 @@ enum SyncRecoveryScreenStates {
 
     static func remove(_ stage: SyncRemoveValues.Stage = .confirming, _ mac: String = air,
                        _ change: (inout SyncRemoveValues) -> Void = { _ in }) -> SyncRemoveValues {
-        var values = SyncRemoveValues(mac: mac, stage: stage)
+        var values = SyncRemoveValues(mac: mac, stage: stage, canReplaceKey: true)
         change(&values)
         return values
     }
@@ -186,11 +193,13 @@ enum SyncRecoveryScreenStates {
         let sixMacs = ["Mac Pro", "Office Mac", "Travel Mac", "Test Mac", "iMac", longName]
         return [
             ("lost or not", remove(.asking), ""),
+            ("lost or not, can't begin", remove(.asking) { $0.failure = .stopped(.needsNewerVersion) }, ""),
             ("confirm", remove(), ""),
             ("confirm, its key", remove { $0.recoveryKey = .setByThatMac }, ""),
             ("confirm, keep the key", choosing(.keep), ""),
             ("confirm, clear the key", choosing(.clear), ""),
             ("confirm, replace the key", choosing(.replace), ""),
+            ("confirm, no replacement", remove { ($0.recoveryKey, $0.canReplaceKey) = (.setByAnother, false) }, ""),
             ("one Mac stays, no key", remove { $0.leavesOneMember = true }, ""),
             ("one Mac stays, its key", remove { ($0.recoveryKey, $0.leavesOneMember) = (.setByThatMac, true) }, ""),
             ("one Mac stays, keep the key", choosing(.keep, leavesOne: true), ""),

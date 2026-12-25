@@ -28,9 +28,8 @@ struct SyncRemoveSheet: View {
             if let sentence = removal.clearedKey { self.sentence(sentence) }
             if let choice = removal.choice {
                 CredentialFormField(appLocalized("Recovery key")) {
-                    FrozenSegmentedControl(options: [
-                        (.keep, appLocalized("Keep")), (.clear, appLocalized("Clear")), (.replace, appLocalized("Replace…")),
-                    ], selection: Binding { choice } set: { actions.choose($0) })
+                    FrozenSegmentedControl(options: removal.choices.map { ($0, title(of: $0)) },
+                                           selection: Binding { choice } set: { actions.choose($0) })
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("sync-key-choice")
@@ -41,6 +40,14 @@ struct SyncRemoveSheet: View {
                     .opacity(removal.withoutKey == .stands ? 1 : 0)
                     .accessibilityHidden(removal.withoutKey != .stands)
             }
+        }
+    }
+
+    private func title(of choice: SyncRecoveryKeyChoice) -> String {
+        switch choice {
+        case .keep: appLocalized("Keep")
+        case .clear: appLocalized("Clear")
+        case .replace: appLocalized("Replace…")
         }
     }
 

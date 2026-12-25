@@ -64,6 +64,8 @@ struct SyncRemoveValues: Equatable {
     var recoveryKey = RecoveryKey.none
     /// What becomes of a key that another Mac has set.
     var choice = SyncRecoveryKeyChoice.keep
+    /// **Replace…** has a flow. Otherwise it is not drawn.
+    var canReplaceKey = false
     /// This Mac will be the only one.
     var leavesOneMember = false
     var isAuthenticating = false

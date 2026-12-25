@@ -76,6 +76,34 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
         }
     }
 
+    /// The flows are connected one after the other, and no button stands there that does nothing.
+    func testOnlyWhatHasAFlowIsDrawn() {
+        let flows: [(SyncGroupFlow, Set<String>)] = [
+            (.restore, ["restore"]), (.eraseLocalData, ["erase"]), (.remove, ["remove"]),
+            (.recoveryKey, ["create-key", "decline-key", "replace-key", "remove-key"]), (.startOver, ["start-over"]),
+            (.deleteLibrary, ["delete-library"]), (.leave, ["leave"]),
+        ]
+        XCTAssertEqual(flows.map(\.0), SyncGroupFlow.allCases)
+        func shown(_ flows: Set<SyncGroupFlow>) -> Set<String> {
+            Set(States.group().flatMap { _, values -> [String] in
+                var values = values
+                guard var library = values.library else { return [] }
+                // What this Mac is told, and the open question, stand there because of their own values.
+                (library.flows, library.departures, library.oldLibrary, library.question) = (flows, [], nil, nil)
+                values.library = library
+                return buttons(values).map(\.identifier)
+            })
+        }
+        XCTAssertEqual(shown([]), [])
+        for (flow, identifiers) in flows { XCTAssertEqual(shown([flow]), identifiers) }
+        // Without them the group stands as before.
+        var gone = States.member(States.gone)
+        gone.library?.flows = []
+        XCTAssertEqual(canAdd(gone), false)
+        XCTAssertNil(recoveryKey(gone))
+        XCTAssertFalse(rows(gone).contains { if case .library = $0 { true } else { false } })
+    }
+
     func testRestoreStandsBesideTheTwoWaysIntoALibraryAndIsOnWithThem() {
         for (availability, isEnabled) in [(DeviceServicesAvailability.ready, true), (.loading, true), (.identityUnusable, false)] {
             let values = States.values(.noLibrary) { $0.availability = availability }
@@ -113,13 +141,13 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
 
     func testWhereNothingSyncsOnlyLeaveIsThere() {
         let leave = Row.library([SyncGroupButton(title: "Leave Sync…", "leave", .leave)])
-        for account in [DeviceAccountStatus.accountChanged, .noAccount] {
+        for account in [DeviceAccountStatus.accountChanged, .noAccount, .restricted] {
             XCTAssertEqual(rows(States.waiting(account)).last, leave)
             XCTAssertEqual(buttons(States.waiting(account)).count, 1)
         }
         XCTAssertEqual(Array(rows(States.values(.unreadable)).dropFirst()), [leave])
-        // A restriction and a check of the account pass, and so does the time before a status was read.
-        for account in [DeviceAccountStatus.restricted, .temporarilyUnavailable, .unknown, .available] {
+        // A check of the account passes, and so does the time before a status was read.
+        for account in [DeviceAccountStatus.temporarilyUnavailable, .unknown, .available] {
             XCTAssertEqual(buttons(States.waiting(account)), [])
         }
         for state in [SyncServicesState.running(nil), .storageUnavailable, .undetermined, .unfinished] {
@@ -272,7 +300,7 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
         let subjects: [(SyncQuestion.Subject, String, SyncStatus)] = [
             (.startOver, "confirm-question", States.gone), (.removeRecoveryKey, "confirm-question", Base.status()),
             (.deleteLibrary, "confirm-question", Base.status()), (.leave(.asked), "confirm-question", Base.status()),
-            (.leave(.failed), "leave-here-only", Base.status()),
+            (.leave(.failed), "leave-here-only", Base.status()), (.leave(.failed), "leave-here-only", States.gone),
             (.leave(.unsent(["NAS"], count: 1)), "leave-anyway", Base.status()),
             (.departure(Base.digest(3), .lostOrOutOfControl), "lost", Base.status()),
             (.departure(Base.digest(3), .replacedOrReset), "replaced", Base.status()), (.oldLibrary, "delete-old", Base.status()),
@@ -284,24 +312,92 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
                 }
             }
             let running = buttons(values(isRunning: true)), open = buttons(values(isRunning: false))
-            XCTAssertEqual(running.filter(\.isEnabled), [], "\(subject)")
+            // A Leave and the removal of the key can be called off while they run.
+            let canCallOff = switch subject {
+            case .leave, .removeRecoveryKey: true
+            default: false
+            }
+            XCTAssertEqual(running.filter(\.isEnabled).map(\.identifier), canCallOff ? ["cancel-question"] : [], "\(subject)")
             XCTAssertEqual(running.filter(\.hasSpinner).map(\.identifier), [clicked], "\(subject)")
             XCTAssertNotEqual(canAdd(values(isRunning: true)), true)
-            guard case .leave(.unsent) = subject else {
-                XCTAssertGreaterThan(open.filter(\.isEnabled).count, 2, "\(subject)")
-                XCTAssertFalse(open.contains(where: \.hasSpinner))
-                XCTAssertEqual(canAdd(values(isRunning: false)), status == States.gone ? nil : true, "a question alone stops nothing")
-                continue
+            // Whatever this Mac says next would send such a Leave first, so only its own answers are on.
+            let answers: [String]? = switch subject {
+            case .leave(.unsent): ["cancel-question", "leave-anyway"]
+            case .leave(.failed): ["cancel-question"] + (status == States.gone ? [] : ["try-again"]) + ["leave-here-only"]
+            default: nil
             }
-            // This Mac still sends: only its own answers are on, and the spinner says that it waits.
-            XCTAssertEqual(open.filter(\.isEnabled).map(\.identifier), ["cancel-question", "leave-anyway"])
-            XCTAssertEqual(open.filter(\.hasSpinner).map(\.identifier), ["cancel-question"])
-            XCTAssertEqual(canAdd(values(isRunning: false)), false)
+            if let answers {
+                XCTAssertEqual(open.filter(\.isEnabled).map(\.identifier), answers)
+                XCTAssertNotEqual(canAdd(values(isRunning: false)), true)
+            } else {
+                XCTAssertGreaterThan(open.filter(\.isEnabled).count, 2, "\(subject)")
+                XCTAssertEqual(canAdd(values(isRunning: false)), status == States.gone ? nil : true, "a question alone stops nothing")
+            }
+            // The spinner says that this Mac still sends.
+            let waits = if case .leave(.unsent) = subject { true } else { false }
+            XCTAssertEqual(open.filter(\.hasSpinner).map(\.identifier), waits ? ["cancel-question"] : [])
         }
         // Without a status, a Leave runs in the same way.
         let leaving = buttons(States.waiting(.noAccount, .init(subject: .leave(.asked), isRunning: true)))
-        XCTAssertEqual(leaving.map(\.isEnabled), [false, false, false])
+        XCTAssertEqual(leaving.map(\.isEnabled), [false, true, false])
         XCTAssertEqual(leaving.filter(\.hasSpinner).map(\.identifier), ["confirm-question"])
+    }
+
+    /// Its flow goes on while iCloud is checked or a status is read, so its question neither goes nor comes back.
+    func testTheQuestionOfALeaveStandsWhateverTheMemberWaitsFor() {
+        let waits: [SyncServicesState] = [.running(nil)]
+            + [DeviceAccountStatus.temporarilyUnavailable, .unknown, .available].map(SyncServicesState.waiting)
+        for state in waits {
+            func shown(_ step: SyncLeaveStep) -> [SyncGroupButton] {
+                let values = States.asking(.leave(step), others: { $0.state = state })
+                XCTAssertEqual(questions(values).map(\.text), questions(States.asking(.leave(step))).map(\.text), "\(state)")
+                return buttons(values)
+            }
+            // Whether a Leave gets through is not known now.
+            XCTAssertEqual(shown(.asked).filter(\.isEnabled).map(\.identifier), ["cancel-question"])
+            XCTAssertEqual(shown(.asked).map(\.identifier), ["leave", "cancel-question", "confirm-question"])
+            XCTAssertEqual(shown(.unsent(["NAS"], count: 1)).filter(\.isEnabled).map(\.identifier), ["cancel-question", "leave-anyway"])
+            XCTAssertEqual(shown(.failed).filter(\.isEnabled).map(\.identifier), ["cancel-question", "leave-here-only"])
+            XCTAssertEqual(buttons(States.asking(.deleteLibrary, others: { $0.state = state })), [], "only a Leave goes on there")
+        }
+        for state in [SyncServicesState.noLibrary, .ended(.left), .undetermined] {
+            XCTAssertTrue(questions(States.asking(.leave(.asked), others: { $0.state = state })).isEmpty, "it is no member")
+        }
+    }
+
+    /// An Add that has begun may still arrive.
+    func testAnUnfinishedAddTurnsOffWhatWouldCutItOff() {
+        let begun = SyncBegun(step: .adding(mac: "iMac"))
+        func on(_ status: SyncStatus = Base.status(), _ subject: SyncQuestion.Subject? = nil) -> [String] {
+            let values = States.member(status, { $0.question = subject.map { SyncQuestion(subject: $0) } }, others: { $0.begun = begun })
+            return buttons(values).filter(\.isEnabled).map(\.identifier)
+        }
+        XCTAssertEqual(on(), ["remove", "remove", "replace-key", "remove-key"])
+        for subject in [SyncQuestion.Subject.deleteLibrary, .leave(.asked)] {
+            XCTAssertFalse(on(Base.status(), subject).contains("confirm-question"), "\(subject)")
+        }
+        // Where sync cannot go on, neither can the Add, and nothing else is a way out.
+        for change in [{ $0.fetchFailure = .zoneMissing }, { $0.isOverQuota = true }] as [(inout SyncStatus) -> Void] {
+            XCTAssertTrue(on(Base.status(change)).contains("leave"))
+            XCTAssertFalse(on(Base.status(change)).contains("delete-library"))
+        }
+        for state in [SyncServicesState.unreadable, .waiting(.accountChanged)] {
+            let values = States.member(others: { ($0.state, $0.begun) = (state, begun) })
+            XCTAssertEqual(button("leave", values)?.isEnabled, true, "\(state)")
+        }
+    }
+
+    /// A statement that this Mac appended now would send the stored Leave first.
+    func testAnUnfinishedAddWaitsForALeaveThatDidNotGetThrough() {
+        func canContinue(_ subject: SyncQuestion.Subject, isRunning: Bool = false) -> Bool? {
+            rows(States.asking(subject, isRunning: isRunning, others: { $0.begun = SyncBegun(step: .adding(mac: "iMac")) }))
+                .compactMap { if case .begun(_, _, .continueAdd(let isEnabled)) = $0 { isEnabled } else { nil } }.first
+        }
+        XCTAssertEqual(canContinue(.leave(.asked)), true)
+        XCTAssertEqual(canContinue(.leave(.asked), isRunning: true), false)
+        XCTAssertEqual(canContinue(.leave(.failed)), false)
+        XCTAssertEqual(canContinue(.leave(.unsent([], count: 1))), false)
+        XCTAssertEqual(canContinue(.removeRecoveryKey, isRunning: true), false)
     }
 
     /// What turns the button off turns the answer off that it has opened, and never **Cancel**.
@@ -375,7 +471,7 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
             XCTAssertEqual(text(Base.status(change), setter: nil, others: 0), [leaving], "no other Mac has an entry to remove")
         }
         XCTAssertEqual(text(States.gone, setter: nil, others: 1), [leaving], "the entries are gone with the library")
-        for account in [DeviceAccountStatus.accountChanged, .noAccount] {
+        for account in [DeviceAccountStatus.accountChanged, .noAccount, .restricted] {
             XCTAssertEqual(questions(States.waiting(account, .init(subject: .leave(.asked))))[0].text, [leaving, oldEntry])
         }
         // Its members are not known.
@@ -408,6 +504,10 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
         XCTAssertEqual(failed.buttons.map(\.action), [.cancel, .confirm, .leaveHereOnly])
         XCTAssertEqual(failed.buttons.map(\.role), [.plain, .plain, .danger])
         XCTAssertEqual(question(.other, States.onlyThisMac).text, [leaving, "That didn't work. Try again."])
+        // Where sync cannot go on, trying again would send nothing either.
+        let hereOnly = [States.waiting(.accountChanged, .init(subject: .leave(.failed))),
+                        States.asking(.leave(.failed), status: Base.status { $0.isOverQuota = true })]
+        for values in hereOnly { XCTAssertEqual(questions(values)[0].buttons.map(\.action), [.cancel, .leaveHereOnly]) }
     }
 
     /// A failure is said in the question that it answers, and in no other.

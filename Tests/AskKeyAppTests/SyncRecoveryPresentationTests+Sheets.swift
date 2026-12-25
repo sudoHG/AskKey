@@ -27,8 +27,12 @@ extension SyncRecoveryPresentationTests {
 
     func testARemoveAsksShowsAndRuns() {
         check(Sheet(States.remove(.asking)), "Remove “MacBook Air”?", "Is this Mac lost or out of your control?", .none,
-              [.cancel, .lost, .notLost])
-        let plain = Sheet.Removal(added: [], clearedKey: nil, choice: nil, withoutKey: .never)
+              [.cancel, .lost(isEnabled: true), .notLost(isEnabled: true)])
+        // It can't begin, whatever the answer.
+        let refused = Sheet(States.remove(.asking) { $0.failure = .stopped(.iCloud) })
+        XCTAssertEqual(refused.feedback, SyncSettingsPresentation.line(of: .iCloud))
+        XCTAssertEqual(refused.buttons, [.cancel, .lost(isEnabled: false), .notLost(isEnabled: false)])
+        let plain = Sheet.Removal(added: [], clearedKey: nil, choice: nil, choices: [], withoutKey: .never)
         check(Sheet(States.remove()), "Remove “MacBook Air”?",
               "It keeps what it received. Its changes that have arrived stay in effect.", .removal(plain),
               [.back, .cancel, .remove])
@@ -60,6 +64,12 @@ extension SyncRecoveryPresentationTests {
             guard case .removal(let removal) = Sheet(values).content else { return nil }
             return removal
         }
+        XCTAssertEqual(removal(.setByAnother, leavesOne: false)?.choices, [.keep, .clear, .replace])
+        XCTAssertEqual(removal(.setByThatMac, leavesOne: false)?.choices, [])
+        // Without a flow that makes a key there is nothing to replace it with.
+        guard case .removal(let two) = Sheet(States.remove { ($0.recoveryKey, $0.canReplaceKey) = (.setByAnother, false) }).content
+        else { return XCTFail() }
+        XCTAssertEqual(two.choices, [.keep, .clear])
         for choice in [SyncRecoveryKeyChoice.keep, .clear, .replace] {
             XCTAssertEqual(removal(.setByAnother, choice, leavesOne: false)?.choice, choice)
             XCTAssertEqual(removal(.setByAnother, choice, leavesOne: false)?.withoutKey, .never)
@@ -203,7 +213,7 @@ extension SyncRecoveryPresentationTests {
     /// Return removes, replaces and answers nothing. What it does is the one thing that goes on.
     func testNothingThatRemovesOrReplacesIsOnReturn() {
         let roles: [(Sheet.Button, SyncSheetButton.Role)] = [
-            (.back, .plain), (.exportBackup, .plain), (.lost, .plain), (.notLost, .plain), (.remove, .danger),
+            (.back, .plain), (.exportBackup, .plain), (.lost(isEnabled: true), .plain), (.notLost(isEnabled: true), .plain), (.remove, .danger),
             (.restore(isEnabled: true, replaces: true), .danger), (.restore(isEnabled: true, replaces: false), .primary),
             (.create, .primary), (.tryAgain, .primary), (.open, .primary), (.review, .primary), (.done(isEnabled: true), .primary),
             (.cancel, .cancel), (.close, .cancel), (.later, .cancel),

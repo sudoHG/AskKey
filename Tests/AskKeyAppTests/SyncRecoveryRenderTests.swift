@@ -209,6 +209,7 @@ final class SyncRecoveryRenderTests: AppLanguageExperienceTestSupport {
         }
         let removeCases: [Case] = [
             ("lost or not", ["sync-cancel", "sync-lost", "sync-not-lost"], ["cancel", "answer true", "answer false"]),
+            ("lost or not, can't begin", ["sync-cancel", "sync-lost", "sync-not-lost"], ["cancel"]),
             ("confirm", ["sync-back", "sync-cancel", "sync-remove"], ["back", "cancel", "remove"]),
             ("authenticating", ["sync-back", "sync-cancel", "sync-remove"], ["cancel"]),
             ("removing", ["sync-close"], ["close"]), ("removing, new key", ["sync-cancel"], ["cancel"]),
@@ -232,6 +233,19 @@ final class SyncRecoveryRenderTests: AppLanguageExperienceTestSupport {
             let sheet = SyncRestoreSheet(values: state.values, actions: .recording { performed.append($0) }, key: state.key)
             XCTAssertEqual(try press(identifiers, in: sheet), actions, "restore: \(name)")
         }
+    }
+
+    /// What the first screen of a Remove says and offers is not only in its values.
+    func testARemoveDrawsWhyItCantBeginAndOnlyTheChoicesThatItHas() throws {
+        func texts(_ name: String) throws -> [String] {
+            let values = try XCTUnwrap(States.removeScreens().first { $0.name == name }).values
+            return Renders.accessibilityTexts(in: Renders.host(SyncRemoveSheet(values: values, actions: .none)))
+        }
+        let reason = SyncFailure.stopped(.needsNewerVersion).notice.text
+        XCTAssertTrue(try texts("lost or not, can't begin").contains(reason))
+        XCTAssertFalse(try texts("lost or not").contains(reason))
+        XCTAssertTrue(try texts("confirm, keep the key").contains("Replace…"))
+        XCTAssertFalse(try texts("confirm, no replacement").contains("Replace…"))
     }
 
     // MARK: The first-run page

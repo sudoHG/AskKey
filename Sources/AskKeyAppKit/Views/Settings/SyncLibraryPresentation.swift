@@ -44,13 +44,15 @@ struct SyncLibraryPresentation {
 
     private let values: SyncSettingsValues
     private let library: SyncLibraryValues
-    /// Nil while nothing syncs.
+    /// Nil while nothing syncs, and before one was read.
     private let status: SyncStatus?
 
     init?(_ values: SyncSettingsValues, _ status: SyncStatus? = nil) {
         guard let library = values.library else { return nil }
         (self.values, self.library, self.status) = (values, library, status)
     }
+
+    private func has(_ flow: SyncGroupFlow) -> Bool { library.flows.contains(flow) }
 
     // MARK: Which buttons are on
 
@@ -60,15 +62,24 @@ struct SyncLibraryPresentation {
     /// Whatever stands above the status turns these off, as it does **Add a Mac to Sync…**.
     private var canChangeKey: Bool { !values.isActing && attention == nil }
 
-    private var canDelete: Bool { !values.isActing && !isGone && status?.fetchFailure != .notResponding }
+    private var canReachLibrary: Bool { !values.isActing && !isGone && status?.fetchFailure != .notResponding }
 
-    private var canRemove: Bool { canDelete && status?.needsNewerVersion != true && status?.freeze != .fork }
+    /// An Add that has begun may still arrive, so nothing that would cut it off begins.
+    private var canDelete: Bool { canReachLibrary && values.begun == nil }
 
-    private var canLeave: Bool { !values.isActing && (leavesHereOnly || attention == nil) }
+    private var canRemove: Bool { canReachLibrary && status?.needsNewerVersion != true && status?.freeze != .fork }
+
+    /// Where sync cannot go on, neither does an Add that has begun, and this is the only way out.
+    private var canLeave: Bool { !values.isActing && (leavesHereOnly || canSendLeave && values.begun == nil) }
+
+    private var canSendLeave: Bool { status != nil && attention == nil }
 
     /// Sync cannot go on in these states, so a Leave sends nothing and ends it on this Mac alone.
     private var leavesHereOnly: Bool {
-        guard let status else { return true }
+        guard let status else {
+            // A check of the account passes, and so does the time before a status was read.
+            return [.unreadable, .waiting(.accountChanged), .waiting(.noAccount), .waiting(.restricted)].contains(values.state)
+        }
         let isFrozenForNow = status.freeze.map { $0 != .fork } ?? false
         return isGone || status.isOverQuota || status.needsNewerVersion || status.isCounterMarkRefused || isFrozenForNow
     }
@@ -95,18 +106,18 @@ struct SyncLibraryPresentation {
     // MARK: In no library
 
     func erase() -> [SyncGroupButton] {
-        [SyncGroupButton(title: "Erase Local Data…", "erase", .eraseLocalData, .irreversible)]
+        !has(.eraseLocalData) ? [] : [SyncGroupButton(title: "Erase Local Data…", "erase", .eraseLocalData, .irreversible)]
     }
 
     func restore(isEnabled: Bool) -> [SyncGroupButton] {
-        [SyncGroupButton(title: "Restore from iCloud…", "restore", .restore, isEnabled: isEnabled)]
+        !has(.restore) ? [] : [SyncGroupButton(title: "Restore from iCloud…", "restore", .restore, isEnabled: isEnabled)]
     }
 
     // MARK: The library is gone
 
     /// Takes the place of the status and of **Add a Mac to Sync…**; nil while the library is there.
     func startOver(below lines: [Line]) -> [Row]? {
-        guard isGone else { return nil }
+        guard isGone, has(.startOver) else { return nil }
         let button = SyncGroupButton(title: "Start Over…", "start-over", .startOver, isEnabled: !values.isActing)
         let sentence = appLocalized("This starts a new synced library from this Mac. Your other Macs have to join again.")
         return [.libraryGone(lines, startOver: button)]
@@ -118,7 +129,7 @@ struct SyncLibraryPresentation {
     func removal(of admission: SyncDigest) -> SyncMemberRemoval? {
         guard let own = values.ownAdmission, admission != own else { return nil }
         if library.removals[admission] == .running { return .running }
-        return .button(SyncGroupButton(title: "Remove…", "remove", .remove(admission), .irreversible, isEnabled: canRemove))
+        return !has(.remove) ? nil : .button(SyncGroupButton(title: "Remove…", "remove", .remove(admission), .irreversible, isEnabled: canRemove))
     }
 
     func failure(of admission: SyncDigest) -> Line? {
@@ -147,8 +158,8 @@ struct SyncLibraryPresentation {
     func oldLibrary() -> [Row] {
         guard let macs = library.oldLibrary else { return [] }
         return [row([appLocalized("Restored. Delete the old library from iCloud?"), macs.isEmpty ? nil : Self.list(macs)],
-                    [SyncGroupButton(title: "Keep", "keep-old", .keepOldLibrary, isEnabled: canDelete),
-                     SyncGroupButton(title: "Delete", "delete-old", .deleteOldLibrary, .danger, isEnabled: canDelete,
+                    [SyncGroupButton(title: "Keep", "keep-old", .keepOldLibrary, isEnabled: canReachLibrary),
+                     SyncGroupButton(title: "Delete", "delete-old", .deleteOldLibrary, .danger, isEnabled: canReachLibrary,
                                      hasSpinner: isRunning(.oldLibrary))],
                     isAnswered: library.question?.subject == .oldLibrary)]
     }
@@ -156,6 +167,7 @@ struct SyncLibraryPresentation {
     // MARK: The recovery key
 
     func recoveryKey() -> [Row] {
+        guard has(.recoveryKey) else { return [] }
         switch library.recoveryKey {
         case .unknown:
             return []
@@ -190,12 +202,17 @@ struct SyncLibraryPresentation {
         let delete = SyncGroupButton(title: "Delete Synced Library from iCloud…", "delete-library", .deleteLibrary, .irreversible,
                                      isEnabled: canDelete)
         let sentence = appLocalized("Delete the synced library from iCloud? Every Mac keeps its own credentials.")
-        return [.library([delete, leaveButton])]
+        let buttons = (has(.deleteLibrary) ? [delete] : []) + (has(.leave) ? [leaveButton] : [])
+        return (buttons.isEmpty ? [] : [.library(buttons)])
             + question(.deleteLibrary, [sentence], title: "Delete", isEnabled: canDelete) + leaveQuestion()
     }
 
-    /// **Leave Sync…** alone, where nothing syncs.
-    func leave() -> [Row] { [.library([leaveButton])] + leaveQuestion() }
+    /// **Leave Sync…** alone, where nothing syncs: if that lasts, and while its question is open.
+    func leave() -> [Row] {
+        let question = leaveQuestion()
+        guard has(.leave), leavesHereOnly || !question.isEmpty else { return [] }
+        return [.library([leaveButton])] + question
+    }
 
     private var leaveButton: SyncGroupButton {
         SyncGroupButton(title: "Leave Sync…", "leave", .leave, isEnabled: canLeave)
@@ -211,25 +228,29 @@ struct SyncLibraryPresentation {
             return self.question(question.subject, [sentence, after], title: "Leave", isEnabled: canLeave)
         case .unsent(let names, let count):
             // It still sends, so its answers are on while everything else waits for it.
-            let cancel = SyncGroupButton(title: "Cancel", "cancel-question", .cancel, isEnabled: !question.isRunning,
-                                         hasSpinner: !question.isRunning)
             return [row([Self.unsent(names, count: count)],
-                        [cancel, SyncGroupButton(title: "Leave Anyway", "leave-anyway", .leaveAnyway, .danger,
+                        [cancel(hasSpinner: !question.isRunning), SyncGroupButton(title: "Leave Anyway", "leave-anyway", .leaveAnyway, .danger,
                                                  isEnabled: !question.isRunning, hasSpinner: question.isRunning)],
                         isAnswered: true)]
         case .failed:
+            let tryAgain = SyncGroupButton(title: "Try Again", "try-again", .confirm, isEnabled: !question.isRunning && canSendLeave)
             return [row([sentence, oldEntry],
-                        [cancel, SyncGroupButton(title: "Try Again", "try-again", .confirm, isEnabled: canLeave),
-                         SyncGroupButton(title: "Leave Anyway", "leave-here-only", .leaveHereOnly, .danger,
-                                         isEnabled: !values.isActing, hasSpinner: question.isRunning)],
+                        [cancel()] + (leavesHereOnly ? [] : [tryAgain])
+                            + [SyncGroupButton(title: "Leave Anyway", "leave-here-only", .leaveHereOnly, .danger,
+                                               isEnabled: !question.isRunning, hasSpinner: question.isRunning)],
                         isAnswered: true)]
         }
     }
 
     // MARK: Questions
 
-    private var cancel: SyncGroupButton {
-        SyncGroupButton(title: "Cancel", "cancel-question", .cancel, isEnabled: !values.isActing)
+    /// A Leave and the removal of the key can be called off at any time, the others until they run.
+    private func cancel(hasSpinner: Bool = false) -> SyncGroupButton {
+        let isEnabled = switch library.question?.subject {
+        case .leave, .removeRecoveryKey: true
+        default: !values.isActing
+        }
+        return SyncGroupButton(title: "Cancel", "cancel-question", .cancel, isEnabled: isEnabled, hasSpinner: hasSpinner)
     }
 
     private func isRunning(_ subject: SyncQuestion.Subject) -> Bool {
@@ -239,7 +260,7 @@ struct SyncLibraryPresentation {
     /// The question below the row of its button, while it is the open one.
     private func question(_ subject: SyncQuestion.Subject, _ lines: [String?], title: String, isEnabled: Bool) -> [Row] {
         guard library.question?.subject == subject else { return [] }
-        return [row(lines, [cancel, SyncGroupButton(title: title, "confirm-question", .confirm, .danger, isEnabled: isEnabled,
+        return [row(lines, [cancel(), SyncGroupButton(title: title, "confirm-question", .confirm, .danger, isEnabled: isEnabled,
                                                     hasSpinner: isRunning(subject))], isAnswered: true)]
     }
 

@@ -3863,7 +3863,7 @@
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "This replaces the %lld credentials on this Mac." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这会替换本机现有的 %lld 份凭证。" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这会替换本机现有的 %lld 个凭证。" } },
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This replaces the %lld credentials on this Mac.!!]" } }
       }
     },
@@ -3871,7 +3871,7 @@
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "This replaces the %lld credential on this Mac." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这会替换本机现有的 %lld 份凭证。" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这会替换本机现有的 %lld 个凭证。" } },
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!This replaces the %lld credential on this Mac.!!]" } }
       }
     },

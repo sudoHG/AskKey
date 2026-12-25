@@ -22,6 +22,7 @@ struct SyncRecoverySheetPresentation: Equatable {
         let clearedKey: String?
         /// Nil where nothing is to be chosen.
         let choice: SyncRecoveryKeyChoice?
+        let choices: [SyncRecoveryKeyChoice]
         let withoutKey: WithoutKey
     }
 
@@ -41,7 +42,7 @@ struct SyncRecoverySheetPresentation: Equatable {
         // At the left.
         case back, exportBackup
         case cancel, close, later
-        case lost, notLost
+        case lost(isEnabled: Bool), notLost(isEnabled: Bool)
         case remove, create, tryAgain, open, review
         case done(isEnabled: Bool)
         case restore(isEnabled: Bool, replaces: Bool)
@@ -88,7 +89,11 @@ struct SyncRecoverySheetPresentation: Equatable {
     init(_ values: SyncRemoveValues) {
         let title = appLocalizedFormat("Remove “%@”?", values.mac)
         self = switch values.stage {
-        case .asking: Self(title, appLocalized("Is this Mac lost or out of your control?"), .none, [.cancel, .lost, .notLost])
+        case .asking:
+            // The Remove can't begin, whatever the answer.
+            Self(title, appLocalized("Is this Mac lost or out of your control?"), .none,
+                 [.cancel, .lost(isEnabled: values.failure == nil), .notLost(isEnabled: values.failure == nil)],
+                 failure: values.failure)
         case .confirming:
             Self(title, appLocalized("It keeps what it received. Its changes that have arrived stay in effect."),
                  .removal(Self.removal(values)), [.back, .cancel, .remove],
@@ -107,6 +112,7 @@ struct SyncRecoverySheetPresentation: Equatable {
             clearedKey: values.recoveryKey == .setByThatMac
                 ? appLocalized("It set the recovery key. Removing it clears the key.") : nil,
             choice: canChoose ? values.choice : nil,
+            choices: !canChoose ? [] : values.canReplaceKey ? [.keep, .clear, .replace] : [.keep, .clear],
             withoutKey: values.leavesOneWithoutKey ? .stands : values.leavesOneMember && canChoose ? .notChosen : .never)
     }
 

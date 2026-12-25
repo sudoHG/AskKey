@@ -5,6 +5,8 @@ import Foundation
 /// What the group in Settings is drawn from for the recovery key and for the ways out of a library: removing a Mac, leaving,
 /// deleting the library, starting over and restoring (credential-sync spec → Mac App and copy).
 struct SyncLibraryValues: Equatable {
+    /// The buttons of the others are not drawn.
+    var flows: Set<SyncGroupFlow> = []
     var recoveryKey = SyncCurrentRecoveryKey.unknown
     /// The founding has left the offer to create one (`offersRecoveryKey`).
     var offersRecoveryKey = false
@@ -17,6 +19,11 @@ struct SyncLibraryValues: Equatable {
     /// How many changes that nobody has decided a Start Over ends (`syncDecisionsEnding()`).
     var undecidedCount = 0
     var question: SyncQuestion?
+}
+
+/// What the buttons of the group begin, as far as it is connected.
+enum SyncGroupFlow: CaseIterable {
+    case restore, eraseLocalData, remove, recoveryKey, startOver, deleteLibrary, leave
 }
 
 enum SyncCurrentRecoveryKey: Equatable {
@@ -100,11 +107,14 @@ enum SyncGroupAction: Equatable {
 }
 
 extension SyncSettingsValues {
-    /// Something that the person has answered for has not ended, a Leave that still sends included.
+    /// Something that the person has answered for has not ended. Nor has a Leave that still sends or did not get through:
+    /// it goes out before whatever this Mac says next.
     var isActing: Bool {
         guard let question = library?.question else { return false }
-        if case .leave(.unsent) = question.subject { return true }
-        return question.isRunning
+        return switch question.subject {
+        case .leave(.unsent), .leave(.failed): true
+        default: question.isRunning
+        }
     }
 
     /// A Mac's name, or what stands for it.

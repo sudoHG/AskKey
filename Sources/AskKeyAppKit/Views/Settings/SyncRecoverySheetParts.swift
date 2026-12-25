@@ -13,7 +13,9 @@ struct SyncRecoverySheetFrame<Content: View>: View {
         // A separate view keeps its body across the parent's redraw, so it subscribes to the language itself.
         let _ = AppLanguage.store.resolved
         BackupSheetLayout(title: sheet.title, message: sheet.message) {
-            if sheet.content != .none {
+            if sheet.content == .none {
+                if let feedback = sheet.feedback { SyncFeedbackLine(feedback: feedback) }
+            } else {
                 VStack(alignment: .leading, spacing: Theme.Spacing.md) {
                     content
                     if sheet.keepsFeedbackLine || sheet.feedback != nil { SyncFeedbackLine(feedback: sheet.feedback) }
@@ -111,7 +113,7 @@ extension SyncRecoverySheetPresentation.Button {
 
     fileprivate var isEnabled: Bool {
         switch self {
-        case .done(let isEnabled), .restore(let isEnabled, _): isEnabled
+        case .lost(let isEnabled), .notLost(let isEnabled), .done(let isEnabled), .restore(let isEnabled, _): isEnabled
         default: true
         }
     }
