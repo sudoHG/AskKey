@@ -713,7 +713,7 @@ The sentence on undecided changes is left out without any. An open Join sheet go
 | delete/edit | Deleted on “%@”, changed here · Deleted here, changed on “%@” · Keep the Edit · Accept the Deletion | “%@”已删除，本机改过 · 本机已删除，“%@”改过 · 保留修改 · 接受删除 |
 | collision | Two credentials are named “%@” · Rename… | 有两份凭证都叫“%@” · 重命名… |
 | held | Changes from removed Mac “%@” · Changes from “%@” (it was not removed) · Keep · Discard | 已移除的“%@”所做的更改 · “%@”所做的更改 · 保留 · 丢弃 |
-| held, discard | Discard deletes it on every Mac. · Discard moves it to the Recycle Bin. (in no library) | 丢弃后，每台 Mac 都会删除它。 · 丢弃后，它会移到回收站。 |
+| held, discard | Discard deletes it on every Mac. · Discard moves it to the Recycle Bin. (in no library, if it is on this Mac) | 丢弃后，每台 Mac 都会删除它。 · 丢弃后，它会移到回收站。 |
 | held first | Keep or discard the changes from “%@” first. | 请先保留或丢弃“%@”的更改。 |
 | choose | Choose… | 选择… |
 | auth: resolve | resolve a sync conflict | 处理同步冲突 |

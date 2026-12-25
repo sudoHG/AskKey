@@ -17,6 +17,8 @@ final class SyncConflictViewModel {
     private let calls: SyncDecisionCalls
     private let hasSession: () -> Bool
     private let authenticate: (String) async -> ManagementAuthenticationResult
+    /// What the person does on a sheet keeps the management session, as in the other sheets.
+    private let noteActivity: () -> Void
 
     /// Goes up when a sheet opens or closes. What was started for an earlier one is dropped.
     @ObservationIgnored private var visit = 0
@@ -26,10 +28,11 @@ final class SyncConflictViewModel {
     @ObservationIgnored private var needsAnotherRead = false
 
     init(calls: SyncDecisionCalls, hasSession: @escaping () -> Bool,
-         authenticate: @escaping (String) async -> ManagementAuthenticationResult) {
+         authenticate: @escaping (String) async -> ManagementAuthenticationResult, noteActivity: @escaping () -> Void = {}) {
         self.calls = calls
         self.hasSession = hasSession
         self.authenticate = authenticate
+        self.noteActivity = noteActivity
     }
 
     // MARK: What is open
@@ -83,12 +86,16 @@ final class SyncConflictViewModel {
 
     var name: String {
         get { sheet?.name ?? "" }
-        set { sheet?.name = newValue }
+        set {
+            sheet?.name = newValue
+            noteActivity()
+        }
     }
 
     func setChecked(_ digest: SyncDigest, _ isChecked: Bool) {
         guard sheet?.work == nil else { return }
         if isChecked { sheet?.unchecked.remove(digest) } else { sheet?.unchecked.insert(digest) }
+        noteActivity()
     }
 
     /// Opens the table of one held change, and closes the one before.
@@ -96,9 +103,13 @@ final class SyncConflictViewModel {
         guard let sheet, sheet.work == nil else { return }
         self.sheet?.revealed = nil
         self.sheet?.opened = sheet.opened == digest ? nil : digest
+        noteActivity()
     }
 
-    func hidePlaintext() { sheet?.revealed = nil }
+    func hidePlaintext() {
+        sheet?.revealed = nil
+        noteActivity()
+    }
 
     /// The contents and the private notes of the table that is open.
     func reveal() {
@@ -122,7 +133,7 @@ final class SyncConflictViewModel {
     // MARK: Choices
 
     func resolve(_ choice: SyncResolutionChoice) {
-        guard case .conflict(let conflict) = sheet?.subject else { return }
+        guard let sheet, case .conflict(let conflict) = sheet.subject, sheet.sides[conflict.token] != nil else { return }
         let calls = calls
         decide([{ try calls.resolve(conflict, choice, $0) }])
     }
@@ -177,7 +188,7 @@ final class SyncConflictViewModel {
             await finish(visit)
         case .failure(SyncResolutionError.changed):
             sheet?.revealed = nil
-            await showAgain(feedback: .init(text: appLocalized("Something changed. Review it again."), isWarning: false), visit)
+            await showAgain(feedback: Self.changed, visit)
         case .failure(let error):
             await showAgain(feedback: Self.feedback(error), visit)
         }
@@ -197,6 +208,7 @@ final class SyncConflictViewModel {
 
     private func showAgain(feedback: DevicesPresentation.Notice?, _ visit: Int) async {
         guard let subject = sheet?.subject else { return }
+        sheet?.work = .rereading
         await show(subject, isOutOfDate: true, feedback: feedback, visit)
     }
 
@@ -205,8 +217,8 @@ final class SyncConflictViewModel {
         guard visit == self.visit else { return }
         switch result {
         case .success(let contents?):
-            sheet?.show(contents)
-            sheet?.feedback = feedback
+            let isTheSame = sheet?.show(contents) ?? true
+            sheet?.feedback = isTheSame ? feedback ?? contents.failure.map(Self.feedback) : Self.changed
         case .success(nil):
             close()
         case .failure(let error):
@@ -245,6 +257,10 @@ final class SyncConflictViewModel {
 
     // MARK: What failed
 
+    private static var changed: DevicesPresentation.Notice {
+        .init(text: appLocalized("Something changed. Review it again."), isWarning: false)
+    }
+
     private static func feedback(_ result: ManagementAuthenticationResult) -> DevicesPresentation.Notice? {
         let feedback: PairingFeedback? = switch result {
         case .authenticated: nil
@@ -262,37 +278,34 @@ final class SyncConflictViewModel {
 
 extension SyncDecisions {
     /// The same matter as it is now, or nil if nothing of it is open.
-    fileprivate func current(_ subject: SyncDecisionRow.Subject) -> SyncDecisionRow.Subject? {
-        switch subject {
-        case .conflict(let shown):
-            let same = rows().map(\.subject).filter {
-                if case .conflict(let conflict) = $0 { conflict.itemID == shown.itemID } else { false }
-            }
-            // A newer version from that Mac takes the place of the one that was shown.
-            return same.first { if case .conflict(let conflict) = $0 { conflict.source == shown.source } else { false } } ?? same.first
-        case .collision(let shown):
-            return rows().map(\.subject).first { if case .collision(let collision) = $0 { collision.itemID == shown.itemID } else { false } }
-        case .held(let shown):
-            return rows(of: shown.credentialID).map(\.subject)
-                .first { if case .held(let changes) = $0 { changes.writer == shown.writer } else { false } }
-        }
+    fileprivate func current(_ shown: SyncDecisionRow.Subject) -> SyncDecisionRow.Subject? {
+        let credentialID: String? = if case .held(let changes) = shown { changes.credentialID } else { nil }
+        let open = rows(of: credentialID).map(\.subject)
+        // A newer version from that Mac takes the place of the one that was shown.
+        return open.first { $0.isSame(as: shown) } ?? open.first { $0.isOfTheSameItem(as: shown) }
     }
 }
 
 extension SyncDecisionCalls {
     fileprivate func contents(of subject: SyncDecisionRow.Subject, isInLibrary: Bool) throws -> SyncDecisionSheet.Contents {
         var sides: [Data: SyncSides] = [:]
-        var freeName: String?
+        var freeName: String?, failure: (any Error)?
         switch subject {
         case .conflict(let conflict): sides[conflict.token] = try conflictSides(conflict)
         case .held(let changes):
             for hold in changes.holds {
-                do { sides[hold.token] = try heldSides(hold) } catch SyncResolutionError.notReady {
-                    // What stands here depends on the change that is decided first.
+                do {
+                    sides[hold.token] = try heldSides(hold)
+                } catch let error as SyncResolutionError {
+                    // For `notReady`, what stands here depends on the change that is decided first.
+                    if error != .notReady { throw error }
+                } catch {
+                    // The others can still be decided.
+                    failure = error
                 }
             }
         case .collision(let collision): freeName = try self.freeName(collision)
         }
-        return .init(subject: subject, isInLibrary: isInLibrary, sides: sides, freeName: freeName)
+        return .init(subject: subject, isInLibrary: isInLibrary, sides: sides, freeName: freeName, failure: failure)
     }
 }

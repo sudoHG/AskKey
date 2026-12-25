@@ -232,10 +232,14 @@ extension SyncPresentationTests {
         let both = States.Sides(States.text(permission: .allowed), States.text(States.otherSecret, permission: .allowed), [.name])
         XCTAssertFalse(item(States.hold(1), both).setsAllow)
         XCTAssertFalse(item(States.hold(1, choices: [.discard]), States.allowed).setsAllow)
+        XCTAssertTrue(item(States.hold(1, isWithdrawn: true), both).setsAllow, "its credential is hidden here until Keep")
+        XCTAssertFalse(item(States.hold(1, isWithdrawn: true), States.values).setsAllow)
         XCTAssertTrue(item(States.hold(1), States.deletedHere).setsAllow, "a credential that is gone here comes back with Allow")
 
         XCTAssertEqual(item(States.hold(1, discardDeletes: true)).notes, ["Discard deletes it on every Mac."])
         XCTAssertEqual(item(States.hold(1, discardDeletes: true), isInLibrary: false).notes, ["Discard moves it to the Recycle Bin."])
+        XCTAssertEqual(item(States.hold(1, isOnThisMac: false, discardDeletes: true)).notes, ["Discard deletes it on every Mac."])
+        XCTAssertEqual(item(States.hold(1, isOnThisMac: false, discardDeletes: true), isInLibrary: false).notes, [], "nothing here goes to the bin")
         XCTAssertEqual(item(States.hold(1, isDeletion: true)).notes, ["Deleted on “MacBook Air”"])
         let unnamed = item(States.hold(1, name: nil, isDeletion: true))
         XCTAssertEqual([unnamed.title] + unnamed.notes, ["Deleted on “MacBook Air”"], "the note stands alone")
@@ -246,7 +250,7 @@ extension SyncPresentationTests {
 
     func testAChangeThatWaitsForOneOnTheSheetGoesWithIt() {
         let first = States.hold(1), second = States.hold(2, origin: 1, waitsFor: .heldVersion(admission: States.digest(1), macName: States.air))
-        var sheet = States.sheet(States.held([first, second]))
+        var sheet = States.sheet(States.held([first, second]), [States.values, States.values])
         XCTAssertEqual(sheet.checked, [first, second])
         XCTAssertEqual(sheet.heldItems.map(\.canCheck), [true, true])
         XCTAssertEqual(sheet.heldItems.flatMap(\.notes), [])
@@ -261,7 +265,7 @@ extension SyncPresentationTests {
     func testOneDecisionTakesOneChangeOfEachCredential() {
         let first = States.hold(1), follower = States.hold(2, origin: 1, waitsFor: .heldVersion(admission: States.digest(1), macName: States.air))
         let later = States.hold(3, origin: 1), other = States.hold(4, name: "NAS"), cleanup = States.hold(5, .cleanup, name: "OpenAI API")
-        var sheet = States.sheet(States.held([first, follower, later, other, cleanup]))
+        var sheet = States.sheet(States.held([first, follower, later, other, cleanup]), Array(repeating: States.values, count: 4))
         XCTAssertEqual(sheet.checked.count, 5)
         XCTAssertEqual(sheet.next(.discard), [first, other, cleanup])
         XCTAssertEqual(sheet.next(.keep), [first, other], "a cleanup offers no Keep")
@@ -269,10 +273,19 @@ extension SyncPresentationTests {
         XCTAssertEqual(sheet.next(.keep), [later, other])
     }
 
+    /// A cleanup has nothing to show.
+    func testAChangeWithoutItsSidesCannotBeDecided() {
+        let shown = States.hold(1, name: "A"), unread = States.hold(2, name: "B"), cleanup = States.hold(3, .cleanup, name: "C")
+        let sheet = States.sheet(States.held([shown, unread, cleanup]), [States.values])
+        XCTAssertEqual(sheet.heldItems.map(\.canCheck), [true, false, true])
+        XCTAssertEqual(sheet.next(.discard), [shown, cleanup])
+        XCTAssertEqual(States.sheet(States.held([unread])).next(.keep), [])
+    }
+
     func testAChangeThatWaitsForAnotherMacSaysSo() {
         let waiting = States.hold(1, waitsFor: .heldVersion(admission: States.digest(9), macName: States.studio))
         let unknown = States.hold(2, waitsFor: .heldVersion(admission: States.digest(8), macName: nil)), sending = States.hold(3, waitsFor: .send)
-        let sheet = States.sheet(States.held([waiting, unknown, sending]))
+        let sheet = States.sheet(States.held([waiting, unknown, sending]), Array(repeating: States.values, count: 3))
         XCTAssertEqual(sheet.heldItems.map(\.notes), [["Keep or discard the changes from “Mac Studio” first."],
                                                       ["Keep or discard the changes from “Mac” first."], []])
         XCTAssertEqual(sheet.heldItems.map(\.canCheck), [false, false, false])
@@ -285,13 +298,13 @@ extension SyncPresentationTests {
 
     func testKeepIsOffIfNoneOfThemOffersIt() {
         let cleanup = States.hold(1, .cleanup), other = States.hold(2)
-        var sheet = States.sheet(States.held([cleanup, other]))
+        var sheet = States.sheet(States.held([cleanup, other]), [States.values])
         XCTAssertTrue(sheet.can(.keep) && sheet.can(.discard))
         sheet.unchecked = [other.digest]
         XCTAssertFalse(sheet.can(.keep))
         XCTAssertTrue(sheet.can(.discard))
-        for work in [SyncDecisionSheet.Work.reading, .acting] {
-            sheet = States.sheet(States.held([other])) { $0.work = work }
+        for work in [SyncDecisionSheet.Work.reading, .acting, .rereading] {
+            sheet = States.sheet(States.held([other]), [States.values]) { $0.work = work }
             XCTAssertFalse(sheet.can(.keep) || sheet.can(.discard), "\(work)")
         }
     }

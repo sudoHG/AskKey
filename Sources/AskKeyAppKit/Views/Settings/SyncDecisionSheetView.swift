@@ -100,7 +100,7 @@ private struct SyncDecisionFrame<Content: View, Actions: View>: View {
             }
         } actions: {
             Spacer(minLength: 0)
-            if sheet.work == .acting { ProgressView().controlSize(.small) }
+            if sheet.work == .acting || sheet.work == .rereading { ProgressView().controlSize(.small) }
             actions
         }
         .controlSize(.large)

@@ -14,6 +14,8 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
         private var stored = SyncDecisions()
         private var storedSides: [Data: States.Sides] = [:]
         private var storedCalls: [String] = []
+        private var storedRenamed: [SyncDigest] = []
+        private var storedUnreadable: Set<Data> = []
         private var failures: [any Error] = []
         private var gates: [String: DispatchSemaphore] = [:]
         private var ranOnMain = false
@@ -33,7 +35,14 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
             get { locked { storedSides } }
             set { locked { storedSides = newValue } }
         }
+        /// The held changes whose sides the disk does not give.
+        var unreadable: Set<Data> {
+            get { locked { storedUnreadable } }
+            set { locked { storedUnreadable = newValue } }
+        }
         var calls: [String] { locked { storedCalls } }
+        /// The version that each rename was about.
+        var renamed: [SyncDigest] { locked { storedRenamed } }
         var usedMainThread: Bool { locked { ranOnMain } }
         func count(_ call: String) -> Int { calls.filter { $0 == call }.count }
 
@@ -84,6 +93,7 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
                 },
                 heldSides: { [self] in
                     enter("sides")
+                    if unreadable.contains($0.token) { throw CocoaError(.fileReadCorruptFile) }
                     guard $0.waitsFor == nil else { throw SyncResolutionError.notReady }
                     return $0.kind == .cleanup ? nil : try read($0.token).masked
                 },
@@ -102,8 +112,9 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
                     enter("\(choice) \(conflict.token[0])")
                     try failIfAsked()
                 },
-                rename: { [self] _, name, _ in
+                rename: { [self] collision, name, _ in
                     enter("rename \(name)")
+                    locked { storedRenamed.append(collision.digest) }
                     try failIfAsked()
                 },
                 decide: { [self] hold, choice, _ in
@@ -117,15 +128,16 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
         }
     }
 
-    private let library = Library()
-    private var answers: [ManagementAuthenticationResult] = []
-    private var reasons: [String] = []
+    let library = Library()
+    var answers: [ManagementAuthenticationResult] = []
+    private(set) var reasons: [String] = []
+    private(set) var activity = 0
     private var hasSession = true
-    private lazy var model = SyncConflictViewModel(calls: library.asCalls, hasSession: { [unowned self] in hasSession },
-                                                   authenticate: { [unowned self] reason in
+    private(set) lazy var model = SyncConflictViewModel(calls: library.asCalls, hasSession: { [unowned self] in hasSession },
+                                                        authenticate: { [unowned self] reason in
         reasons.append(reason)
         return answers.isEmpty ? .authenticated(.allow) : answers.removeFirst()
-    })
+    }, noteActivity: { [unowned self] in activity += 1 })
 
     override func setUp() {
         super.setUp()
@@ -141,14 +153,14 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
     }
 
     /// Everything that was started has come back.
-    private func settle(file: StaticString = #filePath, line: UInt = #line) async throws {
+    func settle(file: StaticString = #filePath, line: UInt = #line) async throws {
         try await wait("an idle sheet", file: file, line: line) { model.sheet?.work == nil }
         // What a closed sheet had started may still be on its way.
         try await Task.sleep(for: .milliseconds(30))
     }
 
     /// `decisions` with the sides for each, and the first row's sheet open.
-    private func open(_ decisions: SyncDecisions, _ sides: [Int: States.Sides] = [:]) async throws {
+    func open(_ decisions: SyncDecisions, _ sides: [Int: States.Sides] = [:]) async throws {
         library.decisions = decisions
         library.sides = Dictionary(uniqueKeysWithValues: sides.map { (States.token($0), $1) })
         model.refresh()
@@ -158,11 +170,11 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
         try await settle()
     }
 
-    private func openConflict() async throws {
+    func openConflict() async throws {
         try await open(SyncDecisions(isInLibrary: true, conflicts: [States.conflict(1)]), [1: States.values])
     }
 
-    private func openHeld() async throws {
+    func openHeld() async throws {
         try await open(SyncDecisions(isInLibrary: true, holds: [States.hold(1, name: "A"), States.hold(2, name: "B"), States.hold(3, name: "C")]),
                        [1: States.values, 2: States.allowed, 3: States.components])
     }
@@ -174,12 +186,12 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
         return text
     }
 
-    private func assertNoSecret(_ message: String = "", file: StaticString = #filePath, line: UInt = #line) {
+    func assertNoSecret(_ message: String = "", file: StaticString = #filePath, line: UInt = #line) {
         for secret in States.secrets { XCTAssertFalse(printed.contains(secret), "\(message) \(secret)", file: file, line: line) }
     }
 
-    private var feedback: String? { model.sheet?.feedback?.text }
-    private var written: [String] { library.calls.filter { $0.hasPrefix("keep ") || $0.hasPrefix("discard ") } }
+    var feedback: String? { model.sheet?.feedback?.text }
+    var written: [String] { library.calls.filter { $0.hasPrefix("keep ") || $0.hasPrefix("discard ") } }
 
     // MARK: A choice
 
@@ -278,14 +290,18 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
         let first = SyncDecisionWait.heldVersion(admission: States.digest(1), macName: States.air)
         try await open(SyncDecisions(isInLibrary: true, holds: [States.hold(1), States.hold(2, origin: 1, waitsFor: first)]),
                        [1: States.values, 2: States.allowed])
-        XCTAssertEqual(model.sheet?.heldItems.map(\.isChecked), [true, true])
+        XCTAssertEqual(model.sheet?.heldItems.map(\.canCheck), [true, false])
         XCTAssertEqual(model.sheet?.heldItems.map(\.fields.isEmpty), [false, true], "nobody knows yet what it changes")
         library.whenDecided = { $0.holds = [States.hold(2, origin: 1)] }
         model.decide(.keep)
         try await settle()
         XCTAssertEqual(written, ["keep 1"])
         XCTAssertEqual(model.sheet?.heldItems.map(\.setsAllow), [true])
+        XCTAssertNil(feedback, "it was only not known yet")
         library.whenDecided = nil
+        model.decide(.keep)
+        XCTAssertNil(model.sheet?.work, "it is new to the person")
+        model.setChecked(States.digest(2), true)
         model.decide(.keep)
         try await wait("the end of the sheet") { model.sheet == nil }
         XCTAssertEqual(written, ["keep 1", "keep 2"])
@@ -389,6 +405,27 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
         try await settle()
         XCTAssertEqual(feedback, "That didn't work. Try again.")
         XCTAssertEqual(model.sheet?.sides, [:])
+        model.resolve(.keepBoth)
+        XCTAssertNil(model.sheet?.work)
+        model.close()
+        // One held change does not keep the others back.
+        library.unreadable = [States.token(1)]
+        try await open(SyncDecisions(isInLibrary: true, holds: [States.hold(1, name: "A"), States.hold(2, name: "B")]), [1: States.values, 2: States.values])
+        XCTAssertEqual(feedback, "That didn't work. Try again.")
+        XCTAssertEqual(model.sheet?.heldItems.map(\.canCheck), [false, true])
+        model.setChecked(States.digest(2), false)
+        model.setChecked(States.digest(1), true)
+        model.decide(.keep)
+        XCTAssertNil(model.sheet?.work)
+        XCTAssertEqual(reasons, [])
+        model.setChecked(States.digest(2), true)
+        library.unreadable = []
+        model.decide(.keep)
+        try await settle()
+        XCTAssertEqual(written, ["keep 2"])
+        XCTAssertNil(feedback)
+        XCTAssertEqual(model.sheet?.heldItems.map(\.canCheck), [true])
+        XCTAssertEqual(model.sheet?.checked, [], "the person has only seen now what it changes")
     }
 
     func testASheetThatIsClosedTakesNothingMore() async throws {

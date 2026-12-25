@@ -68,6 +68,24 @@ struct SyncDecisionRow: Equatable {
         case held(SyncHeldChanges)
         case collision(SyncCollision)
         case conflict(SyncConflict)
+
+        /// The same matter, though a side of it can have changed.
+        func isSame(as other: Self) -> Bool {
+            switch (self, other) {
+            case (.held(let one), .held(let other)): one.writer == other.writer
+            case (.collision(let one), .collision(let other)): one.itemID == other.itemID && one.digest == other.digest
+            case (.conflict(let one), .conflict(let other)): one.itemID == other.itemID && one.source == other.source
+            case (.held, _), (.collision, _), (.conflict, _): false
+            }
+        }
+
+        func isOfTheSameItem(as other: Self) -> Bool {
+            switch (self, other) {
+            case (.collision(let one), .collision(let other)): one.itemID == other.itemID
+            case (.conflict(let one), .conflict(let other)): one.itemID == other.itemID
+            case (.held, _), (.collision, _), (.conflict, _): false
+            }
+        }
     }
 
     let subject: Subject

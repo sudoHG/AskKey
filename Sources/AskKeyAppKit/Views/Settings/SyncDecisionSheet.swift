@@ -10,6 +10,8 @@ struct SyncDecisionSheet: Equatable {
         case reading
         /// System authentication, then the read or the choice that it allows.
         case acting
+        /// What is open now, after a choice that did not end the sheet. The person can leave.
+        case rereading
     }
 
     struct Revealed: Equatable {
@@ -30,13 +32,19 @@ struct SyncDecisionSheet: Equatable {
     var unchecked: Set<SyncDigest> = []
     var opened: SyncDigest?
 
-    /// What the sheet reads anew keeps the person's own state as far as it still applies.
-    mutating func show(_ contents: Contents) {
+    /// What the sheet reads anew keeps the person's own state as far as it still applies. False if it is about something else
+    /// than what they looked at.
+    mutating func show(_ contents: Contents) -> Bool {
+        let isFirst = work == .reading, isTheSame = isFirst || contents.subject.isSame(as: subject), checked = Set(self.checked.map(\.digest))
         (subject, isInLibrary, sides) = (contents.subject, contents.isInLibrary, contents.sides)
+        if !isTheSame { (revealed, name) = (nil, "") }
+        // Nothing is checked that the person did not see checked.
+        if !isFirst { unchecked = Set(holds.map(\.digest)).subtracting(checked) }
         if let free = contents.freeName, name.isEmpty { name = free }
         if let revealed, sides[revealed.token] == nil { self.revealed = nil }
         if let opened, !holds.contains(where: { $0.digest == opened }) { self.opened = nil }
         work = nil
+        return isTheSame
     }
 
     struct Contents {
@@ -44,6 +52,8 @@ struct SyncDecisionSheet: Equatable {
         let isInLibrary: Bool
         let sides: [Data: SyncSides]
         let freeName: String?
+        /// Why some held changes have no sides.
+        var failure: (any Error)?
     }
 
     // MARK: A conflict
@@ -76,9 +86,10 @@ struct SyncDecisionSheet: Equatable {
 
     private func isChecked(_ hold: SyncHold) -> Bool { canCheck(hold) && !unchecked.contains(hold.digest) }
 
-    /// One that waits only for another one here can be checked with that one.
+    /// Only what the sheet shows, and one that waits only for another one here with that one.
     private func canCheck(_ hold: SyncHold) -> Bool {
-        switch hold.waitsFor {
+        guard sides[hold.token] != nil || hold.kind == .cleanup else { return false }
+        return switch hold.waitsFor {
         case nil: true
         case .heldVersion(hold.writerAdmission, _):
             holds.first { $0.credentialItem == hold.credentialItem && $0.isReady }.map(isChecked) ?? false
@@ -110,13 +121,16 @@ struct SyncHeldItem: Equatable {
         digest = hold.digest
         title = SyncDecisionText.title(hold)
         fields = sides.map(SyncComparison.changedFields) ?? []
-        setsAllow = hold.choices.contains(.keep) && sides?.other?.permission == .allowed && sides?.thisMac?.permission != .allowed
+        // The credential of a withdrawn change is hidden here, whatever stands in this Mac's column.
+        setsAllow = hold.choices.contains(.keep) && sides?.other?.permission == .allowed
+            && (hold.isWithdrawn || sides?.thisMac?.permission != .allowed)
         var notes: [String] = []
         // Without a name the note is the title.
         if hold.deletesCredential, hold.name != nil { notes.append(SyncDecisionText.deleted(on: hold.macName)) }
-        if hold.discardDeletes {
-            notes.append(isInLibrary ? appLocalized("Discard deletes it on every Mac.")
-                                     : appLocalized("Discard moves it to the Recycle Bin."))
+        if hold.discardDeletes, isInLibrary {
+            notes.append(appLocalized("Discard deletes it on every Mac."))
+        } else if hold.discardDeletes, hold.credentialID != nil {
+            notes.append(appLocalized("Discard moves it to the Recycle Bin."))
         }
         if let waitsForMac { notes.append(appLocalizedFormat("Keep or discard the changes from “%@” first.", waitsForMac)) }
         self.notes = notes

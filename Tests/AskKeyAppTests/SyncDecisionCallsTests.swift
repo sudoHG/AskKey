@@ -83,4 +83,29 @@ final class SyncDecisionCallsTests: SyncCoordinatorTestCase {
             "SYNTHETIC-RENAMED = synthetic-other, ask", "SYNTHETIC-TAKEN = synthetic-own, ask",
         ])
     }
+
+    /// What a sheet still shows after a change is refused, and so is a choice that is made already.
+    func testAChoiceAboutWhatIsOutOfDateIsRefused() async throws {
+        let macs = try await library("A", "B"), (a, b) = (macs[0], macs[1])
+        insert(try await a.item(Mac.id("EDIT"), [(a, 1)], "SYNTHETIC-EDIT"))
+        for mac in macs { try await mac.coordinator.refresh() }
+        try b.change("SYNTHETIC-EDIT", to: "synthetic-own")
+        insert(try await a.item(Mac.id("EDIT"), [(a, 5)], "SYNTHETIC-EDIT", "synthetic-other"))
+        try await b.sync()
+        let calls = SyncDecisionCalls.vault(b.vault)
+        func current() throws -> SyncConflict { try XCTUnwrap(calls.list().conflicts.first) }
+        func check(_ conflict: SyncConflict, _ refusal: SyncResolutionError, line: UInt = #line) {
+            for call in [{ _ = try calls.conflictSides(conflict) }, { _ = try calls.revealConflict(conflict, .accepted) },
+                         { try calls.resolve(conflict, .keepThisMacs, .accepted) }] as [() throws -> Void] {
+                XCTAssertThrowsError(try call(), line: line) { XCTAssertEqual($0 as? SyncResolutionError, refusal, line: line) }
+            }
+        }
+        let shown = try current()
+        try b.set("SYNTHETIC-EDIT", .hidden)
+        check(shown, .changed)
+        let next = try current()
+        try calls.resolve(next, .keepThisMacs, .accepted)
+        check(next, .notOpen)
+        XCTAssertEqual(try b.credentials, ["SYNTHETIC-EDIT = synthetic-own, hidden"])
+    }
 }

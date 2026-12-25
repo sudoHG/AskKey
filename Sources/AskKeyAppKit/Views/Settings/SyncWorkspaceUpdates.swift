@@ -17,14 +17,16 @@ struct SyncWorkspaceUpdates: ViewModifier {
                 reload.request()
             }
             .onChange(of: DeviceServicesHost.coordinator?.sync?.state) { _, _ in vault.syncDecisions.refresh() }
-            .onChange(of: route, initial: true) { _, route in
-                reload.load = { [weak vault] isWelcome in await vault?.reloadChangedCredentials(ifStill: isWelcome) }
-                reload.isHeld = route.takesInput
-                vault.syncDecisions.refresh()
-            }
+            .onChange(of: route, initial: true) { _, route in follow(route) }
             .sheet(isPresented: Binding { vault.syncDecisions.sheet != nil } set: { if !$0 { vault.syncDecisions.close() } }) {
                 SyncDecisionSheetView(model: vault.syncDecisions).environment(\.locale, vault.appLocale)
             }
+    }
+
+    private func follow(_ route: CredentialWorkspaceRoute) {
+        reload.load = { [weak vault] isWelcome in await vault?.reloadChangedCredentials(ifStill: isWelcome) }
+        reload.isHeld = route.takesInput
+        vault.syncDecisions.refresh()
     }
 }
 

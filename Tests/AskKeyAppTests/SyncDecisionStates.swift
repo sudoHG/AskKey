@@ -8,28 +8,30 @@ extension SyncScreenStates {
     static func item(_ index: Int) -> SyncID { SyncID(rawValue: Data(repeating: UInt8(index), count: 16))! }
     static func token(_ index: Int) -> Data { Data(repeating: UInt8(index), count: 8) }
 
-    static func conflict(_ index: Int, _ kind: SyncConflict.Kind = .edit, name: String? = "Deploy Key", mac: String? = air,
-                         credential: String? = nil, isLocalOnly: Bool = false, waitsFor: SyncDecisionWait? = nil) -> SyncConflict {
-        SyncConflict(itemID: item(index), credentialID: credential ?? "conflict-\(index)", source: Data([UInt8(index)]), kind: kind,
+    /// With another `version` it is the next one on the same item.
+    static func conflict(_ index: Int, _ kind: SyncConflict.Kind = .edit, version: Int? = nil, name: String? = "Deploy Key",
+                         mac: String? = air, credential: String? = nil, isLocalOnly: Bool = false,
+                         waitsFor: SyncDecisionWait? = nil) -> SyncConflict {
+        SyncConflict(itemID: item(index), credentialID: credential ?? "conflict-\(index)", source: Data([UInt8(version ?? index)]), kind: kind,
                      isLocalOnly: isLocalOnly, name: name, otherWriter: card.deviceID, macName: mac, waitsFor: waitsFor,
-                     offersKeepBoth: !isLocalOnly, token: token(index))
+                     offersKeepBoth: !isLocalOnly, token: token(version ?? index))
     }
 
-    static func collision(_ index: Int, name: String = "NAS", mac: String? = air, credential: String? = nil,
+    static func collision(_ index: Int, version: Int? = nil, name: String = "NAS", mac: String? = air, credential: String? = nil,
                           waitsFor: SyncDecisionWait? = nil) -> SyncCollision {
-        SyncCollision(itemID: item(index), digest: digest(index), name: name, credentialID: credential,
+        SyncCollision(itemID: item(index), digest: digest(version ?? index), name: name, credentialID: credential,
                       otherWriter: card.deviceID, macName: mac, waitsFor: waitsFor)
     }
 
     /// Of the Mac that `writer` numbers.
     static func hold(_ index: Int, _ kind: SyncHold.Kind = .credential, name: String? = "Deploy Key", writer: Int = 1,
                      mac: String? = air, wasRemoved: Bool = true, origin: Int? = nil, credential: String? = nil,
-                     isDeletion: Bool = false, discardDeletes: Bool = false, choices: [SyncHoldChoice]? = nil,
-                     waitsFor: SyncDecisionWait? = nil) -> SyncHold {
+                     isOnThisMac: Bool = true, isDeletion: Bool = false, isWithdrawn: Bool = false, discardDeletes: Bool = false,
+                     choices: [SyncHoldChoice]? = nil, waitsFor: SyncDecisionWait? = nil) -> SyncHold {
         // The Vault calls a cleanup a deletion too.
         SyncHold(itemID: item(index), digest: digest(index), kind: kind, originID: origin.map(item),
-                 credentialID: credential ?? "hold-\(index)", name: name, isDeletion: isDeletion || kind == .cleanup,
-                 otherWriter: card.deviceID, writerAdmission: digest(writer), macName: mac, wasRemoved: wasRemoved, isWithdrawn: false,
+                 credentialID: isOnThisMac ? credential ?? "hold-\(index)" : nil, name: name, isDeletion: isDeletion || kind == .cleanup,
+                 otherWriter: card.deviceID, writerAdmission: digest(writer), macName: mac, wasRemoved: wasRemoved, isWithdrawn: isWithdrawn,
                  hasWaitingSend: false, waitsFor: waitsFor, choices: choices ?? (kind == .cleanup ? [.discard] : [.keep, .discard]),
                  discardDeletes: discardDeletes, token: token(index))
     }

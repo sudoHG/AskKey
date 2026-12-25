@@ -173,6 +173,34 @@ extension SyncSettingsRenderTests {
         }
     }
 
+    /// Nothing can be taken back while a choice is made, but nobody has to wait for what is read after it.
+    func testASheetCanBeLeftExceptDuringAChoice() {
+        let subjects = [SyncDecisionRow.Subject.conflict(SyncScreenStates.conflict(1)), SyncScreenStates.held([SyncScreenStates.hold(1)])]
+        for (subject, choice) in zip(subjects, ["choice-keepBoth", "keep"]) {
+            for (work, canCancel) in [(nil, true), (.reading, true), (.acting, false), (.rereading, true)] as [(SyncDecisionSheet.Work?, Bool)] {
+                let sheet = SyncScreenStates.sheet(subject, [SyncScreenStates.values]) { $0.work = work }
+                let view = Self.host(SyncDecisionSheetContent(sheet: sheet, model: Self.idle))
+                XCTAssertEqual(isEnabled("sync-cancel", in: view), canCancel, "\(choice) \(String(describing: work))")
+                XCTAssertEqual(isEnabled("sync-\(choice)", in: view), work == nil, "\(choice) \(String(describing: work))")
+            }
+        }
+    }
+
+    /// Its page shows what is open on it now.
+    func testASelectedCredentialIsReadAgain() throws {
+        let reads = SyncConflictViewModelTests.Library(), names = ["a", "b"]
+        let model = SyncScreenStates.windowModel(decisions: reads.asCalls) { (names.map { SyncScreenStates.listed($0, name: $0) }, []) }
+        model.reloadCredentials()
+        let view = Self.host(CredentialManagementView(initialRoute: .library, previewMode: true).environment(model)
+            .frame(width: WorkspaceVisualContract.windowWidth, height: WorkspaceVisualContract.windowHeight))
+        Self.turn { reads.count("list") > 0 }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let before = reads.count("list")
+        try press("credential-b", in: view)
+        Self.turn { reads.count("list") > before }
+        XCTAssertEqual(reads.count("list"), before + 1)
+    }
+
     func testTheButtonsOfAPageFollowWhatIsOpen() throws {
         let expected: [String: (edit: Bool, delete: Bool)] = [
             "page: nothing to decide": (true, true), "page: conflict": (false, false), "page: conflict only on this Mac": (true, false),

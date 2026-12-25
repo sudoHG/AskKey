@@ -129,7 +129,8 @@ extension VaultViewModel {
                 renewSession()
                 renewManagementSession()
                 return await deviceOwnerAuthentication(reason: reason)
-            }
+            },
+            noteActivity: { [weak self] in self?.renewBackupActivity() }
         )
     }
 
