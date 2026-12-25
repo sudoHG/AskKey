@@ -137,8 +137,8 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
         XCTAssertEqual(next, 300, "at once")
     }
 
-    /// It calls when there may be another status: after each fetch, also one that failed, after each send cycle and after
-    /// each change here, but not for a fetch that a wait holds back.
+    /// It calls when there may be another status: after each fetch, also one that failed, after each batch and each send
+    /// cycle, and after each change here, but not for a fetch that a wait holds back.
     func testItCallsWhenTheStatusMayHaveChanged() async throws {
         let b = try await library("A", "B")[1], calls = OSAllocatedUnfairLock(initialState: 0)
         let schedule = SyncSchedule(b.coordinator, vault: b.vault, clock: b.clock) { calls.withLock { $0 += 1 } }
@@ -148,18 +148,18 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
             XCTAssertEqual(calls.withLock { $0 }, count, what, line: line)
         }
         await schedule.appLaunched()
-        try await expect(2, "a fetch and its cycle")
+        try await expect(3, "a fetch and its cycle with a batch")
         let hold = b.transport.holdNext(.fetch)
         try b.create("SYNTHETIC-NEW")
         await hold.reached()
-        try await expect(3, "a change, before its fetch has ended")
+        try await expect(4, "a change, before its fetch has ended")
         await hold.release()
-        try await expect(5, "that fetch and its cycle")
+        try await expect(7, "that fetch and its cycle with a batch")
         b.transport.failNext(.fetch, with: .rateLimited(retryAfter: 120))
         await schedule.macWoke()
-        try await expect(6, "a fetch that failed")
+        try await expect(8, "a fetch that failed")
         try b.create("SYNTHETIC-LATER")
-        try await expect(7, "a change, and not the fetch that is held back")
+        try await expect(9, "a change, and not the fetch that is held back")
         await schedule.stop()
     }
 

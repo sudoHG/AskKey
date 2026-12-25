@@ -254,7 +254,7 @@ private struct DevicesSettingRow<Control: View>: View {
 
 /// The inline confirmation used across Settings: a warning glyph, the
 /// consequence, and the actions on the subtle warning surface.
-private struct DevicesConfirmationRow<Actions: View>: View {
+struct DevicesConfirmationRow<Actions: View>: View {
     let warning: String
     @ViewBuilder let actions: Actions
 
@@ -274,13 +274,5 @@ private struct DevicesConfirmationRow<Actions: View>: View {
         .padding(.horizontal, Theme.Spacing.lg)
         .padding(.vertical, Theme.Spacing.md)
         .background(Theme.warningSubtle)
-    }
-}
-
-private extension View {
-    /// The shared secondary button styles draw the same when disabled, so an
-    /// unavailable Devices action is also dimmed.
-    func dimmedAndDisabled(_ disabled: Bool) -> some View {
-        self.disabled(disabled).opacity(disabled ? 0.45 : 1)
     }
 }

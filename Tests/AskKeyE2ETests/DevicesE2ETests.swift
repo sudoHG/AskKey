@@ -19,7 +19,7 @@ final class DevicesE2ETests: E2EBaseCase {
     func testPairedIPhoneApprovesAgentRequestsUntilRemoved() throws {
         let page = openDevicesSettings(language: "en")
         pairSyntheticIPhone(page: page)
-        page.scroll(byDeltaX: 0, deltaY: -900) // the whole row in view
+        showWhole(app.staticTexts["devices-row-reachability"].firstMatch, page: page)
         waitUntilShown("devices-row-approval", "Can approve agent requests.")
         clickInPage("devices-remove", page: page)
         clickInPage("devices-confirm-remove", page: page)
@@ -29,12 +29,20 @@ final class DevicesE2ETests: E2EBaseCase {
                        "the removed iPhone is still listed")
         XCTAssertTrue(app.staticTexts["settings-devices-empty"].firstMatch.waitForExistence(timeout: 8), "No empty list row")
     }
+
+    /// The runner adds another Mac to sync with real clicks and pastes, as a person does (#514). The other Mac lives in the App's
+    /// process and does its part by itself (#509).
+    func testAddAMacToSync() throws {
+        let page = openDevicesSettings(language: "en", scenario: "screenshots-devices-sync")
+        try addSyntheticMac(page: page)
+        XCTAssertTrue(syntheticMac.waitForExistence(timeout: 8), "The added Mac is not in the group")
+    }
 }
 
 extension E2EBaseCase {
     /// Settings on the E2E App's fake device services (#288), Pair a Device… in view.
-    func openDevicesSettings(language: String) -> XCUIElement {
-        app.launchEnvironment["ASKKEY_E2E_SCENARIO"] = "screenshots-devices"
+    func openDevicesSettings(language: String, scenario: String = "screenshots-devices") -> XCUIElement {
+        app.launchEnvironment["ASKKEY_E2E_SCENARIO"] = scenario
         app.launchEnvironment["ASKKEY_E2E_LANGUAGE"] = language
         app.launch()
         addTeardownBlock { [app] in app?.terminate() } // a hung query must not also hang the teardown
@@ -48,10 +56,13 @@ extension E2EBaseCase {
         return page
     }
 
-    /// Runs a fixture command of the device scenario and checks that it succeeded.
-    func deviceFixture(_ command: String, file: StaticString = #filePath, line: UInt = #line) throws {
+    /// Runs a fixture command of the device scenario and checks that it succeeded. The `timeout` is longer than what the
+    /// command itself may take, which is 30 seconds for one of the second Mac's.
+    func deviceFixture(_ command: String, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line) throws {
+        // Or a command that is sent again reads the report of the first time.
+        try? FileManager.default.removeItem(at: runDirectory.appendingPathComponent("device-\(command).json"))
         try sendFixtureCommand(command)
-        XCTAssertEqual(try waitForEvidence("device-\(command).json")["ok"] as? Bool, true, command, file: file, line: line)
+        XCTAssertEqual(try waitForEvidence("device-\(command).json", timeout: timeout)["ok"] as? Bool, true, command, file: file, line: line)
     }
 
     /// Waits until the static text `identifier` shows `text`. Texts are found
@@ -82,6 +93,13 @@ extension E2EBaseCase {
         for _ in 0..<6 where !rename.isHittable { page.scroll(byDeltaX: 0, deltaY: -300) }
     }
 
+    /// Scrolls down until the element and what little stands below it in its row are above the page's lower edge. The page goes
+    /// on below the Devices box, so its end may show nothing of the box.
+    func showWhole(_ element: XCUIElement, page: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.waitForExistence(timeout: 8), "Missing: \(element)", file: file, line: line)
+        for _ in 0..<20 where element.frame.maxY + 48 > page.frame.maxY { page.scroll(byDeltaX: 0, deltaY: -60) }
+    }
+
     /// The runner's real click on a Devices button, scrolled into view first.
     func clickInPage(_ identifier: String, page: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         let button = app.buttons[identifier].firstMatch
@@ -89,5 +107,55 @@ extension E2EBaseCase {
         for _ in 0..<6 where !button.isHittable { page.scroll(byDeltaX: 0, deltaY: -300) }
         XCTAssertTrue(button.isHittable, "Control is not visible: \(identifier)", file: file, line: line)
         button.click()
+    }
+
+    // MARK: Sync
+
+    /// A command of the second Mac ends within 30 seconds, and says what it waited for if it fails.
+    var syncTimeout: TimeInterval { 35 }
+
+    /// The second Mac in the group.
+    var syntheticMac: XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "settings-sync-member").staticTexts
+            .matching(NSPredicate(format: "label == %@ OR value == %@", "Synthetic Mac", "Synthetic Mac")).firstMatch
+    }
+
+    /// From **Add a Mac to Sync…** to **Done**. The link and the other Mac's code go over the pasteboard.
+    func addSyntheticMac(page: XCUIElement, whileLinkShows: () -> Void = {}, whileAsking: () -> Void = {}) throws {
+        waitUntilEnabled("settings-sync-add") // on once the App knows that it is in no library
+        clickInPage("settings-sync-add", page: page)
+        XCTAssertTrue(app.buttons["sync-copy-link"].firstMatch.waitForExistence(timeout: 15), "No link")
+        whileLinkShows()
+        click("sync-copy-link")
+        try deviceFixture("mac-join", timeout: syncTimeout)
+        pasteIntoSheet("sync-code-entry")
+        clickWhenEnabled("sync-confirm")
+        XCTAssertTrue(app.buttons["sync-add"].firstMatch.waitForExistence(timeout: 8), "No consent")
+        whileAsking()
+        click("sync-add")
+        try deviceFixture("mac-confirm", timeout: syncTimeout)
+        click("sync-done")
+        click("sync-later") // the offer of a recovery key, in the same sheet
+    }
+
+    /// Pastes what the other Mac has copied.
+    func pasteIntoSheet(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
+        let field = app.textFields[identifier].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 8), "Missing field: \(identifier)", file: file, line: line)
+        field.click()
+        field.typeKey("v", modifierFlags: .command)
+    }
+
+    /// A button that is off until its field is filled in.
+    func clickWhenEnabled(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
+        waitUntilEnabled(identifier, file: file, line: line)
+        click(identifier, file: file, line: line)
+    }
+
+    func waitUntilEnabled(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
+        let button = app.buttons[identifier].firstMatch
+        let isEnabled = NSPredicate { _, _ in button.exists && button.isEnabled }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: isEnabled, object: nil)], timeout: 8), .completed,
+                       "Still off: \(identifier)", file: file, line: line)
     }
 }

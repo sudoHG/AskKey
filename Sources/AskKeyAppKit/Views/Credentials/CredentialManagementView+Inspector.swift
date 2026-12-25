@@ -8,6 +8,8 @@ extension CredentialManagementView {
     var credentialInspector: some View {
         if let credential = filteredCredentials.first(where: { $0.id == selectedCredentialID }) {
             let details = vault.revealedCredential.flatMap { $0.id == credential.id ? $0 : nil } ?? credential
+            let decisions = vault.syncDecisions.decisions
+            let allowsDeleting = decisions.allowsDeleting(credential.id)
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
                     HStack(alignment: .top) {
@@ -22,7 +24,7 @@ extension CredentialManagementView {
                                 .foregroundStyle(Theme.textSecondary)
                         }
                         Spacer()
-                        if deletingCredential?.id == credential.id {
+                        if deletingCredential?.id == credential.id, allowsDeleting {
                             Button(FrozenDangerActions.credentialConfirmationTitle, role: .destructive) {
                                 vault.deleteTextCredential(credential)
                                 deletingCredential = nil
@@ -35,19 +37,25 @@ extension CredentialManagementView {
                             Button(appLocalized("Edit")) {
                                 route = .editor(template: .custom, credentialID: credential.id)
                             }
+                            .dimmedAndDisabled(!decisions.allowsEditing(credential.id))
                             .accessibilityIdentifier("credential-edit-\(credential.id)")
                             Button(appLocalized("Delete…"), role: .destructive) { deletingCredential = credential }
                                 .foregroundStyle(Theme.warning)
                                 .tint(Theme.warning)
+                                .dimmedAndDisabled(!allowsDeleting)
                                 .accessibilityIdentifier("credential-delete-\(credential.id)")
                         }
+                    }
+
+                    if let row = decisions.row(for: credential.id) {
+                        inlineWarning(row.sentence) { SyncDecisionButton(row: row, open: vault.syncDecisions.open) }
                     }
 
                     if let mapping = credential.deniedDeliveryMapping {
                         inlineWarning(appLocalizedFormat("Change the mapping %@ to use this credential.", mapping))
                     }
 
-                    if deletingCredential?.id == credential.id {
+                    if deletingCredential?.id == credential.id, allowsDeleting {
                         inlineWarning(appLocalized("Deleted credentials remain recoverable in the Recycle Bin for 30 days. Permanent deletion is available only there."))
                     }
 

@@ -4,7 +4,7 @@ import Foundation
 
 /// What a member can say about its sync, as values (credential-sync spec → Mac App and copy). The views choose what to
 /// show, and the copy is theirs.
-struct SyncStatus: Equatable, Sendable {
+package struct SyncStatus: Equatable, Sendable {
     enum Account: Equatable, Sendable {
         /// The library's own iCloud account is signed in.
         case bound
@@ -28,7 +28,7 @@ struct SyncStatus: Equatable, Sendable {
     /// The last fetches timed out before a page arrived, so the next one gets longer.
     var isSlow: Bool
     /// When a complete fetch was last applied, also by an earlier run of the App.
-    var lastSync: Date?
+    package var lastSync: Date?
     /// Why content is held back in both directions; nil while it flows. With a fork the person has to choose
     /// (`SyncCoordinator.openForks`), and any other ends by itself.
     var freeze: SyncFreezeReason?
@@ -57,7 +57,7 @@ struct SyncStatus: Equatable, Sendable {
     /// The last items could not be applied, or not to their end: the storage failed.
     var isStorageFailing: Bool
     /// The credentials, groups and branches with something that CloudKit has not confirmed yet.
-    var waitingCount: Int
+    package var waitingCount: Int
     /// The records that CloudKit lost or returns in an older state, and that this Mac is to save again. They hold no change of
     /// its own.
     var repairCount: Int
@@ -86,4 +86,6 @@ struct SyncStatus: Equatable, Sendable {
     var recoveryKey: SyncRecoveryKeyStatus?
     /// The library from which this Mac was restored, once iCloud no longer needs it: the person may delete it or keep it.
     var restoredLibrary: SyncRestoredLibrary?
+    /// The chain was followed in this run of the App. Before that nobody knows whether a key is set.
+    var followsChain = true
 }

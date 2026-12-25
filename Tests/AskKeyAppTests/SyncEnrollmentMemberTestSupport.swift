@@ -38,7 +38,7 @@ class SyncEnrollmentMemberTestCase: SyncEnrollmentTestCase {
     /// Whether A founds the library with this enrollment.
     enum Side: String, CaseIterable { case member, founder }
 
-    private var heldAdd: InMemorySyncTransport.Hold?
+    private var heldSend: InMemorySyncTransport.Hold?
 
     /// A and B, both launched. A has a credential, and nothing left to send. `others` are in A's library already.
     func pair(_ side: Side, others: [String] = []) async throws -> (a: SyncServicesMac, b: SyncServicesMac) {
@@ -99,20 +99,26 @@ class SyncEnrollmentMemberTestCase: SyncEnrollmentTestCase {
     /// The same, and its Add is held before or after CloudKit has it.
     func takeAndHoldTheAdd(_ a: SyncServicesMac, at point: InMemorySyncTransport.Hold.Point, line: UInt = #line) async throws
         -> InMemorySyncTransport.Hold {
-        heldAdd = nil
+        try await takeAndHold(a, at: point, line: line) { $0.isAdd }
+    }
+
+    /// The same for the first batch that `isHeld`.
+    func takeAndHold(_ a: SyncServicesMac, at point: InMemorySyncTransport.Hold.Point, line: UInt = #line,
+                     _ isHeld: @escaping @Sendable (SyncOutboundBatch) -> Bool) async throws -> InMemorySyncTransport.Hold {
+        heldSend = nil
         a.log.onSend { batch in
-            if batch.isAdd { await self.holdTheAdd(a, at: point) }
+            if isHeld(batch) { await self.holdTheSend(a, at: point) }
             return nil
         }
         try await take(a, line: line)
-        try await until("the Add is sent", line: line) { heldAdd != nil }
-        let hold = try XCTUnwrap(heldAdd, line: line)
+        try await until("it is sent", line: line) { heldSend != nil }
+        let hold = try XCTUnwrap(heldSend, line: line)
         await hold.reached()
         return hold
     }
 
-    private func holdTheAdd(_ a: SyncServicesMac, at point: InMemorySyncTransport.Hold.Point) {
-        if heldAdd == nil { heldAdd = a.hold(.send, at: point) }
+    private func holdTheSend(_ a: SyncServicesMac, at point: InMemorySyncTransport.Hold.Point) {
+        if heldSend == nil { heldSend = a.hold(.send, at: point) }
     }
 
     func assertItEnds(_ a: SyncServicesMac, _ expected: SyncEnrollmentMemberState, _ message: String = "", line: UInt = #line) async throws {
@@ -135,6 +141,7 @@ class SyncEnrollmentMemberTestCase: SyncEnrollmentTestCase {
         let add = try XCTUnwrap(adds.first, message, line: line), admission = try a.mac.admission
         XCTAssertEqual(adds.count, 1, message, line: line)
         try await assertItEnds(a, .added(SyncAddedMac(name: "B", admission: add.digest, offersRemoval: offersRemoval)), message, line: line)
+        XCTAssertEqual(try a.mac.vault.syncBinding()?.lateCancels, offersRemoval ? [add.digest.rawValue] : nil, message, line: line)
         guard case .add(let member, let tag, let counter) = add.body, let founder = path.first?.body, case .found(let own) = founder else {
             return XCTFail(message, line: line)
         }
@@ -170,5 +177,55 @@ class SyncEnrollmentMemberTestCase: SyncEnrollmentTestCase {
     /// The Adds in CloudKit, whoever is on the chain.
     func adds(in library: SyncID) -> [String] {
         server.records(in: library).filter { $0.name.hasPrefix("s_") && $0.enrollmentTag != nil }.map(\.name)
+    }
+}
+
+extension SyncEnrollmentMemberTestCase {
+    // MARK: Stops
+
+    /// Where the way from the confirmation to the Add stops once.
+    struct Stop {
+        let name: String
+        var sides = Side.allCases
+        /// Whether something is signed by then, whether the library is there, and whether the Add is in CloudKit.
+        var isSigned = true, isFounded = false, isAdded = false
+        /// Whether A is a member by then, so that every fetch tries again while the consent stands.
+        var goesOnByItself = false
+        var stopsTheFounding: Bool { !goesOnByItself }
+        let prepare: (SyncServicesMac) -> Void
+    }
+
+    private static func losing(_ which: @escaping @Sendable (SyncOutboundBatch) -> Bool, saved: Bool) -> (SyncServicesMac) -> Void {
+        { $0.stop(at: which, saved: saved) }
+    }
+
+    var stops: [Stop] {
+        [
+            Stop(name: "before the zone", sides: [.founder], isSigned: false) { a in
+                a.prepare { $0.failNext(.createZone, with: .other) }
+            },
+            Stop(name: "the zone's answer is lost", sides: [.founder], isSigned: false) { a in
+                a.prepare { $0.failNext(.createZone, with: .other, after: 1) }
+            },
+            Stop(name: "the Found is not saved", sides: [.founder], prepare: Self.losing({ $0.isFound }, saved: false)),
+            Stop(name: "the Found's answer is lost", sides: [.founder], isFounded: true, prepare: Self.losing({ $0.isFound }, saved: true)),
+            Stop(name: "the Add is not saved", isFounded: true, goesOnByItself: true, prepare: Self.losing({ $0.isAdd }, saved: false)),
+            Stop(name: "the Add's answer is lost", isFounded: true, isAdded: true, goesOnByItself: true,
+                 prepare: Self.losing({ $0.isAdd }, saved: true)),
+        ]
+    }
+
+    /// A's enrollment waits at `stop`, with nothing running. Nothing goes on before `letGo`.
+    func stopped(_ stop: Stop, _ side: Side, others: [String] = []) async throws -> (a: SyncServicesMac, b: SyncServicesMac, SyncEnrollmentResult) {
+        let (a, b) = try await pair(side, others: others), result = try await confirm(a, b), name = "\(stop.name), \(side.rawValue)"
+        stop.prepare(a)
+        try await take(a)
+        try await quiet(a, "it stops: \(name)") { a.enrollment.state == .adding("B", waitingFor: .failed(.other)) }
+        XCTAssertEqual(try a.mac.vault.syncEnrollment()?.isClosed, false, name)
+        XCTAssertEqual(try a.mac.stored != nil, stop.isSigned, name)
+        XCTAssertEqual(try a.mac.vault.syncBinding()?.isMember, side == .member || stop.goesOnByItself, name)
+        XCTAssertEqual(adds(in: result.libraryID).count, others.count + (stop.isAdded ? 1 : 0), name)
+        XCTAssertEqual(a.prompts, 1, name)
+        return (a, b, result)
     }
 }

@@ -6,7 +6,7 @@ import Foundation
 /// the copy is theirs. What only a person can end is here or in the status: another account than the library's in
 /// `waiting`, this Mac's removal in `ended`, and, while it runs, `isOverQuota`, `needsNewerVersion` and a `fetchFailure`
 /// of `zoneMissing` or `notResponding`.
-enum SyncServicesState: Equatable, Sendable {
+package enum SyncServicesState: Equatable, Sendable {
     /// Nobody knows yet: the App has just started, or this Mac's own vault is not open, as after a local erase.
     case undetermined
     /// This Mac's vault could not be prepared for sync (`askkey-0004-sync`), and works without it. The next start of the App
@@ -48,7 +48,7 @@ struct SyncUnavailable: Error, Equatable {
 /// the same way.
 @Observable
 @MainActor
-final class SyncServices {
+package final class SyncServices {
     final class Running {
         let coordinator: SyncCoordinator
         let binding: Data
@@ -68,7 +68,7 @@ final class SyncServices {
         }
     }
 
-    private(set) var state = SyncServicesState.undetermined
+    package private(set) var state = SyncServicesState.undetermined
 
     @ObservationIgnored let vault: Vault
     @ObservationIgnored private let backend: any DeviceServicesBackend
@@ -86,6 +86,9 @@ final class SyncServices {
     @ObservationIgnored private var wait: (binding: Data, wait: SyncTransportWait)?
     /// How many steps of flows have the coordinator now, or wait for it.
     @ObservationIgnored private var steps = 0
+    /// What the last step of a founding came to (`Founding.swift`). It says nothing while none stands.
+    var foundingProgress: SyncFoundingProgress?
+    @ObservationIgnored var foundingSteps = 0
     /// The consents to the founding of this run, until it ends (`Founding.swift`).
     @ObservationIgnored var foundingGrants: [SyncSignatureGrant] = []
     /// How often a founding was given up. A consent that was still being given by then counts for nothing.

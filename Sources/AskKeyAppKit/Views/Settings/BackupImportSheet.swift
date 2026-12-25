@@ -4,7 +4,6 @@ import SwiftUI
 struct BackupImportSheet: View {
     @Bindable var flow: BackupImportFlow
     let onClose: () -> Void
-    @FocusState private var keyFocused: Bool
 
     var body: some View {
         Group {
@@ -26,13 +25,7 @@ struct BackupImportSheet: View {
             message: appLocalizedFormat("Enter the recovery key for “%@”. Ask Key showed it when the backup was made and never stored it.", flow.fileName)
         ) {
             VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
-                TextField(appLocalized("Recovery key"), text: $flow.recoveryKey)
-                    .textFieldStyle(.roundedBorder)
-                    .font(Theme.Fonts.mono)
-                    .autocorrectionDisabled()
-                    .focused($keyFocused)
-                    .onSubmit { flow.openBackup() }
-                    .accessibilityIdentifier("backup-import-recovery-key")
+                RecoveryKeyField(entry: $flow.recoveryKey) { flow.openBackup() }
                 if let message = flow.keyMessage ?? flow.errorMessage {
                     BackupErrorText(text: message)
                 }
@@ -47,7 +40,6 @@ struct BackupImportSheet: View {
                 .disabled(flow.recoveryKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityIdentifier("backup-import-continue")
         }
-        .onAppear { keyFocused = true }
     }
 
     // MARK: Preview

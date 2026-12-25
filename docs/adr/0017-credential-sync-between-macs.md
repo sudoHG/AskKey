@@ -149,7 +149,7 @@ Add, Leave and Recovery carry approval-key signatures under ADR 0013's invariant
 What the rule implies:
 
 - **A departed Mac** (removed or left) can append nothing after its departure, in any delivery order. On a Mac that has applied its departure, it cannot enroll, remove or rotate.
-- **Macs a departed Mac enrolled earlier** stay members (decision 6). The removal screen lists them as "added by", each with **Remove**, and says whether the departing Mac set the recovery key.
+- **Macs a departed Mac enrolled earlier** stay members (decision 6). The removal screen names them as "added by" and says whether the departing Mac set the recovery key; each has its own **Remove…** in the members' list.
 - **Removal is final.** A Remove or Leave names the Add or Found that it cancels. That Mac returns only through a new pairing and a new Add.
 - **Concurrent changes.** Two removals that race are serialized by the tip: the second is invalid if its signer was the target of the first. Two Adds are serialized the same way, so on one chain the eighth member is a hard limit.
 - **Forks.** A departed Mac that is still signed in can save a statement against an earlier point, where it was still a member. That makes a second child of a statement: a **fork**.
@@ -164,7 +164,7 @@ What the rule implies:
 - It sends only under the epoch of the latest rotation in its chain, and only if no Remove or Leave follows that rotation.
 - It also stops when verified evidence shows a chain position or an epoch beyond its own: a statement or another member's head. It resumes once it has fetched and applied up to that point. If it cannot get there, it freezes as for a fork, and shows that it may have been removed or that changes are being withheld.
 
-**Visibility.** Every member, the enroller included, lists the members, who added each and when, and which Mac last set the recovery key. A notice about a new member or a changed recovery key stays until the person dismisses it. Heads carry each member's chain position and the digest there. A member whose digest matches this Mac's at a position that is behind shows as not yet updated; any mismatch is a fork.
+**Visibility.** Every member, the enroller included, lists the members, who added each and when, and which Mac last set the recovery key. A notice about a new member or a changed recovery key stays until the person dismisses it. Heads carry each member's chain position and the digest there. The spec says which members show as [not updated yet](../specs/credential-sync.md#mac-app-and-copy); a digest that differs from this Mac's at the same position is a fork.
 
 ### Joining a Mac
 
@@ -285,7 +285,7 @@ While a conflict is open, the restrictions in step 4 hold, and everything else s
 - **Protection is per member.** A member stops exposing its new writes only once it holds the new epoch.
   - Until then, the departed Mac can read what that member writes. Fetching before each send, and stopping on evidence of a newer epoch, shorten this to the time until the member's next successful fetch.
   - If CloudKit withholds all such evidence from a member, that member stays exposed with no time bound (decision 7).
-  - The removal screen shows which members have confirmed the new epoch through their heads.
+  - The members' list shows which members have not followed the removal yet, from their heads.
 - **Exposure by epoch.** A former member can decrypt every ciphertext sealed under an epoch it held, including versions it never fetched while it was a member, for as long as that ciphertext exists anywhere. Likewise, a new member can read the ciphertext from before it joined, under the keys it receives. Removal retracts and erases nothing, and the docs say so.
 - **Credentials to Change.** The list holds the **known** exposures: each component that this Mac knows the departed Mac could read, judged by the departed Mac's epoch range: every version first written under an epoch at or below the end of that range, not by the epoch that now wraps it (Receiving a version, step 3). A value the departed Mac read and that was overwritten before this Mac saw it may be missing from the list.
   - Each entry shows "replacement saved" once a version first written under a later epoch changes the value.

@@ -344,10 +344,33 @@ final class SyncEnrollmentStorageTests: SyncOutboundTestCase {
                     XCTAssertEqual(binding?.state, .notAdded, name)
                     XCTAssertEqual(binding?.hasEnded, true, name)
                 }
+                // Only an end that the person did not choose is told, until they dismiss it.
+                let isTold = binding != nil
+                XCTAssertEqual(try vault.syncMembers().declinedBy, isTold ? enrollment.memberName : nil, name)
+                XCTAssertEqual(try vault.syncMembers().isJoining, false, name)
+                if isTold {
+                    vault.endManagementSession()
+                    XCTAssertThrowsError(try vault.dismissSyncNotice(.declined), name)
+                    try vault.beginManagementSession(using: .allow)
+                    XCTAssertEqual(try vault.syncMembers().declinedBy, enrollment.memberName, name)
+                    try vault.dismissSyncNotice(.declined)
+                    XCTAssertNil(try vault.syncMembers().declinedBy, name)
+                    XCTAssertEqual(try vault.syncBinding()?.state, .notAdded, name)
+                }
                 // Another one can begin.
                 _ = try vault.beginSyncBinding(libraryID: library.libraryID, userRecordName: "synthetic")
+                XCTAssertEqual(try vault.syncMembers().isJoining, true, name)
             }
         }
+    }
+
+    /// What is told is about the last join alone.
+    func testAnotherJoinForgetsWhoDidNotAddThisMac() throws {
+        let (library, enrollment) = try makeJoiner(joining[0].1, isAdded: false), vault = library.vault
+        try vault.endSyncEnrollment(enrollment.transcript, from: enrollment.state)
+        XCTAssertEqual(try vault.syncMembers().declinedBy, enrollment.memberName)
+        _ = try vault.beginSyncBinding(libraryID: library.libraryID, userRecordName: "synthetic")
+        XCTAssertNil(try vault.syncMembers().declinedBy)
     }
 
     /// So does an identity reset, and with a founding too. What a member has read stays.

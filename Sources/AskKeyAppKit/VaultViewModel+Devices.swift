@@ -15,4 +15,15 @@ extension VaultViewModel {
     }
 
     private static var devicesModel: DevicesSettingsModel?
+
+    /// The model behind Settings → Devices → Sync (credential-sync spec → Mac App and copy), which lives as long as the one
+    /// above.
+    static var syncSettingsModel: SyncSettingsViewModel? {
+        guard let devices = devicesSettingsModel, devices.isSectionVisible else { return nil }
+        if let syncModel, syncModel.devices === devices { return syncModel }
+        syncModel = SyncSettingsViewModel(devices)
+        return syncModel
+    }
+
+    private static var syncModel: SyncSettingsViewModel?
 }

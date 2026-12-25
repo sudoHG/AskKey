@@ -35,7 +35,16 @@ struct FrozenSettingsPage: View {
                 agentAccessSection
                 generalSection
                 BackupSettingsSection()
-                if #available(macOS 26, *) { DevicesSettingsSection() }
+                if #available(macOS 26, *) {
+                    DevicesSettingsSection()
+                    SyncSettingsGroup {
+                        showingErase = true
+                        settingsScrollTarget = "settings-erase"
+                    }
+                    .id("settings-sync")
+                    // Not before it has rows.
+                    .onAppear(perform: scrollToSync)
+                }
                 dataSection
             }
             .padding(Theme.Spacing.xxl)
@@ -46,6 +55,12 @@ struct FrozenSettingsPage: View {
         .onAppear {
             vault.reloadCredentialAccessRecords()
         }
+        .modifier(SyncSettingsVisit())
+    }
+
+    private func scrollToSync() {
+        guard let model = VaultViewModel.syncSettingsModel, model.opensAtGroup else { return }
+        (model.opensAtGroup, settingsScrollTarget) = (false, "settings-sync")
     }
 
     // MARK: Agent access
@@ -329,6 +344,8 @@ struct FrozenSettingsPage: View {
                 Button(appLocalized("Cancel")) {
                     showingErase = false
                     eraseWord = ""
+                    // So that the page scrolls here the next time too.
+                    settingsScrollTarget = nil
                 }
                 .buttonStyle(.secondaryAction)
                 .disabled(vault.isErasingLocalLibrary)

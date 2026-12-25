@@ -35,6 +35,17 @@ final class SyncTestEnrollment {
         joinerSide = try await Self.begin(link, joiner, isJoin: isJoin)
     }
 
+    /// The same, and `open` takes the link on the joining Mac, as its window does.
+    init(_ member: SyncServicesMac, _ joiner: SyncServicesMac, onConfirmation: @escaping Handler, opening open: (String) async throws -> Void)
+        async throws {
+        (self.member, self.joiner) = (member, joiner)
+        memberSide = try member.devices.beginSyncPairing()
+        try await memberSide.prepare()
+        link = try await Self.show(memberSide, member, onConfirmation: onConfirmation)
+        try await open(link.text)
+        joinerSide = try XCTUnwrap(joiner.devices.syncPairing)
+    }
+
     private static func begin(_ link: SyncEnrollmentLink, _ joiner: SyncServicesMac, isJoin: Bool) async throws -> SyncEnrollmentPairing {
         if isJoin {
             try await joiner.join.join(linkText: link.text)
@@ -93,10 +104,14 @@ final class SyncTestEnrollment {
         }
     }
 
+    func confirm(_ consenting: (() async throws -> Void)? = nil) async throws -> SyncEnrollmentResult {
+        try await finish(with: consent(consenting))
+    }
+
     /// The person types code 2 on the joining Mac and confirms. Its kind 3 waits in the member's inbox. The consent is that
     /// Mac's flow to ask for (`SyncEnrollmentJoin`), so here its key signs without one.
-    func confirm(_ consenting: (() async throws -> Void)? = nil) async throws -> SyncEnrollmentResult {
-        try await joinerSide.enterCode(try await consent(consenting).formatted)
+    func finish(with code: PairingCode) async throws -> SyncEnrollmentResult {
+        try await joinerSide.enterCode(code.formatted)
         let identity = joiner.mac.identity
         let result = try await joinerSide.perform { messenger, _, attempt in
             try await messenger.confirmSyncEnrollment(approvalReason: "synthetic", attempt: attempt) { _ in identity }

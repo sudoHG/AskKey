@@ -38,7 +38,10 @@ extension SyncSchedule {
         repeat {
             (sendsAgain, hasChange) = (false, false)
             // One that throws has lost its permit, or its storage: the next fetch says what may go.
-            while !isStopped, (try? await coordinator.sendBatch()) == true {}
+            while !isStopped, (try? await coordinator.sendBatch()) == true {
+                // What it has confirmed counts in the progress of an upload.
+                onStatusChange()
+            }
         } while sendsAgain && !isStopped
         cycle = nil
         onStatusChange()

@@ -232,6 +232,9 @@ package final class VaultViewModel {
     let loadCredentialWorkspaceImpl: () throws -> (credentials: [ManagedTextCredential], recycled: [ManagedTextCredential], groups: [String], accessRecordWriteFailure: Bool)
     let credentialMutations: CredentialWorkspaceMutations
     private(set) var managementAuthorizationGeneration: UInt64 = 0
+    @ObservationIgnored private(set) lazy var syncDecisions = makeSyncDecisions()
+    /// Counts the reloads that the window asked for, each newer than one still under way in the background.
+    @ObservationIgnored var credentialReloads = 0
     let authenticateDeviceOwner: (@MainActor (ManagementAuthenticationPresentation) async -> ManagementAuthenticationResult)?
     let pauseAgentAccessImpl: (ManagementAuthenticator) throws -> Void
     let resumeAgentAccessImpl: (ManagementAuthenticator) throws -> Void
@@ -436,6 +439,7 @@ package final class VaultViewModel {
         managementAuthorizationGeneration &+= 1
         managementAuthentications.values.forEach { $0.cancel() }
         managementAuthentications.removeAll()
+        syncDecisions.endSession()
         onboarding.disappear()
         managementSessionPolicy.cancel()
         Vault.shared.endManagementSession()

@@ -150,7 +150,7 @@ actor SyncCoordinator {
                 missingChanges: isWaiting ? [] : Set(missing.filter { _, items in
                     items.values.contains { now.timeIntervalSince($0) >= SyncStatus.missingWait }
                 }.keys),
-                recoveryKey: try recoveryKey, restoredLibrary: try restoredLibrary(sends))
+                recoveryKey: try recoveryKey, restoredLibrary: try restoredLibrary(sends), followsChain: pass != nil)
         }
     }
 

@@ -151,6 +151,9 @@ final class SyncLeaving {
     /// Counts what the person ends, also while the system still asks.
     @ObservationIgnored private var ends = 0
     @ObservationIgnored private var isAsking = false
+    /// The system asks for another consent (`consentAgain`).
+    @ObservationIgnored private var prompt: Task<SyncSignatureGrant?, any Error>?
+    var isAskingAgain: Bool { prompt != nil }
     @ObservationIgnored private var isEndingHere = false
     @ObservationIgnored private var run: Task<Void, Never>?
     @ObservationIgnored private var runsAgain = false
@@ -276,6 +279,8 @@ final class SyncLeaving {
         }
         // Nothing has kept it open since.
         guard vault.renewManagementSession(attempt.session) else { return cancel() }
+        // What was changed since is not what the person has left behind.
+        attempt.leavesUnsent = false
         state = .sending(SyncUnconfirmed())
         holdSession(for: attempt)
         go()
@@ -317,6 +322,7 @@ final class SyncLeaving {
     // MARK: The Leave
 
     private func end(as state: SyncLeavingState) {
+        prompt?.cancel()
         attempt?.end()
         (attempt, self.state) = (nil, state)
     }
@@ -418,8 +424,12 @@ final class SyncLeaving {
     /// sent something since that its head does not name, and the chain is where it was. So the person is asked anew.
     private func consentAgain(_ attempt: Attempt) async {
         attempt.grant?.end()
+        // In a task of its own, because nothing cancels the run.
+        let prompt = Task { try await consent() }
+        self.prompt = prompt
+        defer { self.prompt = nil }
         do {
-            let grant = try await consent()
+            let grant = try await prompt.value
             guard self.attempt === attempt else {
                 grant?.end()
                 return

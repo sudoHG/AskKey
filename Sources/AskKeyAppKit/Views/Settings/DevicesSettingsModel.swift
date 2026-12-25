@@ -47,7 +47,7 @@ final class DevicesSettingsModel {
 
     /// The coordinator's availability, except that a Mac without a Secure
     /// Enclave says so before the first attempt, not only after it.
-    private var availability: DeviceServicesAvailability {
+    var availability: DeviceServicesAvailability {
         let missingEnclave = coordinator.environment.backend?.isSecureEnclaveAvailable == false
         if coordinator.availability == .ready, !coordinator.hasIdentity, missingEnclave { return .secureEnclaveUnavailable }
         return coordinator.availability

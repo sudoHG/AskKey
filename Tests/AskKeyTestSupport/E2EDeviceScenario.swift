@@ -1,5 +1,6 @@
 import AskKeyAppKit
 import AskKeyDevices
+import AskKeyDevicesTestSupport
 import Foundation
 import Observation
 
@@ -9,7 +10,8 @@ import Observation
 /// the iPhone and the iCloud account through one-shot fixture commands.
 /// The iPhone's code never leaves this process: the step that enters it
 /// plays the person typing it, and nothing writes it anywhere. Pairing makes
-/// the simulated iPhone an approver (#336).
+/// the simulated iPhone an approver (#336). `E2ESyncScenario` adds a second Mac
+/// to it, and its commands (#509).
 @MainActor
 enum E2EDeviceScenario {
     static let scenarioPrefix = "screenshots-devices"
@@ -18,7 +20,12 @@ enum E2EDeviceScenario {
 
     private static var backend: FakeDeviceServicesBackend?
     private static var phone: SimulatedPairingPhone?
+    /// iCloud for sync, in the scenario that has a second Mac.
+    private static var server: InMemorySyncServer?
+    private(set) static var sync: E2ESyncScenario?
     private static var task: Task<Void, Never>?
+    /// Where the scenario that runs writes; nil once it has stopped.
+    private static var control: URL?
     private static var transitions: [String] = []
 
     static func isRequested(_ scenario: String) -> Bool {
@@ -26,22 +33,32 @@ enum E2EDeviceScenario {
     }
 
     /// The factory the E2E App passes as `makeDeviceServices`.
-    static func makeBackend() -> any DeviceServicesBackend {
+    static func makeBackend(for scenario: String) -> FakeDeviceServicesBackend {
         let backend = FakeDeviceServicesBackend(account: .available(userRecordName: "_synthetic-e2e-account"))
         self.backend = backend
+        server = scenario == E2ESyncScenario.name ? InMemorySyncServer() : nil
+        if let server { backend.sync(with: server, as: E2ESecondMac.appDevice) }
         phone = try? SimulatedPairingPhone(transport: backend.transport, clock: backend.clock)
         return backend
     }
 
     /// Runs each command once when its file appears, then removes the file
     /// and writes `device-<command>.json` with the outcome.
-    static func start(control: URL) {
+    static func start(control: URL, sync settings: E2ESyncScenario.Settings) {
+        self.control = control
         recordPairingTransitions(control: control)
+        if let backend, let server {
+            sync = E2ESyncScenario(beside: backend, on: server, settings: settings) { note($0, control: control) }
+        }
+        let commands = commands + (sync == nil ? [] : E2ESyncScenario.commands.keys.sorted())
         task = Task { @MainActor in
             while !Task.isCancelled {
                 for command in commands {
                     let file = control.appendingPathComponent("command-\(command).txt")
                     guard FileManager.default.fileExists(atPath: file.path) else { continue }
+                    let answer = control.appendingPathComponent("device-\(command).json")
+                    // The one of an earlier run goes first, so that none is there for a command that has been taken up.
+                    try? FileManager.default.removeItem(at: answer)
                     try? FileManager.default.removeItem(at: file)
                     var report: [String: Any] = ["command": command]
                     do {
@@ -50,9 +67,11 @@ enum E2EDeviceScenario {
                     } catch {
                         report["ok"] = false
                         report["error"] = String(describing: error)
+                        report["step"] = (error as? E2ESyncFailure)?.step
                     }
+                    guard !Task.isCancelled else { return }
                     if let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]) {
-                        try? data.write(to: control.appendingPathComponent("device-\(command).json"), options: .atomic)
+                        try? data.write(to: answer, options: .atomic)
                     }
                 }
                 try? await Task.sleep(for: .milliseconds(100))
@@ -62,7 +81,8 @@ enum E2EDeviceScenario {
 
     static func stop() {
         task?.cancel()
-        task = nil
+        sync?.stop()
+        (task, control, sync, server, backend, phone, transitions) = (nil, nil, nil, nil, nil, nil, [])
     }
 
     /// A pairing state by case name; the end and start-failure reasons in
@@ -80,15 +100,11 @@ enum E2EDeviceScenario {
     /// availability, account, identity and the number of devices. A failed
     /// capture then shows where the session went.
     private static func recordPairingTransitions(control: URL, reason: String = "launch") {
-        guard let coordinator = DeviceServicesHost.coordinator else {
-            transitions.append("\(Date().timeIntervalSince1970) no device coordinator")
-            writeTransitions(control: control)
-            return
-        }
+        guard control == self.control else { return }
+        guard let coordinator = DeviceServicesHost.coordinator else { return note("no device coordinator", control: control) }
         let state = coordinator.pairing.map(describe) ?? "none"
-        transitions.append("\(Date().timeIntervalSince1970) \(reason): pairing=\(state) availability=\(coordinator.availability) "
-            + "account=\(coordinator.account) identity=\(coordinator.hasIdentity) devices=\(coordinator.devices.count)")
-        writeTransitions(control: control)
+        note("\(reason): pairing=\(state) availability=\(coordinator.availability) "
+            + "account=\(coordinator.account) identity=\(coordinator.hasIdentity) devices=\(coordinator.devices.count)", control: control)
         withObservationTracking {
             _ = (coordinator.pairing, coordinator.availability, coordinator.account, coordinator.hasIdentity,
                  coordinator.devices.count)
@@ -97,7 +113,8 @@ enum E2EDeviceScenario {
         }
     }
 
-    private static func writeTransitions(control: URL) {
+    private static func note(_ line: String, control: URL) {
+        transitions.append("\(Date().timeIntervalSince1970) \(line)")
         let report = ["transitions": transitions]
         if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted]) {
             try? data.write(to: control.appendingPathComponent("device-transitions.json"), options: .atomic)
@@ -105,6 +122,7 @@ enum E2EDeviceScenario {
     }
 
     private static func run(_ command: String) async throws {
+        if let sync, let play = E2ESyncScenario.commands[command] { return try await sync.run(play) }
         guard let coordinator = DeviceServicesHost.coordinator, let phone, let backend else {
             throw E2EDeviceScenarioError.notInstalled
         }
@@ -155,5 +173,5 @@ enum E2EDeviceScenario {
 }
 
 enum E2EDeviceScenarioError: Error {
-    case notInstalled, noQRCode, noCode, timedOut, unknownCommand
+    case notInstalled, noQRCode, noCode, timedOut, unknownCommand, noSync, noPairing, notCopied
 }

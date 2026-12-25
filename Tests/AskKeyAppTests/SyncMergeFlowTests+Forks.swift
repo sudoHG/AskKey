@@ -7,14 +7,14 @@ import XCTest
 /// Two Macs have changed the list at once, above B's Add. Neither a merge nor a Leave gets through until the person has
 /// chosen on this Mac (credential-sync spec → Enrollment pairing; Freeze and branch choice).
 extension SyncMergeFlowTests {
-    private struct Fork {
+    struct Fork {
         let c: Mac
         let add: SyncStatement
         let ofA: SyncStatement, ofC: SyncStatement
     }
 
     /// B was added and shows its plan, and then A and C each append, C before A. C does `ofC`.
-    private func forked(_ ofC: @escaping @MainActor (Mac, SyncStatement) async throws -> SyncStatement) async throws -> Fork {
+    func forked(_ ofC: @escaping @MainActor (Mac, SyncStatement) async throws -> SyncStatement) async throws -> Fork {
         let c = try await beginByHand(others: ["C"])[0], a = a.mac, add = try await addByHand()
         insert(try await headOfA())
         try await pass(5 * 60)

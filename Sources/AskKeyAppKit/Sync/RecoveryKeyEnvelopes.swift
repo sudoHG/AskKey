@@ -26,7 +26,8 @@ struct SyncRecoveryKeyStatus: Equatable, Sendable {
     let setAt: Date
     /// As far as this Mac knows, iCloud has the envelope that the key opens (`SyncRecoveryRows`).
     let isInCloud: Bool
-    /// This Mac set it, and nobody has confirmed that they saved it.
+    /// Nobody has confirmed here that they saved it: this Mac set it, or a choice at a fork has brought it in the place of
+    /// another one.
     let isUnsaved: Bool
 }
 

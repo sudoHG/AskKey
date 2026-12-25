@@ -79,7 +79,8 @@ final class DeviceCoordinatorHarness {
             accountRetryWait: { try await script.accountRetry.wait($0) },
             networkPathBecameSatisfied: { script.network.changes() }
         )
-        environment.recoveryKeyWindow = .init(authenticate: environment.authenticate, noteActivity: {}, copy: { _ in })
+        environment.recoveryKeyWindow = .init(authenticate: environment.authenticate, noteActivity: { script.activityNotes += 1 },
+                                              copy: { script.copiedKeys.append($0) })
         return DeviceCoordinator(environment: environment)
     }
 
@@ -234,6 +235,9 @@ final class DeviceTestScript {
     var authenticationResults: [ManagementAuthenticationResult] = []
     var duringAuthentication: (@MainActor () async -> Void)?
     private(set) var authenticationReasons: [String] = []
+    /// How often a recovery key's sheet has kept the management session open, and what it has copied.
+    var activityNotes = 0
+    var copiedKeys: [String] = []
     private let events = DeviceEventLog()
 
     func authenticate(_ reason: String) async -> ManagementAuthenticationResult {

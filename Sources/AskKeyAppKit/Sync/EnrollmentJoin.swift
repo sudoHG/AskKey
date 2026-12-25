@@ -5,8 +5,8 @@ import Foundation
 /// What this Mac's join is at once it has signed its confirmation (credential-sync spec → State machines → Joining). Before
 /// that, `SyncEnrollmentPairing.phase` says it, which is nil while this Mac looks for the other one. After it, the binding
 /// says how the join ended (`SyncServicesState.ended`).
-struct SyncJoinState: Equatable, Sendable {
-    enum Step: Equatable, Sendable {
+package struct SyncJoinState: Equatable, Sendable {
+    package enum Step: Equatable, Sendable {
         /// For the other Mac to add this one.
         case waiting(since: Date)
         /// The Add was found. The library is read, or is not all here yet.
@@ -26,12 +26,12 @@ struct SyncJoinState: Equatable, Sendable {
     }
 
     let memberName: String
-    let step: Step
-    let obstacle: SyncJoinObstacle?
+    package let step: Step
+    package let obstacle: SyncJoinObstacle?
 }
 
 /// Why a join does not go on now.
-enum SyncJoinObstacle: Equatable, Sendable {
+package enum SyncJoinObstacle: Equatable, Sendable {
     /// Sync does not run on this Mac, for example because another iCloud account is signed in.
     case unavailable(SyncServicesState)
     /// What CloudKit or the network last answered.
@@ -70,14 +70,14 @@ enum SyncJoinObstacle: Equatable, Sendable {
 /// whatever the call said.
 @Observable
 @MainActor
-final class SyncEnrollmentJoin {
+package final class SyncEnrollmentJoin {
     /// The leave that a cancelled join may take is good for a day.
     static let consentDuration: TimeInterval = 24 * 60 * 60
 
     /// The pairing with the member until this Mac has confirmed. It stays after it has ended, because its phase says why.
     private(set) var pairing: SyncEnrollmentPairing?
     /// Nil while this Mac waits for nothing.
-    var state: SyncJoinState?
+    package internal(set) var state: SyncJoinState?
     /// The person watches it wait, so it asks for news more often.
     var isWatched = false {
         didSet {
@@ -121,7 +121,7 @@ final class SyncEnrollmentJoin {
 
     /// Begins with the link that the other Mac shows. Any other text, and a link that has expired, is refused before
     /// anything is created here. A join that was cancelled before is settled first (`settleCancelledJoin`).
-    func join(linkText: String) async throws {
+    package func join(linkText: String) async throws {
         let link = try SyncEnrollmentLink(text: linkText)
         dismiss()
         guard clock.now() < link.qrExpiry else { throw PairingQRPayloadError.expired }
@@ -149,14 +149,14 @@ final class SyncEnrollmentJoin {
     }
 
     /// The code that the other Mac shows.
-    func enterCode(_ text: String) async throws {
+    package func enterCode(_ text: String) async throws {
         guard let pairing else { throw DeviceMessengerError.sessionEnded }
         try await pairing.enterCode(text)
     }
 
     /// The person confirms, with one system authentication, that this Mac joins that library. A cancelled prompt signs
     /// nothing, and the person may confirm again. The confirmation is stored before anything sends it.
-    func confirm() async throws {
+    package func confirm() async throws {
         guard let pairing, let identity = devices?.services?.ownIdentity else { throw DeviceMessengerError.sessionEnded }
         let (result, session) = try await pairing.perform { messenger, _, attempt in
             let reason = ManagementAuthenticationAction.joinSync.reasonKey
@@ -212,7 +212,10 @@ final class SyncEnrollmentJoin {
         // The prompt may have been open for long, and the Add found meanwhile.
         while let join = try await unfinished(), join.enrollment.transcript == asked.enrollment.transcript, join.consentEnds == nil {
             let consentEnds = clock.now().addingTimeInterval(Self.consentDuration)
-            do { return try await update(join, to: .cancelled(consentEnds: consentEnds)) } catch is SyncEnrollmentChanged {}
+            do { try await update(join, to: .cancelled(consentEnds: consentEnds)) } catch is SyncEnrollmentChanged { continue }
+            // The step that runs may take minutes yet, and the next one would be the first to show it.
+            if let cancelled = try? await unfinished() { show(cancelled) }
+            return
         }
     }
 

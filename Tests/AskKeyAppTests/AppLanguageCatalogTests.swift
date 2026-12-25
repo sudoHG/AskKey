@@ -185,6 +185,18 @@ final class AppLanguageCatalogTests: AppLanguageExperienceTestSupport {
         XCTAssertEqual(english?["CFBundleName"], "Ask Key")
         XCTAssertEqual(chinese?["CFBundleDisplayName"], "请旨")
         XCTAssertEqual(chinese?["CFBundleName"], "请旨")
+        // The system's camera prompt (#512). The English sentence is in the Info.plist itself.
+        XCTAssertEqual(chinese?["NSCameraUsageDescription"], "请旨仅用相机扫描同步二维码。")
+    }
+
+    /// The scanner of a sync link brings no sentence of its own (#512).
+    func testTheScannerSpeaksInExistingWords() {
+        let words = ["Scan QR Code…": "扫描二维码…", "Back": "返回", "This isn't a sync link.": "这不是同步链接。",
+                     "That didn't work. Try again.": "操作没有完成，请重试。"]
+        for (key, chinese) in words {
+            XCTAssertEqual(AppLanguage.localized(key, language: "en"), key)
+            XCTAssertEqual(AppLanguage.localized(key, language: "zh-Hans"), chinese)
+        }
     }
 
     func testCatalogCoversBrandOnboardingLoginWarningNotificationsAndMenus() {
