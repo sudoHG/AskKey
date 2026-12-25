@@ -38,6 +38,7 @@ extension DeviceCoordinator {
     func accountInvalidated() {
         account = .unknown
         suspendRemoteApproval()
+        syncPairing?.abandon()
         if pairing?.isActive == true {
             pairingGeneration += 1
             failPairing(.iCloudUnavailable)

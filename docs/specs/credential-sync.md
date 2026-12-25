@@ -237,7 +237,7 @@ ADR 0015's pairing, with a Mac responder, a sync link and transcript, and a seco
   | cancelled | joining Mac | the grant for one Leave (reason 2) that the authenticated Cancel recorded | its Add found before the deadline → that Leave appended and its envelopes deleted; found after it → Cancel is offered again, with fresh system authentication, and otherwise a member removes this Mac. The deadline, with no Add found → deleted |
   | pending merge | joining Mac | the plan's digests once ready; no deadline (ADR 0017 → step 8) | Merge commits, and `T` stays while it is a member, to reopen its Add envelope. Cancel takes fresh system authentication, a grant independent of the old deadline, and appends a Leave (reason 2) |
 
-  In the run that verifies kind 3, the member's consent authentication covers Found and Add; after a relaunch, resuming needs the management session and fresh system authentication.
+  In the run that verifies kind 3, the member's consent authentication covers Found and Add. After a relaunch, resuming needs the management session, and fresh system authentication only for a Found or an Add that is not on the chain yet: once CloudKit has it, nothing is left to sign or to send.
 - **Platform.** Both cards must have platform 1 (Mac). Neither Mac adds a paired-device entry.
 
 ### CloudKit layout
@@ -314,7 +314,7 @@ CREATE INDEX "sync_outbound_record_name" ON "sync_outbound"("record_name");
 
 | Table | Holds (inside `sealed`) |
 |---|---|
-| `sync_state` | the binding (library ID, an ID of its own, bound user record name, own admission, the statement followed last and the one up to which departures are applied, state: joining, member, left, removed or reset, the branch digests chosen at forks, freeze reason), kept once it has ended; the enrollment state; the transport state; the counter's database copy, and this Mac's highest entry in anything fetched; the records whose apply keeps failing; when a complete fetch was last applied, which is the last sync; a pending plan's digests; the current recovery envelope's bytes; a pending recovery-key marker (a statement digest only) |
+| `sync_state` | the binding (library ID, an ID of its own, bound user record name, own admission, the statement followed last and the one up to which departures are applied, state: joining, member, left, removed or reset, the branch digests chosen at forks, freeze reason, the founder while it founds, and whether a founder has still to be offered a recovery key), kept once it has ended; the enrollment state; the transport state; the counter's database copy, and this Mac's highest entry in anything fetched; the records whose apply keeps failing; when a complete fetch was last applied, which is the last sync; a pending plan's digests; the current recovery envelope's bytes; a pending recovery-key marker (a statement digest only) |
 | `sync_records` | per item: the applied version (signed bytes, digest, vector, `firstEpoch`); the wrap epoch and system fields; the synced permission; the base permission, restriction reasons and any Hide intent ([Permissions](#permissions)); the fallback version; the deletion marker; the last repair time. Branches are rows of kind 3, marked closed by a resolution or cleanup. The mapping is kept after this Mac leaves |
 | `sync_inbound` | staged records not yet processed, statements that wait for a predecessor or lie below a child the Mac does not follow, and a leaver's versions until its final head or Rotate decides them |
 | `sync_held` | held arrivals (collisions, ended admissions, newer formats), with the decision and covering version once made. A row that does not open stops nothing: its plaintext columns keep the version out, undecided, until the version is held anew from what this Mac still has of it, or from its next arrival |
@@ -336,7 +336,7 @@ CREATE INDEX "sync_outbound_record_name" ON "sync_outbound"("record_name");
 - **Schema states.** 0004 runs after 0003 is complete, in one transaction. `hasComponentMetadataColumn` comes from 0003's completion, not from "current" (`VaultStore.swift`), and a 0004 database error is no component-metadata issue (`VaultStoreComponentMetadata.swift`). A failed 0004 leaves the library at 0003, opening, writing and purging as today with agent access unpaused, and sync shows a storage message until a later launch succeeds. Nothing reads a sync table unless the schema is current.
 - **Downgrade.** `CurrentLibrarySchema.opening` gains the new current state (0001–0004), and `expectedSchema` the sync tables. A build without 0004 already refuses the unknown history with ADR 0001's message, which a frozen copy of the 0003-era check proves. No release is cut from `main` until T18 passes (Q3).
 - **No-key discard** (`VaultBootstrap`, ADR 0001): an empty first-creation library at 0004 is discardable as at 0003 unless a sync table has a row.
-- **Erase and reset.** Local erase deletes the database, with every sync table, and both keychain items. Identity reset deletes the envelopes, the engine state and both keychain items (`deleteDeviceItems` covers every `DeviceKeychainAccount`), and keeps credentials and the item mapping. Each first tries a Leave ([Removal](#6-removal-leaving-erase-and-reset)).
+- **Erase and reset.** Local erase deletes the database, with every sync table, and both keychain items. Identity reset deletes the envelopes, the enrollment, the engine state and both keychain items (`deleteDeviceItems` covers every `DeviceKeychainAccount`), and keeps credentials and the item mapping. Each first tries a Leave ([Removal](#6-removal-leaving-erase-and-reset)).
 
 ### Permissions
 
@@ -377,10 +377,14 @@ CREATE INDEX "sync_outbound_record_name" ON "sync_outbound"("record_name");
 | code 1 accepted | code 1 matches | consent |
 | consent | one sentence that the named Mac will read every credential and removal can't take that back. **Add** → fresh system authentication (kept for this session only) | showing code 2 |
 | showing code 2 | the authentication succeeded | appending, on the joiner's verified kind 3 |
-| appending | persists the enrollment state. **A founder** writes `sync-allow-remote`, creates the zone, appends Found through plain operations, creates its engine, and uploads its credentials, groups and head under epoch 1, showing progress; an [unconfirmed](#4-sending-counters-heads-and-repair) record that has timed out does not hold up the Add. Rechecks the limit and that no Leave is pending; appends the Add with `enrollerHeadCounter`; saves a head whose counter is at least that one. Resuming after a relaunch needs fresh system authentication | added; the limit message |
+| appending | persists the enrollment state. **A founder** writes `sync-allow-remote`, creates the zone, appends Found through plain operations, creates its engine, and uploads its credentials, groups and head under epoch 1, showing progress; an [unconfirmed](#4-sending-counters-heads-and-repair) record that has timed out does not hold up the Add. Rechecks the limit and that no Leave is pending; appends the Add with `enrollerHeadCounter`; saves a head whose counter is at least that one. After a relaunch, resuming needs the management session, and fresh system authentication only while the Found or the Add is not on the chain | added; the limit message |
 | added | the Add batch is confirmed | done; a founder is offered a recovery key |
 
 Before kind 3, cancel, expiry, the third wrong code, management lock, an account change or the gate closing ends the session, appends nothing and sends a cancellation (ADR 0013 step 6); an open sheet keeps the management session alive. After kind 3, Cancel or the deadline ends the appending state ([Enrollment](#enrollment-pairing)), and no Add follows. A founder that cancels after Found keeps a one-member library. Once the Add is saved, ending the session undoes nothing: the joiner leaves, or a member removes it.
+
+**Founding** is an operation of its own, which the first Add, Start Over and a restore share. The `binding` row keeps the founder's card, head ID and display name until this Mac is a member, and `sync-allow-remote` is written before it, so a founding goes on after a stop at any point with the same library and the same answer. The library goes into the iCloud account that was verified before the person was asked, or nowhere. Once a Found is stored, CloudKit may have it: it is sent again with the same bytes and never signed anew. The tip and the statement are read by name first, because an answer may have been lost. When the Found is on the chain, one transaction lists every credential, recycled ones included, binds each, and makes this Mac a member, so a credential created meanwhile is either on that list or records its intent. From then on the upload needs nobody.
+
+The person can give a founding up. Before a Found was stored, the binding goes with its rows. Afterwards it goes only once CloudKit has answered that the zone does not exist, or a complete read has shown that the Found is not there; while it cannot answer, the founding stays. With the Found in CloudKit the library stays, with this Mac alone, and the founding is offered again.
 
 #### 2. Joining and the merge plan (joining Mac)
 
@@ -513,7 +517,7 @@ Per fetch:
 
 | Action | Management session | Fresh system authentication | Signature |
 |---|---|---|---|
-| Add a Mac (member) | yes | after code 1, and to resume after a relaunch | approval: Found, Add |
+| Add a Mac (member) | yes | after code 1, and to resume after a relaunch while the Found or the Add is not on the chain | approval: Found, Add |
 | Join (joining Mac) | yes | after code 2 | approval: kind 3 |
 | Merge commit; resolve, keep, discard or ignore | yes | yes | message: versions |
 | Cancel a join after kind 3 | yes | yes | approval: one Leave; a grant recorded before the Add is found signs until the deadline |
@@ -567,7 +571,7 @@ The Devices section gains a Sync group, and the first-run page gains **Join a Sy
 | code entry | Enter the code shown on “%@”. | 输入“%@”上显示的代码。 |
 | code shown | Enter this code on “%@”. | 在“%@”上输入此代码。 |
 | consent | “%@” will be able to read every credential. Removing it later can't take that back. · Add | “%@”将能读取全部凭证，之后移除也无法收回。· 添加 |
-| auth: add | add a Mac to sync | 添加一台 Mac 同步 |
+| auth: add | add a Mac to sync | 将一台 Mac 添加到同步 |
 | uploading | Uploading %1$lld of %2$lld… | 正在上传 %1$lld/%2$lld… |
 | done | “%@” was added. Finish on that Mac. | 已添加“%@”，请在那台 Mac 上完成。 |
 | limit | Sync already has 8 Macs. | 同步已有 8 台 Mac。 |

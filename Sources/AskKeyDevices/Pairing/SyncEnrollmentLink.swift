@@ -94,6 +94,9 @@ public enum SyncEnrollmentDerivation {
 
     public static func deadline(qrExpiry: Date) -> Date { qrExpiry.addingTimeInterval(deadlineExtension) }
 
+    /// From here on the member starts no Add, so that one it has sent is there when the joining Mac scans at the deadline.
+    public static func lastHour(before deadline: Date) -> Date { deadline.addingTimeInterval(-60 * 60) }
+
     /// `K(qrSecret, T, S(label), 4)` read as a big-endian `u32` modulo 1,000,000.
     private static func code(qrSecret: Data, transcript: SyncDigest, label: String) -> PairingCode {
         let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: qrSecret), salt: transcript.rawValue,

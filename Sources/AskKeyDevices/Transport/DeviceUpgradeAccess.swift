@@ -202,6 +202,15 @@ public final class DeviceUpgradeAccess: @unchecked Sendable {
         }
     }
 
+    /// A permit for work that was persisted with `account`, for example before a relaunch. Refused while another account, or
+    /// none, is verified. A later change of the account ends it like any other.
+    public func permit(boundTo account: String) throws -> DeviceSendPermit {
+        try serialized {
+            guard enabled, accountName == account else { throw DeviceMessageRefusal.bindingMismatch }
+            return try permit()
+        }
+    }
+
     /// Inbox deletions can cover several peers and malformed records without a sender.
     func inboxPermit(for caller: DeviceSendPermit?) throws -> DeviceSendPermit {
         try serialized {

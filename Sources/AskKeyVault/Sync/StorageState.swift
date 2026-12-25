@@ -6,6 +6,7 @@ package enum SyncStateKey: String, CaseIterable, Sendable {
     /// Library ID, bound user record name, own admission and head ID, state,
     /// chosen branch digest and freeze reason.
     case binding
+    /// The Mac that this one is adding, or the one that adds it (`Enrollment.swift`).
     case enrollment
     /// The transport's engine state.
     case transport
@@ -69,7 +70,7 @@ extension SyncTables {
     package func deleteIdentityState() throws {
         try endBinding(.reset)
         try delete(.envelopes)
-        try deleteState(.transport)
+        for key in [SyncStateKey.transport, .enrollment] { try deleteState(key) }
     }
 }
 

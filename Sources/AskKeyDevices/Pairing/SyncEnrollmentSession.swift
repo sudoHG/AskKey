@@ -182,14 +182,17 @@ struct SyncEnrollmentSession: PairingSessionDerivations {
             return .refused(.requestTooLate, authenticated: true)
         }
         guard !conflicts(payload.card, list: list) else { return .refused(.keyConflict, authenticated: true) }
+        // Seal the challenge before changing any state, so that a failure leaves the request to be processed again as the
+        // first one.
+        let nonce = RandomBytes.make(32)
+        let challenge = PairingChallengePayload(sessionID: link.sessionID, requestDigest: inner.digest, card: ownCard,
+                                                nonce: nonce, displayName: ownDisplayName)
+        let sealed = try seal(.pairingChallenge, challenge.encoded, to: payload.card, now: now)
         frozenRequestID = inner.messageID
         peer = PairingSession.Peer(card: payload.card, displayName: payload.displayName)
         commitment = payload.commitment
-        let nonce = RandomBytes.make(32)
         self.nonce = nonce
-        let challenge = PairingChallengePayload(sessionID: link.sessionID, requestDigest: inner.digest, card: ownCard,
-                                                nonce: nonce, displayName: ownDisplayName)
-        guard let sealed = try seal(.pairingChallenge, challenge.encoded, to: payload.card, now: now) else { return .accepted([]) }
+        guard let sealed else { return .accepted([]) }
         challengeDigest = sealed.inner.digest
         return .accepted([.send(sealed.envelope)])
     }
@@ -345,6 +348,12 @@ struct SyncEnrollmentSession: PairingSessionDerivations {
         wrongCodeAttempts += 1
         let remaining = PairingSession.maximumCodeAttempts - wrongCodeAttempts
         return .wrong(attemptsRemaining: remaining, effects: remaining > 0 ? [] : end(.codeMismatch, now: now))
+    }
+
+    /// Member: whom the consent is about, from the moment code 1 matched.
+    var joinerToAdd: SyncEnrollmentJoiner? {
+        guard role == .member, codeAccepted, let peer, let transcript else { return nil }
+        return SyncEnrollmentJoiner(card: peer.card, displayName: peer.displayName, transcript: transcript)
     }
 
     /// Member: the person agreed that the named Mac will read every credential, and fresh

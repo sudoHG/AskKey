@@ -147,6 +147,8 @@ package final class DeviceCoordinator {
 
     /// Credential sync; nil in a build without CloudKit.
     let sync: SyncServices?
+    /// The one open pairing session with another Mac, of either side (`EnrollmentPairing.swift`).
+    var syncPairing: SyncEnrollmentPairing?
 
     @ObservationIgnored let environment: DeviceCoordinatorEnvironment
     @ObservationIgnored var services: DeviceServices?
@@ -320,6 +322,7 @@ package final class DeviceCoordinator {
         pairingAuthentication = nil
         releaseExpiryHold()
         vault.endDevicePairingAuthorization()
+        syncPairing?.abandon()
         if !remoteApprovalSuspended { stopRemoteApproval() }
         stopAccountRecheck()
         vault.deviceAccess.invalidateAccount(.servicesStopped)

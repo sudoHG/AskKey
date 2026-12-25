@@ -12,19 +12,7 @@ extension DeviceCoordinator {
     /// expiring for idleness until the session ends or the sheet closes.
     package func startPairing() async {
         guard environment.backend != nil, pairing?.isActive != true else { return }
-        if services == nil, availability == .loading || availability == .storageUnavailable {
-            _ = await openStoredServices()
-        }
-        switch availability {
-        case .ready:
-            break
-        case .secureEnclaveUnavailable:
-            return failPairing(.secureEnclaveUnavailable)
-        case .identityUnusable, .listRefused:
-            return failPairing(.identityUnusable)
-        case .storageUnavailable, .loading, .notConfigured:
-            return failPairing(.storageUnavailable)
-        }
+        if let failure = await storedServicesFailure() { return failPairing(failure) }
         guard managementSessionIsOpen() else {
             pairing = .failed(.managementRequired)
             return
@@ -36,8 +24,8 @@ extension DeviceCoordinator {
         pairingExpiresAt = nil
         acquireExpiryHold()
         do {
-            guard try await openServicesForPairing(generation: generation), generation == pairingGeneration,
-                  let services else { return }
+            guard try await openServicesCreatingIdentity(while: { generation == pairingGeneration }, orFail: failPairing),
+                  generation == pairingGeneration, let services else { return }
             if account != .available { await refreshAccount() }
             guard generation == pairingGeneration else { return }
             guard account == .available else { return failPairing(.accountUnavailable(account)) }
@@ -57,31 +45,51 @@ extension DeviceCoordinator {
             try permit.checked { pairing = .showingQRCode(text: qr.text, expiresAt: qr.qrExpiry) }
             pairingExpiresAt = qr.qrExpiry.addingTimeInterval(Self.sessionExtension)
             startPairingPolling()
-        } catch DeviceIdentityError.secureEnclaveUnavailable {
-            guard generation == pairingGeneration else { return }
-            availability = .secureEnclaveUnavailable
-            failPairing(.secureEnclaveUnavailable)
-        } catch DeviceIdentityError.unusable {
-            guard generation == pairingGeneration else { return }
-            identityBecameUnusable()
-            failPairing(.identityUnusable)
-        } catch DeviceIdentityError.keyCreationFailed {
-            guard generation == pairingGeneration else { return }
-            failPairing(.keyCreationFailed)
         } catch {
             guard generation == pairingGeneration else { return }
-            failPairing(.storageUnavailable)
+            failPairing(startFailure(for: error))
+        }
+    }
+
+    /// Before a session with a phone or another Mac: opens the stored identity's
+    /// services if they are not open yet, and says why no session can start
+    /// with what this Mac has stored.
+    func storedServicesFailure() async -> PairingStartFailure? {
+        if services == nil, availability == .loading || availability == .storageUnavailable {
+            _ = await openStoredServices()
+        }
+        switch availability {
+        case .ready: return nil
+        case .secureEnclaveUnavailable: return .secureEnclaveUnavailable
+        case .identityUnusable, .listRefused: return .identityUnusable
+        case .storageUnavailable, .loading, .notConfigured: return .storageUnavailable
+        }
+    }
+
+    /// Why `error` ended the start of a session. What it says about the
+    /// identity takes effect for all services.
+    func startFailure(for error: any Error) -> PairingStartFailure {
+        switch error as? DeviceIdentityError {
+        case .secureEnclaveUnavailable:
+            availability = .secureEnclaveUnavailable
+            return .secureEnclaveUnavailable
+        case .unusable:
+            identityBecameUnusable()
+            return .identityUnusable
+        case .keyCreationFailed: return .keyCreationFailed
+        default: return .storageUnavailable
         }
     }
 
     /// Opens the stored identity's services, or creates the identity: Secure
     /// Enclave keys in memory, then the account check, and only with an
     /// available account are the key blobs stored. Returns false when the
-    /// session cannot start; `pairing` says why.
-    private func openServicesForPairing(generation: Int) async throws -> Bool {
+    /// session cannot start; `fail` was told why, unless the session is not
+    /// current any more or an account check has said so.
+    func openServicesCreatingIdentity(while isCurrent: () -> Bool, orFail fail: (PairingStartFailure) -> Void) async throws -> Bool {
         if await openStoredServices() { return true }
         guard availability == .ready, let backend = environment.backend else {
-            failPairing(availability == .identityUnusable ? .identityUnusable : .storageUnavailable)
+            fail(availability == .identityUnusable ? .identityUnusable : .storageUnavailable)
             return false
         }
         guard backend.isSecureEnclaveAvailable else { throw DeviceIdentityError.secureEnclaveUnavailable }
@@ -90,14 +98,14 @@ extension DeviceCoordinator {
         let access = vault.deviceAccess
         let check = access.beginRecheck()
         let answer = await inbox.accountState(storedUserRecordName: nil, onAuthenticationFailure: access.accountProbeFailure(for: check))
-        guard generation == pairingGeneration else { return false }
+        guard isCurrent() else { return false }
         guard case .available(let name) = answer else {
             account = Self.status(of: answer)
-            failPairing(.accountUnavailable(account))
+            fail(.accountUnavailable(account))
             return false
         }
         guard managementSessionIsOpen() else {
-            failPairing(.managementRequired)
+            fail(.managementRequired)
             return false
         }
         let saved = try access.serialized {
@@ -110,11 +118,11 @@ extension DeviceCoordinator {
             return account == .available
         }
         guard try access.finishRecheck(check, account: name, verify: { try vault.adoptDeviceListAccount(name) }) else {
-            failPairing(.accountUnavailable(.accountChanged))
+            fail(.accountUnavailable(.accountChanged))
             return false
         }
         guard openServices(identity: created.identity, inbox: inbox) else {
-            failPairing(.storageUnavailable)
+            fail(.storageUnavailable)
             return false
         }
         await refreshAccount()
@@ -186,6 +194,7 @@ extension DeviceCoordinator {
 
     /// The management session ended (locked, expired or its window closed).
     package func managementSessionEnded() async {
+        syncPairing?.managementSessionEnded()
         guard pairingIsLive else {
             finishPairingSession()
             return

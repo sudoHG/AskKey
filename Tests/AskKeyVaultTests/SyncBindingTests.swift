@@ -62,6 +62,36 @@ final class SyncBindingTests: SyncOutboundTestCase {
         XCTAssertEqual(try SyncBindingPayload(encoded: XCTUnwrap(Data(base64Encoded: row))), binding)
     }
 
+    /// A join and a library that stands are nobody's founding to give up.
+    func testOnlyAFoundingIsGivenUp() throws {
+        let library = try makeLibrary(), vault = library.vault
+        let id = try XCTUnwrap(vault.beginSyncBinding(libraryID: library.libraryID, userRecordName: "synthetic").id)
+        var settlement = SyncStageSettlement()
+        settlement.failures = ["synthetic": 3]
+        try vault.settleSyncStage(settlement, binding: id)
+        for isMember in [false, true] {
+            if isMember { try library.bind([]) }
+            let binding = try vault.syncBinding()
+            XCTAssertEqual(binding?.isMember, isMember)
+            XCTAssertFalse(try vault.endSyncFounding(id))
+            XCTAssertEqual(try vault.syncBinding(), binding)
+            XCTAssertEqual(try vault.syncApplyFailures(), ["synthetic": 3])
+        }
+    }
+
+    /// Under any other names, an update would find a founding that nobody can carry on or give up.
+    func testTheStoredFounderKeepsItsNames() throws {
+        let card = Data([1, 2]), head = SyncID.random(), library = SyncID.random()
+        let plist: [String: Any] = ["libraryID": library.rawValue, "offersRecoveryKey": true,
+                                    "founder": ["card": card, "headID": head.rawValue, "displayName": "Synthetic Mac"]]
+        let stored = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        let binding = try SyncBindingPayload(encoded: stored)
+        XCTAssertNotNil(binding.founder)
+        XCTAssertEqual(binding.offersRecoveryKey, true)
+        let written = try PropertyListSerialization.propertyList(from: binding.encoded(), format: nil)
+        XCTAssertEqual(written as? NSDictionary, plist as NSDictionary)
+    }
+
     func testABindingThisReaderCannotReadKeepsCaptureOnAndTheSettingOff() throws {
         let library = try makeLibrary(), store = try library.store
         try store.writeSyncTables { try $0.setState(.binding, Data("synthetic".utf8)) }

@@ -8,34 +8,7 @@ import XCTest
 /// Credential sync while the App runs: what starts and ends it, that nothing is written after a stop, and what it says
 /// (credential-sync spec → Transport seam → Lifetime; Sending → Schedule). The App's device services run over a fake
 /// backend and the in-memory transport. Synthetic values only.
-final class SyncServicesTests: SyncCoordinatorTestCase {
-    typealias Mac = SyncTestMac
-
-    private var opened: [SyncServicesMac] = []
-
-    override func tearDown() async throws {
-        try await closeServices()
-        try await super.tearDown()
-    }
-
-    func closeServices() async throws {
-        for services in opened { await services.quit() }
-        opened = []
-    }
-
-    func services(on mac: Mac) -> SyncServicesMac {
-        let services = SyncServicesMac(mac)
-        opened.append(services)
-        return services
-    }
-
-    /// A Mac with an identity, in no library.
-    func alone() throws -> SyncServicesMac {
-        let mac = try mac("B")
-        try mac.storeIdentity()
-        return services(on: mac)
-    }
-
+final class SyncServicesTests: SyncServicesTestCase {
     /// A founds a library with a credential, and B is a member with one of its own. B's services are not launched yet.
     func members() async throws -> (a: Mac, b: SyncServicesMac) {
         let a = try mac("A"), b = try mac("B")
@@ -55,21 +28,6 @@ final class SyncServicesTests: SyncCoordinatorTestCase {
         await b.launch()
         try await rest(b, "B has synced")
         return (a, b)
-    }
-
-    /// Waits until B has nothing left to do, over the transport that was made as number `made`, and `condition` holds.
-    func rest(_ b: SyncServicesMac, _ what: String, made: Int = 1, line: UInt = #line, where condition: () throws -> Bool = { true }) async throws {
-        try await until(what, line: line) {
-            guard try b.log.count(.made) == made && condition() else { return false }
-            return await b.isIdle
-        }
-    }
-
-    /// Lets everything that was started on the main actor and in the actors run as far as it can.
-    func settle(_ services: SyncServicesMac) async {
-        for _ in 0..<200 { await Task.yield() }
-        await services.sync.ended()
-        for _ in 0..<200 { await Task.yield() }
     }
 
     // MARK: A Mac in no library

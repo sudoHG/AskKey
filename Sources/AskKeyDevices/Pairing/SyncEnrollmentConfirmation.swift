@@ -48,6 +48,15 @@ public struct SyncEnrollmentConfirmation: Hashable, Sendable {
     }
 }
 
+/// Whom a member is asked to add, once code 1 matched: the joining Mac's card and name as this session's transcript binds
+/// them, so a consent to it holds for no other Mac and no other session.
+public struct SyncEnrollmentJoiner: Hashable, Sendable {
+    public let card: DeviceCard
+    public let displayName: String
+    /// `T`
+    public let transcript: SyncDigest
+}
+
 /// What a completed enrollment pairing gives each Mac (credential-sync spec → Enrollment
 /// pairing): the member once it verified the joining Mac's kind 3, the joining Mac once it
 /// signed and sealed it. Both sides hold the same values except `sealedConfirmation`. No
