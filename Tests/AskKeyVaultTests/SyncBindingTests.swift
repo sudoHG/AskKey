@@ -62,6 +62,19 @@ final class SyncBindingTests: SyncOutboundTestCase {
         XCTAssertEqual(try SyncBindingPayload(encoded: XCTUnwrap(Data(base64Encoded: row))), binding)
     }
 
+    /// Under any other names, an update would find a founding that nobody can carry on or give up.
+    func testTheStoredFounderKeepsItsNames() throws {
+        let card = Data([1, 2]), head = SyncID.random(), library = SyncID.random()
+        let plist: [String: Any] = ["libraryID": library.rawValue, "offersRecoveryKey": true,
+                                    "founder": ["card": card, "headID": head.rawValue, "displayName": "Synthetic Mac"]]
+        let stored = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        let binding = try SyncBindingPayload(encoded: stored)
+        XCTAssertNotNil(binding.founder)
+        XCTAssertEqual(binding.offersRecoveryKey, true)
+        let written = try PropertyListSerialization.propertyList(from: binding.encoded(), format: nil)
+        XCTAssertEqual(written as? NSDictionary, plist as NSDictionary)
+    }
+
     func testABindingThisReaderCannotReadKeepsCaptureOnAndTheSettingOff() throws {
         let library = try makeLibrary(), store = try library.store
         try store.writeSyncTables { try $0.setState(.binding, Data("synthetic".utf8)) }

@@ -113,7 +113,7 @@ final class SyncTestMac {
 
     /// A new coordinator and transport over what is stored, as after a crash.
     func relaunch(over wrap: (@Sendable (any SyncTransport) -> any SyncTransport)? = nil) async throws {
-        await coordinator.stop()
+        await coordinator?.stop()
         try launch(over: wrap)
     }
 

@@ -14,7 +14,7 @@ enum SyncServicesState: Equatable, Sendable {
     case storageUnavailable
     /// This Mac is in no library.
     case noLibrary
-    /// A founding or a join has begun, and nothing carries it on now.
+    /// A founding (`Vault.unfinishedSyncFounding`) or a join has begun. A flow carries it on, or waits for the person.
     case unfinished
     /// This Mac left the library, was removed from it, or its identity was reset.
     case ended(SyncBindingPayload.State)
@@ -28,10 +28,16 @@ enum SyncServicesState: Equatable, Sendable {
     case running(SyncStatus?)
 }
 
+/// A flow cannot have the coordinator now. The state says why.
+struct SyncUnavailable: Error, Equatable {
+    let state: SyncServicesState
+}
+
 /// The one owner of credential sync on this Mac (credential-sync spec → Transport seam → Lifetime): it makes the
 /// coordinator, its schedule and, through the backend, the transport, and ends them. They exist while this Mac is a member
 /// of a library, the device services have its identity open, and the gate is open for the account that the library is bound
-/// to. Without a library, it reads that no binding is stored, and does nothing else.
+/// to. While a library is being founded or joined, the first step of that flow makes the coordinator, without a schedule
+/// (`withCoordinator`). Without a library, it reads that no binding is stored, and does nothing else.
 ///
 /// `DeviceCoordinator` calls `update` whenever one of these may have changed, and what runs is left alone if none has. A
 /// stop takes effect at once and never waits: the gate has closed by then, or the binding has ended, so nothing that a
@@ -42,30 +48,42 @@ enum SyncServicesState: Equatable, Sendable {
 final class SyncServices {
     final class Running {
         let coordinator: SyncCoordinator
-        let schedule: SyncSchedule
-        let launch: Task<Void, Never>
         let binding: Data
-        /// The opening of the gate that these were made under.
+        /// The opening of the gate that this was made under.
         let generation: UInt64
+        /// Both nil until this Mac is a member.
+        private(set) var schedule: SyncSchedule?
+        private(set) var launch: Task<Void, Never>?
 
-        init(_ coordinator: SyncCoordinator, _ schedule: SyncSchedule, binding: Data, generation: UInt64) {
-            (self.coordinator, self.schedule, self.binding, self.generation) = (coordinator, schedule, binding, generation)
+        init(_ coordinator: SyncCoordinator, binding: Data, generation: UInt64) {
+            (self.coordinator, self.binding, self.generation) = (coordinator, binding, generation)
+        }
+
+        func run(_ schedule: SyncSchedule) {
+            self.schedule = schedule
             launch = Task { await schedule.appLaunched() }
         }
     }
 
     private(set) var state = SyncServicesState.undetermined
 
-    @ObservationIgnored private let vault: Vault
+    @ObservationIgnored let vault: Vault
     @ObservationIgnored private let backend: any DeviceServicesBackend
     @ObservationIgnored private let log: @Sendable (DeviceServicesEvent) -> Void
     /// This Mac's own identity, while the device services have it open, and the account as they know it.
     @ObservationIgnored private var identity: (any DeviceIdentity)?
+    var card: DeviceCard? { identity?.frozenCard }
     @ObservationIgnored private var account = DeviceAccountStatus.unknown
+    /// The user record name of the account that was available last. Ask the gate whether it still is.
+    @ObservationIgnored private(set) var accountName: String?
     @ObservationIgnored private(set) var running: Running?
     /// What CloudKit or the network asked for holds for every coordinator of the binding, or closing and opening the gate
     /// would end the wait.
     @ObservationIgnored private var wait: (binding: Data, wait: SyncTransportWait)?
+    /// How many steps of flows have the coordinator now, or wait for it.
+    @ObservationIgnored private var steps = 0
+    /// The consents to the founding of this run, until it ends (`Founding.swift`).
+    @ObservationIgnored var foundingGrants: [SyncSignatureGrant] = []
     /// What was stopped last, until it has ended.
     @ObservationIgnored private var ending: Task<Void, Never>?
     /// Compares what runs with what may run, one time after another while `isAsked`.
@@ -81,8 +99,8 @@ final class SyncServices {
 
     /// The gate has closed or opened, an account check has ended, the binding is another one, or the device services have
     /// opened or cannot open. `identity` is this Mac's own, not the one wrapped for phone pairing.
-    func update(identity: (any DeviceIdentity)?, account: DeviceAccountStatus) {
-        (self.identity, self.account) = (identity, account)
+    func update(identity: (any DeviceIdentity)?, account: DeviceAccountStatus, accountName: String?) {
+        (self.identity, self.account, self.accountName) = (identity, account, accountName)
         // The gate has closed since they were made, even if it is open again.
         if let running, running.generation != vault.deviceAccess.generation { stop() }
         compare()
@@ -91,7 +109,7 @@ final class SyncServices {
     /// The device services close, and have closed the gate: the App quits, a local erase or a reset begins, or the identity
     /// or its storage fails. The state is read again once the main actor is free, so after what an erase or a reset deletes.
     func close() {
-        (identity, account) = (nil, .unknown)
+        (identity, account, accountName) = (nil, .unknown, nil)
         stop()
         compare()
     }
@@ -105,15 +123,32 @@ final class SyncServices {
         state = .waiting(.unknown)
         // No other can still be ending: `running` was made only after that one had returned.
         ending = Task {
-            await running.launch.value
-            await running.schedule.stop()
+            await running.launch?.value
+            await running.schedule?.stop()
             await running.coordinator.stop()
             ending = nil
             compare()
         }
     }
 
-    private func compare() {
+    /// Hands the coordinator to a step of a flow that founds or joins a library, or that appends to it. There is one for
+    /// all of them and for the schedule. Before this Mac is a member only such a step makes it. It then stays, because a wait
+    /// that CloudKit asks for holds for the next step too, and gets its schedule once this Mac is one. A step whose
+    /// coordinator ends meanwhile throws, as its calls do.
+    func withCoordinator<T>(_ step: @MainActor (SyncCoordinator) async throws -> T) async throws -> T {
+        steps += 1
+        defer {
+            steps -= 1
+            compare()
+        }
+        while let ending { await ending.value }
+        compare()
+        await comparison?.value
+        guard let running else { throw SyncUnavailable(state: state) }
+        return try await step(running.coordinator)
+    }
+
+    func compare() {
         isAsked = true
         guard comparison == nil else { return }
         comparison = Task {
@@ -130,14 +165,18 @@ final class SyncServices {
         // Nothing suspends between this answer and a start.
         let answer = mayRun(stored)
         if let running {
-            if case .binding(running.binding) = answer { return await readStatus(of: running) }
+            if case .binding(running.binding, let isMember) = answer {
+                guard isMember else { return }
+                if running.schedule == nil { schedule(running) }
+                return await readStatus(of: running)
+            }
             stop()
         }
         switch answer {
         case .no(let reason): state = reason
         // What was stopped asks again once it has ended.
         case .binding where ending != nil: state = .waiting(.unknown)
-        case .binding(let binding): start(binding)
+        case .binding(let binding, let isMember): start(binding, isMember: isMember)
         }
     }
 
@@ -152,7 +191,7 @@ final class SyncServices {
     }
 
     private enum Answer {
-        case binding(Data)
+        case binding(Data, isMember: Bool)
         case no(SyncServicesState)
     }
 
@@ -169,16 +208,16 @@ final class SyncServices {
             return .no(.unreadable)
         }
         if let state = binding.state, binding.hasEnded { return .no(.ended(state)) }
-        guard binding.isMember else { return .no(.unfinished) }
+        guard binding.isMember || steps > 0 || running != nil else { return .no(.unfinished) }
         guard let id = binding.id, let bound = binding.userRecordName else { return .no(.unreadable) }
         switch vault.deviceAccess.isVerified(account: bound) {
-        case true?: return identity == nil ? .no(.waiting(.unknown)) : .binding(id)
+        case true?: return identity == nil ? .no(.waiting(.unknown)) : .binding(id, isMember: binding.isMember)
         case false?: return .no(.waiting(.accountChanged))
         case nil: return .no(.waiting(account == .available ? .unknown : account))
         }
     }
 
-    private func start(_ binding: Data) {
+    private func start(_ binding: Data, isMember: Bool) {
         // Read first: a gate that closes from here on makes it another one.
         let generation = vault.deviceAccess.generation
         guard let identity else { return }
@@ -197,10 +236,17 @@ final class SyncServices {
             state = .waiting(.unknown)
             return
         }
-        let schedule = SyncSchedule(coordinator, vault: vault, clock: backend.clock) { [weak self] in
+        let running = Running(coordinator, binding: binding, generation: generation)
+        self.running = running
+        state = .unfinished
+        if isMember { schedule(running) }
+    }
+
+    /// From here on it syncs by itself: the first fetch is the engine's, and what is queued follows it.
+    private func schedule(_ running: Running) {
+        running.run(SyncSchedule(running.coordinator, vault: vault, clock: backend.clock) { [weak self] in
             Task { await self?.statusChanged() }
-        }
-        running = Running(coordinator, schedule, binding: binding, generation: generation)
+        })
         state = .running(nil)
         statusChanged()
     }
@@ -231,7 +277,7 @@ final class SyncServices {
 
     /// While nothing runs there is nothing to ask: a start fetches by itself. What kept one from starting may be over.
     private func fetch(_ trigger: @escaping @Sendable (SyncSchedule) async -> Void) {
-        guard let running else { return compare() }
-        Task { [schedule = running.schedule] in await trigger(schedule) }
+        guard let schedule = running?.schedule else { return compare() }
+        Task { await trigger(schedule) }
     }
 }

@@ -78,4 +78,32 @@ final class SyncUnlockTests: XCTestCase {
             XCTAssertTrue(writer.goesOn(), name)
         }
     }
+
+    func testAFoundingWritesUnderTheGatesLock() throws {
+        let library = try AgentAccessPolicyLibrary(), vault = library.vault
+        defer { try? library.close() }
+        try vault.beginManagementSession(using: .allow)
+        assertItHoldsTheGatesLock(vault, "a binding begins") {
+            _ = try vault.beginSyncBinding(libraryID: .random(), userRecordName: "synthetic")
+        }
+        assertItHoldsTheGatesLock(vault, "a founding ends") { _ = try vault.endSyncFounding(Data()) }
+    }
+}
+
+extension XCTestCase {
+    /// `write` comes from outside a turn of sync, and waits all the same while the library is opened again.
+    func assertItHoldsTheGatesLock(_ vault: Vault, _ name: String, file: StaticString = #filePath, line: UInt = #line,
+                                   _ write: @escaping @Sendable () throws -> Void) {
+        let hasBegun = DispatchSemaphore(value: 0), hasEnded = DispatchSemaphore(value: 0)
+        vault.deviceAccess.serialized {
+            Thread.detachNewThread {
+                hasBegun.signal()
+                try? write()
+                hasEnded.signal()
+            }
+            hasBegun.wait()
+            XCTAssertEqual(hasEnded.wait(timeout: .now() + 0.2), .timedOut, name, file: file, line: line)
+        }
+        XCTAssertEqual(hasEnded.wait(timeout: .now() + 10), .success, name, file: file, line: line)
+    }
 }

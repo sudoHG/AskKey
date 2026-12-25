@@ -16,6 +16,22 @@ package enum SyncFreezeReason: String, Codable, Sendable {
     case unopened
 }
 
+/// This Mac as its own Found names it.
+package struct SyncFounderPayload: Codable, Equatable, Sendable {
+    private let card: Data
+    private let headID: Data
+    private let displayName: String
+
+    init(_ member: SyncStatement.Member) {
+        (card, headID, displayName) = (member.card.bytes, member.headID.rawValue, member.displayName)
+    }
+
+    func member() throws -> SyncStatement.Member {
+        guard let headID = SyncID(rawValue: headID) else { throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue) }
+        return .init(card: try DeviceCard(bytes: card), headID: headID, displayName: displayName)
+    }
+}
+
 /// The `binding` row of `sync_state` (credential-sync spec → Local storage): the library this Mac
 /// syncs with, or synced with last. Every field after `libraryID` is optional, so a payload that an
 /// earlier task stored still reads.
@@ -35,6 +51,10 @@ package struct SyncBindingPayload: Codable, Equatable, Sendable {
     /// the Mac joins the same library again.
     package internal(set) var id: Data?
     package internal(set) var userRecordName: String?
+    /// While this Mac founds the library: only a consent to exactly this member lets the founding go on.
+    package internal(set) var founder: SyncFounderPayload?
+    /// This Mac founded the library, and nobody has been offered a recovery key for it yet (T14a).
+    package internal(set) var offersRecoveryKey: Bool?
     /// This Mac's own admission, once its Found or Add is on the chain.
     package internal(set) var admission: Data?
     /// The statement this Mac followed last.
@@ -105,6 +125,7 @@ extension VaultStore {
             if current.isMember { return }
             binding = current
             binding.state = .member
+            if binding.founder != nil { (binding.founder, binding.offersRecoveryKey) = (nil, true) }
         }
         try tables.setState(.binding, binding.encoded())
     }
@@ -156,6 +177,13 @@ extension SyncTables {
         binding.end(as: state)
         try setState(.binding, binding.encoded())
     }
+
+    /// What the chain, the transport and the inbound queue hold for one binding.
+    fileprivate func deleteLibraryState() throws {
+        for table in [SyncTable.chain, .envelopes, .heads, .inbound] { try delete(table) }
+        for key in [SyncStateKey.transport, .failing, .lastSync] { try deleteState(key) }
+        try deleteAppend()
+    }
 }
 
 extension Vault {
@@ -183,19 +211,69 @@ extension Vault {
     /// Starts a binding for founding or joining a library, while no other stands. What the chain, the
     /// transport and the inbound queue held for an earlier one goes. The item mapping stays, and so do the
     /// earlier library's unsent versions and intents in `sync_outbound`, which are not for this one.
-    package func beginSyncBinding(libraryID: SyncID, userRecordName: String) throws -> SyncBindingPayload {
+    package func beginSyncBinding(libraryID: SyncID, userRecordName: String,
+                                  founder: SyncStatement.Member? = nil) throws -> SyncBindingPayload {
         try requireManagementSession()
-        return try store.writeSyncTables { tables in
+        return try writeSyncTables { tables in
             if let stored = try tables.state(.binding), (try? SyncBindingPayload(encoded: stored))?.hasEnded != true {
                 throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
             }
-            for table in [SyncTable.chain, .envelopes, .heads, .inbound] { try tables.delete(table) }
-            for key in [SyncStateKey.transport, .failing, .lastSync] { try tables.deleteState(key) }
-            try tables.deleteAppend()
+            try tables.deleteLibraryState()
             var binding = SyncBindingPayload(libraryID: libraryID)
             (binding.state, binding.id, binding.userRecordName) = (.joining, SyncID.random().rawValue, userRecordName)
+            binding.founder = founder.map(SyncFounderPayload.init)
             try tables.setState(.binding, binding.encoded())
             return binding
+        }
+    }
+}
+
+/// A founding that has begun and not finished: this Mac is no member yet, and nothing of its credentials was sent.
+package struct SyncUnfinishedFounding: Equatable, Sendable {
+    /// The binding's ID.
+    package let binding: Data
+    package let libraryID: SyncID
+    package let founder: SyncStatement.Member
+    /// The signed Found while it is not on the chain here. CloudKit may have it, so no other one may take its place.
+    package let found: Data?
+    /// The Found is on the chain: the library exists, and only its credentials are not bound yet.
+    package let isFounded: Bool
+}
+
+extension Vault {
+    package func unfinishedSyncFounding() throws -> SyncUnfinishedFounding? {
+        try store.readSyncTables { tables in
+            guard let binding = try tables.binding(), binding.state == .joining, let founder = try binding.founder?.member(),
+                  let id = binding.id, let libraryID = SyncID(rawValue: binding.libraryID) else { return nil }
+            return SyncUnfinishedFounding(binding: id, libraryID: libraryID, founder: founder, found: try tables.pendingAppend()?.statement,
+                                          isFounded: binding.admission != nil)
+        }
+    }
+
+    /// Starts founding the library as `founder`, while no other binding stands. The person's answer to Use Allow from other
+    /// Macs is kept first, so that a founding which goes on after a relaunch still has it.
+    package func beginSyncFounding(libraryID: SyncID, as founder: SyncStatement.Member, allowRemote: Bool,
+                                   userRecordName: String) throws -> SyncBindingPayload {
+        try requireManagementSession()
+        // The answer would take the place of the one that a standing library has.
+        if let binding = try requireReadableSyncBinding(), !binding.hasEnded {
+            throw SyncStorageError.rowRefused(table: SyncTable.state.rawValue)
+        }
+        try saveSyncAllowRemote(allowRemote, libraryID: libraryID)
+        return try beginSyncBinding(libraryID: libraryID, userRecordName: userRecordName, founder: founder)
+    }
+
+    /// Lets go of the founding that began the binding `id`, with everything stored for it. False, and nothing goes, once
+    /// its Found is on the chain, or while one is stored that is not `absent`: the Found that CloudKit has just said it
+    /// does not have.
+    package func endSyncFounding(_ id: Data, absent: Data? = nil) throws -> Bool {
+        try writeSyncTables { tables in
+            guard let binding = try tables.binding(), binding.id == id else { return true }
+            guard binding.state == .joining, binding.founder != nil, binding.admission == nil,
+                  try tables.pendingAppend()?.statement == absent else { return false }
+            try tables.deleteLibraryState()
+            try tables.deleteState(.binding)
+            return true
         }
     }
 }

@@ -2,7 +2,7 @@
 /// end it comes through here: a change of the gate, an account check, the services opening or failing to at a launch, and the
 /// end of a founding or a join. `stopServices` closes it.
 extension DeviceCoordinator {
-    func updateSync() { sync?.update(identity: services?.ownIdentity, account: account) }
+    func updateSync() { sync?.update(identity: services?.ownIdentity, account: account, accountName: services?.messengerAccount) }
 
     /// The management window was opened, which fetches the library of a member.
     package func managementWindowDidOpen() { sync?.managementWindowOpened() }

@@ -74,6 +74,7 @@ final class SyncServicesMac {
     let log = SyncTransportLog()
     private(set) var devices: DeviceCoordinator!
     private var holds: [InMemorySyncTransport.Hold] = []
+    private var preparing: ((InMemorySyncTransport) -> Void)?
 
     var sync: SyncServices { devices.sync! }
     var state: SyncServicesState { sync.state }
@@ -83,7 +84,7 @@ final class SyncServicesMac {
     /// It has fetched, nothing runs, and everything here is in CloudKit, also by the status.
     var isIdle: Bool {
         get async {
-            guard log.hasFetched, await sync.running?.schedule.isResting == true else { return false }
+            guard log.hasFetched, await sync.running?.schedule?.isResting == true else { return false }
             return status?.waitingCount == 0 && (try? mac.isIdle) == true
         }
     }
@@ -91,9 +92,11 @@ final class SyncServicesMac {
     init(_ mac: SyncTestMac) {
         self.mac = mac
         let make = mac.backend.syncTransport!
-        mac.backend.syncTransport = { [log] in
+        mac.backend.syncTransport = { [weak self, log] in
             log.note(.made)
-            return SyncCountedTransport(base: make($0), log: log)
+            let transport = SyncCountedTransport(base: make($0), log: log)
+            MainActor.assumeIsolated { self?.prepareTransport() }
+            return transport
         }
         mac.backend.accountState = .available(userRecordName: SyncTestMac.account)
     }
@@ -117,10 +120,20 @@ final class SyncServicesMac {
         await devices?.sync?.ended()
     }
 
-    func hold(_ call: InMemorySyncTransport.Call, ignoringCancel: Bool = false) -> InMemorySyncTransport.Hold {
-        let hold = mac.transport.holdNext(call, ignoringCancel: ignoringCancel)
+    func hold(_ call: InMemorySyncTransport.Call, at point: InMemorySyncTransport.Hold.Point = .reply,
+              ignoringCancel: Bool = false) -> InMemorySyncTransport.Hold {
+        let hold = mac.transport.holdNext(call, at: point, ignoringCancel: ignoringCancel)
         holds.append(hold)
         return hold
+    }
+
+    /// Runs `body` with the transport that the services make next, before its first call.
+    func prepare(_ body: @escaping (InMemorySyncTransport) -> Void) { preparing = body }
+
+    private func prepareTransport() {
+        let body = preparing
+        preparing = nil
+        body?(mac.transport)
     }
 
     func erase() throws { try mac.vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow) }
@@ -159,5 +172,51 @@ extension SyncTestMac {
                     }.sorted()
                 }
         }
+    }
+}
+
+/// Runs the App's device services on some of its Macs, and ends them before it closes the Macs.
+@MainActor
+class SyncServicesTestCase: SyncCoordinatorTestCase {
+    typealias Mac = SyncTestMac
+
+    private var opened: [SyncServicesMac] = []
+
+    override func tearDown() async throws {
+        try await closeServices()
+        try await super.tearDown()
+    }
+
+    func closeServices() async throws {
+        for services in opened { await services.quit() }
+        opened = []
+    }
+
+    func services(on mac: Mac) -> SyncServicesMac {
+        let services = SyncServicesMac(mac)
+        opened.append(services)
+        return services
+    }
+
+    /// A Mac with an identity, in no library.
+    func alone() throws -> SyncServicesMac {
+        let mac = try mac("B")
+        try mac.storeIdentity()
+        return services(on: mac)
+    }
+
+    /// Waits until B has nothing left to do, over the transport that was made as number `made`, and `condition` holds.
+    func rest(_ b: SyncServicesMac, _ what: String, made: Int = 1, line: UInt = #line, where condition: () throws -> Bool = { true }) async throws {
+        try await until(what, line: line) {
+            guard try b.log.count(.made) == made && condition() else { return false }
+            return await b.isIdle
+        }
+    }
+
+    /// Lets everything that was started on the main actor and in the actors run as far as it can.
+    func settle(_ services: SyncServicesMac) async {
+        for _ in 0..<200 { await Task.yield() }
+        await services.sync.ended()
+        for _ in 0..<200 { await Task.yield() }
     }
 }

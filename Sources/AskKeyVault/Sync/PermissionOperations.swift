@@ -152,11 +152,37 @@ extension Vault {
     @discardableResult
     package func initializeSyncPermissions(libraryID: SyncID, allowRemote: Bool,
                                            bindings: [SyncPermissionBinding]) throws -> [SyncPermissionChange] {
+        try initializeSyncPermissions(libraryID: libraryID, allowRemote: allowRemote) { _ in bindings }
+    }
+
+    /// The same for the founding that began the binding `id`, once its Found is on the chain: with the answer that the
+    /// founding kept, and for every credential, recycled ones included. They are listed in the transaction that makes this
+    /// Mac a member, because nothing else would ever send one that an agent creates after the list and before that commit.
+    @discardableResult
+    package func finishSyncFounding(_ id: Data) throws -> [SyncPermissionChange] {
+        guard let founding = try unfinishedSyncFounding(), founding.binding == id else { throw SyncStorageError.bindingEnded }
+        return try initializeSyncPermissions(libraryID: founding.libraryID,
+                                             allowRemote: syncAllowRemote(libraryID: founding.libraryID).isOn) { tables in
+            let binding = try tables.liveBinding(id)
+            guard binding.state == .joining, binding.admission != nil else { throw SyncStorageError.bindingEnded }
+            return try String.fetchAll(tables.db, sql: #"SELECT "id" FROM "credentials" ORDER BY "id""#).map { id in
+                // An earlier library's mapping stands, so its item does too.
+                let itemID = try tables.boundRecord(credentialID: id)?.itemID ?? .random()
+                return .init(credentialID: id, itemID: itemID, binding: .local)
+            }
+        }
+    }
+
+    /// `list` runs in the transaction that stores the binding, before it does.
+    private func initializeSyncPermissions(libraryID: SyncID, allowRemote: Bool,
+                                           _ list: (SyncTables) throws -> [SyncPermissionBinding]) throws -> [SyncPermissionChange] {
         try requireManagementSession()
         let key = try requireKey()
         try saveSyncAllowRemote(allowRemote, libraryID: libraryID)
         return try changeSyncPermissions(gate: .management) { store, changes in
             changes = try store.db.write { db in
+                guard let tables = try store.syncTables(in: db) else { throw SyncStorageError.unavailable }
+                let bindings = try list(tables)
                 try store.storeSyncBinding(db, libraryID: libraryID)
                 let bound = try bindings.map {
                     try store.bindSyncPermission(db, credentialID: $0.credentialID, itemID: $0.itemID,
