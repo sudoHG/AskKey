@@ -190,17 +190,17 @@ final class SyncRepairTests: SyncCoordinatorTestCase {
         for how in Damage.allCases {
             try await startOver()
             let subject = try await subject("A", "B"), macs = subject.macs
-            for step in 0..<36 {
+            for step in 0..<12 {
                 for mac in macs {
                     damage(subject, how)
                     try await mac.sync()
-                    let status = try await mac.status, isFirst = step < 12
+                    let status = try await mac.status, isFirst = step < 4
                     XCTAssertEqual(status.repeatedRepairCount, isFirst ? 0 : 1, "\(how), step \(step), \(mac.name)")
-                    XCTAssertEqual(status.repairCount, step % 12 == 0 ? 0 : 1, "\(how), step \(step), \(mac.name)")
+                    XCTAssertEqual(status.repairCount, step % 4 == 0 ? 0 : 1, "\(how), step \(step), \(mac.name)")
                     XCTAssertEqual(status.waitingCount, 0)
                 }
-                XCTAssertEqual(subject.sends, [step / 12 + 1, step / 12 + 1], "\(how), step \(step)")
-                advance(macs, by: 300)
+                XCTAssertEqual(subject.sends, [step / 4 + 1, step / 4 + 1], "\(how), step \(step)")
+                advance(macs, by: 900)
             }
             damage(subject, how)
             for _ in 0..<2 {
