@@ -103,20 +103,25 @@ final class AgentAccessMenuSessionTests: AskKeyAppTestCase {
     }
 
     /// The vault's session can end before the page's, for example behind a system prompt. Then the page locks instead of refusing
-    /// every step.
+    /// every step. A step that is refused while the session runs only says so.
     func testThePageLocksOnceTheVaultsSessionHasEnded() async {
         var hasEnded = false
         let viewModel = makeViewModel(
             storedCredentialCount: { 2 },
             authenticateDeviceOwner: { _ in .authenticated(.allow) },
-            checkSession: { if hasEnded { throw VaultError.managementAuthenticationRequired } }
+            hasSession: { !hasEnded }
         )
         viewModel.completeOnboarding(enableLaunchAtLogin: false)
         await viewModel.unlockForManagement()
+        let input = TextCredentialInput(name: "SYNTHETIC", value: "synthetic", permission: .ask)
+
+        viewModel.addTextCredential(input)
+        XCTAssertNotNil(viewModel.errorMessage)
         XCTAssertEqual(viewModel.settingsEntryState, .management)
 
+        viewModel.errorMessage = nil
         hasEnded = true
-        viewModel.refresh()
+        viewModel.addTextCredential(input)
 
         XCTAssertFalse(viewModel.hasManagementSession)
         XCTAssertNil(viewModel.errorMessage)
@@ -184,10 +189,12 @@ final class AgentAccessMenuSessionTests: AskKeyAppTestCase {
         isAgentAccessPaused: @escaping () throws -> Bool = { false },
         pauseAgentAccess: @escaping (ManagementAuthenticator) throws -> Void = { _ in },
         resumeAgentAccess: @escaping (ManagementAuthenticator) throws -> Void = { _ in },
-        checkSession: @escaping () throws -> Void = {},
+        hasSession: @escaping () -> Bool = { true },
         managementSessionIdleLimit: TimeInterval = Vault.managementSessionIdleLimit
     ) -> VaultViewModel {
-        VaultViewModel(
+        var mutations = CredentialWorkspaceMutations.readOnly { ([], [], [], false) }.counting(storedCredentialCount)
+        mutations.hasSession = hasSession
+        return VaultViewModel(
             runtimeFileCleanupFailures: { false },
             accessRecords: .empty,
             eraseLocalLibrary: { _, _, _ in },
@@ -209,11 +216,7 @@ final class AgentAccessMenuSessionTests: AskKeyAppTestCase {
             ),
             pauseAgentAccess: pauseAgentAccess,
             resumeAgentAccess: resumeAgentAccess,
-            credentialMutations: CredentialWorkspaceMutations.readOnly {
-                try checkSession()
-                return ([], [], [], false)
-            }
-                .counting(storedCredentialCount)
+            credentialMutations: mutations
         )
     }
 

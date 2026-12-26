@@ -9,7 +9,9 @@ extension VaultViewModel {
             return
         }
         // The vault's own session ends first when a system prompt or an open sheet outlasts it. The page locks, and is unlocked there.
-        if hasManagementSession, case VaultError.managementAuthenticationRequired = error { return endManagementSession() }
+        if hasManagementSession, case VaultError.managementAuthenticationRequired = error, !credentialMutations.hasSession() {
+            return endManagementSession()
+        }
         errorMessage = UserFacingCopy.message(for: error)
     }
 
