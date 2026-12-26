@@ -124,15 +124,6 @@ package final class VaultViewModel {
         }
     }
 
-    func presentError(_ error: Error) {
-        if error as? LocalVaultEraseError == .unverifiedJournal { return presentUnverifiedLocalErase() }
-        if KeychainFailureDisposition.classify(error) == .cancelled {
-            errorMessage = nil
-            return
-        }
-        errorMessage = UserFacingCopy.message(for: error)
-    }
-
     var hasCompletedOnboarding = false {
         didSet { preferences.hasCompletedOnboarding = hasCompletedOnboarding }
     }

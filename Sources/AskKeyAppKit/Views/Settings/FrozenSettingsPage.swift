@@ -364,6 +364,7 @@ struct FrozenSettingsPage: View {
         }
         .padding(.horizontal, Theme.Spacing.lg)
         .padding(.vertical, Theme.Spacing.md)
+        .background { RevealedInScrollView() }
     }
 
     // MARK: Rows

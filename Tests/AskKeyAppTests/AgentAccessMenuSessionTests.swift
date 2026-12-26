@@ -102,6 +102,31 @@ final class AgentAccessMenuSessionTests: AskKeyAppTestCase {
         XCTAssertFalse(viewModel.hasManagementSession)
     }
 
+    /// The vault's session can end before the page's, for example behind a system prompt. Then the page locks instead of refusing
+    /// every step.
+    func testThePageLocksOnceTheVaultsSessionHasEnded() async {
+        var hasEnded = false
+        let viewModel = makeViewModel(
+            storedCredentialCount: { 2 },
+            authenticateDeviceOwner: { _ in .authenticated(.allow) },
+            checkSession: { if hasEnded { throw VaultError.managementAuthenticationRequired } }
+        )
+        viewModel.completeOnboarding(enableLaunchAtLogin: false)
+        await viewModel.unlockForManagement()
+        XCTAssertEqual(viewModel.settingsEntryState, .management)
+
+        hasEnded = true
+        viewModel.refresh()
+
+        XCTAssertFalse(viewModel.hasManagementSession)
+        XCTAssertNil(viewModel.errorMessage)
+        XCTAssertEqual(viewModel.settingsEntryState, .locked)
+
+        hasEnded = false
+        await viewModel.unlockForManagement()
+        XCTAssertEqual(viewModel.settingsEntryState, .management)
+    }
+
     func testEmptyOnboardingIdleShowsLockedWorkbenchWithoutClosingWindows() {
         let viewModel = makeViewModel(storedCredentialCount: { 0 })
         viewModel.sessionTimeoutSeconds = 0.05
@@ -159,6 +184,7 @@ final class AgentAccessMenuSessionTests: AskKeyAppTestCase {
         isAgentAccessPaused: @escaping () throws -> Bool = { false },
         pauseAgentAccess: @escaping (ManagementAuthenticator) throws -> Void = { _ in },
         resumeAgentAccess: @escaping (ManagementAuthenticator) throws -> Void = { _ in },
+        checkSession: @escaping () throws -> Void = {},
         managementSessionIdleLimit: TimeInterval = Vault.managementSessionIdleLimit
     ) -> VaultViewModel {
         VaultViewModel(
@@ -183,7 +209,10 @@ final class AgentAccessMenuSessionTests: AskKeyAppTestCase {
             ),
             pauseAgentAccess: pauseAgentAccess,
             resumeAgentAccess: resumeAgentAccess,
-            credentialMutations: CredentialWorkspaceMutations.readOnly { ([], [], [], false) }
+            credentialMutations: CredentialWorkspaceMutations.readOnly {
+                try checkSession()
+                return ([], [], [], false)
+            }
                 .counting(storedCredentialCount)
         )
     }

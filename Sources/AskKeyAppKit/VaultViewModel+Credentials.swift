@@ -2,6 +2,17 @@ import SwiftUI
 import AskKeyVault
 
 extension VaultViewModel {
+    func presentError(_ error: Error) {
+        if error as? LocalVaultEraseError == .unverifiedJournal { return presentUnverifiedLocalErase() }
+        if KeychainFailureDisposition.classify(error) == .cancelled {
+            errorMessage = nil
+            return
+        }
+        // The vault's own session ends first when a system prompt or an open sheet outlasts it. The page locks, and is unlocked there.
+        if hasManagementSession, case VaultError.managementAuthenticationRequired = error { return endManagementSession() }
+        errorMessage = UserFacingCopy.message(for: error)
+    }
+
     @discardableResult
     func refreshCredentialSummary() -> Bool {
         var countRefreshed = true
