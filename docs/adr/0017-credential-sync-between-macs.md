@@ -468,17 +468,21 @@ The maintainer decided these on 2026-12-11. The numbers are those of revision 4,
 - **Sealing each record to every member.** About 1.2 KB more per member on every record, and a re-encryption of the library on each join.
 - **A self-hosted server** is stage 6. Records authenticate themselves, so a relay can carry the same records later. **Syncing the database file** ties sync to the schema and makes conflicts whole-file.
 
+### Checked on real devices
+
+T1 ran on 2026-12-22, on one Mac with macOS 27: the engine in manual mode, its timeouts, its subscription, its atomic batches, the signing speed (a median of 14.5 ms for ML-DSA-65 in the Secure Enclave) and the asset size (32 MiB + 28 bytes). The acceptance (T18) ran on 2026-12-27, on two virtual Macs with macOS 26.6.2, with a notarized build and CloudKit's Production environment. The [specification](../specs/credential-sync.md) states what follows from both. T18 found:
+
+- **macOS 26:** every flow of sync works there, and so does a full round trip with a recovery key.
+- **Pushes** reach both members, but late. A joining Mac's engine saves the subscription again under the same ID, which takes nothing from the other Mac. The system's push connection delivered them only at its 15-minute keepalive, so the fetch every 5 minutes usually came first. Pushes stay hints.
+- **Fetches:** after a 45-second loss of the network at 2 Mbit/s, the download went on by itself, and did not fetch finished assets again. The engine brings a Mac's own saves back in its next fetch, assets included, which doubles their traffic.
+- **Superseded versions** are skipped: after two saves of one record with a 3 MiB file, another Mac downloaded one version.
+- **Size and cost:** founding with 1,000 credentials, and the other Mac's download, took about 40 seconds. Encrypting 1,014 records again after a departure took about 30. Five hours of fetches every 5 minutes on both Macs, with these in between, met no throttling. A library that does not change costs only these fetches.
+
 ### Not verified
 
-T1 answered most of this list on 2026-12-22, on one Mac with macOS 27: the engine in manual mode, its timeouts, its subscription, its atomic batches, the signing speed (a median of 14.5 ms for ML-DSA-65 in the Secure Enclave) and the asset size (32 MiB + 28 bytes). The [specification](../specs/credential-sync.md) states what follows from it. These remain, for the real-Mac acceptance (T18):
-
-- **macOS 26:** T1 ran on macOS 27.0.1, and sync supports macOS 26.
 - **The engine's quality of service:** the engine's operations carry the operation group's setting, but its effect cannot be observed.
-- **Pushes:** whether they reach a second Mac reliably, whether a second Mac's engine leaves the existing subscription alone, whether writes to an inbox zone also push, and whether a push wakes the iPhone app.
-- **Fetches:** how large a page with several assets is, whether a cancelled download resumes, and how the engine reports an expired change token.
-- **Skipped versions:** whether a zone fetch skips superseded versions; Apple's documentation does not say. The version rule works either way.
-- **Cost:** two hours of fetches every 5 minutes met no throttling; longer use is not measured.
-- **Recovery keys:** AskKey's derivation and a full recovery round trip. CryptoKit documents a seed initializer for software ML-KEM-768 keys on macOS 26.
+- **Pushes:** whether writes to an inbox zone also fire the database subscription, and whether a push wakes the iPhone app.
+- **An expired change token:** how the engine reports it. It cannot be caused on purpose; tests cover the App's side.
 - **CloudKit's history:** whether CloudKit keeps old record versions.
 
 ## Consequences
