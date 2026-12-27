@@ -160,6 +160,7 @@ extension SyncSettingsRestoreTests {
                     } else {
                         await hold.release()
                         leave()
+                        try await until("it has failed: \(name)") { page.model.oldLibraryQuestion?.isRunning != true }
                     }
                 case .failed:
                     app.script.authenticationResults = [.failed]

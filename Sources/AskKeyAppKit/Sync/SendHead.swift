@@ -21,7 +21,10 @@ extension SyncCoordinator {
     ///
     /// The new Mac takes the library to be what that one lists, and it lists only what CloudKit has. So none goes while there
     /// are `uploads`, also no other, because its counter would be as good as the one that the Add names.
-    func headDue(_ pass: SyncChainPass, uploads: Bool) throws -> SyncDueHead? {
+    ///
+    /// `isAlone` says that nothing else goes. Then one is also due after a full storage, though it says nothing new: only a
+    /// save shows that there is room again.
+    func headDue(_ pass: SyncChainPass, uploads: Bool, isAlone: Bool) throws -> SyncDueHead? {
         guard let own = pass.chain.state.admission(pass.update.admission), own.isCurrent else { return nil }
         let last = try vault.syncOwnHead(of: own.digest, named: .head(own.member.headID))
         guard !last.isHeldBack else { return nil }
@@ -31,7 +34,8 @@ extension SyncCoordinator {
             return SyncCounterSource.floor(counter) > last.head?.counter ?? 0
         }?.digest
         if awaitedBy != nil, uploads { return nil }
-        guard try awaitedBy != nil || !sending.isHeadResting && hasNews(pass, since: last.head) else { return nil }
+        let looksForRoom = isAlone && sending.isOverQuota
+        guard try awaitedBy != nil || !sending.isHeadResting && (looksForRoom || hasNews(pass, since: last.head)) else { return nil }
         if let sent = sending.lastHead, awaitedBy == nil || awaitedBy == sent.awaitedBy, clock.now() < sent.time + SyncSendState.headInterval {
             sending.next = sent.time + SyncSendState.headInterval
             return nil
