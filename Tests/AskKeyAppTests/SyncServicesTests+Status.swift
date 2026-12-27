@@ -140,6 +140,21 @@ extension SyncServicesTests {
         try await rest(b, "it syncs again")
     }
 
+    /// Nothing is sent or fetched after such a step of a flow, so nothing else would say it before the next scheduled fetch.
+    func testAStepSaysWhatStopsSync() async throws {
+        let (_, b) = try await launched(), vault = b.mac.vault
+        for error in [SyncTransportError.quotaExceeded, .zoneMissing] {
+            b.log.onSend { _ in .init(error: error, isSaved: false) }
+            do {
+                try await b.sync.withCoordinator { _ = try await $0.append { try $0.draft(for: .rotate, in: vault) } }
+                XCTFail("it was sent")
+            } catch { XCTAssertNotNil(error as? SyncTransportError, "\(error)") }
+            try await until("it is said: \(error)") {
+                error == .quotaExceeded ? b.status?.isOverQuota == true : b.status?.fetchFailure == .zoneMissing
+            }
+        }
+    }
+
     /// The call may never return. What was stopped meanwhile, with its keys, does not stay for it.
     func testNothingStoppedStaysForACallThatDoesNotRespond() async throws {
         let (_, b) = try await launched(), stuck = try await stuckFetch(b)

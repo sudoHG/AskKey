@@ -205,10 +205,11 @@ package final class SyncServices {
         }
         await settle()
         guard let running else { throw SyncUnavailable(state: state) }
-        do { return try await step(running.coordinator) } catch SyncTransportError.notResponding {
-            // No fetch or send of the schedule has met it, so nobody else would read the status that says so.
+        do { return try await step(running.coordinator) } catch let error as SyncTransportError
+            where [.notResponding, .quotaExceeded, .zoneMissing, .accountUnavailable].contains(error) {
+            // No fetch or send of the schedule may have met it, and then nobody else would read the status that says so.
             isStatusOld = true
-            throw SyncTransportError.notResponding
+            throw error
         }
     }
 
