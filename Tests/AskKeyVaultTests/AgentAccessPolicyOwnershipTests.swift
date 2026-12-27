@@ -100,7 +100,7 @@ final class AgentAccessPolicyOwnershipTests: XCTestCase {
             // Outside the assertion, which would report the error itself.
             let answer = try BrokerSocketClient(socketPath: path).send(.init(version: 1, method: "catalog"))
             XCTAssertEqual(answer, .failure(.agentAccessPaused))
-        } catch { /* Closing the listener may reject the write before the refusal frame is read. */ }
+        } catch BrokerSocketError.systemError("write", _) { /* Closing the listener may reject the write before the refusal frame is read. */ }
         wait(for: [stopped], timeout: 3)
         XCTAssertEqual(catalogCalls.count, 0)
         XCTAssertEqual(revoked.count, 1)

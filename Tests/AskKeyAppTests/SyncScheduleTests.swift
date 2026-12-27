@@ -395,7 +395,8 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
     func testAPurgeUsesOnlyAFetchThatStartsAfterIt() async throws {
         let (a, b, schedule, reads) = try await withExpired()
         b.transport.failNext(.fetch, with: .timedOut)
-        await schedule.appLaunched()
+        // Not a launch: from then on the change that a purge makes is sent at once, which may read once more.
+        await schedule.macWoke()
         _ = try await wait(schedule, b, for: 2, reads)
         let slow = b.transport.holdNext(.fetch)
         await schedule.macWoke()
@@ -408,13 +409,12 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
         let hold = b.transport.holdNext(.fetch)
         await schedule.macWoke()
         await hold.reached()
-        // Both are restored: a purge that deletes one sends that at once, which reads once more.
-        for name in ["first", "second"] { insert(try await a.item(Mac.id(name), [(a, 2)], "SYNTHETIC-\(name)", "synthetic-restored")) }
+        insert(try await a.item(Mac.id("first"), [(a, 2)], "SYNTHETIC-first", "synthetic-restored"))
         let purges = [Task { await schedule.purgeDue() }, Task { await schedule.purgeDue() }]
         await arrive(schedule)
         await hold.release()
         for purge in purges { await purge.value }
-        XCTAssertEqual(try b.credentials, ["SYNTHETIC-first = synthetic-restored, ask", "SYNTHETIC-second = synthetic-restored, ask"])
+        XCTAssertEqual(try b.credentials, ["SYNTHETIC-first = synthetic-restored, ask"])
         XCTAssertEqual(reads.given, [600, 600, 1_200, 600, 600].map { Duration.seconds($0) })
     }
 
