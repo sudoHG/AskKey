@@ -400,6 +400,16 @@ final class SyncRecoveryPresentationTests: AskKeyAppTestCase {
         XCTAssertEqual(canContinue(.removeRecoveryKey, isRunning: true), false)
     }
 
+    /// Why a flow did not get through is what it was told then. Once the call that did not respond is over, it can be tried again.
+    func testAFlowSaysToReopenTheAppOnlyWhileNothingResponds() {
+        let stopped = Base.status { $0.fetchFailure = .notResponding }
+        for subject in [SyncQuestion.Subject.removeRecoveryKey, .deleteLibrary, .leave(.failed)] {
+            for (status, text) in [(stopped, "Sync stopped responding. Quit and reopen Ask Key."), (Base.status(), "That didn't work. Try again.")] {
+                XCTAssertEqual(questions(States.asking(subject, failure: .stopped(.notResponding), status: status))[0].text.last, text, "\(subject)")
+            }
+        }
+    }
+
     /// What turns the button off turns the answer off that it has opened, and never **Cancel**.
     func testAnAnswerIsOffWhereItsButtonIs() {
         let stopped = Base.status { $0.fetchFailure = .notResponding }

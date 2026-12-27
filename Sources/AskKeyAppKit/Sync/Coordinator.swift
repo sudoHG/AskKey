@@ -37,7 +37,7 @@ actor SyncCoordinator {
     let vault: Vault
     let clock: any DeviceClock
     private let identity: any DeviceIdentity
-    private let transport: any SyncTransport
+    let transport: any SyncTransport
     private let sink: Sink
     let libraryID: SyncID
     private let userRecordName: String
@@ -67,8 +67,8 @@ actor SyncCoordinator {
     private(set) var isFetchingSlowly = false
     /// A read of this coordinator has reached the server's current state.
     private(set) var hasFetched = false
-    /// Why the last fetch failed, or what else a call found that ends sync until a fetch succeeds; nil once one has. That the
-    /// library is gone stays true until then, whatever fails next.
+    /// Why the last fetch failed, or what else a call found that ends sync until a fetch succeeds; nil once one has, or once
+    /// the call that did not respond has returned. That the library is gone stays true until then, whatever fails next.
     private var fetchFailure: SyncTransportError? {
         didSet { if oldValue == .zoneMissing, fetchFailure != nil { fetchFailure = oldValue } }
     }
@@ -442,6 +442,12 @@ actor SyncCoordinator {
         wait.note(error, at: clock.now())
         guard let error = error as? SyncTransportError, [.zoneMissing, .notResponding, .accountUnavailable].contains(error) else { return }
         (fetchFailure, completed) = (error, nil)
+    }
+
+    /// The call for which others were refused has returned after all. Nothing is refused for it any more, so the status no
+    /// longer says that sync has stopped, however long the next fetch takes.
+    func noteReturnedCall() {
+        if fetchFailure == .notResponding { fetchFailure = nil }
     }
 
     // MARK: Signing and sending

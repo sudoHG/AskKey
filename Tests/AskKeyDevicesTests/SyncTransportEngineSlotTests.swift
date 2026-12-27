@@ -152,8 +152,16 @@ final class SyncTransportEngineSlotTests: XCTestCase {
         let refused = await run(SyncID(rawValue: Data(repeating: 9, count: 16))!)
         XCTAssertEqual(refused, .notResponding, "whatever the library")
         XCTAssertEqual(built, 1)
+        let returned = Task { [slot] in
+            await slot.stuckCallReturned()
+            return slot.isStuck
+        }
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertTrue(slot.isStuck)
         release.finish()
-        while slot.isStuck { await Task.yield() }
+        let isStuck = await returned.value
+        XCTAssertFalse(isStuck, "it waits for the call")
+        await slot.stuckCallReturned()
         let next = await run()
         XCTAssertNil(next)
         XCTAssertEqual(built, 2)

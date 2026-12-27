@@ -12,6 +12,8 @@ final class SyncTransportLog: @unchecked Sendable {
         case made, fetch, send, read, scan, createZone, deleteZone, listZones, cancel
         /// A fetch or a send has returned.
         case returned
+        /// Somebody waits for a call that did not respond.
+        case awaitsReturn
     }
 
     private let lock = NSLock()
@@ -92,6 +94,10 @@ private struct SyncCountedTransport: SyncTransport {
     func cancelAll() {
         log.note(.cancel)
         base.cancelAll()
+    }
+    func stuckCallReturned() async {
+        log.note(.awaitsReturn)
+        await base.stuckCallReturned()
     }
 }
 

@@ -129,6 +129,12 @@ extension SyncFailure {
         }
     }
 
+    /// A flow keeps why it did not get through. That a call did not respond is over once the status no longer says so, and then
+    /// the flow only has to be tried again.
+    func asOf(_ status: SyncStatus?) -> SyncFailure {
+        self == .stopped(.notResponding) && status?.fetchFailure != .notResponding ? .other : self
+    }
+
     /// Whether **Try Again** may come to anything else. Not where it takes an update, another library or another Apple Account.
     var canTryAgain: Bool {
         switch self {

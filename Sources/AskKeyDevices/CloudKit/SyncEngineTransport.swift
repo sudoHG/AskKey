@@ -401,6 +401,8 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
         for cancel in lock.withLock({ Array(cancels.values) }) { cancel() }
     }
 
+    public func stuckCallReturned() async { await slot.stuckCallReturned() }
+
     /// Runs one call of the seam in a task of its own, which `cancelAll` and the caller's
     /// cancellation reach from its first step on, whatever it is doing.
     private func call<Value: Sendable>(_ work: @escaping @Sendable () async throws -> Value) async throws(SyncTransportError) -> Value {

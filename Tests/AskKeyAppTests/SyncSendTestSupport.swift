@@ -70,6 +70,7 @@ private struct SyncLoggedTransport: SyncTransport {
     func deleteZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) { try await base.deleteZone(zone, permit: permit) }
     func libraryZones(permit: SyncAccountPermit) async throws(SyncTransportError) -> [SyncID] { try await base.libraryZones(permit: permit) }
     func cancelAll() { base.cancelAll() }
+    func stuckCallReturned() async { await base.stuckCallReturned() }
 }
 
 extension SyncTestMac {

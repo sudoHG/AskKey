@@ -62,6 +62,10 @@ public protocol SyncTransport: Sendable {
     /// finished first. This takes the gate lock, as cancelling the calling task does. Never do
     /// either while holding a storage lock that a sink takes, for example inside a write transaction.
     func cancelAll()
+
+    /// Returns once a call that was given up, and for which others are refused with `notResponding`, has returned after all, so
+    /// at once if there is none. It may never return.
+    func stuckCallReturned() async
 }
 
 /// What a complete fetch has read.

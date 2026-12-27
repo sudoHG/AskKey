@@ -65,10 +65,6 @@ extension SyncServicesTests {
                 b.mac.transport.failNext(.send, with: .quotaExceeded)
                 try b.mac.create("SYNTHETIC-NEW")
             }, { $0.isOverQuota && $0.waitingCount == 1 }, true),
-            ("a call never returned", { _, b in
-                b.mac.transport.failNext(.fetch, with: .notResponding)
-                b.devices.screenDidUnlockOrWake()
-            }, { $0.fetchFailure == .notResponding }, true),
             ("the library is gone", { [self] _, b in
                 server.deleteZone(Mac.libraryID)
                 b.devices.screenDidUnlockOrWake()
@@ -96,6 +92,67 @@ extension SyncServicesTests {
             }
             XCTAssertEqual(b.log.count(.made), 1, name)
         }
+    }
+
+    /// A fetch of B that ignores its deadline.
+    private func stuckFetch(_ b: SyncServicesMac) async throws -> InMemorySyncTransport.Hold {
+        let stuck = b.hold(.fetch, ignoringCancel: true)
+        b.devices.screenDidUnlockOrWake()
+        await stuck.reached()
+        b.mac.awake.advance(by: .seconds(600))
+        await stuck.cancelled()
+        b.mac.awake.advance(by: .seconds(10))
+        try await until("it was given up") { b.status?.fetchFailure == .timedOut }
+        return stuck
+    }
+
+    /// It is said while the call runs on, whoever is refused, and no longer once it has returned, however long the next fetch
+    /// takes. What waits for news hears of it then.
+    func testACallThatDidNotRespondIsOverOnceItReturns() async throws {
+        let (_, b) = try await launched(), stuck = try await stuckFetch(b)
+        do {
+            try await b.sync.withCoordinator { try await $0.refresh() }
+            XCTFail("a step of a flow was not refused")
+        } catch { XCTAssertEqual(error as? SyncTransportError, .notResponding) }
+        try await until("it is said") { b.status?.fetchFailure == .notResponding }
+        let refused = b.log.count(.returned), tell = b.sync.onStatusChange
+        var news = 0
+        b.sync.onStatusChange = {
+            news += 1
+            tell?()
+        }
+        b.devices.screenDidUnlockOrWake()
+        try await until("the next fetch is refused") { b.log.count(.returned) == refused + 1 && news > 0 }
+        await settle(b)
+        XCTAssertEqual(b.status?.fetchFailure, .notResponding)
+        XCTAssertEqual(b.log.count(.awaitsReturn), 1)
+
+        let next = b.hold(.fetch), heard = news
+        await stuck.release()
+        try await until("it is over") { b.status.map { $0.fetchFailure == nil } == true }
+        XCTAssertEqual(news, heard + 1)
+        b.devices.screenDidUnlockOrWake()
+        await next.reached()
+        await settle(b)
+        XCTAssertNil(b.status?.fetchFailure)
+        XCTAssertEqual(b.log.count(.returned), refused + 1)
+        await next.release()
+        try await rest(b, "it syncs again")
+    }
+
+    /// The call may never return. What was stopped meanwhile, with its keys, does not stay for it.
+    func testNothingStoppedStaysForACallThatDoesNotRespond() async throws {
+        let (_, b) = try await launched(), stuck = try await stuckFetch(b)
+        b.devices.screenDidUnlockOrWake()
+        try await until("it is said") { b.status?.fetchFailure == .notResponding }
+        weak var coordinator = b.sync.running?.coordinator
+        XCTAssertNotNil(coordinator)
+        b.devices.stop()
+        await b.sync.ended()
+        try await until("it is gone") { coordinator == nil }
+        await stuck.release()
+        await settle(b)
+        XCTAssertEqual(b.state, .waiting(.unknown))
     }
 
     // MARK: When it is read
