@@ -176,8 +176,8 @@ extension SyncRestoreSwapTests {
     }
 
     private func assertItGoesOn(in library: SyncID, line: UInt = #line) async throws {
-        try app.mac.create("SYNTHETIC-NEW")
         let count = server.records(in: library).count { $0.name.hasPrefix("i_") }
+        try app.mac.create("SYNTHETIC-NEW")
         try await until("it syncs on", line: line) { server.records(in: library).count { $0.name.hasPrefix("i_") } == count + 1 }
     }
 

@@ -387,9 +387,12 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
     /// The fetch that a cycle asks for, here for the head's minute, is no scheduled one: what rests goes on resting.
     func testTheCyclesOwnFetchIsNoScheduledOne() async throws {
         let macs = try await library("A", "B"), a = macs[0], (schedule, log) = try await started(a)
-        for name in ["SYNTHETIC-1", "SYNTHETIC-2"] { try a.create(name) }
         // CloudKit saved one of the two and told of it.
         a.transport.failNext(.send, with: .other, after: 1, reporting: 1)
+        // Both are there before the cycle that sends them.
+        let fetch = a.transport.holdNext(.fetch)
+        for name in ["SYNTHETIC-1", "SYNTHETIC-2"] { try a.create(name) }
+        await fetch.release()
         try await until("they are sent") { log.items.count == 1 }
         try await rest(schedule)
         var next = await next(schedule, a)
