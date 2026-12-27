@@ -42,7 +42,8 @@ final class AccessRecordManagementTests: AskKeyAppTestCase {
             ),
             authenticateCredentialAccessRecordClear: { reason in
                 recorder.authenticate(reason: reason)
-            }
+            },
+            credentialMutations: .readOnly { ([], [], [], false) }
         )
         await viewModel.clearCredentialAccessRecords()
         XCTAssertEqual(recorder.authenticationAttempts, 0)

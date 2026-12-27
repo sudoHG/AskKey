@@ -136,6 +136,8 @@ struct SyncSettingsSection: View {
             DevicesConfirmationRow(warning: text) { SyncGroupButtons(buttons: buttons, perform: actions.perform) }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("settings-sync-question")
+                // One that the person opened. The others stand there by themselves. Another question in the same place is shown again.
+                .background { if buttons.contains(where: { $0.action == .cancel }) { RevealedInScrollView().id(text) } }
         case .recoveryKey(let title, let lines, let buttons):
             HStack(alignment: .center, spacing: Theme.Spacing.lg) {
                 VStack(alignment: .leading, spacing: 2) {

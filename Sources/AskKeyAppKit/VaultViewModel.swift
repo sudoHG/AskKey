@@ -124,15 +124,6 @@ package final class VaultViewModel {
         }
     }
 
-    func presentError(_ error: Error) {
-        if error as? LocalVaultEraseError == .unverifiedJournal { return presentUnverifiedLocalErase() }
-        if KeychainFailureDisposition.classify(error) == .cancelled {
-            errorMessage = nil
-            return
-        }
-        errorMessage = UserFacingCopy.message(for: error)
-    }
-
     var hasCompletedOnboarding = false {
         didSet { preferences.hasCompletedOnboarding = hasCompletedOnboarding }
     }
@@ -318,10 +309,8 @@ package final class VaultViewModel {
     }
 
     func authenticateForOnboardingWrite() async -> AgentAuthenticationOutcome {
-        if hasManagementSession {
-            renewManagementSession()
-            return .confirmed
-        }
+        renewManagementSession()
+        if hasManagementSession { return .confirmed }
         let result = await deviceOwnerAuthentication(reason: CredentialManagementCopy.manageReason)
         errorMessage = result.messageKey.map { appLocalized($0) }
         let authenticator: ManagementAuthenticator
@@ -354,11 +343,8 @@ package final class VaultViewModel {
         guard !isUnlocking else { return }
         isUnlocking = true
         defer { isUnlocking = false }
-        if hasManagementSession {
-            renewManagementSession()
-            renewSession()
-            return
-        }
+        renewManagementSession()
+        if hasManagementSession { return renewSession() }
         guard let authenticator = await confirmDeviceOwner(
             reason: CredentialManagementCopy.manageReason
         ) else { return }
@@ -461,6 +447,8 @@ package final class VaultViewModel {
 
     func renewManagementSession() {
         guard hasManagementSession else { return }
+        // The vault keeps a limit of its own. Once that is over it refuses every step, so the page locks.
+        guard credentialMutations.renewSession() else { return endManagementSession() }
         managementSessionPolicy.renew(timeout: managementSessionIdleLimit) { [weak self] in
             self?.endManagementSession()
         }

@@ -81,6 +81,12 @@ public enum VaultConfiguration {
         applicationSupportDirectory.appendingPathComponent("daemon.sock")
     }
 
+    /// What the running App holds open in the library folder: the lock that keeps a second copy out, the Broker's socket with
+    /// its startup lock, and the folder for uploads.
+    package static let instanceLockName = "instance.lock"
+    package static let uploadsFolderName = "file-write-staging"
+    static let heldFileNames: Set = [instanceLockName, "daemon.sock", "daemon.sock.startup.lock", uploadsFolderName]
+
     static var applicationSupportDirectory: URL {
         if let directory = runtimeIsolationDirectory {
             return directory.appendingPathComponent("core", isDirectory: true)

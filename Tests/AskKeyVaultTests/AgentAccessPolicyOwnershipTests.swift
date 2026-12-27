@@ -188,6 +188,50 @@ final class AgentAccessPolicyOwnershipTests: XCTestCase {
         XCTAssertTrue(fresh.isRunning)
     }
 
+    /// The App goes on after an erase and is still the one that serves the folder: a restore, which saves a setting, needs no restart.
+    @MainActor
+    func testAnEraseLeavesTheAppItsSocketAndItsLockAndSettingsCanBeSavedAfterwards() async throws {
+        let directory = URL(fileURLWithPath: try makeSocketPath()).deletingLastPathComponent()
+            .appendingPathComponent("library", isDirectory: true)
+        let files = FileManager.default, keys = MemoryAppKeyStore()
+        let manager = try FileDeliveryManager(rootURL: directory.deletingLastPathComponent().appendingPathComponent("deliveries"))
+        let vault = Vault(paths: .init(directory: directory), keyStore: keys, fileDeliveryManager: manager)
+        try vault.unlock()
+        let owner = makeServer(directory.appendingPathComponent("daemon.sock").path)
+        try owner.start()
+        defer { owner.stop() }
+        try grantOwnership(vault, to: owner)
+        let lock = directory.appendingPathComponent(VaultConfiguration.instanceLockName)
+        let uploads = directory.appendingPathComponent(VaultConfiguration.uploadsFolderName, isDirectory: true)
+        XCTAssertTrue(files.createFile(atPath: lock.path, contents: nil))
+        try files.createDirectory(at: uploads, withIntermediateDirectories: false)
+        try Data("synthetic".utf8).write(to: uploads.appendingPathComponent("upload-synthetic"))
+        try Data("synthetic".utf8).write(to: directory.appendingPathComponent("device-inbox.json"))
+        let lockNumber = try files.attributesOfItem(atPath: lock.path)[.systemFileNumber] as? Int
+
+        try vault.beginManagementSession(using: .allow)
+        try await vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow)
+
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: directory.path).sorted(),
+                       ["daemon.sock", "daemon.sock.startup.lock", uploads.lastPathComponent, lock.lastPathComponent])
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: uploads.path), [])
+        XCTAssertEqual(try files.attributesOfItem(atPath: uploads.path)[.posixPermissions] as? Int, 0o700)
+        XCTAssertEqual(try files.attributesOfItem(atPath: lock.path)[.systemFileNumber] as? Int, lockNumber)
+        XCTAssertNil(keys.appKey)
+        XCTAssertTrue(owner.ownsSocketPath)
+        try vault.unlock()
+        try vault.updateReadApprovalAuthentication(false, using: .allow)
+        XCTAssertFalse(try vault.agentAccessPolicyState().policy.readApprovalAuthentication)
+        XCTAssertFalse(try vault.isAgentAccessPaused())
+        XCTAssertTrue(owner.isRunning)
+
+        // An erase that was cut off between the uploads folder and its new one leaves none behind.
+        try files.removeItem(at: uploads)
+        try vault.beginManagementSession(using: .allow)
+        try await vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: uploads.path), [])
+    }
+
     func testSocketLossAtFinalBoundaryPausesWithoutWaitingForItsOwnLease() throws {
         let library = try makeLibrary()
         let path = try makeSocketPath()

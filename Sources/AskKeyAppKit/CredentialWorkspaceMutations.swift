@@ -44,6 +44,8 @@ struct CredentialWorkspaceMutations {
     var accessRecords: CredentialAccessRecordMutations
     var componentMetadataIssue: () -> ComponentMetadataUpgradeError? = { nil }
     var syncDecisions = SyncDecisionCalls.none
+    /// Keeps the vault's own management session open. False once it has ended.
+    var renewSession: () -> Bool = { true }
 
     func counting(_ count: @escaping () throws -> Int) -> CredentialWorkspaceMutations {
         var copy = self
@@ -118,7 +120,8 @@ struct CredentialWorkspaceMutations {
         storedCredentialCount: { try Vault.shared.storedCredentialCount() },
         accessRecords: .live,
         componentMetadataIssue: { Vault.shared.componentMetadataIssue },
-        syncDecisions: .live
+        syncDecisions: .live,
+        renewSession: { (try? Vault.shared.renewManagementSession()) != nil }
     )
 
     static func readOnly(

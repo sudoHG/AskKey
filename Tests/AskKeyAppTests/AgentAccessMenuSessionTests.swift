@@ -102,6 +102,77 @@ final class AgentAccessMenuSessionTests: AskKeyAppTestCase {
         XCTAssertFalse(viewModel.hasManagementSession)
     }
 
+    /// The vault's session can end before the page's, for example behind a system prompt or while the Mac sleeps. Then the page
+    /// locks instead of refusing every step. A step that is refused while the session runs only says so.
+    func testThePageLocksOnceTheVaultsSessionHasEnded() async {
+        var hasEnded = false, endsDuringTheStep = false, renewals = 0
+        let viewModel = makeViewModel(
+            storedCredentialCount: { 2 },
+            authenticateDeviceOwner: { _ in .authenticated(.allow) },
+            createText: {
+                if endsDuringTheStep { hasEnded = true }
+                throw VaultError.managementAuthenticationRequired
+            },
+            renewSession: { renewals += 1; return !hasEnded }
+        )
+        viewModel.completeOnboarding(enableLaunchAtLogin: false)
+        await viewModel.unlockForManagement()
+        let input = TextCredentialInput(name: "SYNTHETIC", value: "synthetic", permission: .ask)
+
+        viewModel.addTextCredential(input)
+        XCTAssertNotNil(viewModel.errorMessage)
+        XCTAssertEqual(viewModel.settingsEntryState, .management)
+
+        viewModel.errorMessage = nil
+        endsDuringTheStep = true
+        viewModel.addTextCredential(input)
+        XCTAssertFalse(viewModel.hasManagementSession)
+        XCTAssertNil(viewModel.errorMessage)
+        XCTAssertEqual(viewModel.settingsEntryState, .locked)
+
+        (hasEnded, endsDuringTheStep) = (false, false)
+        await viewModel.unlockForManagement()
+        XCTAssertEqual(viewModel.settingsEntryState, .management)
+
+        // A sheet reports each sign of the person this way. The vault's limit starts again with it, or the page locks.
+        renewals = 0
+        viewModel.renewBackupActivity()
+        XCTAssertEqual(renewals, 1)
+        XCTAssertEqual(viewModel.settingsEntryState, .management)
+        hasEnded = true
+        viewModel.renewBackupActivity()
+        XCTAssertEqual(viewModel.settingsEntryState, .locked)
+    }
+
+    /// Unlock, or a connection to a client, that finds the vault's session over asks at once. It takes no second click.
+    func testAStepThatNeedsASessionAsksAgainOnceTheVaultsHasEnded() async {
+        var hasEnded = false, prompts = 0
+        let viewModel = makeViewModel(
+            storedCredentialCount: { 2 },
+            authenticateDeviceOwner: { _ in
+                prompts += 1
+                hasEnded = false
+                return .authenticated(.allow)
+            },
+            renewSession: { !hasEnded }
+        )
+        viewModel.completeOnboarding(enableLaunchAtLogin: false)
+        await viewModel.unlockForManagement()
+        await viewModel.unlockForManagement()
+        XCTAssertEqual(prompts, 1, "the session runs")
+
+        hasEnded = true
+        await viewModel.unlockForManagement()
+        XCTAssertEqual(prompts, 2)
+        XCTAssertEqual(viewModel.settingsEntryState, .management)
+
+        hasEnded = true
+        let outcome = await viewModel.authenticateForOnboardingWrite()
+        XCTAssertEqual(outcome, .confirmed)
+        XCTAssertEqual(prompts, 3)
+        XCTAssertTrue(viewModel.hasManagementSession)
+    }
+
     func testEmptyOnboardingIdleShowsLockedWorkbenchWithoutClosingWindows() {
         let viewModel = makeViewModel(storedCredentialCount: { 0 })
         viewModel.sessionTimeoutSeconds = 0.05
@@ -159,9 +230,14 @@ final class AgentAccessMenuSessionTests: AskKeyAppTestCase {
         isAgentAccessPaused: @escaping () throws -> Bool = { false },
         pauseAgentAccess: @escaping (ManagementAuthenticator) throws -> Void = { _ in },
         resumeAgentAccess: @escaping (ManagementAuthenticator) throws -> Void = { _ in },
+        createText: @escaping () throws -> Void = { throw VaultError.managementAuthenticationRequired },
+        renewSession: @escaping () -> Bool = { true },
         managementSessionIdleLimit: TimeInterval = Vault.managementSessionIdleLimit
     ) -> VaultViewModel {
-        VaultViewModel(
+        var mutations = CredentialWorkspaceMutations.readOnly { ([], [], [], false) }.counting(storedCredentialCount)
+        mutations.createText = { _ in try createText() }
+        mutations.renewSession = renewSession
+        return VaultViewModel(
             runtimeFileCleanupFailures: { false },
             accessRecords: .empty,
             eraseLocalLibrary: { _, _, _ in },
@@ -183,8 +259,7 @@ final class AgentAccessMenuSessionTests: AskKeyAppTestCase {
             ),
             pauseAgentAccess: pauseAgentAccess,
             resumeAgentAccess: resumeAgentAccess,
-            credentialMutations: CredentialWorkspaceMutations.readOnly { ([], [], [], false) }
-                .counting(storedCredentialCount)
+            credentialMutations: mutations
         )
     }
 

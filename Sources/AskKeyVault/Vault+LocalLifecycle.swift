@@ -122,11 +122,24 @@ extension Vault {
         agentAccessGate.endExclusiveChange(paused: true)
     }
 
+    /// The App goes on after an erase, so what it holds open in the folder stays; the uploads folder is emptied. Without its
+    /// socket it could no longer tell that it serves this library, and until a restart no setting could be saved, which a
+    /// restore needs.
     private func deleteEncryptedLocalData() throws {
         try closeStoreForLocalErase()
-        let directory = libraryDirectory
-        guard FileManager.default.fileExists(atPath: directory.path) else { return }
-        try FileManager.default.removeItem(at: directory)
+        let files = FileManager.default, directory = libraryDirectory
+        guard files.fileExists(atPath: directory.path) else { return }
+        let entries = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        guard entries.contains(where: { VaultConfiguration.heldFileNames.contains($0.lastPathComponent) }) else {
+            return try files.removeItem(at: directory)
+        }
+        let uploads = VaultConfiguration.uploadsFolderName
+        for entry in entries where entry.lastPathComponent == uploads || !VaultConfiguration.heldFileNames.contains(entry.lastPathComponent) {
+            try files.removeItem(at: entry)
+        }
+        // Made also when it is not there: an erase that stopped right here before is done again from the start.
+        try files.createDirectory(at: directory.appendingPathComponent(uploads, isDirectory: true),
+                                  withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     }
 
     private func deleteAllLocalKeyMaterial() throws {

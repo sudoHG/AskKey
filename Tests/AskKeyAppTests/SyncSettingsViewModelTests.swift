@@ -28,6 +28,7 @@ final class SyncTestPage {
         var prompt: (String) async -> ManagementAuthenticationResult = { _ in .cancelled }, launch: (Bool) -> Void = { _ in }
         var mutations = CredentialWorkspaceMutations.readOnly { (try vault.listTextCredentials(), try vault.listRecycledTextCredentials(), [], false) }
         (mutations.syncDecisions, mutations.storedCredentialCount) = (decisions, { try vault.storedCredentialCount() })
+        mutations.renewSession = { (try? vault.renewManagementSession()) != nil }
         window = VaultViewModel(
             runtimeFileCleanupFailures: { false }, accessRecords: .empty, eraseLocalLibrary: { _, _, _ in }, unlockVault: { try vault.unlock() },
             beginManagementSession: { try vault.beginManagementSession(using: $0) },
@@ -314,7 +315,8 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
 
         a.mac.vault.endManagementSession()
         await page.model.setAllowRemote(true)
-        XCTAssertEqual(page.window.errorMessage, "That didn't work. Try again.")
+        XCTAssertFalse(page.window.hasManagementSession, "the page locks")
+        XCTAssertEqual(page.reasons.count, 3)
         XCTAssertEqual(page.values.allowRemote, .off)
         XCTAssertFalse(page.values.isSettingAllowRemote)
     }
@@ -328,8 +330,9 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
         try await until("the notice is there") { page.values.notices == [.restoredFromOlderCopy] }
         a.mac.vault.endManagementSession()
         await page.model.dismiss(.notice(.restoredFromOlderCopy))
-        XCTAssertEqual(page.window.errorMessage, "That didn't work. Try again.")
-        try a.mac.vault.beginManagementSession(using: .allow)
+        XCTAssertFalse(page.window.hasManagementSession, "the page locks")
+        XCTAssertEqual(page.values.notices, [.restoredFromOlderCopy])
+        await page.window.unlockForManagement()
         page.model.actions.dismiss(.notice(.restoredFromOlderCopy))
         try await until("it is gone") { page.values.notices.isEmpty }
     }

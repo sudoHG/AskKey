@@ -55,7 +55,8 @@ extension BrokerFileWriteCoordinator {
     }
 
     func purgeExpiredLocked(now: Date) {
-        let expired = sessions.filter { $0.value.expiresAt <= now }
+        // An erase of the local data takes the staged files with it, and what was staged for that library ends there.
+        let expired = sessions.filter { $0.value.expiresAt <= now || !FileManager.default.fileExists(atPath: $0.value.stagingURL.path) }
         for (uploadID, session) in expired {
             sessions.removeValue(forKey: uploadID)
             try? FileManager.default.removeItem(at: session.stagingURL)

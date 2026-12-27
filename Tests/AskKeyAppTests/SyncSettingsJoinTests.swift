@@ -489,14 +489,12 @@ final class SyncSettingsJoinTests: SyncSettingsJoinTestCase {
             try await relaunch()
             let later = try await open()
             XCTAssertEqual(later.rows.first, declined)
-            // Opening the page has failed to read the credentials.
-            later.window.errorMessage = nil
             await later.model.dismiss(.declined)
-            XCTAssertEqual(later.window.errorMessage, "That didn't work. Try again.", "it needs the management session")
+            XCTAssertFalse(later.window.hasManagementSession, "it needs the vault's session, so the page locks")
             XCTAssertEqual(try b.mac.vault.syncMembers().declinedBy, "A")
             XCTAssertEqual(later.rows.first, declined)
-            later.window.errorMessage = nil
-            try manage()
+            await later.window.unlockForManagement()
+            XCTAssertNil(later.window.errorMessage)
             later.model.actions.dismiss(.declined)
             try await until("it is gone") { later.rows.count == 2 && later.canStart == true }
             XCTAssertNil(later.window.errorMessage)

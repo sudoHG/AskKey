@@ -2,6 +2,19 @@ import SwiftUI
 import AskKeyVault
 
 extension VaultViewModel {
+    func presentError(_ error: Error) {
+        if error as? LocalVaultEraseError == .unverifiedJournal { return presentUnverifiedLocalErase() }
+        if KeychainFailureDisposition.classify(error) == .cancelled {
+            errorMessage = nil
+            return
+        }
+        // A system prompt that stays open can outlast the vault's session. The page locks, and is unlocked there.
+        if hasManagementSession, case VaultError.managementAuthenticationRequired = error, !credentialMutations.renewSession() {
+            return endManagementSession()
+        }
+        errorMessage = UserFacingCopy.message(for: error)
+    }
+
     @discardableResult
     func refreshCredentialSummary() -> Bool {
         var countRefreshed = true
@@ -264,12 +277,13 @@ extension VaultViewModel {
     @discardableResult
     func eraseLocalLibrary(confirmation: String) async -> Bool {
         guard !isErasingLocalLibrary else { return false }
+        renewSession()
+        // Ends the page's session if the vault's is over. No prompt opens over a locked page.
+        renewManagementSession()
         guard !isLocked, hasManagementSession else {
             presentError(VaultError.managementAuthenticationRequired)
             return false
         }
-        renewSession()
-        renewManagementSession()
         let reason = "Erase the local Ask Key vault"
         let generation = managementAuthorizationGeneration
         let authenticator: ManagementAuthenticator

@@ -105,8 +105,8 @@ extension AppDelegate {
             brokerServer = nil
             return
         }
-        // Erase recovery can delete the library folder, which holds the
-        // socket and the staging folder, so it runs before either exists.
+        // Erase recovery deletes the library, so it runs before the Broker
+        // serves it.
         do {
             try Vault.shared.recoverInterruptedLocalErase()
         } catch {
@@ -133,7 +133,7 @@ extension AppDelegate {
             fileWrites = try BrokerFileWriteCoordinator(
                 stagingDirectory: socketURL
                     .deletingLastPathComponent()
-                    .appendingPathComponent("file-write-staging", isDirectory: true),
+                    .appendingPathComponent(VaultConfiguration.uploadsFolderName, isDirectory: true),
                 approvals: Vault.shared.approvalRequests,
                 authenticateReveal: { Self.authenticateFileReveal() },
                 commitFrozenFile: { [weak self] file in
