@@ -16,6 +16,11 @@ final class SyncTransportLostConnectionTests: SyncTransportCloudKitTestCase {
                                   userInfo: [NSUnderlyingErrorKey: NSError(domain: NSURLErrorDomain, code: code)]))
     }
 
+    private static func partial(_ errors: [CKError]) -> CKError {
+        let items = errors.enumerated().map { (AnyHashable(CKRecordZone.ID(zoneName: "synthetic-\($0.offset)")), $0.element as any Error) }
+        return CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: Dictionary(uniqueKeysWithValues: items)])
+    }
+
     private var repeatable: [Call] {
         let items = items, library = SyncSample.library
         return [
@@ -85,6 +90,91 @@ final class SyncTransportLostConnectionTests: SyncTransportCloudKitTestCase {
         }
     }
 
+    /// CloudKit may say it of the zone or of one record, or wrap it, while the call itself succeeds or fails in another way.
+    func testItIsFoundWhereverCloudKitPutsIt() async throws {
+        let items = items
+        for (error, count, failure) in [(Self.lost, 2, nil), (Self.offline, 1, .networkUnavailable)] as [(CKError, Int, SyncTransportError?)] {
+            let fetches: [(String, @Sendable (Engine) throws -> Void)] = [
+                ("zone", { $0.deliver(.zoneFetched(SyncSample.zone, error), .didFetch) }), ("wrapped", { _ in throw Self.partial([error]) }),
+            ]
+            for (name, fail) in fetches {
+                let tried = tries()
+                cloudKit.onFetch = { engine in
+                    guard tried() > 1 else { return try fail(engine) }
+                    engine.deliver(Self.state("1"), .didFetch)
+                }
+                let result = try await makeMac().fetch()
+                XCTAssertEqual(result, failure, name)
+                XCTAssertEqual(tried() - 1, count, name)
+            }
+            let mac = makeMac(), tried = tries()
+            cloudKit.onOperation = { operation in
+                let isFirst = tried() == 1
+                Self.answerRead(operation) { .failure(isFirst && $0.recordName == items[1].text ? error : CKError(.unknownItem)) }
+            }
+            do {
+                let read = try await mac.transport.fetchRecords(named: items, zone: SyncSample.library, permit: mac.permit())
+                XCTAssertNil(failure)
+                XCTAssertEqual(read, [:])
+            } catch { XCTAssertEqual(error as? SyncTransportError, failure) }
+            XCTAssertEqual(tried() - 1, count)
+        }
+        // Something else failed too, so this is no lost connection alone.
+        let tried = tries()
+        cloudKit.onFetch = { _ in
+            _ = tried()
+            throw Self.partial([Self.lost, CKError(.zoneBusy)])
+        }
+        let mixed = try await makeMac().fetch()
+        XCTAssertNotNil(mixed)
+        XCTAssertEqual(tried() - 1, 1)
+    }
+
+    /// Counts its calls.
+    private func tries() -> @Sendable () -> Int {
+        let count = Box<Int>()
+        count.value = 0
+        return {
+            count.value! += 1
+            return count.value!
+        }
+    }
+
+    /// The page fails as a whole after some of it has arrived, or only one of its records does.
+    func testAPageThatIsReadAgainIsStagedOnce() async throws {
+        let items = items
+        for isWhole in [true, false] {
+            let mac = makeMac(), tried = tries(), before = cloudKit.operations.count
+            cloudKit.onOperation = { operation in
+                guard let operation = operation as? CKFetchRecordZoneChangesOperation else { return XCTFail("\(operation)") }
+                let attempt = tried()
+                func record(_ name: SyncRecordName, _ error: CKError? = nil) {
+                    operation.recordWasChangedBlock?(SyncSample.id(name), error.map { .failure($0) } ?? .success(SyncSample.record(name)))
+                }
+                record(items[attempt == 1 ? 0 : 1])
+                if attempt > 1 { operation.recordWithIDWasDeletedBlock?(SyncSample.id(.tip), "synthetic") }
+                if attempt == 2, isWhole { return operation.fetchRecordZoneChangesResultBlock!(.failure(Self.lost)) }
+                if attempt > 1 { record(items[2], attempt == 2 ? Self.lost : nil) }
+                operation.recordZoneFetchResultBlock?(SyncSample.zone, .success((serverChangeToken: .synthetic(), clientChangeTokenData: nil,
+                                                                                moreComing: attempt == 1)))
+                operation.fetchRecordZoneChangesResultBlock?(.success(()))
+            }
+            let unread = try await mac.transport.scanZone(zone: SyncSample.library, permit: mac.permit().accountPermit, sink: mac.sink)
+            XCTAssertEqual(unread, [])
+            XCTAssertEqual(mac.sink.log, items.prefix(3).map(\.text) + ["-" + SyncRecordName.tip.text], "\(isWhole)")
+            let pages = cloudKit.operations.dropFirst(before).compactMap { $0 as? CKFetchRecordZoneChangesOperation }
+            XCTAssertEqual(pages.map { $0.configurationsByRecordZoneID?[SyncSample.zone]?.previousServerChangeToken != nil }, [false, true, true])
+            XCTAssertEqual(Set(pages.map(ObjectIdentifier.init)).count, 3)
+        }
+    }
+
+    /// The first try may have deleted it.
+    func testAZoneThatTheFirstTryDeletedIsDeleted() async {
+        let deleted = await calls(failing: [Self.lost, CKError(.zoneNotFound)]) { try await $0.transport.deleteZone(SyncSample.library, permit: $0.permit()) }
+        XCTAssertEqual(deleted.count, 2)
+        XCTAssertNil(deleted.error)
+    }
+
     /// Its answer may be what was lost, so CloudKit may have saved the records already.
     func testASendIsNotRepeated() async {
         let items = items
@@ -116,6 +206,19 @@ final class SyncTransportLostConnectionTests: SyncTransportCloudKitTestCase {
             let failure = try await mac.fetch()
             XCTAssertEqual(failure, expected)
             XCTAssertEqual(count.value, 1, "\(expected)")
+
+            // A plain operation reports the lost connection all the same.
+            mac.access.setAvailable(true)
+            cloudKit.onOperation = { operation in
+                count.value! += 1
+                end(mac)
+                (operation as? CKFetchRecordZonesOperation)?.fetchRecordZonesResultBlock?(.failure(Self.lost))
+            }
+            do {
+                _ = try await mac.transport.libraryZones(permit: mac.permit().accountPermit)
+                XCTFail("\(expected)")
+            } catch { XCTAssertEqual(error as? SyncTransportError, expected) }
+            XCTAssertEqual(count.value, 2, "\(expected)")
         }
     }
 }

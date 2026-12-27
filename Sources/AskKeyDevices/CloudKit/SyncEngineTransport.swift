@@ -95,7 +95,7 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
                         return end
                     } catch SyncTransportError.networkUnavailable {
                         // As CloudKit said it: only that tells whether a connection was lost.
-                        throw result.failure ?? SyncTransportError.networkUnavailable
+                        throw result.failure ?? report.zoneError ?? SyncTransportError.networkUnavailable
                     }
                 }
             }
@@ -226,9 +226,9 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
                 let next = Array(rest.prefix(SyncOutboundBatch.maximumRecordCount))
                 rest = rest.dropFirst(next.count)
                 let answers = try await Self.overALostConnection {
-                    try await self.plain(account) { try await self.records(next, in: zone, under: $0, account) }
+                    try await self.plain(account) { try await self.records(next, in: zone, under: $0, account).compactMapValues { try $0.get() } }
                 }
-                for (name, answer) in answers { records[name] = try answer.get() }
+                records.merge(answers) { $1 }
             }
             return records
         }
@@ -320,9 +320,12 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
             }
         guard let result = zones.first(where: { $0.key.zoneName == zoneID.zoneName })?.value else { throw SyncTransportError.other }
         let zone = try result.get()
+        let answers = records.withLock { $0 }
+        // It says nothing about the record, and nothing of the page is staged yet.
+        if let lost = answers.compactMap(\.result.failure).first(where: CloudKitErrorMapping.isConnectionLost) { throw lost }
         var page = SyncInboundPage(records: [], deletions: deletions.withLock { $0 })
         var unread: [SyncUnreadRecord] = []
-        for (name, result) in records.withLock({ $0 }) {
+        for (name, result) in answers {
             do { page.records.append(try SyncRecordMapping.fetched(try result.get())) }
             catch { unread.append(.init(name: name, error: SyncErrorMapping.transportError(for: error))) }
         }
@@ -361,15 +364,17 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     }
 
     public func libraryZones(permit: SyncAccountPermit) async throws(SyncTransportError) -> [SyncID] {
-        try await call { try await Self.overALostConnection { try await self.zones(permit) } }
+        try await call { try await self.zones(permit) }
     }
 
     private func zones(_ permit: SyncAccountPermit) async throws -> [SyncID] {
-        let operation = CKFetchRecordZonesOperation.fetchAllRecordZonesOperation()
-        let zones: [CKRecordZone.ID: Result<CKRecordZone, any Error>] = try await plain(permit) { attempt in
-            try await self.cloudKit.results(of: operation, under: attempt, permit) { item, done in
-                operation.perRecordZoneResultBlock = item
-                operation.fetchRecordZonesResultBlock = done
+        let zones: [CKRecordZone.ID: Result<CKRecordZone, any Error>] = try await Self.overALostConnection {
+            let operation = CKFetchRecordZonesOperation.fetchAllRecordZonesOperation()
+            return try await self.plain(permit) { attempt in
+                try await self.cloudKit.results(of: operation, under: attempt, permit) { item, done in
+                    operation.perRecordZoneResultBlock = item
+                    operation.fetchRecordZonesResultBlock = done
+                }
             }
         }
         return try zones.compactMap { id, result in

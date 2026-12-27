@@ -206,8 +206,14 @@ extension SyncRemovalTests {
         await fetch?.release()
         try await until("it is told") { try self.removal(a).states == [target: .failed(.failed(.other))] }
         a.log.onSend(nil)
+        // An unlock asks for nothing while a fetch runs.
+        let isQuiet = { await a.sync.running?.schedule?.isFetching == false }
+        try await until("no fetch runs", isQuiet)
+        let ended = a.log.count(.returned)
         a.devices.screenDidUnlockOrWake()
+        try await until("it has fetched") { a.log.count(.returned) > ended }
         await settle(a)
+        try await until("no fetch runs", isQuiet)
         XCTAssertFalse(statements.contains(stored.recordName.text))
         // Another member's statement takes its place.
         try await macs[1].rotate()
