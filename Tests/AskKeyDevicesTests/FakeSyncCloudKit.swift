@@ -33,10 +33,15 @@ final class FakeSyncCloudKit: SyncCloudKit, @unchecked Sendable {
     private weak var current: Engine?
     private var builtFrom: [Data?] = []
     private var added: [CKDatabaseOperation] = [], answered: [CKDatabaseOperation] = []
+    private var answer: @Sendable (CKDatabaseOperation) -> Void = { XCTFail("not expected: \($0)") }
 
     var onFetch: @Sendable (Engine) async throws -> Void = { $0.deliver(.didFetch) }
     var onSend: @Sendable (Engine) async throws -> Void = { _ in }
-    var onOperation: @Sendable (CKDatabaseOperation) -> Void = { XCTFail("not expected: \($0)") }
+    /// A test may set another one while a Mac's lookup of its subscription is still to come.
+    var onOperation: @Sendable (CKDatabaseOperation) -> Void {
+        get { lock.withLock { answer } }
+        set { lock.withLock { answer = newValue } }
+    }
     /// Refuses to build an engine from such a state.
     var refusesState: @Sendable (Data?) -> Bool = { _ in false }
     var fetchOptions: CKSyncEngine.FetchChangesOptions?
