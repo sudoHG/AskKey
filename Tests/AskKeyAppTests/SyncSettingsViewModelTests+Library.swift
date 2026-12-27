@@ -163,6 +163,8 @@ extension SyncSettingsViewModelTests {
     /// The consent has to name what is lost, so nothing is founded before the person has seen it.
     func testANumberThatCannotBeRead() async throws {
         let (a, page) = try await openGone(undecided: true), own = try a.mac.credentials, unread = SyncQuestion(subject: .startOver, failure: .other)
+        // A status that is still being read would not find the table either, and then no library is gone.
+        try await a.sync.withCoordinator { _ in }
         try a.mac.execute("ALTER TABLE sync_held RENAME TO synthetic")
         try await ask(page, .other)
         XCTAssertEqual(page.questionRow?.text, "\(Self.startOverSentence)\nThat didn't work. Try again.")

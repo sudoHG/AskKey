@@ -51,13 +51,14 @@ final class SyncServicesTests: SyncServicesTestCase {
         b.mac.backend.signalAccountChange()
         try await until("the account is checked again") { b.mac.backend.accountChecks > checks && b.devices.account == .available }
         await settle(b)
-        XCTAssertEqual(b.state, .noLibrary)
+        try await until("it is in no library") { b.state == .noLibrary }
         XCTAssertEqual(try b.mac.rows().filter { $0.hasPrefix("sync_") }, [])
         XCTAssertEqual(b.mac.syncKeychainItems, [:])
         b.devices.identityBecameUnusable()
         let isReset = await b.devices.resetIdentity()
         XCTAssertTrue(isReset)
         try await b.erase()
+        try await until("nobody has asked since the erase") { b.state == .undetermined }
         await settle(b)
         XCTAssertEqual(b.state, .undetermined)
         XCTAssertEqual(b.log.events, [])
@@ -85,8 +86,10 @@ final class SyncServicesTests: SyncServicesTestCase {
         ]
         for (name, step) in steps {
             try await step()
+            let state = name == "an erase" ? SyncServicesState.undetermined : .noLibrary
+            try await until("\(name) has been answered") { b.state == state }
             await settle(b)
-            XCTAssertEqual(b.state, name == "an erase" ? .undetermined : .noLibrary, name)
+            XCTAssertEqual(b.state, state, name)
             XCTAssertEqual(b.log.events, [], name)
             XCTAssertEqual(backend.accountChecks, 0, name)
             XCTAssertEqual(polls.withLock { $0 }, 0, name)
