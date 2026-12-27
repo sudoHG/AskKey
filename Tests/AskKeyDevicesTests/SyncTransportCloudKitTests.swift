@@ -266,9 +266,15 @@ final class SyncTransportCloudKitTests: SyncTransportCloudKitTestCase {
         } catch { XCTAssertEqual(error as? SyncTransportError, .notResponding) }
         XCTAssertEqual(cloudKit.engineStates.count, built)
         XCTAssertTrue(cloudKit.operations(CKFetchRecordZonesOperation.self).isEmpty)
+        // Also for a transport that did not make the call.
+        let returned = Task { [slot] in
+            await other.transport.stuckCallReturned()
+            return slot.isStuck
+        }
+        for _ in 0..<200 { await Task.yield() }
         release.finish()
-        await other.transport.stuckCallReturned()
-        XCTAssertFalse(slot.isStuck, "also for a transport that did not make the call")
+        let isStuck = await returned.value
+        XCTAssertFalse(isStuck)
         cloudKit.onFetch = { $0.deliver(.didFetch) }
         try await fetchOther()
         XCTAssertEqual(cloudKit.engineStates.count, built + 1)

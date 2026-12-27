@@ -57,8 +57,8 @@ package final class SyncServices {
         /// Both nil until this Mac is a member.
         private(set) var schedule: SyncSchedule?
         private(set) var launch: Task<Void, Never>?
-        /// Waits for the call that did not respond (`watch`).
-        fileprivate var watch: Task<Void, Never>?
+        /// Something waits for the call that did not respond (`watch`).
+        fileprivate var isWatched = false
 
         init(_ coordinator: SyncCoordinator, binding: Data, generation: UInt64) {
             (self.coordinator, self.binding, self.generation) = (coordinator, binding, generation)
@@ -97,8 +97,8 @@ package final class SyncServices {
     @ObservationIgnored var foundingEnds = 0
     /// For the enrollment of another Mac (`EnrollmentMember.swift`), after each comparison.
     @ObservationIgnored var onCompare: (() async -> Void)?
-    /// The same, when a fetch or a send may have changed what is known. It comes from the schedule only, never from a step of
-    /// `withCoordinator`: the enrollment answers it with such steps, and would go round in a circle.
+    /// The same, when a fetch or a send may have changed what is known, or a call that did not respond has returned. It never
+    /// comes from a step of `withCoordinator`: the enrollment answers it with such steps, and would go round in a circle.
     @ObservationIgnored var onStatusChange: (() -> Void)?
     /// For the flows that remove a Mac or leave: after each comparison, so also when a fetch, a send or the account may have
     /// changed what is known. Nothing waits for them (`tellNews`).
@@ -205,7 +205,11 @@ package final class SyncServices {
         }
         await settle()
         guard let running else { throw SyncUnavailable(state: state) }
-        return try await step(running.coordinator)
+        do { return try await step(running.coordinator) } catch SyncTransportError.notResponding {
+            // No fetch or send of the schedule has met it, so nobody else would read the status that says so.
+            isStatusOld = true
+            throw SyncTransportError.notResponding
+        }
     }
 
     func compare() {
@@ -368,11 +372,15 @@ package final class SyncServices {
     /// What the status says of a call that did not respond is over once that call returns, and nothing else would say so before
     /// the next fetch has ended.
     private func watch(_ running: Running) {
-        guard running.watch == nil else { return }
-        running.watch = Task { [weak self] in
-            await running.coordinator.stuckCallReturned()
-            running.watch = nil
-            self?.readStatusAgain()
+        guard !running.isWatched else { return }
+        running.isWatched = true
+        // The call may never return, so this keeps the transport alone, and nothing of a coordinator that is stopped meanwhile.
+        Task { [weak self, weak running, transport = running.coordinator.transport] in
+            await transport.stuckCallReturned()
+            guard let self, let running, self.running === running else { return }
+            await running.coordinator.noteReturnedCall()
+            running.isWatched = false
+            statusChanged()
         }
     }
 

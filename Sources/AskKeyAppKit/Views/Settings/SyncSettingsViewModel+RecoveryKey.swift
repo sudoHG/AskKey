@@ -90,14 +90,15 @@ extension SyncSettingsViewModel {
         guard let flow = step.flow, flow.phase != .ended(.cancelled) else {
             return stands(step.kind) ? .offer : nil
         }
+        let status = if case .running(let status) = sync.state { status } else { SyncStatus?.none }
         switch flow.phase {
         case .working: return .working
         case .ready, .unfinished:
             guard let error = step.failure else { return .working }
-            return SyncFailure(error).map(SyncRecoveryKeyStage.failed)
+            return SyncFailure(error).map { .failed($0.asOf(status)) }
         case .showing:
             guard let key = flow.recoveryKey.flatMap({ try? BackupRecoveryKey(parsing: $0) }) else { return nil }
-            return .key(SyncShownRecoveryKey(key: key, isConfirmed: flow.isConfirmed, failure: flow.failure.flatMap(SyncFailure.init)))
+            return .key(SyncShownRecoveryKey(key: key, isConfirmed: flow.isConfirmed, failure: flow.failure.flatMap(SyncFailure.init)?.asOf(status)))
         case .ended: return nil
         }
     }

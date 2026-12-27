@@ -154,7 +154,7 @@ struct SyncLibraryPresentation {
 
     func failure(of admission: SyncDigest) -> Line? {
         guard case .failed(let failure)? = library.removals[admission] else { return nil }
-        return failure.notice
+        return failure.asOf(status).notice
     }
 
     /// A Mac that left without saying whether it is lost, while it could read something that nobody has changed.
@@ -285,7 +285,7 @@ struct SyncLibraryPresentation {
 
     /// `isAnswered`: the last failure is this one's, and stands below its sentences.
     private func row(_ lines: [String?], _ buttons: [SyncGroupButton], isAnswered: Bool) -> Row {
-        let failure = isAnswered ? library.question?.failure?.notice.text : nil
+        let failure = isAnswered ? library.question?.failure?.asOf(status).notice.text : nil
         return .question((lines + [failure]).compactMap { $0 }.joined(separator: "\n"), buttons)
     }
 

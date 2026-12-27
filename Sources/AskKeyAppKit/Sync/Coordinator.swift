@@ -37,7 +37,7 @@ actor SyncCoordinator {
     let vault: Vault
     let clock: any DeviceClock
     private let identity: any DeviceIdentity
-    private let transport: any SyncTransport
+    let transport: any SyncTransport
     private let sink: Sink
     let libraryID: SyncID
     private let userRecordName: String
@@ -444,10 +444,9 @@ actor SyncCoordinator {
         (fetchFailure, completed) = (error, nil)
     }
 
-    /// Returns once the call for which others were refused has returned after all. From then on nothing is refused for it, and
-    /// the status no longer says that sync has stopped, however long the next fetch takes.
-    func stuckCallReturned() async {
-        await transport.stuckCallReturned()
+    /// The call for which others were refused has returned after all. Nothing is refused for it any more, so the status no
+    /// longer says that sync has stopped, however long the next fetch takes.
+    func noteReturnedCall() {
         if fetchFailure == .notResponding { fetchFailure = nil }
     }
 

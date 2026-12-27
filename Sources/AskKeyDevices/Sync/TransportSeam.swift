@@ -63,8 +63,8 @@ public protocol SyncTransport: Sendable {
     /// either while holding a storage lock that a sink takes, for example inside a write transaction.
     func cancelAll()
 
-    /// Returns once the call for which others are refused with `notResponding` has returned after all, so at once if there is
-    /// none. It may never return.
+    /// Returns once a call that was given up, and for which others are refused with `notResponding`, has returned after all, so
+    /// at once if there is none. It may never return.
     func stuckCallReturned() async
 }
 
