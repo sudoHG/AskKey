@@ -477,6 +477,8 @@ T1 ran on 2026-12-22, on one Mac with macOS 27: the engine in manual mode, its t
 - **Fetches:** after a 45-second loss of the network at 2 Mbit/s, the download went on by itself, and did not fetch finished assets again. The engine brings a Mac's own saves back in its next fetch, assets included, which doubles their traffic.
 - **Superseded versions** are skipped: after two saves of one record with a 3 MiB file, another Mac downloaded one version.
 - **Size and cost:** founding with 1,000 credentials, and the other Mac's download, took about 40 seconds. Encrypting 1,014 records again after a departure took about 30. Five hours of fetches every 5 minutes on both Macs, with these in between, met no throttling. A library that does not change costs only these fetches.
+- **The Apple Account:** a Mac that was signed out of iCloud and kept its copies said that sync waits. After the sign-in it went on by itself, and both Macs had each other's changes of that time.
+- **What CloudKit holds:** in the CloudKit Console, acting as the test account, zones and records have only random or derived names. Items and heads have a format version, an epoch and a sealed body; membership records also have sealed envelopes and an enrollment tag. A library deleted from the App was gone.
 
 ### Not verified
 
