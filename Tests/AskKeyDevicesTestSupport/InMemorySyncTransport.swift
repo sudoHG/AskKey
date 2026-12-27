@@ -294,6 +294,8 @@ public final class InMemorySyncTransport: SyncTransport, @unchecked Sendable {
         for attempt in lock.withLock({ Array(operations.values) }) { attempt.cancel() }
     }
 
+    public func stuckCallReturned() async { await slot.stuckCallReturned() }
+
     // MARK: Calls
 
     private func onEngine<T: Sendable>(

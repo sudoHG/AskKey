@@ -20,14 +20,20 @@ package final class SyncEngineSlot<Engine: Sendable>: @unchecked Sendable {
     private let deadline: SyncTransportDeadline
     private let lock = NSLock()
     private var running: SyncTransportAttempt?
-    private var gaveUp = false
+    /// Set while an engine call that was given up has still not returned, and ends once it has.
+    private var givenUp: Task<Void, Never>?
     /// Only the call that is `running` touches it.
     private var occupant: Occupant?
 
     package init(deadline: SyncTransportDeadline = SyncTransportDeadline()) { self.deadline = deadline }
 
     /// Whether an engine call was given up and has still not returned.
-    package var isStuck: Bool { lock.withLock { gaveUp } }
+    package var isStuck: Bool { lock.withLock { givenUp != nil } }
+
+    /// Returns once no engine call that was given up runs any more, so at once if there is none.
+    package func stuckCallReturned() async {
+        while let givenUp = lock.withLock({ givenUp }) { await givenUp.value }
+    }
 
     /// Cancels the running engine call, if there is one.
     package func cancel() { lock.withLock { running }?.cancel() }
@@ -52,10 +58,11 @@ package final class SyncEngineSlot<Engine: Sendable>: @unchecked Sendable {
             return value
         } catch let stop as SyncTransportAttempt.Stopped {
             if let stillRunning = stop.stillRunning {
-                lock.withLock { gaveUp = true }
-                Task {
-                    await stillRunning.value
-                    self.callReturned()
+                lock.withLock {
+                    givenUp = Task {
+                        await stillRunning.value
+                        self.callReturned()
+                    }
                 }
             } else {
                 callReturned()
@@ -85,7 +92,7 @@ package final class SyncEngineSlot<Engine: Sendable>: @unchecked Sendable {
         if occupant?.delivery.isRetired == true { occupant = nil }
         lock.withLock {
             running = nil
-            gaveUp = false
+            givenUp = nil
         }
     }
 }

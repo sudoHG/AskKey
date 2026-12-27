@@ -57,6 +57,8 @@ package final class SyncServices {
         /// Both nil until this Mac is a member.
         private(set) var schedule: SyncSchedule?
         private(set) var launch: Task<Void, Never>?
+        /// Waits for the call that did not respond (`watch`).
+        fileprivate var watch: Task<Void, Never>?
 
         init(_ coordinator: SyncCoordinator, binding: Data, generation: UInt64) {
             (self.coordinator, self.binding, self.generation) = (coordinator, binding, generation)
@@ -358,7 +360,20 @@ package final class SyncServices {
         isStatusOld = false
         let status = try? await running.coordinator.status
         // A stop meanwhile has said something else.
-        if self.running === running { state = .running(status) }
+        guard self.running === running else { return }
+        state = .running(status)
+        if status?.fetchFailure == .notResponding { watch(running) }
+    }
+
+    /// What the status says of a call that did not respond is over once that call returns, and nothing else would say so before
+    /// the next fetch has ended.
+    private func watch(_ running: Running) {
+        guard running.watch == nil else { return }
+        running.watch = Task { [weak self] in
+            await running.coordinator.stuckCallReturned()
+            running.watch = nil
+            self?.readStatusAgain()
+        }
     }
 
     // MARK: Triggers

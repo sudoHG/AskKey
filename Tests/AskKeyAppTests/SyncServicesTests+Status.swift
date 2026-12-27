@@ -65,10 +65,6 @@ extension SyncServicesTests {
                 b.mac.transport.failNext(.send, with: .quotaExceeded)
                 try b.mac.create("SYNTHETIC-NEW")
             }, { $0.isOverQuota && $0.waitingCount == 1 }, true),
-            ("a call never returned", { _, b in
-                b.mac.transport.failNext(.fetch, with: .notResponding)
-                b.devices.screenDidUnlockOrWake()
-            }, { $0.fetchFailure == .notResponding }, true),
             ("the library is gone", { [self] _, b in
                 server.deleteZone(Mac.libraryID)
                 b.devices.screenDidUnlockOrWake()
@@ -96,6 +92,33 @@ extension SyncServicesTests {
             }
             XCTAssertEqual(b.log.count(.made), 1, name)
         }
+    }
+
+    /// It is said while the call runs on, and no longer once it has returned, however long the next fetch takes.
+    func testACallThatDidNotRespondIsOverOnceItReturns() async throws {
+        let (_, b) = try await launched(), stuck = b.hold(.fetch, ignoringCancel: true)
+        b.devices.screenDidUnlockOrWake()
+        await stuck.reached()
+        b.mac.awake.advance(by: .seconds(600))
+        await stuck.cancelled()
+        b.mac.awake.advance(by: .seconds(10))
+        try await until("it was given up") { b.status?.fetchFailure == .timedOut }
+        for _ in 0..<2 {
+            b.devices.screenDidUnlockOrWake()
+            try await until("the next one is refused") { b.status?.fetchFailure == .notResponding }
+            await settle(b)
+            XCTAssertEqual(b.status?.fetchFailure, .notResponding)
+        }
+        let next = b.hold(.fetch), returned = b.log.count(.returned)
+        await stuck.release()
+        try await until("it is over") { b.status.map { $0.fetchFailure == nil } == true }
+        b.devices.screenDidUnlockOrWake()
+        await next.reached()
+        await settle(b)
+        XCTAssertNil(b.status?.fetchFailure)
+        XCTAssertEqual(b.log.count(.returned), returned)
+        await next.release()
+        try await rest(b, "it syncs again")
     }
 
     // MARK: When it is read

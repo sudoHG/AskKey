@@ -93,6 +93,7 @@ private struct SyncCountedTransport: SyncTransport {
         log.note(.cancel)
         base.cancelAll()
     }
+    func stuckCallReturned() async { await base.stuckCallReturned() }
 }
 
 /// The App's device services on one Mac, over what the Mac's own coordinator left in its library. That one has stopped by
