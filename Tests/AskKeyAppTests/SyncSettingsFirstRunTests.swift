@@ -257,6 +257,21 @@ final class SyncSettingsFirstRunTests: SyncSettingsJoinTestCase {
         model.pageClosed()
     }
 
+    /// Under another account each try turns the services to `waiting` for a moment. The link stays, also when nobody has opened
+    /// the page.
+    func testAJoinUnderAnotherAccount() async throws {
+        try await beginWaiting()
+        let (page, _) = try firstRun()
+        b.mac.backend.accountState = .available(userRecordName: "synthetic-other")
+        await b.devices.accountMayHaveChanged()
+        do {
+            try await b.sync.withCoordinator { _ in }
+            XCTFail("sync runs under another account")
+        } catch let error as SyncUnavailable { XCTAssertEqual(error.state, .waiting(.accountChanged)) }
+        XCTAssertEqual(b.state, .waiting(.accountChanged))
+        XCTAssertTrue(page.model.isOfferedAtFirstRun)
+    }
+
     /// `view` in a window that is never shown.
     private func hosted(_ view: some View) -> (NSView, NSWindow) {
         _ = NSApplication.shared
