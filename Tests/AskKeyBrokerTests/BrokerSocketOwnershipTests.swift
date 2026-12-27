@@ -14,9 +14,10 @@ final class BrokerSocketOwnershipTests: BrokerProtocolTestCase {
         try FileManager.default.moveItem(atPath: path, toPath: original)
         try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: original)
         do {
-            XCTAssertEqual(try BrokerSocketClient(socketPath: path).send(.init(version: 1, method: "health")),
-                           .failure(.agentAccessPaused))
-        } catch { /* The socket can close before the client finishes sending its frame. */ }
+            // Outside the assertion, which would report the error itself.
+            let answer = try BrokerSocketClient(socketPath: path).send(.init(version: 1, method: "health"))
+            XCTAssertEqual(answer, .failure(.agentAccessPaused))
+        } catch BrokerSocketError.systemError("write", _) { /* The socket can close before the client finishes sending its frame. */ }
         wait(for: [lost], timeout: 2)
         XCTAssertFalse(server.isRunning)
         XCTAssertThrowsError(try connectRaw(to: original))
