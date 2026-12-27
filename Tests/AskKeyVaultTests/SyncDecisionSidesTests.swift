@@ -203,6 +203,26 @@ final class SyncDecisionSidesTests: SyncDecisionTestCase {
         XCTAssertEqual(row.differences, [.content(component: nil)])
     }
 
+    /// The credential is bound, but neither a version nor an outgoing update supplies its content.
+    func rowWithoutVersion(_ library: SyncPermissionLibrary) throws -> (String, SyncID) {
+        let id = try library.create("SYNTHETIC-ROW", .allowed)
+        let item = try library.store.writeSyncTables { tables in
+            try tables.deleteItemSends()
+            return try XCTUnwrap(tables.boundRecord(credentialID: id)).itemID
+        }
+        return (id, item)
+    }
+
+    func testABranchShowsTheBoundRowsContentWithoutAKnownVersion() async throws {
+        let (library, macs) = try await makeMember(), (_, item) = try rowWithoutVersion(library)
+        let branch = try macs.item("B", Macs.id("row branch source"), ["B": 4], kind: .branch, origin: item,
+                                   content: Macs.credential("SYNTHETIC-ROW", value: "synthetic-b", permission: .allowed))
+        XCTAssertEqual(try receive(library, macs, branch), [.conflict])
+        let shown = try conflict(library)
+        let sides = try library.vault.revealSyncSides(of: shown, using: .allow)
+        XCTAssertEqual(values(sides), ["synthetic-SYNTHETIC-ROW", "synthetic-b"])
+    }
+
     // MARK: Holds
 
     /// What each hold says of itself: the credential's name, also for a deletion and a cleanup, which name none, who wrote it,

@@ -391,11 +391,11 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
     func testAReadThatFailsKeepsWhatWasRead() async throws {
         let (a, _) = try await pair(.member), page = try await open(a), reads = page.values.admissions
         try a.mac.execute("ALTER TABLE sync_state RENAME TO synthetic")
-        page.model.readAgain()
-        await settle(a)
-        XCTAssertEqual(page.values.admissions, reads)
-        XCTAssertEqual(page.names, ["A"])
+        await page.model.readToTheEnd()
+        let retained = page.values.admissions
         try a.mac.execute("ALTER TABLE synthetic RENAME TO sync_state")
+        XCTAssertEqual(retained, reads)
+        XCTAssertEqual(page.names, ["A"])
     }
 
     func testAPageThatIsClosedReadsNothing() async throws {

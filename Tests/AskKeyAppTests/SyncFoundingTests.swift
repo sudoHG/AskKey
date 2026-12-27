@@ -450,6 +450,7 @@ final class SyncFoundingTests: SyncServicesTestCase {
         let grant = try await b.mac.authorization.grant([other.operation], in: other.libraryID, reason: "synthetic")
         let isGone = try await b.sync.endFounding()
         XCTAssertTrue(isGone)
+        if case .running = b.sync.foundingProgress {} else { XCTFail("the first call has not returned") }
         let second = Task { try await b.sync.found(other, allowRemote: true, approvedBy: grant) }
         for _ in 0..<200 { await Task.yield() }
         XCTAssertEqual(b.log.count(.made), 1)

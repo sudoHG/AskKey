@@ -195,6 +195,62 @@ extension SyncSettingsViewModelTests {
         }
     }
 
+    /// The service calls off the attempt without an answer from the page.
+    func testACancelledLeaveDoesNotAskAgain() async throws {
+        for closes in [false, true] {
+            let (a, page, _) = try await openLibrary(["C"])
+            let hold = a.hold(.send, at: .request)
+            leave(page)
+            await hold.reached()
+            await settle(a)
+            if closes { page.model.pageClosed() }
+            a.devices.syncLeaving?.cancel()
+            if closes { page.model.pageOpened(in: page.window) }
+            await settle(a)
+            XCTAssertNil(page.question, "closed: \(closes)")
+            await hold.release()
+        }
+    }
+
+    func testLeavingLosesItsRowWhenTheVaultLocks() async throws {
+        for stopped in [false, true] {
+            let (a, page, _) = try await openLibrary(["C"])
+            if stopped { try await leaveInVain(a, page) } else { page.model.perform(.leave) }
+            XCTAssertNotNil(page.questionRow)
+            a.mac.vault.lock()
+            a.sync.compare()
+            try await until("the row is gone") { page.questionRow == nil }
+            await settle(a)
+            XCTAssertNil(page.question, "stopped: \(stopped)")
+            XCTAssertEqual(page.leaving, .idle)
+        }
+    }
+
+    func testAForkWhileTheLeaveStillSends() async throws {
+        let (a, page, others) = try await openLibrary(["C", "D"]), c = others[0], d = others[1]
+        try await leaveWithUnsent(a, page)
+        _ = try await fork(d, { try await d.rotate() }, { try await c.rotate() })
+        a.devices.screenDidUnlockOrWake()
+        try await until("the person must choose first") { page.asksForTheList }
+        await settle(a)
+        XCTAssertNil(page.question)
+        XCTAssertEqual(page.leaving, .idle)
+    }
+
+    func testThisMacIsRemovedDuringTheLeavePrompt() async throws {
+        let (a, page, others) = try await openLibrary(["C"])
+        let (stream, gate) = AsyncStream.makeStream(of: Void.self)
+        defer { gate.finish() }
+        a.script.duringAuthentication = { for await _ in stream { break } }
+        leave(page)
+        try await until("the system asks") { a.prompts == 1 }
+        try await others[0].remove(a.mac.admission)
+        a.devices.screenDidUnlockOrWake()
+        try await until("this Mac is out") { page.values.state == .ended(.removed) }
+        await settle(a)
+        XCTAssertNil(page.question)
+    }
+
     /// Another Mac removes this one, and the group says which.
     func testThisMacIsRemovedInstead() async throws {
         for step in ["asked", "unsent", "leaving", "stopped"] {

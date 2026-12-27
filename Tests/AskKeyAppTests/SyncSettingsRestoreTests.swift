@@ -69,6 +69,9 @@ final class SyncSettingsRestoreTests: SyncSettingsRestoreTestCase {
         XCTAssertEqual(page.window.credentials.map(\.name), ["SYNTHETIC-ONE"], "the window has them too")
         XCTAssertFalse(page.values.isPairing)
         try await assertItIsFounded(with: [Self.one])
+        // No upload is left to refresh the status after Later.
+        await settle(app)
+        XCTAssertNil(app.status?.restoredLibrary)
 
         // Nothing else opens, and it ends with the answer.
         page.model.perform(.createRecoveryKey)

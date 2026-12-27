@@ -55,6 +55,10 @@ extension SyncSettingsViewModelTests {
     /// The Found has to be sent again, which the person has to consent to once more.
     func testAFoundingAsksForItsConsent() async throws {
         let (a, page) = try await leftByARelaunch()
+        page.model.joinLibrary()
+        await page.model.continueBegun()
+        XCTAssertEqual(a.prompts, 0, "nothing starts over another sheet")
+        page.model.leaveJoinSheet()
         a.script.authenticationResults = [.cancelled, .failed]
         for _ in 0..<2 {
             await page.model.continueBegun()

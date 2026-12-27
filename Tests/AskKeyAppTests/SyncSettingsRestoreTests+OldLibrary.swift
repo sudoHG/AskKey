@@ -193,6 +193,26 @@ extension SyncSettingsRestoreTests {
         XCTAssertEqual(app.log.count(.deleteZone), 0)
     }
 
+    func testTheDeleteQuestionStaysWhileTheAccountIsUnavailable() async throws {
+        let page = try await offered(), app = app!, prompts = app.prompts
+        let (stream, gate) = AsyncStream.makeStream(of: Void.self)
+        defer {
+            gate.finish()
+            app.script.duringAuthentication = nil
+            app.mac.openGate()
+            app.devices.updateSync()
+        }
+        app.script.duringAuthentication = { for await _ in stream { break } }
+        page.model.perform(.deleteOldLibrary)
+        try await until("the system asks") { app.prompts == prompts + 1 }
+        try await interrupt(.gate)
+        try await until("sync is waiting") { app.sync.state == .waiting(.unknown) }
+        XCTAssertEqual(page.question, Self.deletion(), "the answer has not returned")
+        gate.finish()
+        try await until("the delete call returns") { page.question == nil }
+        XCTAssertEqual(server.libraries.count, 2, "the closed gate did not delete the old library")
+    }
+
     /// The old library has something that did not come, so nobody is asked to delete it.
     func testNothingIsOfferedAfterAnIncompleteRestore() async throws {
         let a = try await library()

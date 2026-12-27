@@ -113,14 +113,19 @@ extension SyncMergeFlowTests {
                     insert(try await mac.sealed(try mac.version(Mac.id("branch"), [(mac, 900)], kind: .branch, origin: item,
                                                                 content: Mac.content("SYNTHETIC-A", "synthetic-edit"))))
                 default:
-                    // It covers the listed one, in A's name, and another Mac has signed it.
+                    // The head lists this exact version, but another Mac signed it in A's name.
                     let other = try self.mac("X")
-                    insert(try await mac.sealed(try SyncItemVersion.make(
+                    let version = try await SyncItemVersion.make(
                         kind: .credential, libraryID: Mac.libraryID, itemID: item, originID: nil, writerAdmission: mac.admission, firstEpoch: 1,
                         writtenAt: mac.clock.now(), vector: .init([mac.identity.deviceID: 900, other.identity.deviceID: 1]), resolves: [],
-                        contentFormat: 1, content: Mac.content("SYNTHETIC-A"), identity: other.identity)))
+                        contentFormat: 1, content: Mac.content("SYNTHETIC-A"), identity: other.identity)
+                    insert(try await mac.sealed(version))
+                    insert(try await headOfA(listing: [.init(itemID: item, vector: version.vector, digest: version.digest)]))
                 }
-            } repair: { insert(good) }
+            } repair: {
+                insert(good)
+                if name == "set aside" { insert(try await headOfA(Self.headCounter + 1)) }
+            }
             XCTAssertEqual(join.plan?.addedHere, 1, name)
         }
     }
@@ -151,14 +156,18 @@ extension SyncMergeFlowTests {
             insert(try await headOfA())
         } repair: { insert(good) }
 
-        try await beginByHand()
-        try await assertItIsNotReady("an epoch without its key", .scans) {
-            good = try record(try await a.mac.rotate().recordName)
-            var empty = good!
-            empty.envelopes = nil
-            insert(empty)
-            insert(try await headOfA())
-        } repair: { insert(good) }
+        for older in [false, true] {
+            try await beginByHand()
+            try await assertItIsNotReady("an epoch without its key, older head: \(older)", .scans) {
+                // An older head still opens, so only the missing envelope keeps the merge closed.
+                let before = try await headOfA()
+                good = try record(try await a.mac.rotate().recordName)
+                var empty = good!
+                empty.envelopes = nil
+                insert(empty)
+                insert(older ? before : try await headOfA())
+            } repair: { insert(good) }
+        }
 
         try await beginByHand()
         try await assertItIsNotReady("A's head has another chain", .scans) {
@@ -292,6 +301,23 @@ extension SyncMergeFlowTests {
             // Without its final head, nobody can tell yet whether A had that credential when it left.
             XCTAssertEqual(join.plan?.addedHere, hasHead ? 1 : 0)
         }
+    }
+
+    /// A remaining member's newer head cannot excuse a version the departed adder's final head lists.
+    func testTheFinalHeadOfTheAdderTakesPrecedence() async throws {
+        let c = try await beginByHand(others: ["C"])[0]
+        try await addByHand()
+        try await c.coordinator.refresh()
+        insert(try await c.head(2_000, listing: []))
+        let item = try record(.item(a.mac.item("SYNTHETIC-A"))), final = try await a.mac.coordinator.saveHead()
+        try await a.mac.leave(naming: final)
+        delete(.item(try a.mac.item("SYNTHETIC-A")))
+
+        try await assertItWaitsForTheLibrary("the adder's final head is authoritative", .scans)
+        insert(item)
+        try await pass(10 * 60)
+        try assertItIsPlanned()
+        XCTAssertEqual(join.plan?.addedHere, 1)
     }
 
     // MARK: Planned all the same

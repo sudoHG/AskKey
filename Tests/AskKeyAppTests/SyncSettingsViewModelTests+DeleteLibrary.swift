@@ -213,6 +213,23 @@ extension SyncSettingsViewModelTests {
         XCTAssertNil(page.question)
     }
 
+    /// A deletion started in another window fails after this page has already lost its row.
+    func testAnotherWindowsDeletionLosesItsRow() async throws {
+        let (a, page, _) = try await openLibrary(["C"])
+        a.script.duringAuthentication = {
+            a.mac.backend.accountState = .available(userRecordName: "synthetic-other")
+            await a.devices.accountMayHaveChanged()
+            try? await self.until("sync has stopped") { a.state == .waiting(.accountChanged) }
+            await self.settle(a)
+        }
+        let deletion = try XCTUnwrap(a.devices.syncDeletion)
+        try await deletion.delete()
+        await settle(a)
+        XCTAssertEqual(page.values.state, .waiting(.accountChanged))
+        XCTAssertNil(page.question)
+        XCTAssertEqual(deletion.state, .idle)
+    }
+
     /// Another account is signed in while the system asks. The question has lost its row by then, and the group says why.
     func testAnotherAccountUnderThePromptOfADeletion() async throws {
         let (a, page, _) = try await openLibrary(["C"])

@@ -105,7 +105,8 @@ extension SyncMergeFlowTests {
     /// changed the list there, or somebody has removed A.
     func testAHeadOfTheOtherSide() async throws {
         let fork = try await forked { c, _ in try await c.rotate() }
-        insert(try await headOfA(Self.headCounter + 1))
+        // Seal it under the shared epoch so it opens after this Mac chooses C, while it still names A's rejected side.
+        insert(try await a.mac.head(Self.headCounter + 1, at: fork.ofA.position, digest: fork.ofA.digest, epoch: 1))
         try await pass(5 * 60)
         try await join.choose(try branch(fork.ofC), using: .accepted)
         try await rest()

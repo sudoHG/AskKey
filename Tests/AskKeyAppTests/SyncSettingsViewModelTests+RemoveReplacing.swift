@@ -80,7 +80,9 @@ extension SyncSettingsViewModelTests {
                 try await until("C is off the list") { page.members == ["A", "D"] }
                 XCTAssertEqual(a.prompts, 1)
                 continue
-            case "Close": page.removing.recoveryKey.close()
+            case "Close":
+                page.removing.recoveryKey.close()
+                XCTAssertNil(page.remove)
             case "Cancel": page.removing.cancel()
             case "the page": page.model.pageClosed()
             default: page.window.hasManagementSession = false

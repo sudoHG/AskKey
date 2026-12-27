@@ -154,7 +154,8 @@ extension SyncMergeFlowTests {
                 var cancel: Task<Void, any Error>?
                 b.script.duringAuthentication = {
                     cancel = Task { try await self.join.cancel() }
-                    for _ in 0..<100 { await Task.yield() }
+                    for _ in 0..<100 where !Task.isCancelled { await Task.yield() }
+                    XCTAssertTrue(Task.isCancelled, "the system prompt closes too")
                 }
                 try await join.merge(allowRemote: true)
                 try await cancel?.value
@@ -174,6 +175,19 @@ extension SyncMergeFlowTests {
             try await merge()
             try await assertBothShow(Self.shows("SYNTHETIC-A"))
         }
+    }
+
+    /// A Merge whose cancellation arrives after authentication cannot begin its transaction.
+    func testACancelBeforeTheMergeCommitIsChecked() async throws {
+        try await beginPlanning()
+        let plan = try XCTUnwrap(join.plan), coordinator = try XCTUnwrap(b.sync.running?.coordinator)
+        let session = try b.mac.vault.authorizeSyncMerge(using: .accepted)
+        await assertThrows(SyncTransportError.stalePermit) {
+            try await coordinator.merge(plan, allowRemote: true, in: session) { false }
+        }
+        XCTAssertEqual(try b.mac.vault.syncBinding()?.isMember, false)
+        XCTAssertEqual(try stored?.enrollment.state, .pendingMerge)
+        XCTAssertEqual(join.plan, plan)
     }
 
     /// The commit has begun, and nothing takes it back.

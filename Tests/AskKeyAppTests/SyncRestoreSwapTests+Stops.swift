@@ -232,6 +232,9 @@ extension SyncRestoreSwapTests {
             NotificationCenter.default.removeObserver(observer)
             let name = "committed: \(isCommitted)"
             XCTAssertEqual(flow.phase, .ended(.closed), name)
+            // A dismissed flow must not retain live authority to sign the founding.
+            let grants = Mirror(reflecting: flow).children.compactMap { $0.value as? SyncSignatureGrant }
+            XCTAssertFalse(grants.contains(where: \.isLive), name)
             XCTAssertNil(flow.failure, name)
             XCTAssertNil(app.devices.syncRestore, name)
             XCTAssertFalse(SessionPolicy.isIdleExpiryHeld, name)
