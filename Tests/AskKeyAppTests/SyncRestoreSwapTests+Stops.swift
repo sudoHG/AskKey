@@ -124,6 +124,12 @@ extension SyncRestoreSwapTests {
         }
     }
 
+    private func grant(in flow: SyncRestoreFlow, line: UInt = #line) throws -> SyncSignatureGrant? {
+        let field = try XCTUnwrap(Mirror(reflecting: flow).children.first { $0.label == "grant" }, line: line)
+        XCTAssertTrue(type(of: field.value) == SyncSignatureGrant?.self, line: line)
+        return field.value as? SyncSignatureGrant
+    }
+
     /// The person can also say no to the founding, or CloudKit cannot be reached. It waits for them.
     func testAFoundingThatWaits() async throws {
         _ = try await library()
@@ -134,7 +140,10 @@ extension SyncRestoreSwapTests {
         XCTAssertEqual(first.phase, .foundingStopped)
         XCTAssertEqual(first.failure, .failed(.networkUnavailable))
         XCTAssertEqual(try app.mac.credentials, [Self.one])
+        let consent = try XCTUnwrap(grant(in: first))
+        XCTAssertTrue(consent.isLive)
         first.close()
+        XCTAssertFalse(consent.isLive)
         XCTAssertEqual(first.phase, .ended(.closed))
         XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
         XCTAssertThrowsError(try app.devices.beginSyncPairing()) { XCTAssertEqual($0 as? SyncEnrollmentRefusal, .unfinished) }
@@ -232,6 +241,8 @@ extension SyncRestoreSwapTests {
             NotificationCenter.default.removeObserver(observer)
             let name = "committed: \(isCommitted)"
             XCTAssertEqual(flow.phase, .ended(.closed), name)
+            // The grant belongs to the flow only if the swap ends while it is still open.
+            XCTAssertNil(try grant(in: flow), name)
             XCTAssertNil(flow.failure, name)
             XCTAssertNil(app.devices.syncRestore, name)
             XCTAssertFalse(SessionPolicy.isIdleExpiryHeld, name)

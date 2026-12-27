@@ -15,11 +15,14 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
         private var storedSides: [Data: States.Sides] = [:]
         private var storedCalls: [String] = []
         private var storedWrites: [String] = []
+        private var storedCompleted: [String] = []
+        private var completedSides: Set<Data> = []
         private var storedRenamed: [SyncDigest] = []
         private var storedUnreadable: Set<Data> = []
         private var failures: [any Error] = []
         private var failureAfterWrite: (any Error)?
         private var gates: [String: DispatchSemaphore] = [:]
+        private var sideGates: [Data: DispatchSemaphore] = [:]
         private var ranOnMain = false
         private var decided: ((inout SyncDecisions) -> Void)?
 
@@ -44,6 +47,8 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
         }
         var calls: [String] { locked { storedCalls } }
         var writes: [String] { locked { storedWrites } }
+        var completed: [String] { locked { storedCompleted } }
+        func hasReadSides(_ token: Data) -> Bool { locked { completedSides.contains(token) } }
         /// The version that each rename was about.
         var renamed: [SyncDigest] { locked { storedRenamed } }
         var usedMainThread: Bool { locked { ranOnMain } }
@@ -65,14 +70,17 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
             guard let gate = locked({ gates.removeValue(forKey: call) }) else { return }
             for _ in 0..<8 { gate.signal() }
         }
+        func holdSides(_ token: Data) { locked { sideGates[token] = DispatchSemaphore(value: 0) } }
+        func releaseSides(_ token: Data) { locked { sideGates.removeValue(forKey: token) }?.signal() }
 
-        fileprivate func enter(_ call: String) {
-            let gate = locked {
+        fileprivate func enter(_ call: String, token: Data? = nil) {
+            let (gate, sideGate) = locked {
                 storedCalls.append(call)
                 ranOnMain = ranOnMain || Thread.isMainThread
-                return gates[call]
+                return (gates[call], token.flatMap { sideGates[$0] })
             }
             gate?.wait()
+            sideGate?.wait()
         }
 
         fileprivate func failIfAsked() throws {
@@ -91,9 +99,11 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
                     enter("list")
                     return decisions
                 },
-                conflictSides: { [self] in
-                    enter("sides")
-                    return try read($0.token).masked
+                conflictSides: { [self] conflict in
+                    enter("sides", token: conflict.token)
+                    let sides = try read(conflict.token).masked
+                    _ = locked { completedSides.insert(conflict.token) }
+                    return sides
                 },
                 heldSides: { [self] in
                     enter("sides")
@@ -113,8 +123,10 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
                 },
                 freeName: { "\($0.name) (from \($0.macName ?? ""))" },
                 resolve: { [self] conflict, choice, _ in
-                    enter("\(choice) \(conflict.token[0])")
+                    let call = "\(choice) \(conflict.token[0])"
+                    enter(call)
                     try failIfAsked()
+                    locked { storedCompleted.append(call) }
                 },
                 rename: { [self] collision, name, _ in
                     enter("rename \(name)")

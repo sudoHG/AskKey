@@ -340,6 +340,23 @@ final class SyncRestoreSwapTests: SyncRestoreSwapTestCase {
         assertIsRestored(flow)
     }
 
+    /// This side ends the key without opening any item that would notice the cancellation.
+    func testCancellingAChoiceIgnoresItsAnswer() async throws {
+        let macs = try await restorable("A", "B"), a = macs[0], b = macs[1], c = try mac("C")
+        let (_, removed) = try await fork(a, { try await a.add(c) }, { try await self.removeKey(on: b) })
+        try await openApp()
+        let flow = try begin()
+        await find(in: flow)
+        guard case .fork(let fork) = flow.phase else { return XCTFail("\(flow.phase)") }
+        let side = try XCTUnwrap(fork.branches.first { $0.child == removed.digest })
+        withObservationTracking { _ = flow.phase } onChange: {
+            Task { @MainActor in flow.cancel() }
+        }
+        await flow.choose(side)
+        XCTAssertEqual(flow.phase, .fork(fork))
+        XCTAssertNil(flow.failure)
+    }
+
     /// Reading can be cancelled, and goes back to where it came from. The founding cannot: what was here is gone.
     func testCancelling() async throws {
         _ = try await library()

@@ -76,6 +76,22 @@ extension SyncDecisionSidesTests {
         }
     }
 
+    /// Keep cannot replace a local content send once its library has ended and nothing can build that send.
+    func testAWaitingContentCannotBeKeptWithoutALibrary() async throws {
+        let (library, macs) = try await makeMember(), item = Macs.id("parked change")
+        XCTAssertEqual(try receive(library, macs, try macs.item("A", item, ["A": 1], content: Macs.credential(
+            "SYNTHETIC-PARKED"))), [.applied])
+        let id = try credentialID(library, item)
+        try edit(library, id, "SYNTHETIC-PARKED")
+        try await macs.remove("B", by: "A")
+        try depart(library, macs)
+        let held = try macs.item("B", item, ["A": 1, "B": 1], content: Macs.credential("SYNTHETIC-PARKED", value: "synthetic-b"))
+        XCTAssertEqual(try receive(library, macs, held), [.held])
+        try end(library)
+
+        XCTAssertEqual(try hold(library).choices, [.discard])
+    }
+
     /// A second branch, or one that is held, on a credential whose conflict was decided and never sent.
     func testADecisionAfterAnUnsentResolutionIsMadeWithoutALibrary() async throws {
         func prepare(_ library: Library, _ macs: Macs, _ second: String) async throws -> SyncID {
@@ -230,6 +246,28 @@ extension SyncDecisionSidesTests {
             try self.decideHold(library, shown, choice)
             XCTAssertEqual(try self.storedRows(library).filter { $0.key != "sync_held" }, before, message)
         })
+    }
+
+    /// A row without a known version is not a side that Discard can publish for a held branch.
+    func testAHeldBranchWithOnlyARowHasNoSideWithoutALibrary() async throws {
+        let (library, macs) = try await makeMember(), (own, item) = try rowWithoutVersion(library)
+        try await macs.remove("B", by: "A")
+        let branch = try macs.item("B", Macs.id("branch"), ["B": 1], kind: .branch, origin: item,
+                                   content: Macs.credential("SYNTHETIC-ROW", value: "synthetic-b"))
+        XCTAssertEqual(try receive(library, macs, branch), [.held])
+        XCTAssertEqual(try hold(library).waitsFor, .original)
+        try end(library)
+
+        let held = try hold(library)
+        XCTAssertNil(held.waitsFor)
+        XCTAssertEqual(held.choices, [.discard])
+        XCTAssertFalse(held.discardDeletes)
+        let sides = try XCTUnwrap(library.vault.revealSyncSides(of: held, using: .allow))
+        XCTAssertNil(sides.thisMac)
+        XCTAssertEqual(sides.other?.value, "synthetic-b")
+        try decideHold(library, held, .discard)
+        XCTAssertEqual(try library.vault.syncHolds(), [])
+        XCTAssertEqual(try value(library, own), "synthetic-SYNTHETIC-ROW")
     }
 
     /// The version that stands here and a name collision still come before a conflict. They are decided one after another.

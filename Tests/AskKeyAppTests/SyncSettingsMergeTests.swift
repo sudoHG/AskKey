@@ -203,7 +203,8 @@ final class SyncSettingsMergeTests: SyncSettingsJoinTestCase {
         await page.model.cancelBegun()
         try await until("B has left") { page.values.state == .ended(.left) && page.join == nil }
         try await rest()
-        // Before that it adds nobody.
+        // Before that it adds nobody. A wake while A fetches starts no fetch of its own, and here no time passes until the next.
+        try await until("A fetches nothing") { await self.a.sync.running?.schedule?.isFetching == false }
         a.devices.screenDidUnlockOrWake()
         try await until("A has ended B's epoch") {
             let state = try await self.a.sync.withCoordinator { await $0.pass?.chain.state }

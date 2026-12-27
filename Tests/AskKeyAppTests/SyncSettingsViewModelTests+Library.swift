@@ -318,6 +318,22 @@ extension SyncSettingsViewModelTests {
         XCTAssertEqual(a.prompts, 1)
     }
 
+    func testTheLibraryComesBackDuringTheStartOverPrompt() async throws {
+        let (a, page) = try await openGone(), binding = try a.mac.vault.syncBinding()?.id
+        try await ask(page)
+        a.script.duringAuthentication = {
+            self.server.createZone(Mac.libraryID)
+            try? await self.wakeAfterFetch(a)
+            try? await self.until("the library is back") { a.sync.goneBinding == nil }
+            await self.settle(a)
+        }
+        page.model.perform(.confirm)
+        try await until("the prompt ends") { a.prompts == 1 && page.model.libraryStep?.call == nil }
+        XCTAssertNil(page.gone)
+        XCTAssertNil(page.question)
+        XCTAssertEqual(try a.mac.vault.syncBinding()?.id, binding)
+    }
+
     /// The library is there again, so there is nothing to start over from.
     func testALibraryThatComesBack() async throws {
         for step in ["asked", "answered", "read"] {
@@ -328,7 +344,11 @@ extension SyncSettingsViewModelTests {
             try await until("the group shows the library: \(name)") { a.sync.goneBinding == nil }
             switch step {
             case "answered": page.model.perform(.confirm)
-            case "read": page.model.perform(.startOver)
+            case "read":
+                await settle(a)
+                page.model.perform(.startOver)
+                await page.model.libraryStep?.call?.value
+                XCTAssertNil(page.question, "a late count cannot reopen Start Over")
             default: break
             }
             try await until("the question closes: \(name)") { page.question == nil && page.model.libraryStep == nil }
@@ -426,6 +446,10 @@ extension SyncSettingsViewModelTests {
         let hold = a.hold(.send, at: .request), before = statements
         first.removing.remove()
         await hold.reached()
+        // The old request must not see the next session and cancel the Remove.
+        let flow = try XCTUnwrap(a.devices.syncRecoveryKeys?.open)
+        await a.quit()
+        try await until("the old request has returned") { flow.phase != .working }
         try await relaunch(a)
         let page = try await open(a)
         try await until("the row says it") { page.member("C")?.failure == SyncFailure.other.notice }

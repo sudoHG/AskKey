@@ -91,9 +91,12 @@ extension SyncSettingsViewModelTests {
         let (a, page, others) = try await openLibrary(["C", "D"]), target = try others[0].admission
         XCTAssertEqual(page.member("C")?.removal, .button(SyncGroupButton(title: "Remove…", "remove", .remove(target), .irreversible)))
         XCTAssertNil(page.member("A")?.removal)
+        page.model.perform(.leave)
         page.model.actions.perform(.remove(target))
+        XCTAssertNil(page.question, "opening Remove cancels Leave")
         page.model.actions.perform(.remove(try others[1].admission))
         XCTAssertEqual(page.remove, SyncRemoveValues(mac: "C", isReviewed: false, canReplaceKey: true))
+        XCTAssertEqual(page.remove?.canBeAnswered, false)
         page.removing.answer(true)
         XCTAssertEqual(page.remove?.stage, .asking, "nobody knows yet what it would do")
         try await until("it is known") { page.remove == SyncRemoveValues(mac: "C", canReplaceKey: true) }
@@ -339,6 +342,7 @@ extension SyncSettingsViewModelTests {
         a.mac.clock.advance(by: SyncTransportWait.standard)
         gate = failNextStatement(a, .networkUnavailable)
         page.removing.remove()
+        XCTAssertNil(page.remove?.failure, "the earlier failure is gone while the person tries again")
         try await until("it is on its way again") { page.remove?.stage == .removing }
         page.removing.close()
         page.model.pageClosed()
@@ -485,6 +489,17 @@ extension SyncSettingsViewModelTests {
             XCTAssertEqual(page.stage, offers ? .offer : nil, "also once the status says it: \(name)")
             XCTAssertEqual(a.prompts, 1, name)
         }
+    }
+
+    func testThisMacIsRemovedBeforeItAnswers() async throws {
+        let (a, page, others) = try await openLibrary(["C", "D"])
+        try await openRemove(page, others[0])
+        try await others[1].remove(a.mac.admission)
+        try await wakeAfterFetch(a)
+        try await until("this Mac is out") { page.values.state == .ended(.removed) }
+        await settle(a)
+        XCTAssertNil(page.remove)
+        XCTAssertEqual(a.prompts, 0)
     }
 
     /// This Mac is removed itself, so there is no library any more that a new key would be for.

@@ -264,6 +264,7 @@ extension SyncSettingsViewModelTests {
         }
         page.model.perform(.removeRecoveryKey)
         page.model.perform(.confirm)
+        page.model.perform(.confirm)
         try await until("it is called off") { page.question == nil }
         XCTAssertNil(a.devices.syncRecoveryKeys?.open)
         await settle(a)
@@ -440,6 +441,10 @@ extension SyncSettingsViewModelTests {
         page.model.recoveryKeyActions.close()
         XCTAssertNil(page.stage)
         XCTAssertEqual(page.keyRow?.buttons, ["Later", "Create…"], "it still stands in the group")
+        a.script.authenticationResults = [.cancelled]
+        page.model.perform(.createRecoveryKey)
+        try await until("the prompt ends") { a.prompts == prompts + 3 && page.stage != .working }
+        XCTAssertNil(page.stage, "cancelling Create in the group does not open the offer")
         page.model.perform(.createRecoveryKey)
         try await save(page)
         try await until("the offer has ended") { !page.model.offersRecoveryKey }
@@ -542,7 +547,10 @@ extension SyncSettingsViewModelTests {
                 let name = "key: \(hasKey), offline: \(isOffline)"
                 page.model.pageClosed()
                 var hold: InMemorySyncTransport.Hold?
-                a.prepare { hold = $0.holdNext(.fetch, at: .request) }
+                a.prepare {
+                    if isOffline { $0.failNext(.fetch, with: .networkUnavailable, after: 1) }
+                    hold = $0.holdNext(.fetch, at: .request)
+                }
                 try await relaunch(a)
                 page = try await open(a)
                 try await until("it is about to fetch: \(name)") { hold != nil && a.status != nil }
@@ -550,14 +558,17 @@ extension SyncSettingsViewModelTests {
                 await settle(a)
                 XCTAssertEqual(page.key, .unknown, name)
                 XCTAssertNil(page.keyRow, name)
-                if isOffline { a.log.fetchError = .networkUnavailable }
                 await hold?.release()
+                if isOffline {
+                    try await until("the first fetch failed") { a.status?.fetchFailure == .networkUnavailable }
+                    XCTAssertEqual(a.status?.hasFetched, false)
+                    XCTAssertNotEqual(page.key, .unknown, "the stored chain is readable")
+                }
                 try await until("it is read: \(name)") {
                     if hasKey { XCTAssertNotEqual(page.key, .notSet, name) }
                     return page.key != .unknown
                 }
                 XCTAssertEqual(page.keyRow?.lines, hasKey ? ["Set by A"] : [], name)
-                a.log.fetchError = nil
                 a.mac.clock.advance(by: SyncTransportWait.standard)
             }
         }

@@ -57,6 +57,25 @@ extension SyncConflictViewModelTests {
         assertNoSecret("what was revealed is of the one before")
     }
 
+    func testAChangedChoiceHidesRevealedContentsBeforeItReadsAgain() async throws {
+        try await openConflict()
+        model.reveal()
+        try await settle()
+        XCTAssertNotNil(model.sheet?.revealed)
+
+        let reads = library.count("list")
+        library.hold("list")
+        defer { library.release("list") }
+        library.fail(SyncResolutionError.changed)
+        model.resolve(.keepTheOthers)
+        try await wait("the reread") { model.sheet?.work == .rereading && library.count("list") == reads + 1 }
+        XCTAssertNil(model.sheet?.revealed)
+        library.release("list")
+        try await settle()
+        XCTAssertNil(model.sheet?.revealed)
+        assertNoSecret("after the changed choice")
+    }
+
     func testAChangeThatComesMeanwhileIsNotChecked() async throws {
         try await openHeld()
         XCTAssertEqual(model.sheet?.checked.map(\.name), ["A", "B", "C"])
@@ -88,6 +107,46 @@ extension SyncConflictViewModelTests {
         library.release("list")
         try await settle()
         XCTAssertNil(model.sheet)
+    }
+
+    func testAWriteThatReturnsLateDoesNotCloseTheNextSheet() async throws {
+        let first = States.conflict(1), second = States.conflict(2, name: "Second")
+        try await open(SyncDecisions(conflicts: [first, second]), [1: States.values, 2: States.everything])
+        library.hold("keepBoth 1")
+        defer { library.release("keepBoth 1") }
+        model.resolve(.keepBoth)
+        try await wait("the first choice") { library.count("keepBoth 1") == 1 }
+
+        model.close()
+        model.open(model.decisions.rows()[1])
+        try await settle()
+        XCTAssertEqual(model.sheet?.subject, .conflict(second))
+
+        library.release("keepBoth 1")
+        try await wait("the write returns") { library.completed == ["keepBoth 1"] }
+        try await settle()
+        XCTAssertEqual(model.sheet?.subject, .conflict(second), "the old choice cannot close the new sheet")
+    }
+
+    func testAReadThatReturnsLateDoesNotReplaceTheNextSheet() async throws {
+        let first = States.conflict(1), second = States.conflict(2, name: "Second")
+        library.decisions = SyncDecisions(conflicts: [first, second])
+        library.sides = [States.token(1): States.values, States.token(2): States.everything]
+        library.holdSides(States.token(1))
+        defer { library.releaseSides(States.token(1)) }
+        model.refresh()
+        try await wait("the rows") { model.decisions.rows().count == 2 }
+        model.open(model.decisions.rows()[0])
+        try await wait("the first read") { library.count("sides") == 1 }
+
+        model.close()
+        model.open(model.decisions.rows()[1])
+        try await settle()
+        XCTAssertEqual(model.sheet?.subject, .conflict(second))
+        library.releaseSides(States.token(1))
+        try await wait("the first read returns") { library.hasReadSides(States.token(1)) }
+        try await settle()
+        XCTAssertEqual(model.sheet?.subject, .conflict(second), "the old read cannot replace the new sheet")
     }
 
     func testWhatThePersonDoesOnASheetIsActivity() async throws {

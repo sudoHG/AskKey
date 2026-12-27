@@ -80,6 +80,7 @@ extension SyncSettingsViewModelTests {
 
         page.model.perform(.leave)
         a.script.duringAuthentication = {
+            await self.settle(a)
             XCTAssertEqual(page.question, Self.leaves)
             XCTAssertEqual(page.questionRow?.buttons, ["Cancel"])
             page.model.perform(.confirm)
@@ -111,12 +112,26 @@ extension SyncSettingsViewModelTests {
         let hold = a.hold(.send, at: .request)
         page.model.perform(.leaveAnyway)
         page.model.perform(.leaveAnyway)
+        page.model.pageClosed()
+        page.model.pageOpened(in: page.window)
+        XCTAssertEqual(page.question, Self.unsent(["SYNTHETIC-NEW"], isRunning: true))
+        guard page.leaving != .idle else { return }
         await hold.reached()
         XCTAssertEqual(page.question, Self.unsent(["SYNTHETIC-NEW"], isRunning: true), "the names stay where they were")
         XCTAssertEqual(page.questionRow?.buttons, ["Cancel"])
         await hold.release()
         try await assertItHasLeft(a, page, others[0])
         XCTAssertTrue(try a.mac.credentials.contains("SYNTHETIC-NEW = synthetic-value, ask"))
+    }
+
+    func testARecycledCredentialIsNamedBeforeLeaving() async throws {
+        let (a, page, _) = try await openLibrary(["C"])
+        a.log.onSend { $0.hasItem ? .init(error: .tooLarge, isSaved: false) : nil }
+        try a.mac.recycle("SYNTHETIC-A")
+        page.window.reloadCredentials()
+        leave(page)
+        try await until("the person can leave anyway") { page.questionRow?.buttons == ["Cancel", "Leave Anyway"] }
+        XCTAssertEqual(page.question, Self.unsent(["SYNTHETIC-A"]))
     }
 
     /// The upload arrives while the question stands, and the Leave goes by itself.
@@ -186,6 +201,21 @@ extension SyncSettingsViewModelTests {
         try await assertItHasLeft(a, page, others[0])
     }
 
+    func testTryingAgainDoesNotRepeatLeaveAnyway() async throws {
+        let (a, page, _) = try await openLibrary(["C"])
+        defer { page.model.cancelLeave() }
+        try await leaveWithUnsent(a, page)
+        a.log.onSend { _ in .init(error: .networkUnavailable, isSaved: false) }
+        page.model.perform(.leaveAnyway)
+        try await until("the Leave stops") { page.question == Self.didNotLeave }
+        await settle(a)
+        page.model.perform(.confirm)
+        XCTAssertEqual(page.question, Self.leaves, "the last list of unsent changes is out of date")
+        try await until("it asks again") { page.question == Self.unsent(["SYNTHETIC-NEW"]) }
+        page.model.perform(.cancel)
+        XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
+    }
+
     /// Without another word to the others it ends here.
     func testALeaveThatEndsHereOnly() async throws {
         let (a, page, others) = try await openLibrary(["C"]), before = statements
@@ -199,6 +229,9 @@ extension SyncSettingsViewModelTests {
         try await until("it says why not") { page.question == SyncQuestion(subject: .leave(.failed), failure: .other) }
         try a.mac.execute("DROP TRIGGER synthetic")
         page.model.perform(.leaveHereOnly)
+        page.model.pageClosed()
+        page.model.pageOpened(in: page.window)
+        XCTAssertEqual(page.question, SyncQuestion(subject: .leave(.failed), isRunning: true, failure: .other))
         try await assertItHasLeft(a, page, others[0], says: false)
         XCTAssertEqual(statements, before)
     }
@@ -290,8 +323,14 @@ extension SyncSettingsViewModelTests {
             try await until("it asks: \(name)") { page.model.departures == [SyncDeparture(admission: c, mac: "C", asks: true)] }
             XCTAssertEqual(departureButtons(page), ["Yes", "No, It Was Replaced or Reset"], name)
             try a.mac.execute("CREATE TRIGGER synthetic BEFORE INSERT ON sync_exposures BEGIN SELECT RAISE(ABORT, 'synthetic'); END")
+            let failed = SyncQuestion(subject: .departure(c, exposure), failure: .other)
             page.model.perform(.answerDeparture(c, exposure))
-            try await until("it says why: \(name)") { page.question == SyncQuestion(subject: .departure(c, exposure), failure: .other) }
+            try await until("it says why: \(name)") { page.question == failed }
+            page.model.perform(.leave)
+            page.model.perform(.cancel)
+            XCTAssertNil(page.question, "the earlier answer does not come back")
+            page.model.perform(.answerDeparture(c, exposure))
+            try await until("it fails again: \(name)") { page.question == failed }
             page.model.pageClosed()
             XCTAssertNil(page.question, "the next visit does not say it")
             page.model.pageOpened(in: page.window)
@@ -299,7 +338,8 @@ extension SyncSettingsViewModelTests {
             page.model.perform(.answerDeparture(c, exposure))
             XCTAssertEqual(page.question, SyncQuestion(subject: .departure(c, exposure), isRunning: true), name)
             page.model.perform(.answerDeparture(c, exposure))
-            try await until("the row goes: \(name)") { departureButtons(page) == nil && page.question == nil }
+            try await until("the answer is in: \(name)") { page.question == nil }
+            XCTAssertNil(departureButtons(page), "the question must not flash back")
             XCTAssertEqual(page.model.departures, [SyncDeparture(admission: c, mac: "C", asks: false)], name)
             XCTAssertEqual(a.prompts, 0, name)
             XCTAssertNil(page.window.errorMessage, name)
@@ -328,6 +368,8 @@ extension SyncSettingsViewModelTests {
         }
         try refuseAnswers(about: d)
         page.model.perform(.answerDeparture(c, .lostOrOutOfControl))
+        page.model.perform(.answerDeparture(d, .replacedOrReset))
+        XCTAssertEqual(page.question?.subject, .departure(c, .lostOrOutOfControl))
         page.model.pageClosed()
         page.model.pageOpened(in: page.window)
         page.model.perform(.answerDeparture(d, .replacedOrReset))

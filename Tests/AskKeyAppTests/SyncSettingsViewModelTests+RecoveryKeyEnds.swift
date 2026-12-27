@@ -33,12 +33,24 @@ extension SyncSettingsViewModelTests {
             }
             a.log.onSend(nil)
             a.mac.clock.advance(by: SyncTransportWait.standard)
+            let flow = a.devices.syncRecoveryKeys?.open, compared = a.sync.onCompare
+            defer { a.sync.onCompare = compared }
+            if step == .shown {
+                page.model.recoveryKeyActions.type(try XCTUnwrap(RecoveryKeyConfirmation.groups(of: page.newKey?.key.groupedText).last))
+                XCTAssertEqual(page.newKey?.isConfirmed, true)
+                // Done arrives as the removal is learned, before the sheet reacts.
+                a.sync.onCompare = {
+                    if a.state == .ended(.removed) { await page.model.confirmRecoveryKey() }
+                    await compared?()
+                }
+            }
             try await d.coordinator.refresh()
             try await d.remove(SyncRemovalOrder(target: a.mac.admission, exposure: .replacedOrReset))
-            a.devices.screenDidUnlockOrWake()
+            try await wakeAfterFetch(a)
             try await until("A is told: \(name)") { page.values.state == .ended(.removed) }
             XCTAssertNil(a.sync.running, "nobody could say that the key is another one: \(name)")
             try await until("the flow ends: \(name)") { a.devices.syncRecoveryKeys?.open == nil }
+            if step == .shown { XCTAssertEqual(flow?.phase, .ended(.closed), "the obsolete key was never confirmed") }
             await settle(a)
             XCTAssertNil(page.question, name)
             XCTAssertNil(page.remove, name)
@@ -88,7 +100,22 @@ extension SyncSettingsViewModelTests {
         XCTAssertEqual(page.stage, .offer, "the second press did nothing")
     }
 
-    /// Everything was fetched, but what is stored of the chain does not open, so nobody follows it.
+    func testDoneDoesNotReopenAnOfferAfterThePageCloses() async throws {
+        let (a, b) = try await pair(.founder), page = try await open(a)
+        _ = try await showLink(page)
+        _ = try await confirmTheOpenOne(a, b)
+        try await take(a)
+        try await until("it is added") { page.add?.stage == .added(mac: "B") && page.model.offersRecoveryKey }
+        page.model.addActions.close()
+        page.model.pageClosed()
+        await settle(a)
+        page.model.pageOpened(in: page.window)
+        await page.model.readToTheEnd()
+        XCTAssertEqual(page.keyRow?.buttons, ["Later", "Create…"])
+        XCTAssertNil(page.stage, "only the row offers a key on the next visit")
+    }
+
+    /// Everything was fetched, but what is stored of the chain does not open here.
     func testAChainThatDoesNotOpenSaysNothingOfAKey() async throws {
         let (a, page) = try await openWithoutKey()
         page.model.perform(.createRecoveryKey)

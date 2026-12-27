@@ -81,6 +81,12 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
         return page
     }
 
+    /// A wake during a fetch is lost, and the manual clock will not start the next fetch.
+    func wakeAfterFetch(_ a: SyncServicesMac, line: UInt = #line) async throws {
+        try await until("A fetches nothing", line: line) { await a.sync.running?.schedule?.isFetching != true }
+        a.devices.screenDidUnlockOrWake()
+    }
+
     /// The sheet shows a link, from its button on.
     func showLink(_ page: SyncTestPage, line: UInt = #line) async throws -> SyncEnrollmentLink {
         page.model.actions.addMac()
@@ -391,11 +397,11 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
     func testAReadThatFailsKeepsWhatWasRead() async throws {
         let (a, _) = try await pair(.member), page = try await open(a), reads = page.values.admissions
         try a.mac.execute("ALTER TABLE sync_state RENAME TO synthetic")
-        page.model.readAgain()
-        await settle(a)
-        XCTAssertEqual(page.values.admissions, reads)
-        XCTAssertEqual(page.names, ["A"])
+        await page.model.readToTheEnd()
+        let retained = page.values.admissions
         try a.mac.execute("ALTER TABLE synthetic RENAME TO sync_state")
+        XCTAssertEqual(retained, reads)
+        XCTAssertEqual(page.names, ["A"])
     }
 
     func testAPageThatIsClosedReadsNothing() async throws {
