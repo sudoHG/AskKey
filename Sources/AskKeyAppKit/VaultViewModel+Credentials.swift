@@ -277,12 +277,13 @@ extension VaultViewModel {
     @discardableResult
     func eraseLocalLibrary(confirmation: String) async -> Bool {
         guard !isErasingLocalLibrary else { return false }
+        renewSession()
+        // Ends the page's session if the vault's is over. No prompt opens over a locked page.
+        renewManagementSession()
         guard !isLocked, hasManagementSession else {
             presentError(VaultError.managementAuthenticationRequired)
             return false
         }
-        renewSession()
-        renewManagementSession()
         let reason = "Erase the local Ask Key vault"
         let generation = managementAuthorizationGeneration
         let authenticator: ManagementAuthenticator

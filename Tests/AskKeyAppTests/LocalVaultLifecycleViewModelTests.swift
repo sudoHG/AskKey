@@ -18,7 +18,8 @@ final class LocalVaultLifecycleViewModelTests: AskKeyAppTestCase {
                 )
             },
             authenticateLocalErase: { reason in recorder.authenticate(reason: reason) },
-            preferences: AppPreferences(defaults: defaults)
+            preferences: AppPreferences(defaults: defaults),
+            credentialMutations: Self.mutations()
         )
         viewModel.isLocked = false
         viewModel.hasManagementSession = true
@@ -48,7 +49,8 @@ final class LocalVaultLifecycleViewModelTests: AskKeyAppTestCase {
                 )
             },
             authenticateLocalErase: { reason in recorder.authenticate(reason: reason) },
-            preferences: preferences
+            preferences: preferences,
+            credentialMutations: Self.mutations()
         )
         viewModel.isLocked = false
         viewModel.hasManagementSession = true
@@ -84,7 +86,8 @@ final class LocalVaultLifecycleViewModelTests: AskKeyAppTestCase {
                 if prompts == 1 { await prompt.pass() }
                 return recorder.authenticate(reason: reason)
             },
-            preferences: AppPreferences(defaults: defaults)
+            preferences: AppPreferences(defaults: defaults),
+            credentialMutations: Self.mutations()
         )
         viewModel.isLocked = false
         viewModel.hasManagementSession = true
@@ -113,6 +116,26 @@ final class LocalVaultLifecycleViewModelTests: AskKeyAppTestCase {
         XCTAssertNil(viewModel.errorMessage)
     }
 
+    /// The vault's session can end before the page's. Then the page locks, and nothing asks for the password over it.
+    func testAnEraseWithoutTheVaultsSessionLocksThePageAndAsksForNothing() async {
+        let recorder = AppEraseRecorder()
+        let viewModel = VaultViewModel(
+            runtimeFileCleanupFailures: { false },
+            eraseLocalLibrary: { try recorder.erase(confirmation: $0, language: $1, authenticator: $2) },
+            authenticateLocalErase: { recorder.authenticate(reason: $0) },
+            credentialMutations: Self.mutations(isInSession: false)
+        )
+        viewModel.isLocked = false
+        viewModel.hasManagementSession = true
+
+        let isErased = await viewModel.eraseLocalLibrary(confirmation: "ERASE")
+
+        XCTAssertFalse(isErased)
+        XCTAssertFalse(viewModel.hasManagementSession)
+        XCTAssertEqual(recorder.authenticationAttempts, 0)
+        XCTAssertEqual(recorder.eraseAttempts, 0)
+    }
+
     func testSettingsKeepLocalEraseAndCloudDeletionSeparateAndHonest() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -126,6 +149,12 @@ final class LocalVaultLifecycleViewModelTests: AskKeyAppTestCase {
         XCTAssertTrue(source.contains("confirmation: eraseWord"))
     }
 
+    /// These view models are signed in without the vault, so its session is a stand-in as well.
+    private static func mutations(isInSession: Bool = true) -> CredentialWorkspaceMutations {
+        var mutations = CredentialWorkspaceMutations.live
+        mutations.renewSession = { isInSession }
+        return mutations
+    }
 }
 
 private final class AppEraseRecorder: @unchecked Sendable {

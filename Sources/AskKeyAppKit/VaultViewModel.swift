@@ -309,10 +309,8 @@ package final class VaultViewModel {
     }
 
     func authenticateForOnboardingWrite() async -> AgentAuthenticationOutcome {
-        if hasManagementSession {
-            renewManagementSession()
-            return .confirmed
-        }
+        renewManagementSession()
+        if hasManagementSession { return .confirmed }
         let result = await deviceOwnerAuthentication(reason: CredentialManagementCopy.manageReason)
         errorMessage = result.messageKey.map { appLocalized($0) }
         let authenticator: ManagementAuthenticator
@@ -345,11 +343,8 @@ package final class VaultViewModel {
         guard !isUnlocking else { return }
         isUnlocking = true
         defer { isUnlocking = false }
-        if hasManagementSession {
-            renewManagementSession()
-            renewSession()
-            return
-        }
+        renewManagementSession()
+        if hasManagementSession { return renewSession() }
         guard let authenticator = await confirmDeviceOwner(
             reason: CredentialManagementCopy.manageReason
         ) else { return }

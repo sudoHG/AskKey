@@ -144,6 +144,35 @@ final class AgentAccessMenuSessionTests: AskKeyAppTestCase {
         XCTAssertEqual(viewModel.settingsEntryState, .locked)
     }
 
+    /// Unlock, or a connection to a client, that finds the vault's session over asks at once. It takes no second click.
+    func testAStepThatNeedsASessionAsksAgainOnceTheVaultsHasEnded() async {
+        var hasEnded = false, prompts = 0
+        let viewModel = makeViewModel(
+            storedCredentialCount: { 2 },
+            authenticateDeviceOwner: { _ in
+                prompts += 1
+                hasEnded = false
+                return .authenticated(.allow)
+            },
+            renewSession: { !hasEnded }
+        )
+        viewModel.completeOnboarding(enableLaunchAtLogin: false)
+        await viewModel.unlockForManagement()
+        await viewModel.unlockForManagement()
+        XCTAssertEqual(prompts, 1, "the session runs")
+
+        hasEnded = true
+        await viewModel.unlockForManagement()
+        XCTAssertEqual(prompts, 2)
+        XCTAssertEqual(viewModel.settingsEntryState, .management)
+
+        hasEnded = true
+        let outcome = await viewModel.authenticateForOnboardingWrite()
+        XCTAssertEqual(outcome, .confirmed)
+        XCTAssertEqual(prompts, 3)
+        XCTAssertTrue(viewModel.hasManagementSession)
+    }
+
     func testEmptyOnboardingIdleShowsLockedWorkbenchWithoutClosingWindows() {
         let viewModel = makeViewModel(storedCredentialCount: { 0 })
         viewModel.sessionTimeoutSeconds = 0.05
