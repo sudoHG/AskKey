@@ -86,6 +86,21 @@ final class FileWriteCoordinatorStagingTests: FileWriteCoordinatorTestCase {
             XCTAssertEqual(error as? BrokerFileWriteError, .truncatedUpload)
         }
     }
+    /// An erase of the local data takes the staged files away under the running App. Nothing of that library is asked for after it.
+    func testAnUploadEndsWithItsStagedFile() throws {
+        let harness = try makeHarness(), files = FileManager.default
+        let frozen = try begin(harness, operationID: "frozen", expectedByteCount: 3)
+        try harness.coordinator.append(uploadID: frozen.uploadID, capability: frozen.capability, offset: 0, bytes: Data("abc".utf8))
+        let ticket = try harness.coordinator.freeze(uploadID: frozen.uploadID, capability: frozen.capability)
+        XCTAssertEqual(try harness.coordinator.freeze(uploadID: frozen.uploadID, capability: frozen.capability).requestID, ticket.requestID)
+        for file in try files.contentsOfDirectory(at: harness.directory, includingPropertiesForKeys: nil) { try files.removeItem(at: file) }
+
+        XCTAssertThrowsError(try harness.coordinator.freeze(uploadID: frozen.uploadID, capability: frozen.capability)) {
+            XCTAssertEqual($0 as? BrokerFileWriteError, .invalidCapability)
+        }
+        XCTAssertTrue(harness.coordinator.withLock { harness.coordinator.sessions.isEmpty })
+        XCTAssertNoThrow(try begin(harness, operationID: "afterwards", expectedByteCount: 3))
+    }
     func testCapabilityAndSizeLimitsFailBeforeFreeze() throws {
         let harness = try makeHarness()
         XCTAssertThrowsError(

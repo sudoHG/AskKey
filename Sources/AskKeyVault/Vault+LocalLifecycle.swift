@@ -133,14 +133,13 @@ extension Vault {
         guard entries.contains(where: { VaultConfiguration.heldFileNames.contains($0.lastPathComponent) }) else {
             return try files.removeItem(at: directory)
         }
-        for entry in entries {
-            let isUploads = entry.lastPathComponent == VaultConfiguration.uploadsFolderName
-            guard isUploads || !VaultConfiguration.heldFileNames.contains(entry.lastPathComponent) else { continue }
+        let uploads = VaultConfiguration.uploadsFolderName
+        for entry in entries where entry.lastPathComponent == uploads || !VaultConfiguration.heldFileNames.contains(entry.lastPathComponent) {
             try files.removeItem(at: entry)
-            if isUploads {
-                try files.createDirectory(at: entry, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            }
         }
+        // Made also when it is not there: an erase that stopped right here before is done again from the start.
+        try files.createDirectory(at: directory.appendingPathComponent(uploads, isDirectory: true),
+                                  withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     }
 
     private func deleteAllLocalKeyMaterial() throws {

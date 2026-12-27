@@ -224,6 +224,12 @@ final class AgentAccessPolicyOwnershipTests: XCTestCase {
         XCTAssertFalse(try vault.agentAccessPolicyState().policy.readApprovalAuthentication)
         XCTAssertFalse(try vault.isAgentAccessPaused())
         XCTAssertTrue(owner.isRunning)
+
+        // An erase that was cut off between the uploads folder and its new one leaves none behind.
+        try files.removeItem(at: uploads)
+        try vault.beginManagementSession(using: .allow)
+        try await vault.eraseLocalLibrary(confirmation: "ERASE", language: .english, using: .allow)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: uploads.path), [])
     }
 
     func testSocketLossAtFinalBoundaryPausesWithoutWaitingForItsOwnLease() throws {

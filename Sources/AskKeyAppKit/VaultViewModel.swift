@@ -452,6 +452,8 @@ package final class VaultViewModel {
 
     func renewManagementSession() {
         guard hasManagementSession else { return }
+        // The vault keeps a limit of its own. Once that is over it refuses every step, so the page locks.
+        guard credentialMutations.renewSession() else { return endManagementSession() }
         managementSessionPolicy.renew(timeout: managementSessionIdleLimit) { [weak self] in
             self?.endManagementSession()
         }

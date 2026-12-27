@@ -58,6 +58,11 @@ final class RevealedInScrollViewTests: AskKeyAppTestCase {
         page.values = States.asking(.leave(.asked), isRunning: true)
         await settle(content)
         XCTAssertEqual(scroll.documentVisibleRect.minY, 0)
+
+        // Another question takes the same place.
+        page.values = States.asking(.deleteLibrary)
+        await settle(content)
+        XCTAssertGreaterThan(scroll.documentVisibleRect.minY, 0)
     }
 
     private func settle(_ content: NSView) async {

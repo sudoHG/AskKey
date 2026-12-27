@@ -102,14 +102,18 @@ final class AgentAccessMenuSessionTests: AskKeyAppTestCase {
         XCTAssertFalse(viewModel.hasManagementSession)
     }
 
-    /// The vault's session can end before the page's, for example behind a system prompt. Then the page locks instead of refusing
-    /// every step. A step that is refused while the session runs only says so.
+    /// The vault's session can end before the page's, for example behind a system prompt or while the Mac sleeps. Then the page
+    /// locks instead of refusing every step. A step that is refused while the session runs only says so.
     func testThePageLocksOnceTheVaultsSessionHasEnded() async {
-        var hasEnded = false
+        var hasEnded = false, endsDuringTheStep = false, renewals = 0
         let viewModel = makeViewModel(
             storedCredentialCount: { 2 },
             authenticateDeviceOwner: { _ in .authenticated(.allow) },
-            hasSession: { !hasEnded }
+            createText: {
+                if endsDuringTheStep { hasEnded = true }
+                throw VaultError.managementAuthenticationRequired
+            },
+            renewSession: { renewals += 1; return !hasEnded }
         )
         viewModel.completeOnboarding(enableLaunchAtLogin: false)
         await viewModel.unlockForManagement()
@@ -120,16 +124,24 @@ final class AgentAccessMenuSessionTests: AskKeyAppTestCase {
         XCTAssertEqual(viewModel.settingsEntryState, .management)
 
         viewModel.errorMessage = nil
-        hasEnded = true
+        endsDuringTheStep = true
         viewModel.addTextCredential(input)
-
         XCTAssertFalse(viewModel.hasManagementSession)
         XCTAssertNil(viewModel.errorMessage)
         XCTAssertEqual(viewModel.settingsEntryState, .locked)
 
-        hasEnded = false
+        (hasEnded, endsDuringTheStep) = (false, false)
         await viewModel.unlockForManagement()
         XCTAssertEqual(viewModel.settingsEntryState, .management)
+
+        // A sheet reports each sign of the person this way. The vault's limit starts again with it, or the page locks.
+        renewals = 0
+        viewModel.renewBackupActivity()
+        XCTAssertEqual(renewals, 1)
+        XCTAssertEqual(viewModel.settingsEntryState, .management)
+        hasEnded = true
+        viewModel.renewBackupActivity()
+        XCTAssertEqual(viewModel.settingsEntryState, .locked)
     }
 
     func testEmptyOnboardingIdleShowsLockedWorkbenchWithoutClosingWindows() {
@@ -189,11 +201,13 @@ final class AgentAccessMenuSessionTests: AskKeyAppTestCase {
         isAgentAccessPaused: @escaping () throws -> Bool = { false },
         pauseAgentAccess: @escaping (ManagementAuthenticator) throws -> Void = { _ in },
         resumeAgentAccess: @escaping (ManagementAuthenticator) throws -> Void = { _ in },
-        hasSession: @escaping () -> Bool = { true },
+        createText: @escaping () throws -> Void = { throw VaultError.managementAuthenticationRequired },
+        renewSession: @escaping () -> Bool = { true },
         managementSessionIdleLimit: TimeInterval = Vault.managementSessionIdleLimit
     ) -> VaultViewModel {
         var mutations = CredentialWorkspaceMutations.readOnly { ([], [], [], false) }.counting(storedCredentialCount)
-        mutations.hasSession = hasSession
+        mutations.createText = { _ in try createText() }
+        mutations.renewSession = renewSession
         return VaultViewModel(
             runtimeFileCleanupFailures: { false },
             accessRecords: .empty,

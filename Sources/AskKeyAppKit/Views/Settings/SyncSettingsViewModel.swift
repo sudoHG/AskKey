@@ -330,6 +330,7 @@ final class SyncSettingsViewModel {
         case .declined: notice = .declined
         case .notice(let told): notice = told
         }
+        guard hasSession() else { return }
         await act(.dismiss(dismissal)) { [vault = sync.vault] in
             try await Self.offMain { try vault.dismissSyncNotice(notice) }
         }
@@ -337,7 +338,7 @@ final class SyncSettingsViewModel {
 
     /// **Use Allow from other Macs**. The switch shows the stored value until this has ended.
     func setAllowRemote(_ isOn: Bool) async {
-        guard let window, let library = reading?.members.libraryID else { return }
+        guard let window, let library = reading?.members.libraryID, hasSession() else { return }
         await act(.setAllowRemote) { [vault = sync.vault] in
             if isOn {
                 guard let authenticator = await window.confirmDeviceOwner(reason: SyncPermissionCopy.turnOnReason) else { return }

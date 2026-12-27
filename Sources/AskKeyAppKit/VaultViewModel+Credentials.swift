@@ -8,8 +8,8 @@ extension VaultViewModel {
             errorMessage = nil
             return
         }
-        // The vault's own session ends first when a system prompt or an open sheet outlasts it. The page locks, and is unlocked there.
-        if hasManagementSession, case VaultError.managementAuthenticationRequired = error, !credentialMutations.hasSession() {
+        // A system prompt that stays open can outlast the vault's session. The page locks, and is unlocked there.
+        if hasManagementSession, case VaultError.managementAuthenticationRequired = error, !credentialMutations.renewSession() {
             return endManagementSession()
         }
         errorMessage = UserFacingCopy.message(for: error)
