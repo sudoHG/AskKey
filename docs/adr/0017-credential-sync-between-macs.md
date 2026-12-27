@@ -390,7 +390,7 @@ ADR 0012 left these requirements binding. They are met as follows.
 
 - **Authenticated encryption before upload:** every item, head and statement is sealed and signed. The tip is sealed under the membership record key but not signed, because it only serializes appends and names a statement that carries its own signatures. Recovery envelope records are sealed to the recovery key and not signed; the statement that issues one signs its digest.
 - **Independent high-entropy key material:** the keys are random and independent of every vault key. The recovery key is a separate secret that the App generates; no password exists.
-- **No credential names in metadata:** zone and record names are random or derived from digests.
+- **No credential names in metadata:** zone names are random, and record names are random, derived from digests, or the fixed name `tip`.
 - **A complete snapshot verified before replacement:** a joining Mac replaces nothing. It verifies the library against its enroller's head before it writes, and system authentication precedes its merge (ADR 0012). A restore from iCloud verifies the anchor, the chain and every version, and lists what the newest heads show missing, before it replaces the local library.
 - **Partial publication and propagation order:** each version is a complete, verified credential that stands on its own. A change spanning several credentials, such as a group rename, appears record by record; groups confer no authority.
 - **"Authenticated immutable generations and commit manifests, or an equally justified design":** signed versions with version vectors stand in for generations. A signed membership chain and per-member signed heads stand in for manifests.
@@ -468,17 +468,26 @@ The maintainer decided these on 2026-12-11. The numbers are those of revision 4,
 - **Sealing each record to every member.** About 1.2 KB more per member on every record, and a re-encryption of the library on each join.
 - **A self-hosted server** is stage 6. Records authenticate themselves, so a relay can carry the same records later. **Syncing the database file** ties sync to the schema and makes conflicts whole-file.
 
+### Checked on real devices
+
+T1 ran on 2026-12-22, on one Mac with macOS 27: the engine in manual mode, its timeouts, its subscription, its atomic batches, the signing speed (a median of 14.5 ms for ML-DSA-65 in the Secure Enclave) and the asset size (32 MiB + 28 bytes). The acceptance (T18) ran on 2026-12-27, on two virtual Macs with macOS 26.6.2, with a notarized build and CloudKit's Production environment. The [specification](../specs/credential-sync.md) states what follows from both. T18 found:
+
+- **macOS 26:** every flow of sync works there, and so does a full round trip with a recovery key.
+- **Pushes** reach both members, but late. A joining Mac's engine saves the subscription again under the same ID, which takes nothing from the other Mac. The system's push connection delivered them only at its 15-minute keepalive, so the fetch every 5 minutes usually came first. Pushes stay hints.
+- **Fetches:** after a 45-second loss of the network at 2 Mbit/s, the download went on by itself, and did not fetch finished assets again. That was a lost network, not a cancelled download. The engine brings a Mac's own saves back in its next fetch, assets included, which doubles their traffic.
+- **Superseded versions** are skipped: after two saves of one record with a 3 MiB file, another Mac downloaded one version.
+- **Size and cost:** founding with 1,000 credentials, and the other Mac's download, took about 40 seconds. Encrypting 1,014 records again after a departure took about 30. Five hours of fetches every 5 minutes on both Macs, with these in between, met no throttling. In half an hour without a change, each Mac made only these fetches, and one of the zone after a push.
+- **A cancelled upload** may go on to its end before CloudKit returns: about 12 seconds for an asset of 8 MiB, to which a file of 3 MiB is padded, and a minute at 600 kbit/s. A cancelled call is given 10 seconds. Until it had returned, every other call was refused, a Leave among them, which then went through on the next try.
+- **An idle connection:** a router or a proxy can drop the connection to CloudKit that the system keeps open, after about a minute without traffic. The next request on it failed after 6 seconds (`NSURLErrorNetworkConnectionLost`). Repeated at once, it goes through on a new connection. The App now does that, once, for fetches, reads and changes of zones, but never for a send; the specification lists the calls (*A lost connection*).
+- **The Apple Account:** a Mac that was signed out of iCloud and kept its copies said that sync waits. After the sign-in it went on by itself, and both Macs had each other's changes of that time.
+- **What CloudKit holds:** in the CloudKit Console, acting as the test account, zones have only random names, and records only random or derived ones, apart from the fixed name `tip`. Items and heads have a format version, an epoch and a sealed body. Membership records have the same, and some of them sealed envelopes; one that adds a Mac also has an enrollment tag. A library deleted from the App was gone.
+
 ### Not verified
 
-T1 answered most of this list on 2026-12-22, on one Mac with macOS 27: the engine in manual mode, its timeouts, its subscription, its atomic batches, the signing speed (a median of 14.5 ms for ML-DSA-65 in the Secure Enclave) and the asset size (32 MiB + 28 bytes). The [specification](../specs/credential-sync.md) states what follows from it. These remain, for the real-Mac acceptance (T18):
-
-- **macOS 26:** T1 ran on macOS 27.0.1, and sync supports macOS 26.
 - **The engine's quality of service:** the engine's operations carry the operation group's setting, but its effect cannot be observed.
-- **Pushes:** whether they reach a second Mac reliably, whether a second Mac's engine leaves the existing subscription alone, whether writes to an inbox zone also push, and whether a push wakes the iPhone app.
-- **Fetches:** how large a page with several assets is, whether a cancelled download resumes, and how the engine reports an expired change token.
-- **Skipped versions:** whether a zone fetch skips superseded versions; Apple's documentation does not say. The version rule works either way.
-- **Cost:** two hours of fetches every 5 minutes met no throttling; longer use is not measured.
-- **Recovery keys:** AskKey's derivation and a full recovery round trip. CryptoKit documents a seed initializer for software ML-KEM-768 keys on macOS 26.
+- **Pushes:** whether writes to an inbox zone also fire the database subscription, and whether a push wakes the iPhone app.
+- **A cancelled download:** whether it resumes an asset that it had fetched in part.
+- **An expired change token:** how the engine reports it. It cannot be caused on purpose; tests cover the App's side.
 - **CloudKit's history:** whether CloudKit keeps old record versions.
 
 ## Consequences
