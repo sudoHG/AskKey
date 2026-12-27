@@ -82,14 +82,22 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
         let account = try permit.accountPermit(for: zone)
         lock.withLock { _ = fetchedLibraries.insert(zone) }
         return try await call {
-            let (end, engine) = try await self.onEngine(permit, limit: limit) { handle -> SyncEngineFetchEnd? in
-                let report = SyncFetchReport(sink: sink)
-                try handle.delegate.begin(report)
-                let options = CKSyncEngine.FetchChangesOptions(scope: .zoneIDs([CKRecordZone.ID(library: zone)]),
-                                                               operationGroup: .sync(limit: limit))
-                let end = try handle.delegate.end(report, await handle.call { try await $0.fetchChanges(options) })
-                if case .tokenExpired = end { return nil }
-                return end
+            let (end, engine) = try await Self.overALostConnection {
+                try await self.onEngine(permit, limit: limit) { handle -> SyncEngineFetchEnd? in
+                    let report = SyncFetchReport(sink: sink)
+                    try handle.delegate.begin(report)
+                    let options = CKSyncEngine.FetchChangesOptions(scope: .zoneIDs([CKRecordZone.ID(library: zone)]),
+                                                                   operationGroup: .sync(limit: limit))
+                    let result = await handle.call { try await $0.fetchChanges(options) }
+                    do {
+                        let end = try handle.delegate.end(report, result)
+                        if case .tokenExpired = end { return nil }
+                        return end
+                    } catch SyncTransportError.networkUnavailable {
+                        // As CloudKit said it: only that tells whether a connection was lost.
+                        throw result.failure ?? SyncTransportError.networkUnavailable
+                    }
+                }
             }
             guard case .complete(let extent) = end else {
                 // To the engine a zone it has never seen is one without changes.
@@ -217,7 +225,9 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
             while !rest.isEmpty {
                 let next = Array(rest.prefix(SyncOutboundBatch.maximumRecordCount))
                 rest = rest.dropFirst(next.count)
-                let answers = try await self.plain(account) { try await self.records(next, in: zone, under: $0, account) }
+                let answers = try await Self.overALostConnection {
+                    try await self.plain(account) { try await self.records(next, in: zone, under: $0, account) }
+                }
                 for (name, answer) in answers { records[name] = try answer.get() }
             }
             return records
@@ -228,7 +238,9 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
                                permit: SyncPermit) async throws(SyncTransportError) -> Set<SyncRecordName> {
         let account = try permit.accountPermit(for: zone)
         return try await call {
-            let answers = try await self.plain(account) { try await self.records(names, in: zone, fields: [], under: $0, account) }
+            let answers = try await Self.overALostConnection {
+                try await self.plain(account) { try await self.records(names, in: zone, fields: [], under: $0, account) }
+            }
             return Set(answers.filter { if case .success(nil) = $0.value { true } else { false } }.keys)
         }
     }
@@ -264,8 +276,10 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
             // One operation, with its own deadline, for each page. A scan keeps no position, so
             // under one deadline for all of it a large library could never be read on a slow link.
             while moreComing {
-                let page = try await self.plain(permit, limit: limit) { [token] attempt in
-                    try await self.scanPage(of: zone, after: token, permit, limit, attempt, sink)
+                let page = try await Self.overALostConnection { [token] in
+                    try await self.plain(permit, limit: limit) { attempt in
+                        try await self.scanPage(of: zone, after: token, permit, limit, attempt, sink)
+                    }
                 }
                 unread += page.unread
                 completion.record(.page(nil))
@@ -321,10 +335,12 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     public func createZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) {
         let account = try permit.accountPermit(for: zone)
         try await call {
-            let operation = CKModifyRecordZonesOperation(recordZonesToSave: [CKRecordZone(zoneID: CKRecordZone.ID(library: zone))])
-            let _: CKRecordZone = try await self.single(operation, account) { item, done in
-                operation.perRecordZoneSaveBlock = item
-                operation.modifyRecordZonesResultBlock = done
+            let _: CKRecordZone = try await Self.overALostConnection {
+                let operation = CKModifyRecordZonesOperation(recordZonesToSave: [CKRecordZone(zoneID: CKRecordZone.ID(library: zone))])
+                return try await self.single(operation, account) { item, done in
+                    operation.perRecordZoneSaveBlock = item
+                    operation.modifyRecordZonesResultBlock = done
+                }
             }
         }
     }
@@ -332,18 +348,20 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
     public func deleteZone(_ zone: SyncID, permit: SyncPermit) async throws(SyncTransportError) {
         let account = try permit.accountPermit(for: zone)
         try await call {
-            let operation = CKModifyRecordZonesOperation(recordZoneIDsToDelete: [CKRecordZone.ID(library: zone)])
             do {
-                try await self.single(operation, account) { item, done in
-                    operation.perRecordZoneDeleteBlock = item
-                    operation.modifyRecordZonesResultBlock = done
+                try await Self.overALostConnection {
+                    let operation = CKModifyRecordZonesOperation(recordZoneIDsToDelete: [CKRecordZone.ID(library: zone)])
+                    try await self.single(operation, account) { item, done in
+                        operation.perRecordZoneDeleteBlock = item
+                        operation.modifyRecordZonesResultBlock = done
+                    }
                 }
             } catch where CloudKitErrorMapping.isZoneMissing(error) || CloudKitErrorMapping.isUnknownItem(error) {}
         }
     }
 
     public func libraryZones(permit: SyncAccountPermit) async throws(SyncTransportError) -> [SyncID] {
-        try await call { try await self.zones(permit) }
+        try await call { try await Self.overALostConnection { try await self.zones(permit) } }
     }
 
     private func zones(_ permit: SyncAccountPermit) async throws -> [SyncID] {
@@ -415,6 +433,16 @@ public final class CKSyncEngineSyncTransport: SyncTransport, @unchecked Sendable
         do {
             return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
         } catch { throw SyncErrorMapping.transportError(for: error) }
+    }
+
+    /// Does `work` once more, at once, if its connection was lost. The system keeps a connection to CloudKit open, but a router
+    /// or a proxy may drop one that was idle for a minute, and then the next request on it fails although the network is there.
+    /// Only for what may reach the server twice, so not for a send: a fetch comes before that, and has found a connection.
+    private static func overALostConnection<Value: Sendable>(_ work: @Sendable () async throws -> Value) async throws -> Value {
+        do { return try await work() } catch where CloudKitErrorMapping.isConnectionLost(error) {
+            try Task.checkCancellation()
+            return try await work()
+        }
     }
 
     /// One plain operation as one attempt.

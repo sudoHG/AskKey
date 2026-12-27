@@ -28,7 +28,7 @@ enum CloudKitErrorMapping {
 
     /// `NSURLErrorNetworkConnectionLost` (-1005), as the error itself or one
     /// of the errors underneath it, the way a `networkFailure` carries it.
-    private static func isConnectionLost(_ error: Error) -> Bool {
+    static func isConnectionLost(_ error: Error) -> Bool {
         var current: NSError? = error as NSError
         for _ in 0..<4 {
             guard let error = current else { return false }

@@ -3,12 +3,13 @@ import Foundation
 /// Carries sealed sync records between this Mac and the account's private database
 /// (credential-sync spec → Transport seam). `zone` is the library whose zone is meant.
 ///
-/// A transport is created with the transport state its sink last committed, or none, and never
-/// retries by itself. Each engine call or plain operation it makes has a deadline of 600 s of awake
-/// time. What arrives after the deadline, after a cancel or after `permit` went stale is dropped,
-/// whatever the server did, and the call ends with `timedOut`, `cancelled` or `stalePermit`. The
-/// coordinator runs one `fetch` or `send` at a time. Nothing a transport returns is trusted until
-/// its reader has opened and verified it.
+/// A transport is created with the transport state its sink last committed, or none. By itself it
+/// repeats only a call that changes nothing the second time, at once and once, after the connection
+/// was lost. Each engine call or plain operation it makes has a deadline of 600 s of awake time.
+/// What arrives after the deadline, after a cancel or after `permit` went stale is dropped, whatever
+/// the server did, and the call ends with `timedOut`, `cancelled` or `stalePermit`. The coordinator
+/// runs one `fetch` or `send` at a time. Nothing a transport returns is trusted until its reader has
+/// opened and verified it.
 public protocol SyncTransport: Sendable {
     /// Hands every change since the last committed transport state to `sink`. Returns only from a
     /// complete fetch: every page up to the server's current state staged, and the last transport
