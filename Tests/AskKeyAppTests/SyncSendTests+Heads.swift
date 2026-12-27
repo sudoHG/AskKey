@@ -168,6 +168,27 @@ extension SyncSendTests {
         XCTAssertEqual(log.batches.map(isOnlyHead), [false, false, false, true])
     }
 
+    /// With nothing else to send, only a head shows that there is room again. One goes after each scheduled fetch, and none once
+    /// it was saved.
+    func testAHeadFindsOutThatTheStorageHasRoomAgain() async throws {
+        let a = try await library("A", "B")[0], log = try await a.logged(), transport = a.transport!
+        for _ in 0..<2 {
+            try await a.sync()
+            a.clock.advance(by: 300)
+        }
+        log.onSend { _ in transport.failNext(.send, with: .quotaExceeded) }
+        await assertThrows(SyncTransportError.quotaExceeded) { _ = try await a.coordinator.saveHead() }
+        log.clear()
+        for (heads, isFull) in [(1, true), (2, true), (3, false), (3, false)] {
+            if !isFull { log.onSend(nil) }
+            a.clock.advance(by: 300)
+            try await a.sync()
+            XCTAssertEqual(log.batches.map(isOnlyHead), .init(repeating: true, count: heads))
+            let isOverQuota = try await a.coordinator.status.isOverQuota
+            XCTAssertEqual(isOverQuota, isFull, "\(heads)")
+        }
+    }
+
     /// Adds C, naming the counter that this Mac's next head has at least, and returns it.
     @discardableResult
     private func addNamingTheNextHead(_ a: Mac, _ c: Mac) async throws -> UInt64 {

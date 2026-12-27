@@ -168,6 +168,26 @@ extension SyncLeaveTests {
         assertOnePrompt(c)
     }
 
+    /// Once there is room, the next scheduled fetch finds out, also where this Mac has nothing else to send, and a Leave goes.
+    func testALeaveOnceTheStorageHasRoomAgain() async throws {
+        for isStatement in [false, true] {
+            try await closeServices()
+            try await startOver()
+            let (c, others) = try await launched(), leaving = try leaving(c), name = "statement: \(isStatement)"
+            c.log.onSend { $0.hasStatement == isStatement ? .init(error: .quotaExceeded, isSaved: false) : nil }
+            try await leaving.begin()
+            try await until("it has stopped: \(name)") { leaving.state == .stopped(.cannotGoOn(.storageFull)) }
+            leaving.cancel()
+            try await until("it is said: \(name)") { c.status?.isOverQuota == true }
+            c.log.onSend(nil)
+            await settle(c)
+            c.mac.clock.advance(by: 300)
+            try await until("there is room: \(name)") { c.status?.isOverQuota == false }
+            try await leaving.begin()
+            try await assertItHasLeft(c, others, prompts: 2, name)
+        }
+    }
+
     /// The answer to the Leave is lost, and a fetch finds it on the chain, or that another Mac has removed this one. The flow
     /// ends by itself, and with it whatever it held.
     func testAFetchThatEndsTheFlow() async throws {

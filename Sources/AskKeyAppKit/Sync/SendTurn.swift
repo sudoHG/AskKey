@@ -27,7 +27,7 @@ extension SyncCoordinator {
             let queue = try self.sending.ordered((own + self.itemRepairs(pass, besides: own))
                 .filter { (sendsAll || $0.restrictionOnly) && self.sending.mayOffer($0, at: now) })
             // Also one that rests is an upload still to come. A repair is none: it saves again what a head lists already.
-            let head = sendsAll ? try self.headDue(pass, uploads: own.contains { !self.sending.isLate($0) }) : nil
+            let head = sendsAll ? try self.headDue(pass, uploads: own.contains { !self.sending.isLate($0) }, isAlone: queue.isEmpty) : nil
             let member = sendsAll ? try self.memberRepairDue(pass) : nil
             let replaced = sendsAll ? try self.recoveryEnvelopesToDelete(pass) : []
             guard head != nil || member != nil || !queue.isEmpty || !replaced.isEmpty || sendsAll && self.sending.looksForUnnamed else {
