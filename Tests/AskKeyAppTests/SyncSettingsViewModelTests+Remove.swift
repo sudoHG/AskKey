@@ -495,7 +495,7 @@ extension SyncSettingsViewModelTests {
         let (a, page, others) = try await openLibrary(["C", "D"])
         try await openRemove(page, others[0])
         try await others[1].remove(a.mac.admission)
-        a.devices.screenDidUnlockOrWake()
+        try await wakeAfterFetch(a)
         try await until("this Mac is out") { page.values.state == .ended(.removed) }
         await settle(a)
         XCTAssertNil(page.remove)

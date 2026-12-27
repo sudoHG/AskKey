@@ -34,6 +34,7 @@ extension SyncSettingsViewModelTests {
             a.log.onSend(nil)
             a.mac.clock.advance(by: SyncTransportWait.standard)
             let flow = a.devices.syncRecoveryKeys?.open, compared = a.sync.onCompare
+            defer { a.sync.onCompare = compared }
             if step == .shown {
                 page.model.recoveryKeyActions.type(try XCTUnwrap(RecoveryKeyConfirmation.groups(of: page.newKey?.key.groupedText).last))
                 XCTAssertEqual(page.newKey?.isConfirmed, true)
@@ -45,11 +46,10 @@ extension SyncSettingsViewModelTests {
             }
             try await d.coordinator.refresh()
             try await d.remove(SyncRemovalOrder(target: a.mac.admission, exposure: .replacedOrReset))
-            a.devices.screenDidUnlockOrWake()
+            try await wakeAfterFetch(a)
             try await until("A is told: \(name)") { page.values.state == .ended(.removed) }
             XCTAssertNil(a.sync.running, "nobody could say that the key is another one: \(name)")
             try await until("the flow ends: \(name)") { a.devices.syncRecoveryKeys?.open == nil }
-            a.sync.onCompare = compared
             if step == .shown { XCTAssertEqual(flow?.phase, .ended(.closed), "the obsolete key was never confirmed") }
             await settle(a)
             XCTAssertNil(page.question, name)

@@ -203,6 +203,7 @@ extension SyncSettingsViewModelTests {
 
     func testTryingAgainDoesNotRepeatLeaveAnyway() async throws {
         let (a, page, _) = try await openLibrary(["C"])
+        defer { page.model.cancelLeave() }
         try await leaveWithUnsent(a, page)
         a.log.onSend { _ in .init(error: .networkUnavailable, isSaved: false) }
         page.model.perform(.leaveAnyway)
@@ -210,6 +211,9 @@ extension SyncSettingsViewModelTests {
         await settle(a)
         page.model.perform(.confirm)
         XCTAssertEqual(page.question, Self.leaves, "the last list of unsent changes is out of date")
+        try await until("it asks again") { page.question == Self.unsent(["SYNTHETIC-NEW"]) }
+        page.model.perform(.cancel)
+        XCTAssertFalse(SessionPolicy.isIdleExpiryHeld)
     }
 
     /// Without another word to the others it ends here.
@@ -319,11 +323,14 @@ extension SyncSettingsViewModelTests {
             try await until("it asks: \(name)") { page.model.departures == [SyncDeparture(admission: c, mac: "C", asks: true)] }
             XCTAssertEqual(departureButtons(page), ["Yes", "No, It Was Replaced or Reset"], name)
             try a.mac.execute("CREATE TRIGGER synthetic BEFORE INSERT ON sync_exposures BEGIN SELECT RAISE(ABORT, 'synthetic'); END")
+            let failed = SyncQuestion(subject: .departure(c, exposure), failure: .other)
             page.model.perform(.answerDeparture(c, exposure))
-            try await until("it says why: \(name)") { page.question == SyncQuestion(subject: .departure(c, exposure), failure: .other) }
+            try await until("it says why: \(name)") { page.question == failed }
             page.model.perform(.leave)
             page.model.perform(.cancel)
             XCTAssertNil(page.question, "the earlier answer does not come back")
+            page.model.perform(.answerDeparture(c, exposure))
+            try await until("it fails again: \(name)") { page.question == failed }
             page.model.pageClosed()
             XCTAssertNil(page.question, "the next visit does not say it")
             page.model.pageOpened(in: page.window)

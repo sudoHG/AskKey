@@ -323,7 +323,7 @@ extension SyncSettingsViewModelTests {
         try await ask(page)
         a.script.duringAuthentication = {
             self.server.createZone(Mac.libraryID)
-            a.devices.screenDidUnlockOrWake()
+            try? await self.wakeAfterFetch(a)
             try? await self.until("the library is back") { a.sync.goneBinding == nil }
             await self.settle(a)
         }
@@ -446,6 +446,10 @@ extension SyncSettingsViewModelTests {
         let hold = a.hold(.send, at: .request), before = statements
         first.removing.remove()
         await hold.reached()
+        // The old request must not see the next session and cancel the Remove.
+        let flow = try XCTUnwrap(a.devices.syncRecoveryKeys?.open)
+        await a.quit()
+        try await until("the old request has returned") { flow.phase != .working }
         try await relaunch(a)
         let page = try await open(a)
         try await until("the row says it") { page.member("C")?.failure == SyncFailure.other.notice }

@@ -16,6 +16,7 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
         private var storedCalls: [String] = []
         private var storedWrites: [String] = []
         private var storedCompleted: [String] = []
+        private var completedSides: Set<Data> = []
         private var storedRenamed: [SyncDigest] = []
         private var storedUnreadable: Set<Data> = []
         private var failures: [any Error] = []
@@ -47,6 +48,7 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
         var calls: [String] { locked { storedCalls } }
         var writes: [String] { locked { storedWrites } }
         var completed: [String] { locked { storedCompleted } }
+        func hasReadSides(_ token: Data) -> Bool { locked { completedSides.contains(token) } }
         /// The version that each rename was about.
         var renamed: [SyncDigest] { locked { storedRenamed } }
         var usedMainThread: Bool { locked { ranOnMain } }
@@ -97,9 +99,11 @@ final class SyncConflictViewModelTests: AskKeyAppTestCase {
                     enter("list")
                     return decisions
                 },
-                conflictSides: { [self] in
-                    enter("sides", token: $0.token)
-                    return try read($0.token).masked
+                conflictSides: { [self] conflict in
+                    enter("sides", token: conflict.token)
+                    let sides = try read(conflict.token).masked
+                    _ = locked { completedSides.insert(conflict.token) }
+                    return sides
                 },
                 heldSides: { [self] in
                     enter("sides")

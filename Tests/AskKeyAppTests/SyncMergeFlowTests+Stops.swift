@@ -152,14 +152,14 @@ extension SyncMergeFlowTests {
             let plan = join.plan
             if isAsking {
                 var cancel: Task<Void, any Error>?
+                defer { b.script.duringAuthentication = nil }
                 b.script.duringAuthentication = {
                     cancel = Task { try await self.join.cancel() }
-                    for _ in 0..<100 where !Task.isCancelled { await Task.yield() }
+                    try? await Task.sleep(for: .seconds(2))
                     XCTAssertTrue(Task.isCancelled, "the system prompt closes too")
                 }
                 try await join.merge(allowRemote: true)
                 try await cancel?.value
-                b.script.duringAuthentication = nil
             } else {
                 let (merge, _) = await beginMerge()
                 try await join.cancel()
@@ -177,17 +177,24 @@ extension SyncMergeFlowTests {
         }
     }
 
-    /// A Merge whose cancellation arrives after authentication cannot begin its transaction.
+    /// Cancellation counts both when the permit is made and when the transaction is about to begin.
     func testACancelBeforeTheMergeCommitIsChecked() async throws {
         try await beginPlanning()
         let plan = try XCTUnwrap(join.plan), coordinator = try XCTUnwrap(b.sync.running?.coordinator)
-        let session = try b.mac.vault.authorizeSyncMerge(using: .accepted)
-        await assertThrows(SyncTransportError.stalePermit) {
-            try await coordinator.merge(plan, allowRemote: true, in: session) { false }
+        let keys = b.mac.library.keys
+        for duringMerge in [false, true] {
+            let session = try b.mac.vault.authorizeSyncMerge(using: .accepted), saved = Flag()
+            defer { keys.afterDeviceSave = nil }
+            // Allow from other Macs is saved between the two checks.
+            keys.afterDeviceSave = { if $0 == .syncAllowRemote { _ = saved.raise() } }
+            await assertThrows(SyncTransportError.stalePermit) {
+                try await coordinator.merge(plan, allowRemote: true, in: session) { duringMerge && !saved.isRaised }
+            }
+            XCTAssertEqual(saved.isRaised, duringMerge)
+            try assertItIsPlanned()
+            XCTAssertEqual(try stored?.enrollment.state, .pendingMerge)
+            XCTAssertEqual(join.plan, plan)
         }
-        XCTAssertEqual(try b.mac.vault.syncBinding()?.isMember, false)
-        XCTAssertEqual(try stored?.enrollment.state, .pendingMerge)
-        XCTAssertEqual(join.plan, plan)
     }
 
     /// The commit has begun, and nothing takes it back.

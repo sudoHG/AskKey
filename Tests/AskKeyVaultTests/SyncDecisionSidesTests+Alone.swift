@@ -259,11 +259,14 @@ extension SyncDecisionSidesTests {
         try end(library)
 
         let held = try hold(library)
+        XCTAssertNil(held.waitsFor)
         XCTAssertEqual(held.choices, [.discard])
+        XCTAssertFalse(held.discardDeletes)
         let sides = try XCTUnwrap(library.vault.revealSyncSides(of: held, using: .allow))
         XCTAssertNil(sides.thisMac)
         XCTAssertEqual(sides.other?.value, "synthetic-b")
         try decideHold(library, held, .discard)
+        XCTAssertEqual(try library.vault.syncHolds(), [])
         XCTAssertEqual(try value(library, own), "synthetic-SYNTHETIC-ROW")
     }
 

@@ -144,6 +144,7 @@ extension SyncConflictViewModelTests {
         try await settle()
         XCTAssertEqual(model.sheet?.subject, .conflict(second))
         library.releaseSides(States.token(1))
+        try await wait("the first read returns") { library.hasReadSides(States.token(1)) }
         try await settle()
         XCTAssertEqual(model.sheet?.subject, .conflict(second), "the old read cannot replace the new sheet")
     }

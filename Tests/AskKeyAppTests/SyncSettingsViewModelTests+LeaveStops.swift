@@ -230,24 +230,28 @@ extension SyncSettingsViewModelTests {
         let (a, page, others) = try await openLibrary(["C", "D"]), c = others[0], d = others[1]
         try await leaveWithUnsent(a, page)
         _ = try await fork(d, { try await d.rotate() }, { try await c.rotate() })
-        a.devices.screenDidUnlockOrWake()
-        try await until("the person must choose first") { page.asksForTheList }
-        await settle(a)
-        XCTAssertNil(page.question)
-        XCTAssertEqual(page.leaving, .idle)
+        try await wakeAfterFetch(a)
+        try await until("the person must choose first") { page.asksForTheList && page.question == nil && page.leaving == .idle }
     }
 
     func testThisMacIsRemovedDuringTheLeavePrompt() async throws {
         let (a, page, others) = try await openLibrary(["C"])
         let (stream, gate) = AsyncStream.makeStream(of: Void.self)
-        defer { gate.finish() }
-        a.script.duringAuthentication = { for await _ in stream { break } }
+        var isCancelled = false
+        defer {
+            gate.finish()
+            a.script.duringAuthentication = nil
+        }
+        a.script.duringAuthentication = {
+            for await _ in stream { break }
+            isCancelled = Task.isCancelled
+        }
         leave(page)
         try await until("the system asks") { a.prompts == 1 }
         try await others[0].remove(a.mac.admission)
-        a.devices.screenDidUnlockOrWake()
+        try await wakeAfterFetch(a)
         try await until("this Mac is out") { page.values.state == .ended(.removed) }
-        await settle(a)
+        try await until("the prompt is cancelled") { isCancelled }
         XCTAssertNil(page.question)
     }
 

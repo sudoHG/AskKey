@@ -81,6 +81,12 @@ final class SyncSettingsViewModelTests: SyncEnrollmentMemberTestCase {
         return page
     }
 
+    /// A wake during a fetch is lost, and the manual clock will not start the next fetch.
+    func wakeAfterFetch(_ a: SyncServicesMac, line: UInt = #line) async throws {
+        try await until("A fetches nothing", line: line) { await a.sync.running?.schedule?.isFetching != true }
+        a.devices.screenDidUnlockOrWake()
+    }
+
     /// The sheet shows a link, from its button on.
     func showLink(_ page: SyncTestPage, line: UInt = #line) async throws -> SyncEnrollmentLink {
         page.model.actions.addMac()
