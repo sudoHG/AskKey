@@ -1,5 +1,6 @@
 import AppKit
 import AskKeyDevicesTestSupport
+import os
 import XCTest
 @testable import AskKeyAppKit
 @testable import AskKeyDevices
@@ -49,12 +50,7 @@ final class E2ESyncScenarioTests: XCTestCase {
     // MARK: The flows
 
     func testTheSecondMacJoinsTheLibraryThatTheAppFounds() async throws {
-        try await start()
-        try await showALink()
-        copyTheLink()
-        try await play("mac-join")
-        try await consent()
-        try await play("mac-confirm")
+        try await addTheSecondMac()
 
         guard case .added(let added)? = app.enrollment?.state else { return XCTFail("\(String(describing: app.enrollment?.state))") }
         XCTAssertEqual(added.name, "Synthetic Mac")
@@ -98,12 +94,7 @@ final class E2ESyncScenarioTests: XCTestCase {
     }
 
     func testAnEditOnBothSidesIsAConflictOnBoth() async throws {
-        try await start()
-        try await showALink()
-        copyTheLink()
-        try await play("mac-join")
-        try await consent()
-        try await play("mac-confirm")
+        try await addTheSecondMac()
         XCTAssertEqual(try library.vault.syncConflicts(), [])
 
         try edit("Staging API", to: "Staging API (App)", in: library.vault)
@@ -113,6 +104,46 @@ final class E2ESyncScenarioTests: XCTestCase {
             try mac.devices.screenDidUnlockOrWake()
             return try mac.vault.syncConflicts().map(\.kind) == [.edit]
         }
+    }
+
+    /// As long as the second Mac has not sent it, the command has no report, however often the App fetches.
+    func testACommandWaitsForWhatTheSecondMacSends() async throws {
+        let made = OSAllocatedUnfairLock<[InMemorySyncTransport]>(initialState: [])
+        try await addTheSecondMac {
+            let backend = try mac.backend, make = try XCTUnwrap(backend.syncTransport)
+            backend.syncTransport = { state in
+                let transport = make(state)
+                if let transport = transport as? InMemorySyncTransport { made.withLock { $0.append(transport) } }
+                return transport
+            }
+        }
+        let second = try mac, sync = try XCTUnwrap(second.devices.sync)
+        try await until("the second Mac has nothing left to send") {
+            await sync.running?.schedule?.isResting == true && status(of: second.devices)?.waitingCount == 0
+        }
+        E2EDeviceScenario.sync?.settings.limit = 120
+        let hold = try XCTUnwrap(made.withLock { $0.last }).holdNext(.send, at: .request), isHeld = OSAllocatedUnfairLock(initialState: false)
+        Task {
+            await hold.reached()
+            isHeld.withLock { $0 = true }
+        }
+        let report = try request("mac-edit")
+        try await until("the second Mac's change waits") {
+            try isHeld.withLock { $0 } && credentials(of: second.vault)["Staging API 2"] != nil && (status(of: second.devices)?.waitingCount ?? 0) > 0
+        }
+        for _ in 0..<6 {
+            let last = status(of: app)?.lastSync
+            app.screenDidUnlockOrWake()
+            try await until("the App has fetched") { status(of: app)?.lastSync != last }
+            // The command looks this often.
+            try await Task.sleep(for: .seconds(2 * Self.interval))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: report.path))
+        XCTAssertNil(try credentials(of: library.vault)["Staging API 2"])
+        await hold.release()
+        let told = try await self.report(of: "mac-edit")
+        XCTAssertEqual(told["ok"] as? Bool, true, "\(told)")
+        XCTAssertNotNil(try credentials(of: library.vault)["Staging API 2"])
     }
 
     /// Two Macs are two installations, so the second one keeps what it stores in a folder of its own.
@@ -136,7 +167,7 @@ final class E2ESyncScenarioTests: XCTestCase {
         XCTAssertEqual(pasteboard.types?.contains(.init("org.nspasteboard.ConcealedType")), true)
         E2EDeviceScenario.stop()
         XCTAssertFalse(devices.hasIdentity)
-        XCTAssertNil(pasteboard.string(forType: .string))
+        XCTAssertNotEqual(pasteboard.types?.contains(.string), true)
         await devices.sync?.ended()
         E2EDeviceScenario.start(control: control, sync: .init(folder: secondMacFolder, pasteboard: pasteboard))
         XCTAssertNil(E2EDeviceScenario.sync)
@@ -162,11 +193,13 @@ final class E2ESyncScenarioTests: XCTestCase {
         for left in [nil, old] {
             pasteboard.clearContents()
             if let left { pasteboard.setString(left.text, forType: .string) }
-            let began = Date(), report = try await send("mac-join")
+            let began = ContinuousClock.now, report = try await send("mac-join")
             XCTAssertEqual(report["ok"] as? Bool, false)
             XCTAssertEqual(report["error"] as? String, "timedOut")
             XCTAssertEqual(report["step"] as? String, "the App's link on the pasteboard")
-            XCTAssertLessThan(Date().timeIntervalSince(began), 5)
+            // It took its own time, so this is no report of the command before.
+            XCTAssertGreaterThan(ContinuousClock.now - began, .seconds(0.5))
+            XCTAssertLessThan(ContinuousClock.now - began, .seconds(5))
         }
         try assertNothingIsTold()
 
@@ -261,6 +294,17 @@ final class E2ESyncScenarioTests: XCTestCase {
         try await until("the App's device services are open") { app.availability == .ready }
     }
 
+    /// The App adds the second Mac, which is there at `meanwhile` and does not sync yet.
+    private func addTheSecondMac(_ meanwhile: () throws -> Void = {}) async throws {
+        try await start()
+        try await showALink()
+        copyTheLink()
+        try await play("mac-join")
+        try meanwhile()
+        try await consent()
+        try await play("mac-confirm")
+    }
+
     /// **Add a Mac to Sync…**
     @discardableResult
     private func showALink() async throws -> SyncEnrollmentLink {
@@ -337,6 +381,10 @@ final class E2ESyncScenarioTests: XCTestCase {
         XCTAssertEqual(try mac.vault.syncConflicts(), [], line: line)
     }
 
+    private func status(of devices: DeviceCoordinator) -> SyncStatus? {
+        if case .running(let status)? = devices.sync?.state { status } else { nil }
+    }
+
     private func edit(_ name: String, to other: String, in vault: Vault) throws {
         let credential = try XCTUnwrap(vault.listTextCredentials().first { $0.name == name })
         _ = try vault.updateTextCredential(id: credential.id, expectedTag: credential.rowTag, .init(
@@ -366,8 +414,19 @@ final class E2ESyncScenarioTests: XCTestCase {
     }
 
     private func send(_ command: String, line: UInt = #line) async throws -> [String: Any] {
+        try request(command)
+        return try await report(of: command, line: line)
+    }
+
+    /// Returns where its report will be.
+    @discardableResult
+    private func request(_ command: String) throws -> URL {
+        try Data("requested\n".utf8).write(to: control.appendingPathComponent("command-\(command).txt"), options: .atomic)
+        return control.appendingPathComponent("device-\(command).json")
+    }
+
+    private func report(of command: String, line: UInt = #line) async throws -> [String: Any] {
         let file = control.appendingPathComponent("device-\(command).json"), request = control.appendingPathComponent("command-\(command).txt")
-        try Data("requested\n".utf8).write(to: request, options: .atomic)
         try await until("\(command) has a report", line: line) {
             // Once the command is taken up, a report is its own.
             !FileManager.default.fileExists(atPath: request.path) && FileManager.default.fileExists(atPath: file.path)
@@ -375,9 +434,9 @@ final class E2ESyncScenarioTests: XCTestCase {
         return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any], line: line)
     }
 
-    private func until(_ what: String, line: UInt = #line, _ holds: () throws -> Bool) async throws {
+    private func until(_ what: String, line: UInt = #line, _ holds: () async throws -> Bool) async throws {
         let end = Date().addingTimeInterval(40)
-        while try !holds() {
+        while try await !holds() {
             guard Date() < end else {
                 XCTFail("timed out: \(what)", line: line)
                 throw E2EDeviceScenarioError.timedOut
