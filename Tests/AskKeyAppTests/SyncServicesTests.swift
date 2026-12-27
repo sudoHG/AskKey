@@ -50,8 +50,9 @@ final class SyncServicesTests: SyncServicesTestCase {
         let checks = b.mac.backend.accountChecks
         b.mac.backend.signalAccountChange()
         try await until("the account is checked again") { b.mac.backend.accountChecks > checks && b.devices.account == .available }
-        await settle(b)
         try await until("it is in no library") { b.state == .noLibrary }
+        await settle(b)
+        XCTAssertEqual(b.state, .noLibrary)
         XCTAssertEqual(try b.mac.rows().filter { $0.hasPrefix("sync_") }, [])
         XCTAssertEqual(b.mac.syncKeychainItems, [:])
         b.devices.identityBecameUnusable()
@@ -148,6 +149,8 @@ final class SyncServicesTests: SyncServicesTestCase {
                 backend.syncTransport = nil
             }
             await b.launch()
+            // Until the comparison that the account's check asks for has ended.
+            try? await b.sync.withCoordinator { _ in }
             await settle(b)
             XCTAssertEqual(b.state, isStored ? .unreadable : .waiting(.unknown))
             XCTAssertEqual(b.script.loggedEvents.contains(.syncStartFailed), isStored)
