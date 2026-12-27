@@ -270,6 +270,7 @@ final class SyncSettingsFirstRunTests: SyncSettingsJoinTestCase {
         } catch let error as SyncUnavailable { XCTAssertEqual(error.state, .waiting(.accountChanged)) }
         XCTAssertEqual(b.state, .waiting(.accountChanged))
         XCTAssertTrue(page.model.isOfferedAtFirstRun)
+        XCTAssertFalse(page.model.offersRestoreAtFirstRun)
     }
 
     /// `view` in a window that is never shown.
