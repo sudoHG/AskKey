@@ -40,6 +40,8 @@ final class SyncFetchReport: @unchecked Sendable {
     fileprivate(set) var completion = SyncFetchCompletion(.fetch)
     fileprivate(set) var isTokenExpired = false
     fileprivate(set) var didFetch = false
+    /// What the zone ended with, as CloudKit said it.
+    fileprivate(set) var zoneError: (any Error)?
     /// The names that its pages had, if it reads the zone from no state (`SyncFetchExtent`).
     fileprivate var named: Set<String>?
 
@@ -157,6 +159,7 @@ final class SyncEngineDelegate: @unchecked Sendable {
                 if failure == .zoneMissing { throw SyncTransportError.zoneMissing }
                 if let error, SyncErrorMapping.isTokenExpired(error) { fetch?.isTokenExpired = true }
                 if failure == nil { hasSeenZone = true }
+                fetch?.zoneError = error
                 fetch?.completion.record(.zoneFetched(failure))
             }
         case .didFetch:
