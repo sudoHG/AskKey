@@ -109,6 +109,8 @@ final class SyncTransportLostConnectionTests: SyncTransportCloudKitTestCase {
             }
             let mac = makeMac(), tried = tries()
             cloudKit.onOperation = { operation in
+                // The Macs above look for their subscription in the background.
+                if Self.answerSubscription(operation, .success(SyncSubscription.make())) { return }
                 let isFirst = tried() == 1
                 Self.answerRead(operation) { .failure(isFirst && $0.recordName == items[1].text ? error : CKError(.unknownItem)) }
             }

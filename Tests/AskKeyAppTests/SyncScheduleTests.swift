@@ -395,7 +395,8 @@ final class SyncScheduleTests: SyncCoordinatorTestCase {
     func testAPurgeUsesOnlyAFetchThatStartsAfterIt() async throws {
         let (a, b, schedule, reads) = try await withExpired()
         b.transport.failNext(.fetch, with: .timedOut)
-        await schedule.appLaunched()
+        // Not a launch: from then on the change that a purge makes is sent at once, which may read once more.
+        await schedule.macWoke()
         _ = try await wait(schedule, b, for: 2, reads)
         let slow = b.transport.holdNext(.fetch)
         await schedule.macWoke()
