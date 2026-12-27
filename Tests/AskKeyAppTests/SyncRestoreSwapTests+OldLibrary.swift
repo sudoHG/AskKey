@@ -171,13 +171,15 @@ extension SyncRestoreSwapTests {
         try await interrupt(.relaunch)
         try await goOn(after: .relaunch)
         try await assertItGoesOn(in: library)
+        // While anything waits, nothing would be offered either.
+        try await until("all is confirmed") { app.status?.waitingCount == 0 }
         XCTAssertNil(app.status?.restoredLibrary)
         XCTAssertEqual(server.records(in: Mac.libraryID), there)
     }
 
     private func assertItGoesOn(in library: SyncID, line: UInt = #line) async throws {
-        try app.mac.create("SYNTHETIC-NEW")
         let count = server.records(in: library).count { $0.name.hasPrefix("i_") }
+        try app.mac.create("SYNTHETIC-NEW")
         try await until("it syncs on", line: line) { server.records(in: library).count { $0.name.hasPrefix("i_") } == count + 1 }
     }
 

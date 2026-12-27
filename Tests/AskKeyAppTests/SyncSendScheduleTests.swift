@@ -33,6 +33,11 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
         await schedule.next.map { $0.timeIntervalSince(mac.clock.now()) }
     }
 
+    /// A cycle that has ended asks for the time of what it left only then, so it can come after `rest`.
+    private func waits(_ seconds: TimeInterval, _ schedule: SyncSchedule, _ mac: Mac, line: UInt = #line) async throws {
+        try await until("what is left waits \(seconds) s", line: line) { await next(schedule, mac) == seconds }
+    }
+
     /// Moves the clock, and lets the schedule do what is due by then.
     private func pass(_ seconds: TimeInterval, _ schedule: SyncSchedule, _ mac: Mac, line: UInt = #line) async throws {
         mac.clock.advance(by: seconds)
@@ -180,13 +185,12 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
         try await rest(schedule)
         let batches = log.batches.count
         // Only the head is left, for the minute after the last one.
-        var next = await next(schedule, a)
-        XCTAssertEqual(next, 60)
+        try await waits(60, schedule, a)
         try await pass(60, schedule, a)
         XCTAssertEqual(log.batches.count, batches + 1)
         XCTAssertEqual(log.headCount, 1)
         for _ in 0..<3 {
-            next = await self.next(schedule, a)
+            let next = await next(schedule, a)
             XCTAssertEqual(next, 300)
             try await pass(300, schedule, a)
         }
@@ -266,14 +270,13 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
         try a.create("SYNTHETIC-ONE")
         try await until("the send was refused") { !log.items.isEmpty }
         try await rest(schedule)
-        var next = await next(schedule, a)
-        XCTAssertEqual(next, 120)
+        try await waits(120, schedule, a)
         log.clear()
         try a.create("SYNTHETIC-TWO")
         await schedule.macWoke()
         await schedule.syncHintReceived()
         try await rest(schedule)
-        next = await self.next(schedule, a)
+        let next = await next(schedule, a)
         XCTAssertEqual(next, 120)
         await assertThrows(SyncTransportError.rateLimited(retryAfter: 120)) { try await a.rotate() }
         await assertThrows(SyncTransportError.rateLimited(retryAfter: 120)) { try await schedule.fetchBeforeSend() }
@@ -387,21 +390,24 @@ final class SyncSendScheduleTests: SyncCoordinatorTestCase {
     /// The fetch that a cycle asks for, here for the head's minute, is no scheduled one: what rests goes on resting.
     func testTheCyclesOwnFetchIsNoScheduledOne() async throws {
         let macs = try await library("A", "B"), a = macs[0], (schedule, log) = try await started(a)
-        for name in ["SYNTHETIC-1", "SYNTHETIC-2"] { try a.create(name) }
         // CloudKit saved one of the two and told of it.
         a.transport.failNext(.send, with: .other, after: 1, reporting: 1)
+        // Both are there before the cycle that sends them.
+        let fetch = a.transport.holdNext(.fetch)
+        for name in ["SYNTHETIC-1", "SYNTHETIC-2"] { try a.create(name) }
+        try await until("the fetch has started") { log.fetchCount == 1 }
+        await fetch.release()
         try await until("they are sent") { log.items.count == 1 }
         try await rest(schedule)
-        var next = await next(schedule, a)
-        XCTAssertEqual(next, 60)
+        try await waits(60, schedule, a)
         try await pass(60, schedule, a)
         XCTAssertEqual(log.headCount, 1)
         XCTAssertEqual(log.items.count, 1)
-        next = await self.next(schedule, a)
+        let next = await next(schedule, a)
         XCTAssertEqual(next, 300)
         try await pass(300, schedule, a)
         try await until("the other goes again") { try a.isIdle }
-        XCTAssertEqual(log.items.count, 2)
+        XCTAssertEqual(log.items.map(\.count), [2, 1])
         await schedule.stop()
         try await rest(stopped: schedule)
         try await assertSame(macs)

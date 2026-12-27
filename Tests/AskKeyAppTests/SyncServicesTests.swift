@@ -50,6 +50,7 @@ final class SyncServicesTests: SyncServicesTestCase {
         let checks = b.mac.backend.accountChecks
         b.mac.backend.signalAccountChange()
         try await until("the account is checked again") { b.mac.backend.accountChecks > checks && b.devices.account == .available }
+        try await until("it is in no library") { b.state == .noLibrary }
         await settle(b)
         XCTAssertEqual(b.state, .noLibrary)
         XCTAssertEqual(try b.mac.rows().filter { $0.hasPrefix("sync_") }, [])
@@ -58,6 +59,7 @@ final class SyncServicesTests: SyncServicesTestCase {
         let isReset = await b.devices.resetIdentity()
         XCTAssertTrue(isReset)
         try await b.erase()
+        try await until("nobody has asked since the erase") { b.state == .undetermined }
         await settle(b)
         XCTAssertEqual(b.state, .undetermined)
         XCTAssertEqual(b.log.events, [])
@@ -85,8 +87,10 @@ final class SyncServicesTests: SyncServicesTestCase {
         ]
         for (name, step) in steps {
             try await step()
+            let state = name == "an erase" ? SyncServicesState.undetermined : .noLibrary
+            try await until("\(name) has been answered") { b.state == state }
             await settle(b)
-            XCTAssertEqual(b.state, name == "an erase" ? .undetermined : .noLibrary, name)
+            XCTAssertEqual(b.state, state, name)
             XCTAssertEqual(b.log.events, [], name)
             XCTAssertEqual(backend.accountChecks, 0, name)
             XCTAssertEqual(polls.withLock { $0 }, 0, name)
@@ -145,6 +149,8 @@ final class SyncServicesTests: SyncServicesTestCase {
                 backend.syncTransport = nil
             }
             await b.launch()
+            // Until the comparison that the account's check asks for has ended.
+            try? await b.sync.withCoordinator { _ in }
             await settle(b)
             XCTAssertEqual(b.state, isStored ? .unreadable : .waiting(.unknown))
             XCTAssertEqual(b.script.loggedEvents.contains(.syncStartFailed), isStored)
