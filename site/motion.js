@@ -113,23 +113,27 @@
     const wide = () => {
       hub.style.height = "";
       const W = hub.clientWidth, H = hub.clientHeight, cx = W / 2, cy = H / 2, r = 56;
-      const rows = [0.08, 0.24, 0.76, 0.92];
+      // red names fill the middle rows, grey ones the outer rows
+      const half = Math.floor(autos.length / 2), rest = Math.ceil(mcps.length / 2);
       autos.forEach((li, i) => {
-        const s = i < 2 ? -1 : 1, x = cx + s * W * 0.17, y = H * (i % 2 ? 0.64 : 0.36);
-        const ex = cx + s * r, ey = cy + (y / H - 0.5) * 24, mx = (x - s * 14 + ex) / 2;
+        const s = i < half ? -1 : 1, n = s < 0 ? half : autos.length - half, k = s < 0 ? i : i - half;
+        const x = cx + s * W * 0.17, y = H * (0.5 + (k - (n - 1) / 2) * 0.135);
+        const ex = cx + s * r, ey = cy + (y / H - 0.5) * 48, mx = (x - s * 14 + ex) / 2;
         place(li, x, y, s < 0, i * 0.14);
         line(`M${x - s * 14},${y} C${mx},${y} ${mx},${ey} ${ex},${ey}`, "is-auto", i * 0.14);
       });
       mcps.forEach((li, i) => {
         // run level, then turn into the top of the icon or below its name
-        const s = i < 4 ? -1 : 1, k = i % 4, x = cx + s * W * 0.3, y = H * rows[k];
-        const ex = cx + s * (k === 0 || k === 3 ? 44 : 22), ey = k < 2 ? cy - r : cy + r + 58;
+        const s = i < rest ? -1 : 1, n = s < 0 ? rest : mcps.length - rest, k = s < 0 ? i : i - rest;
+        const above = k < Math.ceil(n / 2), out = above ? k : n - 1 - k;
+        const x = cx + s * W * 0.3, y = H * (above ? 0.06 + out * 0.12 : 0.94 - out * 0.12);
+        const ex = cx + s * (out ? 22 : 44), ey = above ? cy - r : cy + r + 58;
         place(li, x, y, s < 0, 0.6 + i * 0.08);
         line(`M${x - s * 14},${y} C${ex},${y} ${ex},${y} ${ex},${ey}`, "is-mcp", 0.6 + i * 0.08);
       });
     };
     const narrow = () => {
-      const ix = 36, iy = 36, nx = 116, top = 236, step = 32;
+      const ix = 36, iy = 36, nx = 116, top = 44 + autos.length * 48, step = 32;
       hub.style.height = `${top + mcps.length * step}px`;
       autos.forEach((li, i) => {
         const y = 18 + i * 48;

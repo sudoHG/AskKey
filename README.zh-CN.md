@@ -103,7 +103,7 @@ Agent 也能写入：新建、修改或删除凭证，设置使用说明和分�
 
 ## 支持的客户端
 
-![请旨的“Agent 接入”页面：列出 Claude Code、Codex、Cursor 和 Grok CLI，每一项旁边都有“接入…”按钮](assets/readme/agent-access-zh.png)
+![请旨的“Agent 接入”页面：列出 Claude Code、Codex、Cursor、Grok CLI、GitHub Copilot、Antigravity 和 OpenCode，每一项旁边都有“接入…”按钮](assets/readme/agent-access-zh.png)
 
 Claude Code、Codex、Cursor、Grok CLI、GitHub Copilot（Copilot CLI 和 VS Code）、Antigravity 和 OpenCode。在应用的 **Agent 接入**页面里先检查某个客户端，再确认连接。对每个客户端，接入会：
 
