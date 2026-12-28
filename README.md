@@ -93,6 +93,8 @@ Each credential has one permission:
 | Ask every time (default) | Every use waits for your approval. |
 | Hidden | Not in the agent catalog; agents cannot request it. |
 
+With [sync](#sync-between-macs), **Allow** can come from another Mac. To decide on this Mac, turn off **Use Allow from other Macs** in Settings → Sync. The permissions this Mac already has stay as they are, including an **Allow** it received, so change those you don't want.
+
 When you approve a read, you choose **Allow Once** or a timed allowance: a number of minutes during which that credential can be read without asking again, until it ends or you revoke it. For a grouped credential, you can also allow the eligible credentials listed in **Details** together. Later additions are excluded, and the whole allowance ends at the earliest member expiry if that is sooner. Active allowances appear at the top of the library with remaining time and revocation actions; **Revoke Group Allowance** ends the whole grant. Pending requests expire after five minutes.
 
 In **Settings**, **End Timed Allow on Lock** is off by default and requires system authentication to turn on or off. Once enabled in this process, screen lock, sleep or user switch ends single and group timed allowances and unconsumed timed approvals, and cancels prepared runs containing a timed credential. New timed grants are refused while locked, asleep or switched out, including when the screen state is unknown. See [SECURITY.md](SECURITY.md) for the adoption and sleep limitations.
@@ -103,7 +105,7 @@ Agents can also write: create, modify or delete a credential, set its usage inst
 
 ![The Agent access page in Ask Key, listing Claude Code, Codex, Cursor and Grok CLI, each with a Connect button](assets/readme/agent-access.png)
 
-Claude Code, Codex, Cursor, Grok CLI, GitHub Copilot (Copilot CLI and VS Code), Antigravity and OpenCode. GitHub Copilot, Antigravity and OpenCode are coming in the next release; Ask Key 0.8.0 connects the first four. Open the app's **Agent access** page, check a client, then confirm. For each client, setup:
+Claude Code, Codex, Cursor, Grok CLI, GitHub Copilot (Copilot CLI and VS Code), Antigravity and OpenCode. Open the app's **Agent access** page, check a client, then confirm. For each client, setup:
 
 - adds Ask Key as an MCP server in the user-level configuration, keeping a private backup and your other settings;
 - installs a discovery hook that reminds the agent to look up the catalog before common direct SSH commands; Antigravity instead gets one reminder at the start of each session;
@@ -143,7 +145,9 @@ What Ask Key does not guarantee:
 
 The file is encrypted with AES-256-GCM under a key derived from the recovery key, and its name and unencrypted bytes reveal no credential names, so it can live in iCloud Drive, on a NAS or on a USB disk. Its protection rests entirely on the recovery key: anyone with both the file and the key can read every credential in it, and without the key nobody can open it, Ask Key included. Ask Key never stores the key, so keep it apart from the file, for example in a password manager.
 
-**Import Backup…** in the same section, or **Restore from Backup…** on the first-run screen of a new Mac, opens a backup with its recovery key and shows what it will add, rename and skip before anything is written. Importing needs system authentication and only adds: nothing in the library is deleted or overwritten, a credential that is already there with the same contents is skipped, and one whose name is taken by different contents arrives as "*name* (from backup)" so you can compare the two. Credentials that were Allow arrive as Ask every time, and Hidden ones stay Hidden. To combine two Macs' libraries, import each Mac's backup on the other. Agents cannot export, inspect or import backups. The design is recorded in [ADR 0012](docs/adr/0012-encrypted-backup-export-and-import.md).
+**Import Backup…** in the same section, or **Restore from Backup…** on the first-run screen of a new Mac, opens a backup with its recovery key and shows what it will add, rename and skip before anything is written. Importing needs system authentication and only adds: nothing in the library is deleted or overwritten, a credential that is already there with the same contents is skipped, and one whose name is taken by different contents arrives as "*name* (from backup)" so you can compare the two. Credentials that were Allow arrive as Ask every time, and Hidden ones stay Hidden. Agents cannot export, inspect or import backups. The design is recorded in [ADR 0012](docs/adr/0012-encrypted-backup-export-and-import.md).
+
+To keep the same credentials on two Macs, use [Sync between Macs](#sync-between-macs). If one of them runs macOS 14–25, import each Mac's backup on the other instead.
 
 Ask Key 0.6.0 and earlier have no backup, so keep the originals of your credentials elsewhere while you use those versions.
 
@@ -157,19 +161,52 @@ Ask Key for iPhone lets you decide an agent's read request while you are away fr
 
 Once the iPhone is paired, a read request that waits for you also goes to it: at once while the Mac is locked or Ask Key can't tell whether it is, otherwise once it has waited 20 seconds on the unlocked Mac or the Mac locks. The first decision, on the Mac or the iPhone, counts. Allowing on the iPhone needs Face ID or Touch ID; denying does not. With **End Timed Allow on Lock** on, the iPhone never offers a timed allowance; with it off, the iPhone can grant one even while the Mac is locked. Writes, group changes and group allowances stay on the Mac.
 
-**What leaves the Mac.** Until you first choose **Pair a Device…**, Ask Key makes no CloudKit (iCloud database) request and does not register for push notifications. Starting a pairing gives the Mac a device identity once iCloud answers. From then on it uses your iCloud account's private CloudKit database as a mailbox between your devices, and Apple's push notification service to learn that a message arrived. This continues if you cancel that pairing or later remove every device, until **Erase Local Data** in Settings removes the identity and the push registration; paired iPhones then have to pair again. Every message is end-to-end encrypted between the two devices. Apple, which runs iCloud, can see which devices exchange messages, when, and each message's type and size, not what they say or the devices' names. In reply to a request, the iPhone sends back only its signed decision and a delivery receipt.
+**What leaves the Mac.** Ask Key's first iCloud request checks your iCloud account. You trigger it when you choose **Pair a Device…** or **Add a Mac to Sync…**, click **Continue** with a valid sync link or look up a library with its recovery key. Once the check succeeds, Ask Key saves this Mac's device identity and registers for Apple push notifications. It keeps checking its inbox in your private iCloud database even if you cancel or remove every device. **Erase Local Data** in Settings removes the identity and push registration. Paired iPhones then need to pair again.
+
+The Mac and iPhone exchange end-to-end encrypted messages through iCloud. Apple, which runs iCloud, can see which devices exchange messages, when, and each message's type and size, not what they say or the devices' names. In reply to a request, the iPhone sends back only its signed decision and a delivery receipt.
 
 A request sent to the iPhone contains the agent's name and the purpose it states (both declared by the agent, not verified), the credential's name, the command line and working directory as the approval prompt shows them, the program's name, the names the credential is delivered as (environment variables and temporary files) with each part's name for a credential that has several, the deadline, the decisions offered with the length of a timed allowance, when Ask Key last started on the Mac, and a random ID and a digest that tie the answer to this one request. It never contains a credential's value or the content of any of its parts, file contents, the rest of the environment, the content of a write, the vault key, anything about Hidden credentials, or the Mac's name.
 
 The iPhone's notification shows the request as one sentence, for example “Codex” on “MacBook Pro” wants to use “GitHub Token” to run deploy.sh, and only after Ask Key on the iPhone has fetched, decrypted and verified it as a request from a paired Mac whose requests this iPhone approves. Otherwise it says “A paired device sent a message.” A notification never shows a credential's value, the command's arguments, the folder or the variable names. The iPhone's Show Previews setting decides whether the details appear on the Lock Screen (by default only when the iPhone is unlocked), and delivered notifications stay in Notification Center until you clear them. Decide on the card in the Ask Key app, not on a notification's text: anyone who can write to your iCloud can make your devices show a notification with any text under Ask Key's name. The design is recorded in [ADR 0014](docs/adr/0014-remote-approval.md).
 
+## Sync between Macs
+
+From 0.9.0 on, up to 8 Macs can share one encrypted credential library in your private iCloud database. Each needs macOS 26 or later and the same Apple Account. Sync uses your iCloud storage. Your iPhone never stores credentials.
+
+Have both Macs at hand. On each, open Settings and find **Sync** below **Devices**.
+
+1. On the first Mac, choose **Add a Mac to Sync…**, then **Copy Link**.
+2. On the new Mac, choose **Join a Synced Library…** and paste the link. Click **Continue**.
+3. Enter the new Mac's six-digit code on the first Mac and authenticate. Then enter the first Mac's code on the new Mac and authenticate there.
+4. On the new Mac, review the changes, choose **Merge** and authenticate.
+
+Once added in step 3, the new Mac can read the whole library. Its own credentials don't change until you merge.
+
+While Ask Key is running, it checks for changes from your other Macs about every five minutes and when you open its window. A poor connection or iCloud itself can delay them.
+
+**What syncs.** Ask Key syncs groups and credentials, including Hidden ones, with their names, values, files, mappings, usage instructions, private notes, expiry dates and permissions. Deletions and restores sync too. A credential that is too large, or whose mapping Ask Key [refuses](CHANGELOG.md), stays on its Mac, and Settings → Sync names it. Each Mac counts 30 days from when it moves a credential to its Recycle Bin.
+
+Approvals, timed allowances, access records, settings, client configurations and iPhone pairings stay on each Mac.
+
+A synced **Allow** applies on every Mac with [Use Allow from other Macs](#permissions) turned on, the default. With it off, a change here between **Allow** and **Ask every time** stays on this Mac, and this Mac keeps its own Allow until it applies any change to that credential from another Mac. The permission then becomes **Ask every time**, or **Hidden** if the other Mac hid it.
+
+If your connection is too slow to upload a large credential, even a change to **Hidden** won't reach your other Macs.
+
+**Removing a Mac** changes the library key. The removed Mac keeps everything it received. It can still read what was in iCloud by then, even if it never fetched it, and changes from each remaining Mac until that Mac switches keys. Every synced Mac can change any credential and add other Macs. Removing it doesn't undo its changes or remove the Macs it added, so remove those too if you don't know them. Check **Credentials to Change**, then replace exposed credentials and revoke the old ones at their services.
+
+**Recovery.** The synced library has its own optional recovery key. Without it, you can't restore the library from iCloud once all your Macs are lost, and only a [backup](#backup) file brings your credentials back. Ask Key shows it once. Keep it outside your Apple Account. Anyone with it and your iCloud data can read the whole library without any of your Macs. If you lose all your Macs, choose **Restore from iCloud…** on a new Mac and enter the key. This replaces its credentials and starts a new synced library. No restored credential keeps **Allow**. The old library stays in iCloud until you delete it.
+
+Removing the Mac that set the key clears it, and so does leaving sync on that Mac while others remain. Create a new one on a Mac that still syncs.
+
+Sync is no substitute for a [backup](#backup). A bad edit syncs too.
+
 ## Upgrade
 
-Ask Key 0.6.0 and later update to 0.8.0 through [in-app updates](#in-app-updates). To update by hand instead, quit Ask Key, download and verify the new DMG as described in [Install](#install), replace `/Applications/Ask Key.app` with the app from the new DMG, then open Ask Key from Applications.
+Ask Key 0.6.0 and later update to 0.9.0 through [in-app updates](#in-app-updates). To update by hand instead, quit Ask Key, download and verify the new DMG as described in [Install](#install), replace `/Applications/Ask Key.app` with the app from the new DMG, then open Ask Key from Applications.
 
-Upgrading from 0.6.0 does not migrate the library. Credentials, permissions and settings are kept without a Resume step, and until you choose **Pair a Device…**, update checks stay Ask Key's only network requests. Empty groups are dropped once when 0.8.0 first opens the library; groups with credentials are kept.
+Credentials, permissions, settings and paired devices are kept without a Resume step. From 0.7.1 or earlier, empty groups are dropped once; groups with credentials are kept.
 
-Downgrading to 0.6.0 keeps the library and settings. 0.6.0 ignores paired devices, so a paired iPhone gets no requests; remove it in Settings → **Devices** first.
+0.9.0 updates the library format the first time it opens the library, even if you never turn on sync. 0.8.0 and earlier refuse to open an updated library and leave it unchanged. If you may want to go back, [export a backup](#backup) before you update. 0.6.0 has no backup: quit Ask Key and copy the folder `~/Library/Application Support/AskKey` in Finder instead.
 
 For upgrades from 0.5.0 or earlier, also read the migration and compatibility notes for the intervening versions in [CHANGELOG.md](CHANGELOG.md#060---2026-11-07).
 
@@ -177,11 +214,13 @@ For upgrades from 0.5.0 or earlier, also read the migration and compatibility no
 
 Starting with 0.6.0, Ask Key can update itself. On the second launch, Ask Key asks whether to check for updates automatically, once a day. You can change that later with **Check for Updates Automatically** in Settings → General, and check at any time with **Check for Updates…** there, in the menu bar icon's menu or in its right-click menu. Nothing is installed until you confirm it. Installing relaunches Ask Key once no request is waiting or running; after the relaunch, Ask Key is locked again and timed allowances have ended. Connected agents need no setup change: the install path, the helper and the Broker protocol stay the same, and running helpers keep working. Tools added in a new version appear after the agent restarts its MCP server. Only the official copy at `/Applications/Ask Key.app` checks for updates; development and test builds never do. The update windows follow Ask Key's language setting; after you change it, they switch the next time Ask Key opens.
 
-Until you start pairing a device, update checks are Ask Key's only outbound network requests; [Approve from your iPhone](#approve-from-your-iphone) describes what pairing adds. A check requests `https://askkey.sudohg.com/appcast.xml` through Cloudflare, which redirects to the appcast attached to the latest [GitHub Release](https://github.com/sudoHG/AskKey/releases); an update downloads from GitHub. Both see your IP address. Requests carry the `User-Agent` `Ask Key/<version> Sparkle/<version>` and the standard headers macOS adds, such as your preferred languages; no system profile is sent. The appcast and the update must carry valid signatures from Ask Key's EdDSA key before anything is installed. With automatic checks off, Ask Key makes no update request until you choose **Check for Updates…**. The exact requests are recorded in [ADR 0011](docs/adr/0011-in-app-updates.md).
+Until you start [iPhone pairing](#approve-from-your-iphone), [Mac sync](#sync-between-macs) or recovery from iCloud, Ask Key connects only to check for and download updates. A check requests `https://askkey.sudohg.com/appcast.xml` through Cloudflare, which redirects to the appcast attached to the latest [GitHub Release](https://github.com/sudoHG/AskKey/releases); an update downloads from GitHub. Both see your IP address. Requests carry the `User-Agent` `Ask Key/<version> Sparkle/<version>` and the standard headers macOS adds, such as your preferred languages; no system profile is sent. The appcast and the update must carry valid signatures from Ask Key's EdDSA key before anything is installed. With automatic checks off, Ask Key makes no update request until you choose **Check for Updates…**. The exact requests are recorded in [ADR 0011](docs/adr/0011-in-app-updates.md).
 
 Version 0.5.0 and earlier have no updater: watch [GitHub Releases](https://github.com/sudoHG/AskKey/releases) and update as described above.
 
 ## Uninstall
+
+If this Mac syncs, first choose **Leave Sync…** in Settings → Sync. If Ask Key says to remove its old entry on another Mac, do that too: until then, the others still count this Mac as a member. The library stays in iCloud until you delete it. To delete it for everyone, choose **Delete Synced Library from iCloud…** before the last Mac leaves.
 
 Remove a client's hooks before deleting Ask Key; a leftover Copilot or Antigravity hook does nothing once the helper is gone. For each connected client, remove only the Ask Key entries and owned files listed in [What setup writes](docs/client-integrations.md#what-setup-writes), including MCP configuration, discovery Hooks and Ask Key-specific Hook trust settings. Preserve unrelated client settings and Hooks, and check that what you delete is still Ask Key's. There is no in-app way to disconnect a client. For example:
 
@@ -192,7 +231,7 @@ Remove a client's hooks before deleting Ask Key; a leftover Copilot or Antigravi
 
 Then quit Ask Key and delete `/Applications/Ask Key.app`.
 
-You can optionally erase the local credential library as well. **This permanently destroys all stored credentials and cannot be undone.** Export a backup first if you may want them back. To do so, delete `~/Library/Application Support/AskKey` and use Keychain Access to delete the keychain items with service `com.sudohg.askkey.vault`, which include the device keys of a Mac that started pairing.
+You can optionally erase the local credential library as well. **This permanently destroys the credentials on this Mac and cannot be undone.** Export a backup first if you may want them back. To do so, choose **Erase Local Data…** in Settings before you delete the app. If the app is already gone, delete `~/Library/Application Support/AskKey` and use Keychain Access to delete the items whose service starts with `com.sudohg.askkey.vault`, which include the device keys if this Mac has a device identity.
 
 If you paired an iPhone, remove it in Settings → **Devices** before you uninstall, so the iPhone learns of it. Each device's inbox in your iCloud, with any encrypted messages it never processed, stays there after you delete the app; Ask Key has no command that deletes it.
 

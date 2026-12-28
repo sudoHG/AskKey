@@ -58,7 +58,7 @@
 
   <main class="wrap policy">
     <h1>Privacy policy</h1>
-    <p class="updated">Ask Key for iPhone and Ask Key for Mac · Last updated November 15, 2026</p>
+    <p class="updated">Ask Key for iPhone and Ask Key for Mac · Last updated December 29, 2026</p>
     <p class="lede">Ask Key has no servers and no accounts. What the iPhone app handles stays on your own devices and in your own iCloud, end-to-end encrypted between your Mac and your iPhone. None of it reaches the developer.</p>
 
     <h2>What Ask Key for iPhone handles</h2>
@@ -98,13 +98,20 @@
       <li><b>A paired Mac.</b> On the iPhone, open the Mac in the Macs tab and choose Remove: the iPhone stops trusting it at once and tries to tell the Mac; if that fails, the app asks you to remove the iPhone on the Mac too. On the Mac, remove the iPhone in Settings → Devices.</li>
       <li><b>History.</b> In the History tab, choose Clear All History. Removing a Mac doesn’t delete its entries; the app deletes each entry the next time it runs once 30 days have passed since its request ended.</li>
       <li><b>Notifications.</b> Clear them in Notification Center.</li>
-      <li><b>The app.</b> Deleting the app removes its files and settings. iOS may keep its keychain items, including the extension’s record, after the app is deleted: they stay on this iPhone, only Ask Key can read them, and Ask Key uses them again if you reinstall it. Erase All Content and Settings removes them.</li>
-      <li><b>iCloud.</b> Each device’s inbox, and any messages it has not processed, stay in your iCloud after you delete the app; they hold only encrypted messages and routing data. Ask Key has no command that deletes them. If Ask Key is listed under Settings → your name → iCloud → Storage (Manage Account Storage on some versions), you can delete its data there, as <a href="https://support.apple.com/en-us/108922">Manage your iCloud storage</a> describes.</li>
+      <li><b>The iPhone app.</b> Deleting the app removes its files and settings. iOS may keep its keychain items, including the extension’s record, after the app is deleted: they stay on this iPhone, only Ask Key can read them, and Ask Key uses them again if you reinstall it. Erase All Content and Settings removes them.</li>
+      <li><b>Synced library.</b> The library stays in iCloud after you leave sync or uninstall the Mac app. On a Mac still in the library, choose Delete Synced Library from iCloud… in Settings → Sync, confirm and authenticate with macOS. This ends sync for all members. Each Mac keeps its own credentials.</li>
+      <li><b>Device inboxes in iCloud.</b> Each device’s inbox, and any messages it has not processed, stay in your iCloud after you delete the app. They hold only encrypted messages and routing data. Ask Key has no command that deletes them. If Ask Key is listed under Settings → your name → iCloud → Storage (Manage Account Storage on some versions), you can delete its data there, as <a href="https://support.apple.com/en-us/108922">Manage your iCloud storage</a> describes. This also deletes the synced library, which ends sync; each Mac keeps its own credentials.</li>
     </ul>
     <p>The developer holds none of the data the apps handle. Crash reports and TestFlight information that Apple passes on stay in App Store Connect; to have something you sent deleted, open an issue without including the data itself.</p>
 
     <h2>Ask Key for Mac</h2>
-    <p>Ask Key for Mac keeps your credentials encrypted on your Mac and gives them only to the programs you allow. Until you first start pairing a device, its only network request is the update check: the app requests askkey.sudohg.com/appcast.xml, which Cloudflare redirects to GitHub, and an update you install downloads from GitHub. Both see your IP address, the versions of Ask Key and its updater, and the standard headers macOS adds, including your preferred languages; cookies they set are stored for Ask Key. No system profile is sent. Once you start pairing, the Mac also uses your iCloud as described above, even if you cancel that pairing or later remove every device, until you choose Erase Local Data in Settings.</p>
+    <p>Ask Key for Mac keeps your credentials encrypted on your Mac and gives them to programs only under the permission you set for each one. With Allow, also one set on another synced Mac, an agent can choose the program without asking you.</p>
+    <ul>
+      <li><b>Device services.</b> The Mac first contacts iCloud to check your account when you start pairing an iPhone or adding a Mac, continue with a valid sync link or look up a library with a recovery key. After the check succeeds, the Mac registers for push notifications and checks its iCloud inbox even if you cancel or later remove every device. Erase Local Data in Settings removes the Mac’s device identity and push registration.</li>
+      <li><b>Sync between Macs.</b> If you turn on sync, Ask Key encrypts your credentials before saving them in your private iCloud database. This includes Hidden and recycled credentials, files, names, mappings, instructions, notes, groups, expiry dates and permissions. Ask Key also encrypts the member list, each Mac’s summary of saved versions, deletion markers and copies of the library keys. Sync excludes access records, approvals and timed allowances.</li>
+      <li><b>What Apple can see.</b> Apple sees record identifiers, types, counts, sizes, format and key versions, creation and change times, and which device saved each record. It can infer how many Macs belong to the library and whether you set a recovery key. Encryption hides the contents, including credential and device names. Anyone with the library’s recovery key and your iCloud data can read the library. Ask Key never stores that key.</li>
+      <li><b>Updates.</b> Until you use device services, the Mac app connects only to check for and download updates. The app requests askkey.sudohg.com/appcast.xml, which Cloudflare redirects to GitHub, and an update you install downloads from GitHub. Both see your IP address, the versions of Ask Key and its updater, and the standard headers macOS adds, including your preferred languages. Cookies they set are stored for Ask Key. No system profile is sent.</li>
+    </ul>
 
     <h2>This website</h2>
     <p>askkey.sudohg.com is served by Cloudflare Pages and counts visits with VibeCafé’s analytics script. Neither is part of the apps.</p>
