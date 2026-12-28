@@ -8,10 +8,10 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 
 ### Added
 
-- **Sync between Macs.** Up to 8 Macs on the same Apple Account share one encrypted credential library through your private iCloud database. Every Mac needs macOS 26 or later. Sync is off until you choose **Add a Mac to Sync…** in Settings → **Sync**; each Mac then shows a six-digit code to type on the other, and both ask for system authentication. The new Mac shows what the merge will add, link and rename before anything is written. See [Sync between Macs](README.md#sync-between-macs).
+- **Sync between Macs.** Up to 8 Macs on the same Apple Account share one encrypted credential library through your private iCloud database. Every Mac needs macOS 26 or later. Sync is off until you add a Mac, join a synced library or restore one from iCloud in Settings → **Sync**. To add a Mac, copy a link to it, type one six-digit code on each Mac and authenticate on both. The new Mac can then read the library, and shows what the merge will add, link and rename before its own credentials change. See [Sync between Macs](README.md#sync-between-macs).
   - Credentials, files, names, mappings, usage instructions, private notes, groups, expiry dates, permissions, deletions and restores sync. Approvals, timed allowances, access records, settings, client configurations and paired iPhones stay on each Mac.
-  - An **Allow** set on one Mac applies on the others. Turn off **Use Allow from other Macs** to decide on this Mac. **Hidden** always applies everywhere.
-  - A credential edited on two Macs before either saw the other's edit shows both versions, and you choose **Keep This Mac's**, **Keep the Other's** or **Keep Both**.
+  - An **Allow** set on one Mac applies on the others. Turn off **Use Allow from other Macs** to decide on this Mac; the permissions it already has stay. **Hidden** applies on every Mac that receives it, whatever this setting says.
+  - If the contents of a credential were edited on two Macs before either saw the other's edit, both show the conflict, and you choose **Keep This Mac's**, **Keep the Other's** or **Keep Both**.
   - **Remove…** ends another Mac's membership and changes the library key. The removed Mac keeps what it received, so **Credentials to Change** lists what to replace at its service.
   - An optional recovery key, shown once, opens the library in iCloud when all your Macs are lost: choose **Restore from iCloud…** on a new Mac.
 - **Agent access** connects GitHub Copilot (Copilot CLI and VS Code, through `~/.copilot`), Antigravity (the agy CLI and the Antigravity app and IDE, through `~/.gemini/config`) and OpenCode (its global `opencode.json` or `opencode.jsonc`). Ask Key edits only its own entries and keeps comments, order and every other byte of these files. See [docs/client-integrations.md](docs/client-integrations.md) for what it writes and how to remove it.
@@ -27,16 +27,16 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 - Claude Code and Codex hooks no longer fail with a broken pipe when a shell command prints more than 64 KiB; the helper now reads the whole hook input before it answers.
 - After **Erase Local Data**, settings can be saved and agents can connect again without reopening Ask Key.
 - When the management session ends while a system prompt is open, the page locks and asks you to unlock. Before, it stayed open and every step failed with the same message.
-- Saving an editor never overwrites a credential that changed since you opened it. Ask Key says that it changed and shows the current version.
+- Saving an editor, changing a permission or replacing from a file never overwrites a credential that changed since you opened it. Ask Key shows the current version, and an import's **Replace** goes back to **Skip**.
 
 ### Security
 
-- A delivery mapping can no longer put a value into an environment variable that changes how a program starts or loads code, such as `PATH`, `DYLD_INSERT_LIBRARIES`, `NODE_OPTIONS`, `BASH_ENV` or `GIT_SSH_COMMAND`. Adding such a mapping is refused, and a credential that already has one is not delivered until you change it; its page names the mapping. When an imported `.env` file has such a key, its value stays in the App.
+- Ask Key refuses a list of environment variables that change how a program starts or loads code as delivery mappings, among them `PATH`, `DYLD_…`, `LD_…`, `NODE_OPTIONS`, `BASH_ENV` and `GIT_SSH_COMMAND`. Such a mapping can't be added, and a credential that already has one is neither delivered nor synced until you change it; its page names the mapping. A new item imported from an `.env` file under such a name is kept in the App only.
 
 ### Upgrade notes
 
 - Ask Key 0.6.0 and later update to 0.9.0 with **Check for Updates…** or the daily check. Credentials, permissions, settings and paired devices are kept.
-- The library format changes the first time 0.9.0 opens the library, even if you never turn on sync. 0.8.0 and earlier refuse to open an updated library and leave it unchanged. If you may want to go back, export a backup in Settings before you update.
+- The library format changes the first time 0.9.0 opens the library, even if you never turn on sync. 0.8.0 and earlier refuse to open an updated library and leave it unchanged. If you may want to go back, export a backup in Settings before you update. 0.6.0 has no backup: quit Ask Key and copy the folder `~/Library/Application Support/AskKey` in Finder instead.
 - Ask Key for iPhone 0.2.0 keeps working and needs no update.
 
 ## [0.8.0] - 2026-12-07

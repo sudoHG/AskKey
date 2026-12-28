@@ -93,7 +93,7 @@ Each credential has one permission:
 | Ask every time (default) | Every use waits for your approval. |
 | Hidden | Not in the agent catalog; agents cannot request it. |
 
-With [sync](#sync-between-macs), **Allow** can come from another Mac. To decide on this Mac, turn off **Use Allow from other Macs** in Settings → Sync.
+With [sync](#sync-between-macs), **Allow** can come from another Mac. To decide on this Mac, turn off **Use Allow from other Macs** in Settings → Sync. The permissions this Mac already has stay as they are, including an **Allow** it received, so change those you don't want.
 
 When you approve a read, you choose **Allow Once** or a timed allowance: a number of minutes during which that credential can be read without asking again, until it ends or you revoke it. For a grouped credential, you can also allow the eligible credentials listed in **Details** together. Later additions are excluded, and the whole allowance ends at the earliest member expiry if that is sooner. Active allowances appear at the top of the library with remaining time and revocation actions; **Revoke Group Allowance** ends the whole grant. Pending requests expire after five minutes.
 
@@ -147,7 +147,7 @@ The file is encrypted with AES-256-GCM under a key derived from the recovery key
 
 **Import Backup…** in the same section, or **Restore from Backup…** on the first-run screen of a new Mac, opens a backup with its recovery key and shows what it will add, rename and skip before anything is written. Importing needs system authentication and only adds: nothing in the library is deleted or overwritten, a credential that is already there with the same contents is skipped, and one whose name is taken by different contents arrives as "*name* (from backup)" so you can compare the two. Credentials that were Allow arrive as Ask every time, and Hidden ones stay Hidden. Agents cannot export, inspect or import backups. The design is recorded in [ADR 0012](docs/adr/0012-encrypted-backup-export-and-import.md).
 
-To keep the same credentials on two Macs, use [Sync between Macs](#sync-between-macs).
+To keep the same credentials on two Macs, use [Sync between Macs](#sync-between-macs). If one of them runs macOS 14–25, import each Mac's backup on the other instead.
 
 Ask Key 0.6.0 and earlier have no backup, so keep the originals of your credentials elsewhere while you use those versions.
 
@@ -178,21 +178,25 @@ Have both Macs at hand. On each, open Settings and find **Sync** below **Devices
 1. On the first Mac, choose **Add a Mac to Sync…**, then **Copy Link**.
 2. On the new Mac, choose **Join a Synced Library…** and paste the link. Click **Continue**.
 3. Enter the new Mac's six-digit code on the first Mac and authenticate. Then enter the first Mac's code on the new Mac and authenticate there.
-4. On the new Mac, review the changes and choose **Merge**.
+4. On the new Mac, review the changes, choose **Merge** and authenticate.
 
-While Ask Key is running, changes from your other Macs arrive within about five minutes, or when you open its window.
+Once added in step 3, the new Mac can read the whole library. Its own credentials don't change until you merge.
 
-**What syncs.** Ask Key syncs groups and credentials, including Hidden ones, with their names, values, files, mappings, usage instructions, private notes, expiry dates and permissions. Deletions and restores sync too. Each Mac counts 30 days from when it moves a credential to its Recycle Bin.
+While Ask Key is running, it checks for changes from your other Macs about every five minutes and when you open its window. A poor connection or iCloud itself can delay them.
+
+**What syncs.** Ask Key syncs groups and credentials, including Hidden ones, with their names, values, files, mappings, usage instructions, private notes, expiry dates and permissions. Deletions and restores sync too. A credential that is too large, or whose mapping Ask Key [refuses](CHANGELOG.md), stays on its Mac, and Settings → Sync names it. Each Mac counts 30 days from when it moves a credential to its Recycle Bin.
 
 Approvals, timed allowances, access records, settings, client configurations and iPhone pairings stay on each Mac.
 
-A synced **Allow** applies on every Mac with [Use Allow from other Macs](#permissions) turned on, the default. With it off, this Mac keeps its own Allow until it applies any change to that credential from another Mac. The permission then becomes **Ask every time**, or **Hidden** if the other Mac hid it.
+A synced **Allow** applies on every Mac with [Use Allow from other Macs](#permissions) turned on, the default. With it off, a change here between **Allow** and **Ask every time** stays on this Mac, and this Mac keeps its own Allow until it applies any change to that credential from another Mac. The permission then becomes **Ask every time**, or **Hidden** if the other Mac hid it.
 
 If your connection is too slow to upload a large credential, even a change to **Hidden** won't reach your other Macs.
 
 **Removing a Mac** changes the library key. The removed Mac keeps everything it received. It can still read what was in iCloud by then, even if it never fetched it, and changes from each remaining Mac until that Mac switches keys. Every synced Mac can change any credential and add other Macs. Removing it doesn't undo its changes or remove the Macs it added, so remove those too if you don't know them. Check **Credentials to Change**, then replace exposed credentials and revoke the old ones at their services.
 
-**Recovery.** The synced library has its own optional recovery key. Without it, nobody can open the library in iCloud once all your Macs are lost, and only a [backup](#backup) file brings your credentials back. Ask Key shows it once. Keep it outside your Apple Account. Anyone with it and your iCloud data can read the whole library without any of your Macs. If you lose all your Macs, choose **Restore from iCloud…** on a new Mac and enter the key. This replaces its credentials and starts a new synced library.
+**Recovery.** The synced library has its own optional recovery key. Without it, you can't restore the library from iCloud once all your Macs are lost, and only a [backup](#backup) file brings your credentials back. Ask Key shows it once. Keep it outside your Apple Account. Anyone with it and your iCloud data can read the whole library without any of your Macs. If you lose all your Macs, choose **Restore from iCloud…** on a new Mac and enter the key. This replaces its credentials and starts a new synced library. No restored credential keeps **Allow**. The old library stays in iCloud until you delete it.
+
+Removing the Mac that set the key clears it, and so does leaving sync on that Mac while others remain. Create a new one on a Mac that still syncs.
 
 Sync is no substitute for a [backup](#backup). A bad edit syncs too.
 
@@ -202,7 +206,7 @@ Ask Key 0.6.0 and later update to 0.9.0 through [in-app updates](#in-app-updates
 
 Credentials, permissions, settings and paired devices are kept without a Resume step. From 0.7.1 or earlier, empty groups are dropped once; groups with credentials are kept.
 
-0.9.0 updates the library format the first time it opens the library, even if you never turn on sync. 0.8.0 and earlier refuse to open an updated library and leave it unchanged. If you may want to go back, [export a backup](#backup) before you update.
+0.9.0 updates the library format the first time it opens the library, even if you never turn on sync. 0.8.0 and earlier refuse to open an updated library and leave it unchanged. If you may want to go back, [export a backup](#backup) before you update. 0.6.0 has no backup: quit Ask Key and copy the folder `~/Library/Application Support/AskKey` in Finder instead.
 
 For upgrades from 0.5.0 or earlier, also read the migration and compatibility notes for the intervening versions in [CHANGELOG.md](CHANGELOG.md#060---2026-11-07).
 
@@ -216,7 +220,7 @@ Version 0.5.0 and earlier have no updater: watch [GitHub Releases](https://githu
 
 ## Uninstall
 
-If this Mac syncs, first choose **Leave Sync…** in Settings → Sync. The library stays in iCloud until you delete it. To delete it for everyone, choose **Delete Synced Library from iCloud…** before the last Mac leaves.
+If this Mac syncs, first choose **Leave Sync…** in Settings → Sync. If Ask Key says to remove its old entry on another Mac, do that too: until then, the others still count this Mac as a member. The library stays in iCloud until you delete it. To delete it for everyone, choose **Delete Synced Library from iCloud…** before the last Mac leaves.
 
 Remove a client's hooks before deleting Ask Key; a leftover Copilot or Antigravity hook does nothing once the helper is gone. For each connected client, remove only the Ask Key entries and owned files listed in [What setup writes](docs/client-integrations.md#what-setup-writes), including MCP configuration, discovery Hooks and Ask Key-specific Hook trust settings. Preserve unrelated client settings and Hooks, and check that what you delete is still Ask Key's. There is no in-app way to disconnect a client. For example:
 
@@ -227,7 +231,7 @@ Remove a client's hooks before deleting Ask Key; a leftover Copilot or Antigravi
 
 Then quit Ask Key and delete `/Applications/Ask Key.app`.
 
-You can optionally erase the local credential library as well. **This permanently destroys the credentials on this Mac and cannot be undone.** Export a backup first if you may want them back. To do so, delete `~/Library/Application Support/AskKey` and use Keychain Access to delete the keychain items with service `com.sudohg.askkey.vault`, which include the device keys if this Mac has a device identity.
+You can optionally erase the local credential library as well. **This permanently destroys the credentials on this Mac and cannot be undone.** Export a backup first if you may want them back. To do so, choose **Erase Local Data…** in Settings before you delete the app. If the app is already gone, delete `~/Library/Application Support/AskKey` and use Keychain Access to delete the items whose service starts with `com.sudohg.askkey.vault`, which include the device keys if this Mac has a device identity.
 
 If you paired an iPhone, remove it in Settings → **Devices** before you uninstall, so the iPhone learns of it. Each device's inbox in your iCloud, with any encrypted messages it never processed, stays there after you delete the app; Ask Key has no command that deletes it.
 
