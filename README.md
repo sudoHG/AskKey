@@ -103,7 +103,7 @@ Agents can also write: create, modify or delete a credential, set its usage inst
 
 ## Supported clients
 
-![The Agent access page in Ask Key, listing Claude Code, Codex, Cursor and Grok CLI, each with a Connect button](assets/readme/agent-access.png)
+![The Agent access page in Ask Key, listing Claude Code, Codex, Cursor, Grok CLI, GitHub Copilot, Antigravity and OpenCode, each with a Connect button](assets/readme/agent-access.png)
 
 Claude Code, Codex, Cursor, Grok CLI, GitHub Copilot (Copilot CLI and VS Code), Antigravity and OpenCode. Open the app's **Agent access** page, check a client, then confirm. For each client, setup:
 
