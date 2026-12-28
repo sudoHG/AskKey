@@ -4,7 +4,7 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 
 ## [Unreleased]
 
-## [0.9.0] - 2026-12-29
+## [0.9.0] - 2026-12-28
 
 ### Added
 
