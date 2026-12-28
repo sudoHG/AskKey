@@ -105,7 +105,7 @@ Agents can also write: create, modify or delete a credential, set its usage inst
 
 ![The Agent access page in Ask Key, listing Claude Code, Codex, Cursor and Grok CLI, each with a Connect button](assets/readme/agent-access.png)
 
-Claude Code, Codex, Cursor, Grok CLI, GitHub Copilot (Copilot CLI and VS Code), Antigravity and OpenCode. GitHub Copilot, Antigravity and OpenCode are coming in the next release; Ask Key 0.8.0 connects the first four. Open the app's **Agent access** page, check a client, then confirm. For each client, setup:
+Claude Code, Codex, Cursor, Grok CLI, GitHub Copilot (Copilot CLI and VS Code), Antigravity and OpenCode. Open the app's **Agent access** page, check a client, then confirm. For each client, setup:
 
 - adds Ask Key as an MCP server in the user-level configuration, keeping a private backup and your other settings;
 - installs a discovery hook that reminds the agent to look up the catalog before common direct SSH commands; Antigravity instead gets one reminder at the start of each session;
@@ -171,7 +171,7 @@ The iPhone's notification shows the request as one sentence, for example “Code
 
 ## Sync between Macs
 
-Sync between Macs is coming in the next release. Up to 8 Macs can share one encrypted credential library in your private iCloud database. Each needs macOS 26 or later and the same Apple Account. Sync uses your iCloud storage. Your iPhone never stores credentials.
+From 0.9.0 on, up to 8 Macs can share one encrypted credential library in your private iCloud database. Each needs macOS 26 or later and the same Apple Account. Sync uses your iCloud storage. Your iPhone never stores credentials.
 
 Have both Macs at hand. On each, open Settings and find **Sync** below **Devices**.
 
@@ -179,6 +179,8 @@ Have both Macs at hand. On each, open Settings and find **Sync** below **Devices
 2. On the new Mac, choose **Join a Synced Library…** and paste the link. Click **Continue**.
 3. Enter the new Mac's six-digit code on the first Mac and authenticate. Then enter the first Mac's code on the new Mac and authenticate there.
 4. On the new Mac, review the changes and choose **Merge**.
+
+While Ask Key is running, changes from your other Macs arrive within about five minutes, or when you open its window.
 
 **What syncs.** Ask Key syncs groups and credentials, including Hidden ones, with their names, values, files, mappings, usage instructions, private notes, expiry dates and permissions. Deletions and restores sync too. Each Mac counts 30 days from when it moves a credential to its Recycle Bin.
 
@@ -196,13 +198,11 @@ Sync is no substitute for a [backup](#backup). A bad edit syncs too.
 
 ## Upgrade
 
-Ask Key 0.6.0 and later update to 0.8.0 through [in-app updates](#in-app-updates). To update by hand instead, quit Ask Key, download and verify the new DMG as described in [Install](#install), replace `/Applications/Ask Key.app` with the app from the new DMG, then open Ask Key from Applications.
+Ask Key 0.6.0 and later update to 0.9.0 through [in-app updates](#in-app-updates). To update by hand instead, quit Ask Key, download and verify the new DMG as described in [Install](#install), replace `/Applications/Ask Key.app` with the app from the new DMG, then open Ask Key from Applications.
 
-Upgrading from 0.6.0 to 0.8.0 does not migrate the library. Credentials, permissions and settings are kept without a Resume step. Empty groups are dropped once when 0.8.0 first opens the library; groups with credentials are kept.
+Credentials, permissions, settings and paired devices are kept without a Resume step. From 0.7.1 or earlier, empty groups are dropped once; groups with credentials are kept.
 
-Downgrading from 0.8.0 to 0.6.0 keeps the library and settings. 0.6.0 ignores paired devices, so a paired iPhone gets no requests. Remove it in Settings → **Devices** first.
-
-The next release updates the library format even if you never turn on sync. Earlier versions refuse to open an updated library and leave it unchanged.
+0.9.0 updates the library format the first time it opens the library, even if you never turn on sync. 0.8.0 and earlier refuse to open an updated library and leave it unchanged. If you may want to go back, [export a backup](#backup) before you update.
 
 For upgrades from 0.5.0 or earlier, also read the migration and compatibility notes for the intervening versions in [CHANGELOG.md](CHANGELOG.md#060---2026-11-07).
 
