@@ -379,11 +379,19 @@ CI cannot check focus, Touch ID or real clients. Before notarizing, review the r
   rm -rf "$FEED_DIR"
   ```
 
-- After the read-back, compare the website's stable download with the release, then update `version` and `sha256` in the [Homebrew tap](https://github.com/sudoHG/homebrew-tap) and wait for its CI to install the cask:
+- After the read-back, compare the website's files with the release's. Every line prints `OK:`. Then update `version` and `sha256` in the [Homebrew tap](https://github.com/sudoHG/homebrew-tap) and wait for its CI to install the cask:
 
   ```bash
-  curl -fsSL https://askkey.sudohg.com/download/AskKey.dmg | shasum -a 256
-  curl -fsSL https://askkey.sudohg.com/download/AskKey.dmg.sha256
+  VERSION="$(bash scripts/product-version.sh)"
+  FILES_DIR="$(mktemp -d)"
+  gh release download "v$VERSION" --repo sudoHG/AskKey --dir "$FILES_DIR"
+  for FILE in appcast.xml AskKey.dmg AskKey.dmg.sha256 "AskKey-$VERSION.dmg" "AskKey-$VERSION.dmg.sha256"; do
+    URL="https://askkey.sudohg.com/download/$FILE"
+    [ "$FILE" = appcast.xml ] && URL="https://askkey.sudohg.com/appcast.xml"
+    STATUS="$(curl -s -o "$FILES_DIR/served" -w '%{http_code}' "$URL")"
+    [ "$STATUS" = 200 ] && cmp -s "$FILES_DIR/served" "$FILES_DIR/$FILE" && echo "OK: $FILE" || echo "FAILED: $FILE ($STATUS)"
+  done
+  rm -rf "$FILES_DIR"
   ```
 
 - After the read-back, choose **Check for Updates…** on the installed release: it reports that the version is up to date. Choose it once from Settings with the management window in front and once from the menu bar icon's menu with management closed; each time Sparkle's window opens in front of other apps. A real update and the relaunch gate can only be checked from an updater-enabled previous version, so for 0.6.0, the first release with the updater, both stay `NOT_VERIFIED` until the next release.

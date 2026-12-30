@@ -30,6 +30,8 @@ Ask Key takes the secret out of that path. The agent never holds the stored valu
 
 ## Install
 
+Ask Key must stay at exactly `/Applications/Ask Key.app`, under that name, or agents cannot connect.
+
 With [Homebrew](https://brew.sh): `brew install --cask sudohg/tap/askkey`, then go to step 4. To install by hand:
 
 1. Download [AskKey.dmg](https://askkey.sudohg.com/download/AskKey.dmg) and [AskKey.dmg.sha256](https://askkey.sudohg.com/download/AskKey.dmg.sha256). The same files are attached to the [latest release](https://github.com/sudoHG/AskKey/releases/latest).
@@ -40,7 +42,7 @@ With [Homebrew](https://brew.sh): `brew install --cask sudohg/tap/askkey`, then 
    ```
 
    Continue only if the check reports `OK`.
-3. Open the DMG and drag `Ask Key.app` into Applications. It must stay at exactly `/Applications/Ask Key.app`, under that name, or agents cannot connect.
+3. Open the DMG and drag `Ask Key.app` into Applications.
 4. Launch Ask Key and follow the three steps below.
 
 To upgrade or remove it later, see [Upgrade](#upgrade) and [Uninstall](#uninstall).
@@ -216,7 +218,7 @@ For upgrades from 0.5.0 or earlier, also read the migration and compatibility no
 
 Starting with 0.6.0, Ask Key can update itself. On the second launch, Ask Key asks whether to check for updates automatically, once a day. You can change that later with **Check for Updates Automatically** in Settings → General, and check at any time with **Check for Updates…** there, in the menu bar icon's menu or in its right-click menu. Nothing is installed until you confirm it. Installing relaunches Ask Key once no request is waiting or running; after the relaunch, Ask Key is locked again and timed allowances have ended. Connected agents need no setup change: the install path, the helper and the Broker protocol stay the same, and running helpers keep working. Tools added in a new version appear after the agent restarts its MCP server. Only the official copy at `/Applications/Ask Key.app` checks for updates; development and test builds never do. The update windows follow Ask Key's language setting; after you change it, they switch the next time Ask Key opens.
 
-Until you start [iPhone pairing](#approve-from-your-iphone), [Mac sync](#sync-between-macs) or recovery from iCloud, Ask Key connects only to check for and download updates. A check requests `https://askkey.sudohg.com/appcast.xml` through Cloudflare, which passes on the appcast attached to the latest [GitHub Release](https://github.com/sudoHG/AskKey/releases); an update downloads from the same site or from GitHub. Whichever answers sees your IP address. Requests carry the `User-Agent` `Ask Key/<version> Sparkle/<version>` and the standard headers macOS adds, such as your preferred languages; no system profile is sent. The appcast and the update must carry valid signatures from Ask Key's EdDSA key before anything is installed. With automatic checks off, Ask Key makes no update request until you choose **Check for Updates…**. The exact requests are recorded in [ADR 0011](docs/adr/0011-in-app-updates.md).
+Until you start [iPhone pairing](#approve-from-your-iphone), [Mac sync](#sync-between-macs) or recovery from iCloud, Ask Key connects only to check for and download updates. A check requests `https://askkey.sudohg.com/appcast.xml` through Cloudflare, which passes on the appcast attached to the latest [GitHub Release](https://github.com/sudoHG/AskKey/releases); an update downloads from the same site or from GitHub. Both can see your IP address. Requests carry the `User-Agent` `Ask Key/<version> Sparkle/<version>` and the standard headers macOS adds, such as your preferred languages; no system profile is sent. The appcast and the update must carry valid signatures from Ask Key's EdDSA key before anything is installed. With automatic checks off, Ask Key makes no update request until you choose **Check for Updates…**. The exact requests are recorded in [ADR 0011](docs/adr/0011-in-app-updates.md).
 
 Version 0.5.0 and earlier have no updater: watch [GitHub Releases](https://github.com/sudoHG/AskKey/releases) and update as described above.
 
@@ -231,7 +233,7 @@ Remove a client's hooks before deleting Ask Key; a leftover Copilot or Antigravi
 - Antigravity: in `~/.gemini/config/hooks.json`, remove the `askkey-discovery` member if it is still Ask Key's unmodified member, otherwise only Ask Key's handler in it. Remove `askkey` from `mcpServers` in `~/.gemini/config/mcp_config.json`. Edit both files by hand: `agy mcp remove` rewrites the whole file and makes it readable by other users (`0644`).
 - OpenCode: in `~/.config/opencode/opencode.json` or `opencode.jsonc`, remove `askkey` from `mcp.servers`, or from `mcp` if it was written in the older shape (`mcp.askkey`).
 
-Then quit Ask Key and delete `/Applications/Ask Key.app`.
+Then quit Ask Key and delete `/Applications/Ask Key.app`. If you installed it with Homebrew, run `brew uninstall --cask askkey` instead; it keeps your credentials.
 
 You can optionally erase the local credential library as well. **This permanently destroys the credentials on this Mac and cannot be undone.** Export a backup first if you may want them back. To do so, choose **Erase Local Data…** in Settings before you delete the app. If the app is already gone, delete `~/Library/Application Support/AskKey` and use Keychain Access to delete the items whose service starts with `com.sudohg.askkey.vault`, which include the device keys if this Mac has a device identity.
 

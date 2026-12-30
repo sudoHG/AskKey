@@ -5,6 +5,7 @@
 // signed, so nothing on this path is trusted for integrity.
 
 const RELEASES = 'https://github.com/sudoHG/AskKey/releases';
+const HEADERS_TIMEOUT = 10_000; // Milliseconds until GitHub starts to answer.
 const LATEST = new Set(['AskKey.dmg', 'AskKey.dmg.sha256']);
 const VERSIONED = /^AskKey-(\d+\.\d+\.\d+)\.dmg(?:\.sha256)?$/;
 
@@ -29,8 +30,12 @@ export default {
       return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
     }
 
-    // Send none of the visitor's headers to GitHub.
-    const asset = await fetch(source, { method: request.method }).catch(() => null);
+    // Pass on none of the visitor's headers. Cloudflare itself adds their IP
+    // address to requests that leave its network.
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), HEADERS_TIMEOUT);
+    const asset = await fetch(source, { method: request.method, signal: deadline.signal }).catch(() => null);
+    clearTimeout(timer);
     // GitHub may still answer the visitor directly when it does not answer here.
     if (asset?.status !== 200) return Response.redirect(source, 302);
 

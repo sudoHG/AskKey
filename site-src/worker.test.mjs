@@ -44,10 +44,12 @@ test('streams the asset without passing on the visitor\'s headers', async () => 
   assert.equal(response.headers.get('Content-Length'), '3');
   assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="AskKey.dmg"');
   assert.equal(response.headers.get('Set-Cookie'), null);
-  assert.deepEqual(calls, [{ url: `${RELEASES}/latest/download/AskKey.dmg`, init: { method: 'GET' } }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `${RELEASES}/latest/download/AskKey.dmg`);
+  assert.deepEqual(Object.keys(calls[0].init).sort(), ['method', 'signal']);
 });
 
-test('serves the feed as XML that is not kept by caches', async () => {
+test('serves the feed as XML that caches must check again', async () => {
   stubGitHub(() => new Response('<rss/>'));
   const response = await get('/appcast.xml');
   assert.equal(response.headers.get('Content-Type'), 'application/xml; charset=utf-8');
@@ -62,6 +64,22 @@ test('sends the visitor to GitHub when GitHub does not answer the worker', async
     assert.equal(response.status, 302);
     assert.equal(response.headers.get('Location'), `${RELEASES}/download/v0.9.0/AskKey-0.9.0.dmg`);
   }
+});
+
+test('stops waiting for GitHub after ten seconds, but not once it answers', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.fetch = (url, { signal }) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason));
+  });
+  const stalled = get('/appcast.xml');
+  t.mock.timers.tick(10_000);
+  assert.equal((await stalled).status, 302);
+
+  let answered;
+  globalThis.fetch = async (url, { signal }) => { answered = signal; return new Response('dmg'); };
+  assert.equal((await get('/download/AskKey.dmg')).status, 200);
+  t.mock.timers.tick(60_000);
+  assert.equal(answered.aborted, false);
 });
 
 test('refuses other methods and leaves other paths to the static site', async () => {
