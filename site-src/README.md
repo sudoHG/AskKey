@@ -30,7 +30,14 @@ iPhones fetch the association file through Apple's content delivery network, `ht
 
 `site/pair.html` is the page behind the pairing QR code's link, `https://askkey.sudohg.com/pair#…`, for an iPhone without Ask Key or a link opened in a browser. Its fragment carries the Mac's pairing payload: the page removes it from the address bar and the history entry before anything else and never sends it. Unlike the other pages it loads no third-party script, font or analytics, and it is not in the sitemap. Cloudflare Pages serves `pair.html` at `/pair` directly, so the link needs no redirect.
 
-`site/_redirects` carries the update feed: `/appcast.xml` redirects with a temporary (302) redirect to the `appcast.xml` asset of the latest GitHub Release, which every installed copy of Ask Key requests ([ADR 0011](../docs/adr/0011-in-app-updates.md)). Deleting the file or changing its target breaks updates for every installed copy. Because each deploy replaces the whole site, a deploy from a checkout without it removes the redirect. It also carries `/iphone`, the fixed install link on the pairing page: it points at Ask Key for iPhone on the App Store ([#373](https://github.com/sudoHG/AskKey/issues/373)).
+`site/_worker.js` serves the update feed, `/appcast.xml`, and the downloads under `/download/` by streaming the assets of the GitHub Releases ([ADR 0011](../docs/adr/0011-in-app-updates.md#amendment-downloads-through-the-website-537)), and `site/_routes.json` limits it to those paths. Every installed copy of Ask Key requests the feed, and each deploy replaces the whole site, so a deploy without these two files breaks the downloads. Test the worker with `node --test site-src/worker.test.mjs`, and after a deploy check that both answer directly:
+
+```sh
+curl -sI https://askkey.sudohg.com/appcast.xml  # 200, application/xml, no location
+curl -sI https://askkey.sudohg.com/download/AskKey.dmg  # 200, attachment, no location
+```
+
+`site/_redirects` holds the redirects to GitHub that apply if Cloudflare serves the site without the worker. It also carries `/iphone`, the fixed install link on the pairing page: it points at Ask Key for iPhone on the App Store ([#373](https://github.com/sudoHG/AskKey/issues/373)).
 
 ## Search and sharing
 

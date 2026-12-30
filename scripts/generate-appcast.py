@@ -43,6 +43,8 @@ exit(publicKey.isValidSignature(signature, for: archive) ? 0 : 3)
 SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 RELEASES = "https://github.com/sudoHG/AskKey/releases"
+# The website streams the release asset of the same name (site/_worker.js).
+DOWNLOADS = "https://askkey.sudohg.com/download"
 MINIMUM_SYSTEM_VERSION = "14.0.0"
 # Each language section starts with its marker line, English first.
 NOTES_MARKERS = (("<!-- lang: en -->", "en"), ("<!-- lang: zh-Hans -->", "zh-Hans"))
@@ -153,7 +155,7 @@ def feed(version, length, signature, notes, critical, published):
         ET.SubElement(item, "description",
                       {f"{{{SPARKLE}}}format": "markdown", XML_LANG: language}).text = text
     ET.SubElement(item, "enclosure", {
-        "url": f"{RELEASES}/download/v{version}/AskKey-{version}.dmg",
+        "url": f"{DOWNLOADS}/AskKey-{version}.dmg",
         "length": str(length),
         "type": "application/octet-stream",
         f"{{{SPARKLE}}}edSignature": signature,

@@ -58,7 +58,7 @@
 
   <main class="wrap policy">
     <h1>Privacy policy</h1>
-    <p class="updated">Ask Key for iPhone and Ask Key for Mac · Last updated December 28, 2026</p>
+    <p class="updated">Ask Key for iPhone and Ask Key for Mac · Last updated December 30, 2026</p>
     <p class="lede">Ask Key has no servers and no accounts. What the iPhone app handles stays on your own devices and in your own iCloud, end-to-end encrypted between your Mac and your iPhone. None of it reaches the developer.</p>
 
     <h2>What Ask Key for iPhone handles</h2>
@@ -110,7 +110,7 @@
       <li><b>Device services.</b> The Mac first contacts iCloud to check your account when you start pairing an iPhone or adding a Mac, continue with a valid sync link or look up a library with a recovery key. After the check succeeds, the Mac registers for push notifications and checks its iCloud inbox even if you cancel or later remove every device. Erase Local Data in Settings removes the Mac’s device identity and push registration.</li>
       <li><b>Sync between Macs.</b> If you turn on sync, Ask Key encrypts your credentials before saving them in your private iCloud database. This includes Hidden and recycled credentials, files, names, mappings, instructions, notes, groups, expiry dates and permissions. Ask Key also encrypts the member list, each Mac’s summary of saved versions, deletion markers and copies of the library keys. Sync excludes access records, approvals and timed allowances.</li>
       <li><b>What Apple can see.</b> Apple sees record identifiers, types, counts, sizes, format and key versions, creation and change times, and which device saved each record. It can infer how many Macs belong to the library and whether you set a recovery key. Encryption hides the contents, including credential and device names. Anyone with the library’s recovery key and your iCloud data can read the library. Ask Key never stores that key.</li>
-      <li><b>Updates.</b> Until you use device services, the Mac app connects only to check for and download updates. The app requests askkey.sudohg.com/appcast.xml, which Cloudflare redirects to GitHub, and an update you install downloads from GitHub. Both see your IP address, the versions of Ask Key and its updater, and the standard headers macOS adds, including your preferred languages. Cookies they set are stored for Ask Key. No system profile is sent.</li>
+      <li><b>Updates.</b> Until you use device services, the Mac app connects only to check for and download updates. The app requests askkey.sudohg.com/appcast.xml through Cloudflare and downloads an update from the same site or from GitHub. Whichever answers sees your IP address, the versions of Ask Key and its updater, and the standard headers macOS adds, including your preferred languages. Cookies they set are stored for Ask Key. No system profile is sent.</li>
     </ul>
 
     <h2>This website</h2>

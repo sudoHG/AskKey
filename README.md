@@ -14,7 +14,7 @@
 - **Your rules:** everyday keys pass, sensitive ones wait for your approval, and some stay hidden.
 - **Locked down:** a key goes only to the program that needs it; the agent never sees the value.
 
-**[Download for Mac](https://github.com/sudoHG/AskKey/releases/latest/download/AskKey.dmg)** (free, notarized, Apple silicon, macOS 14 or later) · [Website](https://askkey.sudohg.com/)
+**[Download for Mac](https://askkey.sudohg.com/download/AskKey.dmg)** (free, notarized, Apple silicon, macOS 14 or later) · [Website](https://askkey.sudohg.com/)
 
 > **Settings → Export Backup…** saves every credential to one encrypted file that only its recovery key opens. See [Backup](#backup).
 
@@ -30,7 +30,9 @@ Ask Key takes the secret out of that path. The agent never holds the stored valu
 
 ## Install
 
-1. Download [AskKey.dmg](https://github.com/sudoHG/AskKey/releases/latest/download/AskKey.dmg) and [AskKey.dmg.sha256](https://github.com/sudoHG/AskKey/releases/latest/download/AskKey.dmg.sha256) from the latest release.
+With [Homebrew](https://brew.sh): `brew install --cask sudohg/tap/askkey`, then go to step 4. To install by hand:
+
+1. Download [AskKey.dmg](https://askkey.sudohg.com/download/AskKey.dmg) and [AskKey.dmg.sha256](https://askkey.sudohg.com/download/AskKey.dmg.sha256). The same files are attached to the [latest release](https://github.com/sudoHG/AskKey/releases/latest).
 2. In the download directory, verify the checksum before opening the DMG:
 
    ```bash
@@ -214,7 +216,7 @@ For upgrades from 0.5.0 or earlier, also read the migration and compatibility no
 
 Starting with 0.6.0, Ask Key can update itself. On the second launch, Ask Key asks whether to check for updates automatically, once a day. You can change that later with **Check for Updates Automatically** in Settings → General, and check at any time with **Check for Updates…** there, in the menu bar icon's menu or in its right-click menu. Nothing is installed until you confirm it. Installing relaunches Ask Key once no request is waiting or running; after the relaunch, Ask Key is locked again and timed allowances have ended. Connected agents need no setup change: the install path, the helper and the Broker protocol stay the same, and running helpers keep working. Tools added in a new version appear after the agent restarts its MCP server. Only the official copy at `/Applications/Ask Key.app` checks for updates; development and test builds never do. The update windows follow Ask Key's language setting; after you change it, they switch the next time Ask Key opens.
 
-Until you start [iPhone pairing](#approve-from-your-iphone), [Mac sync](#sync-between-macs) or recovery from iCloud, Ask Key connects only to check for and download updates. A check requests `https://askkey.sudohg.com/appcast.xml` through Cloudflare, which redirects to the appcast attached to the latest [GitHub Release](https://github.com/sudoHG/AskKey/releases); an update downloads from GitHub. Both see your IP address. Requests carry the `User-Agent` `Ask Key/<version> Sparkle/<version>` and the standard headers macOS adds, such as your preferred languages; no system profile is sent. The appcast and the update must carry valid signatures from Ask Key's EdDSA key before anything is installed. With automatic checks off, Ask Key makes no update request until you choose **Check for Updates…**. The exact requests are recorded in [ADR 0011](docs/adr/0011-in-app-updates.md).
+Until you start [iPhone pairing](#approve-from-your-iphone), [Mac sync](#sync-between-macs) or recovery from iCloud, Ask Key connects only to check for and download updates. A check requests `https://askkey.sudohg.com/appcast.xml` through Cloudflare, which passes on the appcast attached to the latest [GitHub Release](https://github.com/sudoHG/AskKey/releases); an update downloads from the same site or from GitHub. Whichever answers sees your IP address. Requests carry the `User-Agent` `Ask Key/<version> Sparkle/<version>` and the standard headers macOS adds, such as your preferred languages; no system profile is sent. The appcast and the update must carry valid signatures from Ask Key's EdDSA key before anything is installed. With automatic checks off, Ask Key makes no update request until you choose **Check for Updates…**. The exact requests are recorded in [ADR 0011](docs/adr/0011-in-app-updates.md).
 
 Version 0.5.0 and earlier have no updater: watch [GitHub Releases](https://github.com/sudoHG/AskKey/releases) and update as described above.
 

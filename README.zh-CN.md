@@ -14,7 +14,7 @@
 - **权限你定：** 普通密钥直接放行，敏感密钥由你审批，不想让 AI 碰的可以隐藏。
 - **安全加固：** 密钥只会交给目标程序，AI 看不到明文。
 
-**[下载 macOS 版](https://github.com/sudoHG/AskKey/releases/latest/download/AskKey.dmg)**（免费、经过 Apple 公证，需 Apple 芯片及 macOS 14 或更高版本）· [官网](https://askkey.sudohg.com/zh/) · [English](README.md)
+**[下载 macOS 版](https://askkey.sudohg.com/download/AskKey.dmg)**（免费、经过 Apple 公证，需 Apple 芯片及 macOS 14 或更高版本）· [官网](https://askkey.sudohg.com/zh/) · [English](README.md)
 
 > 在“设置 → 导出备份…”可以把全部凭证存成一个加密文件，只有它的恢复密钥能打开。详见[备份](#备份)。
 
@@ -30,7 +30,9 @@
 
 ## 安装
 
-1. 下载最新版本的 [AskKey.dmg](https://github.com/sudoHG/AskKey/releases/latest/download/AskKey.dmg) 和 [AskKey.dmg.sha256](https://github.com/sudoHG/AskKey/releases/latest/download/AskKey.dmg.sha256)。
+用 [Homebrew](https://brew.sh/zh-cn/) 安装：`brew install --cask sudohg/tap/askkey`，然后从第 4 步继续。手动安装：
+
+1. 下载 [AskKey.dmg](https://askkey.sudohg.com/download/AskKey.dmg) 和 [AskKey.dmg.sha256](https://askkey.sudohg.com/download/AskKey.dmg.sha256)。[最新版本](https://github.com/sudoHG/AskKey/releases/latest)的页面上也有同样的文件。
 2. 在下载目录中校验文件，确认无误后再打开 DMG：
 
    ```bash
@@ -214,7 +216,7 @@ iPhone 上的通知只有在 iPhone 上的请旨取回、解密并验证这是�
 
 从 0.6.0 起，请旨可以自行更新。第二次启动时，请旨会询问是否自动检查更新（每天一次）。之后可以在“设置 → 通用”中用“自动检查更新”更改；也可以随时在那里、菜单栏图标的菜单或它的右键菜单中选择“检查更新…”。你确认之前，不会安装任何更新。安装时，请旨会等到没有待处理或进行中的请求后再重新启动；重启后请旨重新锁定，所有限时允许随之结束。已连接的 Agent 无需重新配置：安装路径、helper 和 Broker 协议都不变，正在运行的 helper 也能继续使用。新版本新增的工具，要等 Agent 重启它的 MCP 服务后才会出现。只有位于 `/Applications/Ask Key.app` 的正式版会检查更新，开发版和测试版不会。更新窗口跟随请旨的语言设置；更改语言后，下次打开请旨时切换。
 
-在你开始[配对 iPhone](#在-iphone-上审批)、[同步 Mac 上的凭证](#在-mac-之间同步)或从 iCloud 恢复凭证库之前，请旨只在检查和下载更新时联网。每次检查会经由 Cloudflare 请求 `https://askkey.sudohg.com/appcast.xml`，再跳转到最新 [GitHub Release](https://github.com/sudoHG/AskKey/releases) 中的 appcast；下载更新也来自 GitHub。两者都能看到你的 IP 地址。请求带有 `User-Agent`（`Ask Key/<版本> Sparkle/<版本>`）和 macOS 自动添加的标准请求头，例如你的首选语言；不会发送系统概况。appcast 和更新包都必须带有请旨 EdDSA 密钥的有效签名，否则不会安装。关闭自动检查后，只有在你选择“检查更新…”时才会发出检查更新的请求。具体请求内容见 [ADR 0011](docs/adr/0011-in-app-updates.md)。
+在你开始[配对 iPhone](#在-iphone-上审批)、[同步 Mac 上的凭证](#在-mac-之间同步)或从 iCloud 恢复凭证库之前，请旨只在检查和下载更新时联网。每次检查会经由 Cloudflare 请求 `https://askkey.sudohg.com/appcast.xml`，由它转发最新 [GitHub Release](https://github.com/sudoHG/AskKey/releases) 中的 appcast；更新从同一网站或 GitHub 下载。响应请求的一方能看到你的 IP 地址。请求带有 `User-Agent`（`Ask Key/<版本> Sparkle/<版本>`）和 macOS 自动添加的标准请求头，例如你的首选语言；不会发送系统概况。appcast 和更新包都必须带有请旨 EdDSA 密钥的有效签名，否则不会安装。关闭自动检查后，只有在你选择“检查更新…”时才会发出检查更新的请求。具体请求内容见 [ADR 0011](docs/adr/0011-in-app-updates.md)。
 
 0.5.0 及更早的版本没有更新功能：请关注 [GitHub Releases](https://github.com/sudoHG/AskKey/releases)，按上面的步骤手动更新。
 
