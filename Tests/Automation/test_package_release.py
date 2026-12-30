@@ -159,7 +159,7 @@ class PackageReleaseTests(unittest.TestCase):
         self.assert_checksum(stable)
         self.assertTrue(self.sign_update_verifies(appcast))
         enclosure = ET.parse(appcast).getroot().find("channel/item/enclosure")
-        self.assertTrue(enclosure.get("url").endswith(f"/v{self.version}/{image.name}"))
+        self.assertEqual(enclosure.get("url"), f"https://askkey.sudohg.com/download/{image.name}")
         self.assertEqual(enclosure.get("length"), str(image.stat().st_size))
         self.assertTrue(self.sign_update_verifies(image, enclosure.get(ENCLOSURE_SIGNATURE)))
 

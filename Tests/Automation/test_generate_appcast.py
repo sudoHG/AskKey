@@ -102,8 +102,8 @@ class GenerateAppcastTests(unittest.TestCase):
         self.assertEqual(descriptions, {"en": ("markdown", ENGLISH_NOTES),
                                         "zh-Hans": ("markdown", CHINESE_NOTES)})
         enclosure = item.find("enclosure")
-        self.assertEqual(enclosure.get("url"), "https://github.com/sudoHG/AskKey/releases/download/"
-                         f"v{VERSION}/AskKey-{VERSION}.dmg")
+        self.assertEqual(enclosure.get("url"), "https://askkey.sudohg.com/download/"
+                         f"AskKey-{VERSION}.dmg")
         self.assertEqual(enclosure.get("length"), str(self.dmg.stat().st_size))
         self.assertTrue(verify(self.dmg, self.key, enclosure.get(SPARKLE + "edSignature")))
         self.assertEqual(list(self.scratch.iterdir()), [])

@@ -1,2 +1,9 @@
+# /appcast.xml and /download/* are answered by _worker.js. These four rules
+# apply only if Cloudflare serves the site without running it. A placeholder
+# can be used only once, so the versioned rule names the release's stable copy,
+# which has the same bytes.
 /appcast.xml https://github.com/sudoHG/AskKey/releases/latest/download/appcast.xml 302
+/download/AskKey.dmg https://github.com/sudoHG/AskKey/releases/latest/download/AskKey.dmg 302
+/download/AskKey.dmg.sha256 https://github.com/sudoHG/AskKey/releases/latest/download/AskKey.dmg.sha256 302
+/download/AskKey-:version.dmg https://github.com/sudoHG/AskKey/releases/download/v:version/AskKey.dmg 302
 /iphone https://apps.apple.com/app/id6834984364 302

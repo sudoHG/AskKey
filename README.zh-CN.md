@@ -14,7 +14,7 @@
 - **权限你定：** 普通密钥直接放行，敏感密钥由你审批，不想让 AI 碰的可以隐藏。
 - **安全加固：** 密钥只会交给目标程序，AI 看不到明文。
 
-**[下载 macOS 版](https://github.com/sudoHG/AskKey/releases/latest/download/AskKey.dmg)**（免费、经过 Apple 公证，需 Apple 芯片及 macOS 14 或更高版本）· [官网](https://askkey.sudohg.com/zh/) · [English](README.md)
+**[下载 macOS 版](https://askkey.sudohg.com/download/AskKey.dmg)**（免费、经过 Apple 公证，需 Apple 芯片及 macOS 14 或更高版本）· [官网](https://askkey.sudohg.com/zh/) · [English](README.md)
 
 > 在“设置 → 导出备份…”可以把全部凭证存成一个加密文件，只有它的恢复密钥能打开。详见[备份](#备份)。
 
@@ -30,7 +30,11 @@
 
 ## 安装
 
-1. 下载最新版本的 [AskKey.dmg](https://github.com/sudoHG/AskKey/releases/latest/download/AskKey.dmg) 和 [AskKey.dmg.sha256](https://github.com/sudoHG/AskKey/releases/latest/download/AskKey.dmg.sha256)。
+应用必须保留原名，并始终位于 `/Applications/Ask Key.app`，否则 Agent 无法连接。
+
+用 [Homebrew](https://brew.sh/zh-cn/) 安装：`brew install --cask sudohg/tap/askkey`，然后从第 4 步继续。手动安装：
+
+1. 下载 [AskKey.dmg](https://askkey.sudohg.com/download/AskKey.dmg) 和 [AskKey.dmg.sha256](https://askkey.sudohg.com/download/AskKey.dmg.sha256)。[最新版本](https://github.com/sudoHG/AskKey/releases/latest)的页面上也有同样的文件。
 2. 在下载目录中校验文件，确认无误后再打开 DMG：
 
    ```bash
@@ -38,7 +42,7 @@
    ```
 
    只有校验结果为 `OK` 时才继续。
-3. 打开 DMG，将 `Ask Key.app` 拖入 Applications（应用程序）。应用必须保留原名，并始终位于 `/Applications/Ask Key.app`，否则 Agent 无法连接。
+3. 打开 DMG，将 `Ask Key.app` 拖入 Applications（应用程序）。
 4. 启动请旨，按下面三步开始使用。
 
 以后升级或卸载，见[升级](#升级)和[卸载](#卸载)。
@@ -214,7 +218,7 @@ iPhone 上的通知只有在 iPhone 上的请旨取回、解密并验证这是�
 
 从 0.6.0 起，请旨可以自行更新。第二次启动时，请旨会询问是否自动检查更新（每天一次）。之后可以在“设置 → 通用”中用“自动检查更新”更改；也可以随时在那里、菜单栏图标的菜单或它的右键菜单中选择“检查更新…”。你确认之前，不会安装任何更新。安装时，请旨会等到没有待处理或进行中的请求后再重新启动；重启后请旨重新锁定，所有限时允许随之结束。已连接的 Agent 无需重新配置：安装路径、helper 和 Broker 协议都不变，正在运行的 helper 也能继续使用。新版本新增的工具，要等 Agent 重启它的 MCP 服务后才会出现。只有位于 `/Applications/Ask Key.app` 的正式版会检查更新，开发版和测试版不会。更新窗口跟随请旨的语言设置；更改语言后，下次打开请旨时切换。
 
-在你开始[配对 iPhone](#在-iphone-上审批)、[同步 Mac 上的凭证](#在-mac-之间同步)或从 iCloud 恢复凭证库之前，请旨只在检查和下载更新时联网。每次检查会经由 Cloudflare 请求 `https://askkey.sudohg.com/appcast.xml`，再跳转到最新 [GitHub Release](https://github.com/sudoHG/AskKey/releases) 中的 appcast；下载更新也来自 GitHub。两者都能看到你的 IP 地址。请求带有 `User-Agent`（`Ask Key/<版本> Sparkle/<版本>`）和 macOS 自动添加的标准请求头，例如你的首选语言；不会发送系统概况。appcast 和更新包都必须带有请旨 EdDSA 密钥的有效签名，否则不会安装。关闭自动检查后，只有在你选择“检查更新…”时才会发出检查更新的请求。具体请求内容见 [ADR 0011](docs/adr/0011-in-app-updates.md)。
+在你开始[配对 iPhone](#在-iphone-上审批)、[同步 Mac 上的凭证](#在-mac-之间同步)或从 iCloud 恢复凭证库之前，请旨只在检查和下载更新时联网。每次检查会经由 Cloudflare 请求 `https://askkey.sudohg.com/appcast.xml`，由它转发最新 [GitHub Release](https://github.com/sudoHG/AskKey/releases) 中的 appcast；更新从同一网站或 GitHub 下载。两者都能看到你的 IP 地址。请求带有 `User-Agent`（`Ask Key/<版本> Sparkle/<版本>`）和 macOS 自动添加的标准请求头，例如你的首选语言；不会发送系统概况。appcast 和更新包都必须带有请旨 EdDSA 密钥的有效签名，否则不会安装。关闭自动检查后，只有在你选择“检查更新…”时才会发出检查更新的请求。具体请求内容见 [ADR 0011](docs/adr/0011-in-app-updates.md)。
 
 0.5.0 及更早的版本没有更新功能：请关注 [GitHub Releases](https://github.com/sudoHG/AskKey/releases)，按上面的步骤手动更新。
 
@@ -229,7 +233,7 @@ iPhone 上的通知只有在 iPhone 上的请旨取回、解密并验证这是�
 - Antigravity：在 `~/.gemini/config/hooks.json` 中，如果 `askkey-discovery` 这一项没被改过，整项移除，否则只移除其中请旨的处理器；再从 `~/.gemini/config/mcp_config.json` 的 `mcpServers` 中移除 `askkey`。请手动编辑这两个文件：`agy mcp remove` 会重写整个文件，并让其他用户也能读取（`0644`）。
 - OpenCode：在 `~/.config/opencode/opencode.json` 或 `opencode.jsonc` 中，从 `mcp.servers` 里移除 `askkey`；如果是旧写法（`mcp.askkey`），就从 `mcp` 里移除。
 
-然后退出请旨，删除 `/Applications/Ask Key.app`。
+然后退出请旨，删除 `/Applications/Ask Key.app`。如果是用 Homebrew 安装的，改为运行 `brew uninstall --cask askkey`，凭证会保留。
 
 你也可以选择一并删除本机凭证库。**这会永久销毁本机保存的全部凭证，无法撤销。** 如果以后可能还需要这些凭证，请先导出备份。如需删除，请在删除应用之前，到“设置”中选择“抹除本地数据…”。如果应用已经删掉，请移除 `~/Library/Application Support/AskKey` 目录，并在“钥匙串访问”中删除服务名以 `com.sudohg.askkey.vault` 开头的项目；如果本机已有设备身份，设备密钥也在其中。
 

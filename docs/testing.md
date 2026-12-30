@@ -363,7 +363,7 @@ CI cannot check focus, Touch ID or real clients. Before notarizing, review the r
 - Clicking the menu-bar item with the management window open behind another app.
 - The sample prompt from Agent access runs as written in a new client session; each supported client that is installed still reports Connected; Claude Code setup still detects its discovery hooks; an SSH request is reminded to look up credentials first.
 - On an iPhone, `https://askkey.sudohg.com/iphone`, the install link on the `/pair` page that the pairing QR code leads to ([#304](https://github.com/sudoHG/AskKey/issues/304)), opens Ask Key for iPhone on the App Store ([#373](https://github.com/sudoHG/AskKey/issues/373)).
-- After notarization, verify both checksum files in the output directory with `shasum -a 256 -c AskKey-<version>.dmg.sha256` and `shasum -a 256 -c AskKey.dmg.sha256` (replace `<version>` with the release version). Upload all five files (`AskKey-<version>.dmg`, `AskKey-<version>.dmg.sha256`, `AskKey.dmg`, `AskKey.dmg.sha256`, and `appcast.xml`) to the draft release. Obtain the maintainer's explicit approval before pushing the tag or publishing the release, as required by [ADR 0006](adr/0006-release-process.md). Publishing the release makes the feed live through the website's redirect to `releases/latest/download/appcast.xml`; no website deploy is needed.
+- After notarization, verify both checksum files in the output directory with `shasum -a 256 -c AskKey-<version>.dmg.sha256` and `shasum -a 256 -c AskKey.dmg.sha256` (replace `<version>` with the release version). Upload all five files (`AskKey-<version>.dmg`, `AskKey-<version>.dmg.sha256`, `AskKey.dmg`, `AskKey.dmg.sha256`, and `appcast.xml`) to the draft release. Obtain the maintainer's explicit approval before pushing the tag or publishing the release, as required by [ADR 0006](adr/0006-release-process.md). Publishing the release makes the feed and the website's downloads live, because the website streams the release assets; no website deploy is needed.
 - Right after publishing, read the feed back. `releases/latest` is the newest published release that is not a pre-release, so a release published without `appcast.xml` makes the feed return 404, and every installed copy silently stops seeing updates until the asset is uploaded. `sign_update --verify` derives the public key from the private key file, so the signature check runs through the Sparkle key credential. Paste the commands into an interactive terminal; each check prints `OK:` or `FAILED:`, and any `FAILED:` line means the feed is not usable:
 
   ```bash
@@ -379,9 +379,24 @@ CI cannot check focus, Touch ID or real clients. Before notarizing, review the r
   rm -rf "$FEED_DIR"
   ```
 
+- After the read-back, compare the website's files with the release's. Every line prints `OK:`. Then update `version` and `sha256` in the [Homebrew tap](https://github.com/sudoHG/homebrew-tap) and wait for its CI to install the cask:
+
+  ```bash
+  VERSION="$(bash scripts/product-version.sh)"
+  FILES_DIR="$(mktemp -d)"
+  gh release download "v$VERSION" --repo sudoHG/AskKey --dir "$FILES_DIR"
+  for FILE in appcast.xml AskKey.dmg AskKey.dmg.sha256 "AskKey-$VERSION.dmg" "AskKey-$VERSION.dmg.sha256"; do
+    URL="https://askkey.sudohg.com/download/$FILE"
+    [ "$FILE" = appcast.xml ] && URL="https://askkey.sudohg.com/appcast.xml"
+    STATUS="$(curl -s -o "$FILES_DIR/served" -w '%{http_code}' "$URL")"
+    [ "$STATUS" = 200 ] && cmp -s "$FILES_DIR/served" "$FILES_DIR/$FILE" && echo "OK: $FILE" || echo "FAILED: $FILE ($STATUS)"
+  done
+  rm -rf "$FILES_DIR"
+  ```
+
 - After the read-back, choose **Check for Updates…** on the installed release: it reports that the version is up to date. Choose it once from Settings with the management window in front and once from the menu bar icon's menu with management closed; each time Sparkle's window opens in front of other apps. A real update and the relaunch gate can only be checked from an updater-enabled previous version, so for 0.6.0, the first release with the updater, both stay `NOT_VERIFIED` until the next release.
 - For the first release after an updater-enabled one, install the previous version at `/Applications/Ask Key.app`, update with **Check for Updates…**, and confirm that the library, keychain access, client configurations and running agents keep working. For the first update to a CloudKit build, also confirm that the updated App launches with its profile and shows Settings → **Devices**. The feed goes live only when the release is published, so run this check right after the read-back; if it fails, pull the update.
-- To pull a bad update, with the maintainer's approval, replace the latest release's `appcast.xml` asset with the previous release's: download it with `gh release download v<previous> --repo sudoHG/AskKey --pattern appcast.xml --dir <temporary directory>`, upload it with `gh release upload v<version> <temporary directory>/appcast.xml --repo sudoHG/AskKey --clobber`, and read the feed back. Sparkle never downgrades, so this only stops the offer to copies that have not installed the update; then ship a higher, fixed version. Serving the feed directly from the website, or from a mirror for mainland China, is a later change with its own issue; from then on, each release also needs a website deploy.
+- To pull a bad update, with the maintainer's approval, replace the latest release's `appcast.xml` asset with the previous release's: download it with `gh release download v<previous> --repo sudoHG/AskKey --pattern appcast.xml --dir <temporary directory>`, upload it with `gh release upload v<version> <temporary directory>/appcast.xml --repo sudoHG/AskKey --clobber`, and read the feed back. Sparkle never downgrades, so this only stops the offer to copies that have not installed the update; then ship a higher, fixed version.
 
 ## Receipt and review
 
