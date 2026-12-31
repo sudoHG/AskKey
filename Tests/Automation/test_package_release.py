@@ -470,7 +470,7 @@ class PackageReleaseTests(unittest.TestCase):
         environment, _ = self.mock_tools()
         failures = ("app-notary", "dmg-notary", "invalid-json", "notary-command",
                     "app-staple", "app-validate", "app-gatekeeper", "app-source",
-                    "dmg-create", "dmg-attach", "dmg-convert", "dmg-sign", "dmg-staple", "dmg-validate", "dmg-gatekeeper")
+                    "dmg-create", "dmg-sign", "dmg-staple", "dmg-validate", "dmg-gatekeeper")
         for failure in failures:
             with self.subTest(failure=failure):
                 environment["PACKAGE_TEST_FAILURE"] = failure

@@ -173,7 +173,7 @@ clean_up() {
     printf 'Error: Cannot detach %s; detach it, then delete %s\n' "$VOLUME" "$WORK_DIR" >&2
     return
   fi
-  rm -rf "$WORK_DIR"
+  rm -rf -x "$WORK_DIR"
 }
 trap clean_up EXIT
 report_notary_ids() {

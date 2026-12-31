@@ -1,6 +1,7 @@
 """Check the Finder window layout that a packaged release image carries."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -97,6 +98,14 @@ class DMGWindowTests(unittest.TestCase):
         volume.mkdir()
         harness.attach_image(harness.output / f"AskKey-{harness.version}-unnotarized.dmg", volume)
         try:
+            # Nothing else: a writable volume can collect logs and trash from the Mac that opened it.
+            self.assertEqual({path.name for path in volume.iterdir()},
+                             {"Ask Key.app", "Applications", ".background", ".DS_Store", ".VolumeIcon.icns"})
+            self.assertEqual([path.name for path in (volume / ".background").iterdir()], ["background.jpg"])
+            subprocess.run(["codesign", "--verify", "--strict", "--deep", str(volume / "Ask Key.app")],
+                           check=True, capture_output=True)
+            information = subprocess.run(["diskutil", "info", "-plist", str(volume)], check=True, capture_output=True)
+            self.assertEqual(plistlib.loads(information.stdout)["VolumeName"], "Ask Key")
             data = (volume / ".DS_Store").read_bytes()
             picture = volume / ".background/background.jpg"
             self.assertEqual(picture.read_bytes(), (ROOT / "assets/dmg/background.jpg").read_bytes())
@@ -121,6 +130,7 @@ class DMGWindowTests(unittest.TestCase):
                      for (name, code), value in records.items() if code == "Iloc"}
         self.assertEqual(positions.pop("Ask Key.app"), (242, 214))
         self.assertEqual(positions.pop("Applications"), (482, 214))
+        self.assertEqual(set(positions), {".background", ".DS_Store", ".VolumeIcon.icns", ".fseventsd"})
         self.assertTrue(all(top > 504 for _, top in positions.values()), positions)
 
         # Finder finds the picture by the volume's name and date and the file's number.
@@ -142,6 +152,20 @@ class DMGWindowTests(unittest.TestCase):
         values = {key.strip(): float(value) for key, value in
                   (line.split(":") for line in output.splitlines() if line.startswith("  "))}
         self.assertEqual(values, {"pixelWidth": 1440, "pixelHeight": 952, "dpiWidth": 144, "dpiHeight": 144})
+
+    def test_a_failed_layout_step_publishes_nothing(self):
+        environment, trace = self.packaging.mock_tools()
+        for failure, message in (("dmg-attach", "Cannot open the DMG to lay out its window"),
+                                 ("dmg-convert", "Cannot compress the DMG")):
+            with self.subTest(failure=failure):
+                trace.unlink(missing_ok=True)
+                environment["PACKAGE_TEST_FAILURE"] = failure
+                result = self.packaging.run_script(environment=environment)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                calls = [json.loads(line) for line in trace.read_text().splitlines()]
+                self.assertEqual([call[1] for call in calls if call[0] == "hdiutil"][-1], failure.removeprefix("dmg-"))
+                self.packaging.assert_no_artifacts()
 
     def test_a_volume_that_stays_attached_is_not_deleted(self):
         environment, _ = self.packaging.mock_tools()
