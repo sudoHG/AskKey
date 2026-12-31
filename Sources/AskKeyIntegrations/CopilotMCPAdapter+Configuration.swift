@@ -95,7 +95,11 @@ extension CopilotMCPAdapter {
         } catch {
             throw CopilotMCPError.unsafeConfiguration
         }
-        guard let document = try? JSONCDocument(file.bytes, syntax: .jsonc),
+        return try Self.isDisabled(in: file.bytes)
+    }
+
+    static func isDisabled(in bytes: Data) throws -> Bool {
+        guard let document = try? JSONCDocument(bytes, syntax: .jsonc),
               case .object = document.root.kind else { throw CopilotMCPError.invalidConfiguration }
         switch document.value(at: ["disabledMcpServers"]) {
         case nil, .null?:

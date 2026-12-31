@@ -2,52 +2,19 @@ import Foundation
 import AskKeyVault
 
 /// The one status a client row shows on the Agent access page.
-enum AgentAccessStatus: Equatable {
-    case notChecked
-    case notFound
-    case notConnected
-    case connected
+enum AgentAccessStatus: CaseIterable, Sendable {
     case needsAttention
+    case connected
+    case notConnected
+    case notFound
 
     var title: String {
         switch self {
-        case .notChecked: return appLocalized("Not checked")
-        case .notFound: return appLocalized("Not found")
-        case .notConnected: return appLocalized("Not connected")
+        case .notFound: return appLocalized("Not on this Mac")
+        case .notConnected: return appLocalized("Ready to connect")
         case .connected: return appLocalized("Connected")
         case .needsAttention: return appLocalized("Needs attention")
         }
-    }
-
-    var role: StatusLabel.Role {
-        switch self {
-        case .notChecked, .notFound, .notConnected: return .neutral
-        case .connected: return .accent
-        case .needsAttention: return .warning
-        }
-    }
-}
-
-/// The three steps of connecting a client.
-enum AgentAccessStep: Int, CaseIterable, Identifiable {
-    case check = 1
-    case confirm
-    case verify
-
-    var id: Int { rawValue }
-
-    var title: String {
-        switch self {
-        case .check: return appLocalized("Check this Mac")
-        case .confirm: return appLocalized("Confirm changes")
-        case .verify: return appLocalized("Verify connection")
-        }
-    }
-
-    enum State: Equatable {
-        case done
-        case current
-        case upcoming
     }
 }
 
@@ -56,8 +23,6 @@ enum AgentAccessStep: Int, CaseIterable, Identifiable {
 struct AgentAccessPresentation: Equatable {
     let client: AgentClient
     let status: AgentAccessStatus
-    /// The step in progress; nil once every step is done.
-    let currentStep: AgentAccessStep?
     let headline: String
     let detail: String
     /// The headline is the credential discovery status of the last check.
@@ -71,7 +36,8 @@ struct AgentAccessPresentation: Equatable {
     /// The client's own notes before confirming a change.
     let notes: [String]
 
-    init(client: AgentClient, session: AgentClientOnboardingSession, hasSampleCredential: Bool = true) {
+    init(client: AgentClient, session: AgentClientOnboardingSession, hasSampleCredential: Bool = true,
+         group: AgentAccessStatus? = nil) {
         self.client = client
         let name = client.rawValue
         let attempt = session.attempt
@@ -89,8 +55,8 @@ struct AgentAccessPresentation: Equatable {
             AgentOnboardingCopy.isDiscoveryReady($0, for: client) ? nil : $0
         }
 
-        status = Self.status(attempt: attempt, failure: failure, result: result, connected: connected)
-        currentStep = Self.currentStep(session: session, connected: connected)
+        status = group ?? session.checkedStatus ?? session.settings?.status
+            ?? Self.status(attempt: attempt, failure: failure, result: result, connected: connected)
         offersIssueLink = attempt.phase == .recoveryRequired || failure == .unsupportedVersion
         offersRecoveryNotes = attempt.phase == .recoveryRequired
         var headlineIsDiscoveryStatus = false
@@ -111,8 +77,10 @@ struct AgentAccessPresentation: Equatable {
             detail = AgentOnboardingCopy.restoreFailedDetail(for: client, files: attempt.recoveryFiles,
                                                              change: attempt.changeStatus)
         case .readyToConfirm:
-            headline = appLocalizedFormat("Confirm the changes to %@", name)
-            detail = session.plan?.scopeSummary ?? ""
+            headline = session.plan?.backsUpSettings == true
+                ? appLocalizedFormat("Ask Key will add itself to %@'s settings and back up the current ones.", name)
+                : appLocalizedFormat("Ask Key will add itself to %@'s settings.", name)
+            detail = ""
         default:
             if failure == .cliMissing {
                 headline = appLocalizedFormat("%@ was not found on this Mac", name)
@@ -122,6 +90,11 @@ struct AgentAccessPresentation: Equatable {
             ) {
                 headline = completion.title
                 detail = completion.detail
+                showsConnectedGuide = true
+            } else if status == .connected && failure == nil && (session.settings?.status == .connected
+                || session.checkedStatus == .connected) {
+                headline = ""
+                detail = ""
                 showsConnectedGuide = true
             } else if let discoveryGap, attempt.phase != .explanation {
                 headline = AgentOnboardingCopy.discoveryStatus(discoveryGap, for: client)
@@ -148,17 +121,12 @@ struct AgentAccessPresentation: Equatable {
         notes = attempt.phase == .readyToConfirm ? AgentOnboardingCopy.confirmationNotes(for: client) : []
     }
 
-    func stepState(_ step: AgentAccessStep) -> AgentAccessStep.State {
-        guard let currentStep else { return .done }
-        if step.rawValue < currentStep.rawValue { return .done }
-        return step == currentStep ? .current : .upcoming
-    }
-
     /// The row's one action. Its title says what pressing it does.
     func actionTitle(expanded: Bool) -> String {
         if expanded { return appLocalized("Collapse") }
         switch status {
-        case .notChecked, .notFound, .notConnected: return appLocalized("Connect…")
+        case .notFound: return appLocalized("Check Again")
+        case .notConnected: return appLocalized("Connect")
         case .connected: return appLocalized("Show details")
         case .needsAttention: return appLocalized("Review")
         }
@@ -176,29 +144,9 @@ struct AgentAccessPresentation: Equatable {
         if let failure {
             return failure == .cliMissing ? .notFound : .needsAttention
         }
-        guard let result else { return .notChecked }
+        guard let result else { return .notConnected }
         if connected { return .connected }
         return result.outcome == .notConfigured ? .notConnected : .needsAttention
-    }
-
-    private static func currentStep(
-        session: AgentClientOnboardingSession,
-        connected: Bool
-    ) -> AgentAccessStep? {
-        let attempt = session.attempt
-        switch attempt.phase {
-        case .completed:
-            return connected && attempt.failure == nil ? nil : .check
-        case .readyToConfirm, .authenticating:
-            return .confirm
-        case .applying, .verifying, .rolledBack, .recoveryRequired:
-            return .verify
-        case .needsAction:
-            if attempt.changeStatus != .notWritten { return .verify }
-            return session.plan == nil ? .check : .confirm
-        case .idle, .explanation, .checking:
-            return .check
-        }
     }
 }
 

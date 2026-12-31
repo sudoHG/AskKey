@@ -9,6 +9,38 @@ import AskKeySystem
 /// then the owned discovery hook, with a synthetic `copilot` and helper in
 /// an isolated home.
 final class AgentOnboardingCopilotTests: AskKeyAppTestCase {
+    func testConnectConfirmsBackupThenANewCoordinatorFindsTheConnection() async throws {
+        let home = try CopilotOnboardingHome()
+        try FileManager.default.createDirectory(at: home.mcp.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data(#"{"mcpServers":{}}"#.utf8).write(to: home.mcp)
+        let operations = AgentOnboardingRuntime.liveOperations(connector: home.connector, authenticate: { .confirmed })
+        let coordinator = AgentOnboardingCoordinator(operations: operations)
+        await coordinator.refreshSettings()?.value
+        XCTAssertEqual(coordinator.group(for: .copilot), .notConnected)
+        await coordinator.activate(.copilot)
+        let pending = coordinator.session(for: .copilot)
+        XCTAssertEqual(pending.attempt.phase, .readyToConfirm)
+        XCTAssertEqual(AgentAccessPresentation(client: .copilot, session: pending).headline, appLocalizedFormat(
+            "Ask Key will add itself to %@'s settings and back up the current ones.", "GitHub Copilot"))
+        await coordinator.confirm(.copilot)
+        XCTAssertEqual(coordinator.expandedClient, .copilot)
+        XCTAssertEqual(coordinator.group(for: .copilot), .connected)
+        XCTAssertEqual(coordinator.session(for: .copilot).attempt.phase, .completed)
+        let relaunched = AgentOnboardingCoordinator(operations: operations)
+        await relaunched.refreshSettings()?.value
+        XCTAssertEqual(relaunched.group(for: .copilot), .connected)
+        XCTAssertNil(relaunched.session(for: .copilot).lastKnownResult)
+        try home.write("source", "workspace")
+        await relaunched.startCheck(.copilot)
+        relaunched.collapse()
+        await relaunched.refreshSettings()?.value
+        XCTAssertEqual(relaunched.group(for: .copilot), .needsAttention)
+        try Data("{}".utf8).write(to: home.settings)
+        await relaunched.refreshSettings()?.value
+        XCTAssertEqual(relaunched.group(for: .copilot), .connected)
+    }
+
     func testCheckApplyAndRecheckConnectMCPThenTheHook() throws {
         let home = try CopilotOnboardingHome()
         XCTAssertEqual(try home.connector.copilotAdapter().backupDirectory,

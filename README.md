@@ -52,7 +52,7 @@ To upgrade or remove it later, see [Upgrade](#upgrade) and [Uninstall](#uninstal
 The welcome page walks you through the same steps.
 
 1. **Store a credential.** Choose **New Credential**, or **Import from File…** to bring in a `.env` file. New credentials default to **Ask every time**.
-2. **Connect your Agent.** Open the **Agent access** page and choose **Connect…** next to your client. See [Supported clients](#supported-clients).
+2. **Connect your Agent.** Open **Agent access**, choose **Connect** next to your client and review the change before confirming. See [Supported clients](#supported-clients).
 3. **Try it once.** Send your Agent the sample prompt from **Agent access**, for example "Use Staging API from Ask Key to run a command that checks its variables are set, without printing their values". Ask Key shows an approval prompt; choose **Allow once**. The Agent sees only the command's output, and the use appears in **Access records**. In your projects, ask for real commands such as `./deploy.sh` the same way.
 
 ## Windows
@@ -107,13 +107,17 @@ Agents can also write: create, modify or delete a credential, set its usage inst
 
 ## Supported clients
 
-![The Agent access page in Ask Key, listing Claude Code, Codex, Cursor, Grok CLI, GitHub Copilot, Antigravity and OpenCode, each with a Connect button](assets/readme/agent-access.png)
+![The Agent access page in Ask Key](assets/readme/agent-access.png)
 
-Claude Code, Codex, Cursor, Grok CLI, GitHub Copilot (Copilot CLI and VS Code), Antigravity and OpenCode. Open the app's **Agent access** page, check a client, then confirm. For each client, setup:
+Ask Key supports Claude Code, Codex, Cursor, Grok CLI, GitHub Copilot (Copilot CLI and VS Code), Antigravity and OpenCode.
+
+**Agent access** reads local settings files to group clients. **Connected** means the expected entry and any required reminder are in place. Open the row and choose **Check Again** to verify the connection. Choose **Review** for a problem, or click a name under **Not on this Mac** to run the full check.
+
+**Connect** starts the check. Once you confirm the change, Ask Key
 
 - adds Ask Key as an MCP server in the user-level configuration, keeping a private backup and your other settings;
 - installs a discovery hook that reminds the agent to look up the catalog before common direct SSH commands; Antigravity instead gets one reminder at the start of each session;
-- verifies the configuration, the bundled helper and the Broker before it reports the client as connected.
+- verifies the configuration, the bundled helper and the Broker.
 
 OpenCode has no reminder before SSH: Ask Key adds only its MCP server there, and Agent access says so. Commands you approve run as children of Ask Key, outside any client sandbox; when a sandbox keeps the helper from reaching Ask Key, use Ask Key's MCP tools if the client starts them outside its sandbox, as described in [Client sandboxes](docs/client-integrations.md#client-sandboxes).
 

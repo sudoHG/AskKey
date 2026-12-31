@@ -127,6 +127,10 @@ export ASKKEY_DERIVED_DATA="$ROOT/.derivedData/e2e-app"
 echo "E2E evidence: $OUTPUT"
 python3 scripts/e2e-gate.py fingerprint > "$OUTPUT/source-fingerprint.txt"
 bash scripts/build-app.sh E2E > "$OUTPUT/app-build.log" 2>&1
+for logo in claude-code codex cursor grok copilot antigravity opencode; do
+  test -s "$ROOT/.build/AskKeyApp.app/Contents/Resources/AskKey_AskKeyAppKit.bundle/Contents/Resources/$logo.png" \
+    || { echo "Missing Agent access logo: $logo" >&2; exit 1; }
+done
 xcodegen generate --spec Tests/UI/project.yml > "$OUTPUT/project-generation.log"
 test_exit=0
 xcodebuild test -project Tests/UI/AskKeyE2E.xcodeproj -scheme AskKeyE2E \

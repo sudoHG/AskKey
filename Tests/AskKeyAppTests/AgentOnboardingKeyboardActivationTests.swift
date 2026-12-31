@@ -30,6 +30,10 @@ final class AgentOnboardingKeyboardActivationTests: AskKeyAppTestCase {
             "onboarding-cancel-",
             "onboarding-confirm-",
             "onboarding-not-now-",
+            "onboarding-copy-prompt-",
+            "onboarding-details-",
+            "onboarding-recovery-",
+            "onboarding-report-",
             "onboarding-review-"
         ] {
             XCTAssertTrue(

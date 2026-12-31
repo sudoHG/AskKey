@@ -142,6 +142,7 @@ final class OnboardingFlowTests: AppLanguageExperienceTestSupport {
                 agentAccessPolicyOperations: AgentAccessPolicyTestState().operations,
                 credentialMutations: .readOnly { ([], [], [], false) }
             )
+            model.onboarding = AgentOnboardingCoordinator()
             let navigation = ManagementNavigation()
             await sidebar(navigation).activateRoute(.agentAccess, in: model)
             XCTAssertEqual(model.settingsEntryState, .management)
@@ -178,6 +179,7 @@ final class OnboardingFlowTests: AppLanguageExperienceTestSupport {
     func testCreateFromAgentAccessStartsInAllCredentials() async throws {
         let model = makeViewModel(preferences: AppPreferences(defaults: defaults), login: LoginItemProbe(),
                                   authenticateDeviceOwner: { _ in .authenticated(.allow) })
+        model.onboarding = AgentOnboardingCoordinator()
         let navigation = ManagementNavigation()
         await sidebar(navigation).activateRoute(.agentAccess, in: model)
         _ = NSApplication.shared
@@ -205,6 +207,7 @@ final class OnboardingFlowTests: AppLanguageExperienceTestSupport {
                 let model = makeViewModel(preferences: preferences, login: LoginItemProbe(),
                                           authenticateDeviceOwner: { _ in .authenticated(.allow) })
                 model.languageMode = language
+                model.onboarding = AgentOnboardingCoordinator()
                 let navigation = ManagementNavigation()
                 let sidebar = sidebar(navigation)
                 func check(_ expected: String) throws {

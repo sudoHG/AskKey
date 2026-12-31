@@ -10,6 +10,7 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 
 ### Changed
 
+- Agent access reads local settings files when it opens and groups clients by connection status, with each product's logo. Connect now starts the check immediately. Open a connected client and choose Check Again to verify the connection.
 - The DMG opens as a laid-out window: Ask Key, an arrow and Applications on the website's desk. The volume is named Ask Key, without the version, and carries the app's icon.
 
 ### Fixed

@@ -95,7 +95,7 @@ final class AgentOnboardingAntigravityRenderTests: AskKeyAppTestCase {
         let presentation = AgentAccessPresentation(client: .antigravity, session: session)
         switch state {
         case .page:
-            XCTAssertEqual(presentation.status, .notChecked)
+            XCTAssertEqual(presentation.status, .notConnected)
         case .notFound:
             XCTAssertEqual(presentation.status, .notFound)
             XCTAssertEqual(presentation.detail, AgentOnboardingCopy.notFoundDetail(for: .antigravity))

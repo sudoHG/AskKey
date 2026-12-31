@@ -176,7 +176,7 @@ package struct AgentClientConnector: Sendable {
         uniqueKeysWithValues: AgentClient.allCases.map { ($0, NSLock()) }
     )
     let home: URL
-    private let installationHome: URL
+    let installationHome: URL
     private let supportDirectoryOverride: URL?
     private let helperURLOverride: URL?
 

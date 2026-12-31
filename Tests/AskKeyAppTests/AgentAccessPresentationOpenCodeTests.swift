@@ -35,11 +35,11 @@ final class AgentAccessPresentationOpenCodeTests: AskKeyAppTestCase {
     }
 
     func testEveryStatusOfTheOpenCodeRow() {
-        let notChecked = AgentAccessPresentation(client: .opencode, session: .idle)
-        XCTAssertEqual(notChecked.status, .notChecked)
-        XCTAssertEqual(notChecked.actionTitle(expanded: false), "Connect…")
-        XCTAssertEqual(notChecked.headline, "Check whether OpenCode is on this Mac")
-        XCTAssertEqual(notChecked.notes, [])
+        let ready = AgentAccessPresentation(client: .opencode, session: .idle)
+        XCTAssertEqual(ready.status, .notConnected)
+        XCTAssertEqual(ready.actionTitle(expanded: false), "Connect")
+        XCTAssertEqual(ready.headline, "Check whether OpenCode is on this Mac")
+        XCTAssertEqual(ready.notes, [])
 
         let notFound = AgentAccessPresentation(
             client: .opencode, session: session(phase: .needsAction, failure: .cliMissing,
@@ -68,7 +68,6 @@ final class AgentAccessPresentationOpenCodeTests: AskKeyAppTestCase {
             client: .opencode, session: session(phase: .completed, result: result(.verifiedConnected, .notOffered))
         )
         XCTAssertEqual(connected.status, .connected)
-        XCTAssertNil(connected.currentStep)
         XCTAssertTrue(connected.showsConnectedGuide)
         XCTAssertFalse(connected.headlineIsDiscoveryStatus)
         XCTAssertEqual(connected.headline, "OpenCode is connected")
@@ -151,9 +150,8 @@ final class AgentAccessPresentationOpenCodeTests: AskKeyAppTestCase {
             preconditionSummary: "Synthetic precondition"
         )
         let presentation = AgentAccessPresentation(client: .opencode, session: pending)
-        XCTAssertEqual(presentation.currentStep, .confirm)
-        XCTAssertEqual(presentation.headline, "Confirm the changes to OpenCode")
-        XCTAssertEqual(presentation.detail, "Synthetic scope")
+        XCTAssertEqual(presentation.headline, "Ask Key will add itself to OpenCode's settings.")
+        XCTAssertEqual(presentation.detail, "")
         // OpenCode has no sandbox to step outside of.
         XCTAssertEqual(presentation.notes, [])
         XCTAssertEqual(AgentOnboardingCopy.confirmationNotes(for: .opencode), [])

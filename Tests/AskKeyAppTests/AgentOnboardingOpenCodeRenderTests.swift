@@ -92,14 +92,15 @@ final class AgentOnboardingOpenCodeRenderTests: AskKeyAppTestCase {
         let presentation = AgentAccessPresentation(client: .opencode, session: session)
         switch state {
         case .page:
-            XCTAssertEqual(presentation.status, .notChecked)
+            XCTAssertEqual(presentation.status, .notConnected)
         case .notFound:
             XCTAssertEqual(presentation.status, .notFound)
             XCTAssertEqual(presentation.detail, AgentOnboardingCopy.notFoundDetail(for: .opencode))
         case .confirm:
             XCTAssertEqual(session.attempt.phase, .readyToConfirm)
             XCTAssertNotNil(session.plan?.openCodeMCPPlan)
-            XCTAssertEqual(presentation.detail, appLocalizedFormat(
+            XCTAssertEqual(presentation.headline, appLocalizedFormat("Ask Key will add itself to %@'s settings.", "OpenCode"))
+            XCTAssertEqual(session.plan?.scopeSummary, appLocalizedFormat(
                 "Create %@ with Ask Key's entry.", (Self.displayedFile.path as NSString).abbreviatingWithTildeInPath))
             XCTAssertEqual(presentation.notes, [])
         case .connected:

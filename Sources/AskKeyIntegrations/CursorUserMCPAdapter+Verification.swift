@@ -34,7 +34,10 @@ extension CursorUserMCPAdapter {
     }
 
     func configuredAskKeyMatches() throws -> Bool {
-        let object = try loadExistingObject()
+        try configuredAskKeyMatches(in: loadExistingObject())
+    }
+
+    func configuredAskKeyMatches(in object: [String: Any]?) -> Bool {
         guard let servers = object?["mcpServers"] as? [String: Any],
               let askkey = servers["askkey"] as? [String: Any],
               askkey["command"] as? String == helperURL.path,

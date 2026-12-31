@@ -49,6 +49,7 @@ struct AgentAccessRenderer {
             credentials: [Self.sampleCredential]
         )
         XCTAssertTrue(model.vault.reloadCredentials())
+        model.vault.onboarding = AgentOnboardingCoordinator()
         guard let report else { return model }
         let coordinator = AgentOnboardingCoordinator(operations: .init(
             check: { _, _ in report },
@@ -65,8 +66,9 @@ struct AgentAccessRenderer {
         return model
     }
 
-    func render(_ model: NoticeLayoutFixtures.Model, as name: String, scrollsToEnd: Bool) throws {
+    func render(_ model: NoticeLayoutFixtures.Model, as name: String, scrollsToEnd: Bool, dark: Bool = false) throws {
         _ = NSApplication.shared
+        model.vault.appearanceMode = dark ? "dark" : "light"
         let navigation = ManagementNavigation()
         navigation.section = .agentAccess
         navigation.route = .agentAccess
@@ -77,7 +79,7 @@ struct AgentAccessRenderer {
         )
         defer { window.close() }
         ManagementWindowConfiguration.apply(to: window)
-        window.appearance = NSAppearance(named: .aqua)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let view = try XCTUnwrap(window.contentView)
         Self.settle(window)
         if scrollsToEnd {

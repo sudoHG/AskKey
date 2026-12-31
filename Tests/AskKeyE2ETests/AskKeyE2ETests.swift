@@ -7,15 +7,14 @@ final class AskKeyE2ETests: E2EBaseCase {
         app.launch()
         click("unlock-management")
         click("sidebar-agent")
-        click("onboarding-review-codex")
         let result = app.descendants(matching: .any)["onboarding-completion-codex"].firstMatch
         XCTAssertFalse(result.exists, "Opening the page must not silently claim a successful check")
-        click("onboarding-check-codex")
+        click("onboarding-review-codex")
         XCTAssertTrue(result.waitForExistence(timeout: 10))
         let completionText = try XCTUnwrap(result.value as? String)
         XCTAssertTrue(completionText.contains("Codex is connected"), completionText)
         XCTAssertTrue(result.isHittable)
-        XCTAssertTrue(app.buttons["onboarding-check-codex"].label.contains("Check again"))
+        XCTAssertTrue(app.buttons["onboarding-check-codex"].label.contains("Check Again"))
     }
 
     func testLaunchAndCheckDisplaysPersistentCompletion() throws {
@@ -23,7 +22,6 @@ final class AskKeyE2ETests: E2EBaseCase {
         click("unlock-management")
         click("sidebar-agent")
         click("onboarding-review-codex")
-        click("onboarding-check-codex")
         let result = app.descendants(matching: .any)["onboarding-completion-codex"].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 10), "Check must visibly complete")
         let completionText = try XCTUnwrap(result.value as? String)
@@ -44,7 +42,6 @@ final class AskKeyE2ETests: E2EBaseCase {
         click("unlock-management")
         click("sidebar-agent")
         click("onboarding-review-codex")
-        click("onboarding-check-codex")
         let failure = app.staticTexts.matching(NSPredicate(
             format: "label CONTAINS %@ OR value CONTAINS %@", "本次验证未通过", "本次验证未通过"
         )).firstMatch
@@ -59,7 +56,6 @@ final class AskKeyE2ETests: E2EBaseCase {
         click("unlock-management")
         click("sidebar-agent")
         click("onboarding-review-codex")
-        click("onboarding-check-codex")
         let discovery = app.staticTexts["onboarding-discovery-codex"]
         XCTAssertTrue(discovery.waitForExistence(timeout: 8))
         let text = (discovery.value as? String) ?? discovery.label
@@ -78,7 +74,6 @@ final class AskKeyE2ETests: E2EBaseCase {
                                      ("copilot", "GitHub Copilot", "会话"), ("antigravity", "Antigravity", "会话"),
                                      ("opencode", "OpenCode", "会话")] {
             clickOnboardingControl("onboarding-review-\(client)")
-            clickOnboardingControl("onboarding-check-\(client)")
             let result = app.descendants(matching: .any)["onboarding-completion-\(client)"].firstMatch
             XCTAssertTrue(result.waitForExistence(timeout: 10), "Missing completion for \(name)")
             let completionText = try XCTUnwrap(result.value as? String)
@@ -102,7 +97,7 @@ final class AskKeyE2ETests: E2EBaseCase {
         XCTAssertTrue(button.waitForExistence(timeout: 8), "Missing control: \(identifier)")
         let page = app.windows["settings"].scrollViews.containing(.button, identifier: identifier).firstMatch
         for _ in 0..<6 where !button.isHittable {
-            page.scroll(byDeltaX: 0, deltaY: -300)
+            page.scroll(byDeltaX: 0, deltaY: button.frame.midY < page.frame.midY ? 300 : -300)
         }
         click(identifier)
     }
@@ -114,15 +109,14 @@ final class AskKeyE2ETests: E2EBaseCase {
         click("sidebar-agent")
 
         for client in ["cursor", "grok", "copilot", "antigravity"] {
-            click("onboarding-review-\(client)")
-            click("onboarding-check-\(client)")
+            clickOnboardingControl("onboarding-review-\(client)")
             let discovery = app.staticTexts["onboarding-discovery-\(client)"].firstMatch
             XCTAssertTrue(discovery.waitForExistence(timeout: 8), "Missing discovery status for \(client)")
             let text = (discovery.value as? String) ?? discovery.label
             XCTAssertTrue(text.contains("尚未安装"), text)
             XCTAssertFalse(app.descendants(matching: .any)["onboarding-completion-\(client)"].exists)
             XCTAssertTrue(app.buttons["onboarding-check-\(client)"].isHittable)
-            click("onboarding-review-\(client)")
+            clickOnboardingControl("onboarding-review-\(client)")
         }
     }
 
@@ -132,7 +126,6 @@ final class AskKeyE2ETests: E2EBaseCase {
         click("unlock-management")
         click("sidebar-agent")
         click("onboarding-review-codex")
-        click("onboarding-check-codex")
         let pidFile = runDirectory.appendingPathComponent("hang.pid")
         let spawned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             FileManager.default.fileExists(atPath: pidFile.path)

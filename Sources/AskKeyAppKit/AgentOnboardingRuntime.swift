@@ -8,12 +8,16 @@ package enum AgentOnboardingRuntime {
         authenticate: @escaping @MainActor @Sendable () async -> AgentAuthenticationOutcome,
         revalidateWriteSession: @escaping @MainActor @Sendable () async -> Bool = { true }
     ) -> AgentOnboardingOperations {
-        boundOperations(
+        var operations = boundOperations(
             runCheck: { try connector.check($0) },
             runApply: { try connector.apply($0, plan: $1) },
             authenticate: authenticate,
             revalidateWriteSession: revalidateWriteSession
         )
+        operations.look = { client in
+            await Task.detached(priority: .userInitiated) { connector.look(client) }.value
+        }
+        return operations
     }
 
     package static func boundOperations(

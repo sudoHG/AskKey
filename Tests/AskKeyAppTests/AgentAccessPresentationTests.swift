@@ -18,14 +18,12 @@ final class AgentAccessPresentationTests: AskKeyAppTestCase {
         super.tearDown()
     }
 
-    func testFirstVisitIsNotCheckedAndOffersToConnect() {
+    func testFirstVisitOffersToConnect() {
         let presentation = AgentAccessPresentation(client: .claudeCode, session: .idle)
 
-        XCTAssertEqual(presentation.status, .notChecked)
-        XCTAssertEqual(presentation.status.role, .neutral)
-        XCTAssertEqual(presentation.actionTitle(expanded: false), "Connect…")
+        XCTAssertEqual(presentation.status, .notConnected)
+        XCTAssertEqual(presentation.actionTitle(expanded: false), "Connect")
         XCTAssertEqual(presentation.actionTitle(expanded: true), "Collapse")
-        XCTAssertEqual(presentation.currentStep, .check)
         XCTAssertEqual(presentation.headline, "Check whether Claude Code is on this Mac")
         XCTAssertFalse(presentation.showsConnectedGuide)
     }
@@ -37,23 +35,17 @@ final class AgentAccessPresentationTests: AskKeyAppTestCase {
         )
 
         XCTAssertEqual(presentation.status, .notFound)
-        XCTAssertEqual(presentation.status.role, .neutral)
         XCTAssertEqual(presentation.headline, "Codex was not found on this Mac")
         XCTAssertTrue(presentation.detail.hasPrefix("Install or open Codex, then check again."))
-        XCTAssertEqual(presentation.stepState(.check), .current)
-        XCTAssertEqual(presentation.stepState(.confirm), .upcoming)
     }
 
-    func testConnectedClientShowsGuideAndEveryStepDone() {
+    func testConnectedClientShowsGuide() {
         let presentation = AgentAccessPresentation(
             client: .claudeCode,
             session: session(phase: .completed, result: verified(.configured))
         )
 
         XCTAssertEqual(presentation.status, .connected)
-        XCTAssertEqual(presentation.status.role, .accent)
-        XCTAssertNil(presentation.currentStep)
-        XCTAssertEqual(AgentAccessStep.allCases.map(presentation.stepState), [.done, .done, .done])
         XCTAssertEqual(presentation.headline, "Claude Code is connected")
         XCTAssertTrue(presentation.showsConnectedGuide)
         XCTAssertEqual(presentation.actionTitle(expanded: false), "Show details")
@@ -101,7 +93,6 @@ final class AgentAccessPresentationTests: AskKeyAppTestCase {
             session: session(phase: .completed, result: verified(.configured))
         )
         XCTAssertEqual(codex.status, .needsAttention)
-        XCTAssertEqual(codex.status.role, .warning)
         XCTAssertTrue(codex.headlineIsDiscoveryStatus)
         XCTAssertEqual(codex.headline, "Before SSH: credential discovery configured")
         XCTAssertEqual(codex.actionTitle(expanded: false), "Review")
@@ -166,7 +157,7 @@ final class AgentAccessPresentationTests: AskKeyAppTestCase {
         XCTAssertFalse(presentation.offersIssueLink)
     }
 
-    func testPlanAwaitingConfirmationIsTheSecondStep() {
+    func testPlanAwaitingConfirmationDescribesTheChange() {
         var pending = session(
             phase: .readyToConfirm,
             result: AgentLastKnownResult(outcome: .notConfigured, checkedAt: .distantPast, targetSummary: "Cursor")
@@ -183,9 +174,8 @@ final class AgentAccessPresentationTests: AskKeyAppTestCase {
         let presentation = AgentAccessPresentation(client: .cursor, session: pending)
 
         XCTAssertEqual(presentation.status, .notConnected)
-        XCTAssertEqual(AgentAccessStep.allCases.map(presentation.stepState), [.done, .current, .upcoming])
-        XCTAssertEqual(presentation.headline, "Confirm the changes to Cursor")
-        XCTAssertEqual(presentation.detail, "Synthetic scope")
+        XCTAssertEqual(presentation.headline, "Ask Key will add itself to Cursor's settings.")
+        XCTAssertEqual(presentation.detail, "")
     }
 
     func testFailedRestoreOffersRecoveryNotesAndIssueLink() {
@@ -194,7 +184,6 @@ final class AgentAccessPresentationTests: AskKeyAppTestCase {
         let presentation = AgentAccessPresentation(client: .grok, session: locked)
 
         XCTAssertEqual(presentation.status, .needsAttention)
-        XCTAssertEqual(presentation.currentStep, .verify)
         XCTAssertTrue(presentation.offersRecoveryNotes)
         XCTAssertTrue(presentation.offersIssueLink)
         XCTAssertEqual(AgentOnboardingCopy.issuesURL.absoluteString, "https://github.com/sudoHG/AskKey/issues")
@@ -247,7 +236,7 @@ final class AgentAccessPresentationTests: AskKeyAppTestCase {
             "SSH 前提醒已开启：Agent 运行 ssh 前，会先被提醒查一下请旨。只是提醒，不会自动授权。" // i18n-literal: Assert the Simplified Chinese catalog value.
         )
         XCTAssertEqual(AgentAccessStatus.connected.title, "已接入") // i18n-literal: Assert the Simplified Chinese catalog value.
-        XCTAssertEqual(AgentAccessStatus.notChecked.title, "未检查") // i18n-literal: Assert the Simplified Chinese catalog value.
+        XCTAssertEqual(AgentAccessStatus.notConnected.title, "可以接入") // i18n-literal: Assert the Simplified Chinese catalog value.
         XCTAssertEqual(AgentAccessStatus.needsAttention.title, "需要处理") // i18n-literal: Assert the Simplified Chinese catalog value.
     }
 

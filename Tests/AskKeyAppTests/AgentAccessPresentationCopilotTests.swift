@@ -31,11 +31,11 @@ final class AgentAccessPresentationCopilotTests: AskKeyAppTestCase {
     }
 
     func testEveryStatusOfTheCopilotRow() {
-        let notChecked = AgentAccessPresentation(client: .copilot, session: .idle)
-        XCTAssertEqual(notChecked.status, .notChecked)
-        XCTAssertEqual(notChecked.actionTitle(expanded: false), "Connect…")
-        XCTAssertEqual(notChecked.headline, "Check whether GitHub Copilot is on this Mac")
-        XCTAssertEqual(notChecked.notes, [])
+        let ready = AgentAccessPresentation(client: .copilot, session: .idle)
+        XCTAssertEqual(ready.status, .notConnected)
+        XCTAssertEqual(ready.actionTitle(expanded: false), "Connect")
+        XCTAssertEqual(ready.headline, "Check whether GitHub Copilot is on this Mac")
+        XCTAssertEqual(ready.notes, [])
 
         let notFound = AgentAccessPresentation(
             client: .copilot, session: session(phase: .needsAction, failure: .cliMissing)
@@ -64,7 +64,6 @@ final class AgentAccessPresentationCopilotTests: AskKeyAppTestCase {
             client: .copilot, session: session(phase: .completed, result: result(.verifiedConnected, .configured))
         )
         XCTAssertEqual(connected.status, .connected)
-        XCTAssertNil(connected.currentStep)
         XCTAssertTrue(connected.showsConnectedGuide)
         XCTAssertEqual(connected.headline, "GitHub Copilot is connected")
         XCTAssertEqual(connected.detail, "Start a new GitHub Copilot session to use it. Try this:")
@@ -105,7 +104,6 @@ final class AgentAccessPresentationCopilotTests: AskKeyAppTestCase {
             session: session(phase: .needsAction, failure: .discoverySetupFailed, result: result(.verifiedConnected, .missing))
         )
         XCTAssertEqual(missing.headline, "Credential discovery is not installed")
-        XCTAssertEqual(missing.currentStep, .check)
     }
 
     func testCopilotFailureCopyIsOneSentenceInBothLanguages() {
@@ -150,8 +148,7 @@ final class AgentAccessPresentationCopilotTests: AskKeyAppTestCase {
             preconditionSummary: "Synthetic precondition"
         )
         let presentation = AgentAccessPresentation(client: .copilot, session: pending)
-        XCTAssertEqual(presentation.currentStep, .confirm)
-        XCTAssertEqual(presentation.headline, "Confirm the changes to GitHub Copilot")
+        XCTAssertEqual(presentation.headline, "Ask Key will add itself to GitHub Copilot's settings.")
         XCTAssertEqual(presentation.notes, ["Commands you approve run outside GitHub Copilot's sandbox."])
         for client in [AgentClient.claudeCode, .codex, .cursor, .grok] {
             XCTAssertEqual(AgentAccessPresentation(client: client, session: pending).notes, [], client.rawValue)
