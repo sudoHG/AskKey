@@ -1,0 +1,57 @@
+<!doctype html>
+<!--
+The picture behind the release disk image's window, from the website's desk and seal.
+The arrow points from "Ask Key.app" to "Applications", where scripts/dmg-window.py puts them.
+To render background.jpg again, from the repository root (720 x 476 points, two pixels a point):
+
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --hide-scrollbars \
+    --allow-file-access-from-files --force-device-scale-factor=2 --window-size=720,476 \
+    --screenshot="$TMPDIR/background.png" "file://$PWD/assets/dmg/background.html"
+  sips -s format jpeg -s formatOptions 88 -s dpiWidth 144 -s dpiHeight 144 \
+    "$TMPDIR/background.png" --out assets/dmg/background.jpg
+-->
+<meta charset="utf-8">
+<style>
+  body { margin: 0; }
+  .desk { position: relative; width: 720px; height: 476px; overflow: hidden;
+    background: url(../../site/assets/hero-desk.jpg) -126.6px 0 / 846.6px 476.5px no-repeat; }
+  svg { position: absolute; inset: 0; mix-blend-mode: multiply; }
+  img { position: absolute; left: 535px; top: 350px; width: 42px; mix-blend-mode: multiply; opacity: .86;
+    transform: rotate(-1.5deg); }
+</style>
+<div class="desk">
+  <svg width="720" height="476" viewBox="0 0 720 476">
+    <defs>
+      <filter id="ink" x="-20%" y="-60%" width="140%" height="220%">
+        <feTurbulence type="fractalNoise" baseFrequency=".55" numOctaves="2" seed="9" result="grain"/>
+        <feDisplacementMap in="SourceGraphic" in2="grain" scale=".9"/>
+      </filter>
+    </defs>
+    <g id="arrow" fill="#cf2a1e" filter="url(#ink)"></g>
+  </svg>
+  <img src="../../site/assets/seal-zhun.webp" alt="">
+</div>
+<script>
+  // A brush line: its outline, sampled along a path, at the width that the brush has there.
+  function stroke(path, width) {
+    const steps = 60, left = [], right = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps, [x, y] = path(t);
+      const [x1, y1] = path(Math.max(0, t - .001)), [x2, y2] = path(Math.min(1, t + .001));
+      const length = Math.hypot(x2 - x1, y2 - y1), half = width(t) / 2;
+      const nx = -(y2 - y1) / length * half, ny = (x2 - x1) / length * half;
+      left.push([x + nx, y + ny]);
+      right.unshift([x - nx, y - ny]);
+    }
+    const points = left.concat(right).map((point) => point.map((value) => value.toFixed(2)).join(","));
+    return `<path d="M${points.join("L")}Z"/>`;
+  }
+  const curve = (a, b, c) => (t) => [0, 1].map((k) => (1 - t) ** 2 * a[k] + 2 * t * (1 - t) * b[k] + t * t * c[k]);
+  const from = 324, to = 402, y = 214, rise = 7, tip = [to + .6, y];
+  // Pressed at the start and thin from the middle on, then the two strokes of the head.
+  document.getElementById("arrow").innerHTML =
+    stroke((t) => [from + (to - from) * t, y - rise * 4 * t * (1 - t)],
+      (t) => (t < .14 ? 1.6 + 3 * Math.sin(t / .14 * Math.PI / 2) : 4.6 - 2.4 * Math.min(1, (t - .14) / .5))) +
+    stroke(curve([to - 11.5, y - 11.5], [to - 4, y - 3.6], tip), (t) => 1.1 + 1.7 * t) +
+    stroke(curve(tip, [to - 7, y + 3.4], [to - 14, y + 7]), (t) => 2.8 - 1.9 * t);
+</script>

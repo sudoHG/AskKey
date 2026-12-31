@@ -4,6 +4,10 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 
 ## [Unreleased]
 
+### Changed
+
+- The DMG opens as a laid-out window: Ask Key, an arrow and Applications on the website's desk. The volume is named Ask Key, without the version, and carries the app's icon.
+
 ## [0.9.0] - 2026-12-28
 
 ### Added
