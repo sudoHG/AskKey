@@ -19,8 +19,13 @@ struct SettingsView: View {
         .onChange(of: navigation.notificationRevision) { _, _ in
             navigation.applyPendingNotification(to: vault)
         }
-        .onChange(of: vault.settingsEntryState) { _, _ in
-            if vault.settingsEntryState != .management { navigation.interaction.reset() }
+        .onChange(of: vault.settingsEntryState) { previous, current in
+            if current != .management { navigation.interaction.reset() }
+            if previous == .management && (current == .onboarding || current == .empty) {
+                navigation.section = .all
+                navigation.route = .library
+                onboardingRoute = nil
+            }
             navigation.applyPendingNotification(to: vault)
         }
         .onChange(of: vault.languageMode) { _, _ in updateWindowTitle() }
@@ -105,7 +110,7 @@ struct SettingsView: View {
         onRestoreFromICloud: (() -> Void)? = nil
     ) -> FirstRunOnboardingView {
         func begin(_ destination: CredentialWorkspaceRoute) {
-            if vault.hasManagementSession || vault.beginOnboardingManagement() {
+            if vault.beginOnboardingManagement() {
                 onboardingRoute.wrappedValue = destination
             }
         }

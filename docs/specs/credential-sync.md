@@ -711,7 +711,7 @@ From the joining Mac's confirmation on, the Add goes on without a sheet. If it n
 | lists | Renamed · Different settings; after the merge: · the sentences of *not synced* | 改名 · 设置不同，合并后： · 同“未同步”各句 |
 | toggle | Use Allow from other Macs, with the note from Devices → Sync. On at first; the choice outlives the sheet and a changed plan, and the permissions listed are those it brings | 采用其他 Mac 上的“允许”，附“设备 → 同步”中的说明 |
 | buttons | Merge · Close | 合并 · 关闭 |
-| auth: merge | merge this Mac's credentials | 合并本机凭证 |
+| auth: merge | merge this Mac's credentials | 合并这台 Mac 的凭证 |
 | settings | the permission, the expiry and the group in the App's words · Recycle Bin · Out of the Recycle Bin | 权限、到期时间和分组用应用已有的说法 · 回收站 · 移出回收站 |
 | changed | Something changed. Review the merge again. | 内容有变化，请重新确认合并。 |
 

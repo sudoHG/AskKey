@@ -178,7 +178,9 @@ final class ManagementWorkspaceNavigationTests: AskKeyAppTestCase {
     private func makeSidebarWindow(_ sidebar: CredentialWorkspaceSidebar) throws -> NSWindow {
         _ = NSApplication.shared
         let size = CGSize(width: 204, height: 620)
-        let hosting = NSHostingView(rootView: sidebar.environment(makeViewModel { nil }))
+        let model = makeViewModel { nil }
+        model.showsLockedWorkbench = true
+        let hosting = NSHostingView(rootView: sidebar.environment(model))
         hosting.frame = CGRect(origin: .zero, size: size)
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size),

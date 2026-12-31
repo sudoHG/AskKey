@@ -8,10 +8,11 @@ import XCTest
 
 @MainActor
 final class OnboardingFlowTests: AppLanguageExperienceTestSupport {
-    private func sidebar(_ navigation: ManagementNavigation) -> CredentialWorkspaceSidebar {
+    private func sidebar(_ navigation: ManagementNavigation, clear: @escaping () -> Void = {}) -> CredentialWorkspaceSidebar {
         @Bindable var navigation = navigation
         return CredentialWorkspaceSidebar(
-            selectedSection: $navigation.section, route: $navigation.route, allowsCredentialChanges: false
+            selectedSection: $navigation.section, route: $navigation.route, allowsCredentialChanges: false,
+            clearCredentialSelection: clear
         )
     }
 
@@ -51,7 +52,7 @@ final class OnboardingFlowTests: AppLanguageExperienceTestSupport {
         }
     }
 
-    func testEmptyLibrarySidebarReturnsToWelcomeFromManagement() async {
+    func testEmptyLibraryStaysInManagementAfterChoosingAGroup() async {
         for completed in [false, true] {
             for section in [CredentialWorkspaceSection.all, .ungrouped, .named("Synthetic")] {
                 let navigation = ManagementNavigation()
@@ -62,8 +63,8 @@ final class OnboardingFlowTests: AppLanguageExperienceTestSupport {
                 let sidebar = sidebar(navigation)
                 await sidebar.activateRoute(.agentAccess, in: model)
                 XCTAssertEqual(model.settingsEntryState, .management)
-                sidebar.selectGroup(section, in: model)
-                XCTAssertEqual(model.settingsEntryState, completed ? .empty : .onboarding)
+                await sidebar.selectGroup(section, in: model)
+                XCTAssertEqual(model.settingsEntryState, .management)
                 XCTAssertTrue(model.hasManagementSession)
                 XCTAssertEqual(navigation.section, section)
                 XCTAssertEqual(navigation.route, .library)
@@ -71,30 +72,165 @@ final class OnboardingFlowTests: AppLanguageExperienceTestSupport {
         }
     }
 
+    func testWelcomeLibrarySelectionAsksOnlyAfterTheFirstSave() async {
+        for section in [CredentialWorkspaceSection.all, .ungrouped, .named("Synthetic")] {
+            for accepted in [false, true] {
+                var count = 0
+                var prompts = 0
+                let model = makeViewModel(
+                    preferences: AppPreferences(defaults: defaults), login: LoginItemProbe(),
+                    storedCredentialCount: { count },
+                    authenticateDeviceOwner: { _ in
+                        prompts += 1
+                        return accepted ? .authenticated(.allow) : .cancelled
+                    }
+                )
+                let navigation = ManagementNavigation()
+                let sidebar = sidebar(navigation)
+                await sidebar.selectGroup(section, in: model)
+                XCTAssertEqual(model.settingsEntryState, .onboarding)
+                XCTAssertEqual(prompts, 0)
+                count = 1
+                model.refreshCredentialSummary()
+                await sidebar.selectGroup(section, in: model)
+                XCTAssertEqual(prompts, 1)
+                XCTAssertEqual(model.settingsEntryState, accepted ? .management : .onboarding)
+                XCTAssertEqual(navigation.section, accepted ? section : .all)
+                XCTAssertEqual(navigation.route, .library)
+            }
+        }
+    }
+
+    func testSidebarKeepsFirstDraftUntilAuthenticationSucceeds() async {
+        var draft: String? = "Synthetic unfinished name"
+        var accepted = false
+        let model = makeViewModel(
+            preferences: AppPreferences(defaults: defaults), login: LoginItemProbe(),
+            authenticateDeviceOwner: { _ in
+                XCTAssertNotNil(draft)
+                return accepted ? .authenticated(.allow) : .cancelled
+            }
+        )
+        XCTAssertTrue(model.beginOnboardingManagement())
+        let sidebar = sidebar(ManagementNavigation()) { draft = nil }
+        await sidebar.activateRoute(.settings, in: model)
+        XCTAssertNotNil(draft)
+        accepted = true
+        await sidebar.activateRoute(.settings, in: model)
+        XCTAssertNil(draft)
+    }
+
+    func testManagementSaveDoesNotNameACredentialOnWelcome() async {
+        let model = makeViewModel(preferences: AppPreferences(defaults: defaults), login: LoginItemProbe(),
+                                  authenticateDeviceOwner: { _ in .authenticated(.allow) })
+        await model.unlockForManagement()
+        model.recordOnboardingSave(name: "Synthetic session name", permission: .hidden)
+        model.endManagementSession()
+        XCTAssertEqual(model.settingsEntryState, .onboarding)
+        XCTAssertNil(model.onboardingSavedCredential)
+    }
+
+    func testIdleExpiryReturnsToANeutralWelcomePage() async throws {
+        for completed in [false, true] {
+            let preferences = AppPreferences(defaults: defaults)
+            preferences.hasCompletedOnboarding = completed
+            let model = VaultViewModel(
+                runtimeFileCleanupFailures: { false }, accessRecords: .empty,
+                unlockVault: {}, beginManagementSession: { _ in },
+                authenticateDeviceOwner: { _ in .authenticated(.allow) },
+                preferences: preferences, loginItem: LoginItemProbe().controller(), managementSessionIdleLimit: 0.2,
+                agentAccessPolicyOperations: AgentAccessPolicyTestState().operations,
+                credentialMutations: .readOnly { ([], [], [], false) }
+            )
+            let navigation = ManagementNavigation()
+            await sidebar(navigation).activateRoute(.agentAccess, in: model)
+            XCTAssertEqual(model.settingsEntryState, .management)
+            _ = NSApplication.shared
+            let window = ManagementWindowConfiguration.makeWindow(
+                rootView: SettingsView(navigation: navigation).environment(model)
+            )
+            defer { window.close() }
+            window.contentView?.layoutSubtreeIfNeeded()
+            navigation.interaction.searchText = "Synthetic search"
+            let backup = BackupExportFlow(vault: model)
+            backup.confirmation = "DEMO"
+            let restore = BackupImportFlow(vault: model)
+            restore.recoveryKey = "Synthetic recovery key"
+            navigation.interaction.exportFlow = backup
+            navigation.interaction.importFlow = restore
+            model.renewManagementSession()
+            for _ in 0..<200 where model.hasManagementSession || navigation.interaction.hasWorkInProgress {
+                try await Task.sleep(for: .milliseconds(10))
+                window.contentView?.layoutSubtreeIfNeeded()
+            }
+            XCTAssertFalse(window.isVisible)
+            XCTAssertEqual(model.settingsEntryState, completed ? .empty : .onboarding)
+            XCTAssertFalse(navigation.interaction.hasWorkInProgress)
+            XCTAssertNil(navigation.interaction.importFlow)
+            XCTAssertNil(navigation.interaction.exportFlow)
+            XCTAssertTrue(restore.recoveryKey.isEmpty)
+            XCTAssertTrue(backup.confirmation.isEmpty)
+            XCTAssertEqual(navigation.section, .all)
+            XCTAssertEqual(navigation.route, .library)
+        }
+    }
+
+    func testCreateFromAgentAccessStartsInAllCredentials() async throws {
+        let model = makeViewModel(preferences: AppPreferences(defaults: defaults), login: LoginItemProbe(),
+                                  authenticateDeviceOwner: { _ in .authenticated(.allow) })
+        let navigation = ManagementNavigation()
+        await sidebar(navigation).activateRoute(.agentAccess, in: model)
+        _ = NSApplication.shared
+        let window = ManagementWindowConfiguration.makeWindow(
+            rootView: SettingsView(navigation: navigation).environment(model)
+        )
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        model.pendingAddSecret = true
+        for _ in 0..<100 where model.pendingAddSecret {
+            try await Task.sleep(for: .milliseconds(10))
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        XCTAssertFalse(window.isVisible)
+        XCTAssertEqual(navigation.route, .templateChooser)
+        XCTAssertEqual(navigation.section, .all)
+    }
+
     func testWelcomeSidebarDestinationsRenderInBothLanguages() async throws {
         for completed in [false, true] {
             let preferences = AppPreferences(defaults: defaults)
             preferences.hasCompletedOnboarding = completed
-            let model = makeViewModel(preferences: preferences, login: LoginItemProbe(),
-                                      authenticateDeviceOwner: { _ in .authenticated(.allow) })
-            let navigation = ManagementNavigation()
-            let sidebar = sidebar(navigation)
             var renders = Set<Data>()
             for language in ["en", "zh-Hans"] {
+                let model = makeViewModel(preferences: preferences, login: LoginItemProbe(),
+                                          authenticateDeviceOwner: { _ in .authenticated(.allow) })
                 model.languageMode = language
-                for route in [.library] + pages.map(\.0) {
-                    if route != .library {
-                        await sidebar.activateRoute(route, in: model)
-                        XCTAssertEqual(model.settingsEntryState, .management)
-                    }
-                    let png = try renderPNG(
-                        SettingsView(navigation: navigation).environment(model),
-                        size: CGSize(width: 1180, height: 720)
-                    )
+                let navigation = ManagementNavigation()
+                let sidebar = sidebar(navigation)
+                func check(_ expected: String) throws {
+                    let view = SyncSettingsRenderTests.host(
+                        SettingsView(navigation: navigation).environment(model).frame(width: 1180, height: 720))
+                    let texts = SyncSettingsRenderTests.accessibilityTexts(in: view)
+                    XCTAssertTrue(texts.contains(expected), "\(language) missing \(expected)")
+                    let png = try SyncSettingsRenderTests.png(RemoteApprovalRenderTests.render(view))
                     XCTAssertGreaterThan(png.count, 8_000)
-                    XCTAssertTrue(renders.insert(png).inserted, "\(language) \(route)")
-                    sidebar.selectGroup(.all, in: model)
+                    XCTAssertTrue(renders.insert(png).inserted, "\(language) \(expected)")
                 }
+                try check("welcome-create-credential")
+                let destinations: [(CredentialWorkspaceRoute, String)] = [
+                    (.settings, "settings-export-backup"),
+                    (.agentAccess, "onboarding-review-\(AgentClient.codex.proofID)"),
+                    (.pendingRequests, appLocalized("No Pending Requests")),
+                    (.accessRecords, appLocalized("No Access Records Yet")),
+                    (.recycleBin, appLocalized("Recycle Bin is empty")),
+                ]
+                for (route, expected) in destinations {
+                    await sidebar.activateRoute(route, in: model)
+                    XCTAssertEqual(model.settingsEntryState, .management)
+                    try check(expected)
+                }
+                await sidebar.selectGroup(.all, in: model)
+                try check("credential-new")
             }
         }
     }

@@ -133,6 +133,7 @@ struct CredentialManagementView: View {
     private func consumePendingCredentialAction() {
         guard vault.pendingAddSecret else { return }
         vault.pendingAddSecret = false
+        if route == .agentAccess { selectedSection = .all }
         route = .templateChooser
     }
 
@@ -163,6 +164,7 @@ struct CredentialManagementView: View {
             pendingRequestsDetail
         case .settings:
             FrozenSettingsPage(
+                interaction: interaction,
                 initialReadAuthenticationConfirmation: previewReadAuthenticationConfirmation,
                 initialEraseConfirmation: previewSettingsErase,
                 initialAccessRecordClearConfirmation: previewAccessRecordClearConfirmation

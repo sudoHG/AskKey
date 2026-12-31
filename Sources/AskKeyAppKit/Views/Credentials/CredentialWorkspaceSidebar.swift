@@ -129,7 +129,7 @@ struct CredentialWorkspaceSidebar: View {
             if section == .recycleBin {
                 Task { await activateRoute(.recycleBin, in: vault) }
             } else {
-                selectGroup(section, in: vault)
+                Task { await selectGroup(section, in: vault) }
             }
         } label: {
             sidebarRow(
@@ -213,39 +213,36 @@ struct CredentialWorkspaceSidebar: View {
         .contentShape(Rectangle())
     }
 
-    func activateRoute(_ destination: CredentialWorkspaceRoute, in vault: VaultViewModel) async {
+    func activateRoute(_ destination: CredentialWorkspaceRoute, group: CredentialWorkspaceSection = .all,
+                       in vault: VaultViewModel) async {
         let entry = vault.settingsEntryState
         let fromWelcome = entry == .onboarding || entry == .empty
         guard !fromWelcome || !vault.isUnlocking else { return }
-        selectRoute(destination)
-        if fromWelcome {
-            await vault.unlockForManagement()
-            if !vault.hasManagementSession && route == destination {
-                selectLibrary(.all)
-            }
-            return
-        }
-        if destination == .accessRecords, vault.hasManagementSession {
-            vault.reloadCredentialAccessRecords()
-        }
-    }
-
-    private func selectRoute(_ destination: CredentialWorkspaceRoute) {
+        if fromWelcome && destination == .library && vault.onboardingCredentialCount == 0 { return }
         route = destination
         switch destination {
+        case .library: selectedSection = group
         case .accessRecords: selectedSection = .accessRecords
         case .agentAccess: selectedSection = .agentAccess
         case .recycleBin: selectedSection = .recycleBin
         default: break
         }
+        if fromWelcome {
+            // Keep the first credential's draft mounted until the owner accepts.
+            await vault.unlockForManagement()
+            guard vault.hasManagementSession else {
+                selectedSection = .all
+                route = .library
+                return
+            }
+        } else if destination == .accessRecords, vault.hasManagementSession {
+            vault.reloadCredentialAccessRecords()
+        }
         clearCredentialSelection()
     }
 
-    func selectGroup(_ section: CredentialWorkspaceSection, in vault: VaultViewModel) {
-        selectLibrary(section)
-        if vault.onboardingCredentialCount == 0 || !vault.hasCompletedOnboarding {
-            vault.showsWelcomeDuringManagement = true
-        }
+    func selectGroup(_ section: CredentialWorkspaceSection, in vault: VaultViewModel) async {
+        await activateRoute(.library, group: section, in: vault)
     }
 
     private func selectLibrary(_ section: CredentialWorkspaceSection) {

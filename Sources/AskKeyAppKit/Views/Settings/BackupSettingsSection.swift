@@ -3,8 +3,7 @@ import SwiftUI
 /// Settings → Backup: Export Backup… and Import Backup… (ADR 0012).
 struct BackupSettingsSection: View {
     @Environment(VaultViewModel.self) private var vault
-    @State private var exportFlow: BackupExportFlow?
-    @State private var importFlow: BackupImportFlow?
+    @Bindable var interaction: ManagementInteractionState
     @State private var isStartingExport = false
     @State private var savedFileName: String?
 
@@ -25,10 +24,10 @@ struct BackupSettingsSection: View {
                     .disabled(isStartingExport)
                     .accessibilityIdentifier("settings-export-backup")
             }
-            .sheet(item: $exportFlow) { flow in
+            .sheet(item: $interaction.exportFlow) { flow in
                 BackupExportSheet(flow: flow) {
                     if let name = flow.savedFileName { savedFileName = name }
-                    exportFlow = nil
+                    interaction.exportFlow = nil
                 }
                 .environment(vault)
             }
@@ -41,11 +40,12 @@ struct BackupSettingsSection: View {
                     .buttonStyle(.secondaryAction)
                     .accessibilityIdentifier("settings-import-backup")
             }
-            .sheet(item: $importFlow) { flow in
-                BackupImportSheet(flow: flow) { importFlow = nil }
+            .sheet(item: $interaction.importFlow) { flow in
+                BackupImportSheet(flow: flow) { interaction.importFlow = nil }
                     .environment(vault)
             }
         }
+        .onDisappear { interaction.closeBackupSheets() }
     }
 
     private func startExport() {
@@ -54,14 +54,17 @@ struct BackupSettingsSection: View {
         savedFileName = nil
         let flow = BackupExportFlow(vault: vault)
         Task {
-            if await flow.start() { exportFlow = flow }
+            if await flow.start() { interaction.exportFlow = flow }
             isStartingExport = false
         }
     }
 
     private func startImport() {
         let flow = BackupImportFlow(vault: vault)
-        if flow.chooseFile() { importFlow = flow }
+        let generation = vault.managementAuthorizationGeneration
+        if flow.chooseFile(), vault.hasManagementSession, generation == vault.managementAuthorizationGeneration {
+            interaction.importFlow = flow
+        }
     }
 }
 

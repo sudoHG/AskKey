@@ -255,7 +255,7 @@ extension AppDelegate {
                                 )
                             }
                             guard ManagementAuthenticationRunner.shared.outcomeBlocking(
-                                presentation: .current(reason: ManagementAuthenticationAction.revealFrozenFile.reasonKey),
+                                presentation: FrozenApprovalMaterial.revealPresentation(for: .text),
                                 cancellation: cancellation
                             ) == .authenticated else { throw BrokerFileWriteError.authenticationFailed }
                             let material = try Vault.shared.revealFrozenCredentialWrite(

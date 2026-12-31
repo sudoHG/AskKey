@@ -368,9 +368,7 @@ extension AppDelegate {
 
     nonisolated private static func authenticateFileReveal() -> Bool {
         return ManagementAuthenticationRunner.shared.authenticateBlocking(
-            presentation: ManagementAuthenticationPresentation.current(
-                reason: "View the frozen file submitted for approval"
-            )
+            presentation: FrozenApprovalMaterial.revealPresentation(for: .file)
         )
     }
 }

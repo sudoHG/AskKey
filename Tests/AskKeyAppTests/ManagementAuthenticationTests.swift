@@ -8,6 +8,16 @@ import XCTest
 
 @MainActor
 final class ManagementAuthenticationTests: AppLanguageExperienceTestSupport {
+    func testWriteRevealReasonMatchesTheMaterial() {
+        for language in ["en", "zh-Hans"] {
+            AppLanguage.current = language
+            let text = FrozenApprovalMaterial.revealPresentation(for: .text)
+            let file = FrozenApprovalMaterial.revealPresentation(for: .file)
+            XCTAssertEqual(text.reason, language == "en" ? "reveal a credential value" : "查看凭证值")
+            XCTAssertEqual(file.reason, language == "en" ? "view the file submitted for approval" : "查看待批准文件的内容")
+        }
+    }
+
     func testCancellingChineseManagementAuthenticationDoesNotShowAnError() async {
         var presentation: ManagementAuthenticationPresentation?
         let login = LoginItemProbe()

@@ -176,17 +176,14 @@ package final class VaultViewModel {
     }
 
     package var showsLockedWorkbench = false
-    var showsWelcomeDuringManagement = false
 
     var settingsEntryState: SettingsEntryState {
         if localEraseReviewMode != nil { return .eraseReview }
         if showsLockedWorkbench { return .locked }
-        if !hasManagementSession || showsWelcomeDuringManagement {
-            if !hasCompletedOnboarding { return .onboarding }
-            if onboardingCredentialCount == 0 { return .empty }
-        }
-        if isLocked || !hasManagementSession { return .locked }
-        return .management
+        if hasManagementSession && !isLocked { return .management }
+        if !hasCompletedOnboarding { return .onboarding }
+        if onboardingCredentialCount == 0 { return .empty }
+        return .locked
     }
 
     var hotkeyShortcutID: String {
@@ -347,7 +344,6 @@ package final class VaultViewModel {
         isUnlocking = true
         defer { isUnlocking = false }
         renewManagementSession()
-        showsWelcomeDuringManagement = false
         if hasManagementSession { return renewSession() }
         guard let authenticator = await confirmDeviceOwner(
             reason: CredentialManagementCopy.manageReason
@@ -384,7 +380,7 @@ package final class VaultViewModel {
     }
 
     func recordOnboardingSave(name: String, permission: CredentialPermission) {
-        guard !hasCompletedOnboarding else { return }
+        guard !hasCompletedOnboarding, !hasManagementSession else { return }
         onboardingSavedCredential = OnboardingSavedCredential(name: name, permission: permission)
     }
 

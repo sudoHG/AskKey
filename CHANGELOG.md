@@ -12,6 +12,8 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 
 - Settings, Agent access, Pending requests, Access records and the Recycle Bin open from the sidebar while no credential is saved. Before, the page stayed on the welcome page.
 - The system authentication prompt reads as one sentence for every action, in English and Simplified Chinese.
+- When management locks by itself, open backup windows close and an empty library returns to the welcome page.
+- A credential created from Agent access shows in the library right after it is saved.
 
 ## [0.9.0] - 2026-12-28
 
