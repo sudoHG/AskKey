@@ -210,11 +210,11 @@ Sync is no substitute for a [backup](#backup). A bad edit syncs too.
 
 ## Upgrade
 
-Ask Key 0.6.0 and later update to 0.9.0 through [in-app updates](#in-app-updates). To update by hand instead, download and verify the new DMG as described in [Install](#install), open it, double-click `Ask Key.app` and choose **Update**.
+Ask Key 0.6.0 and later update to 0.10.0 through [in-app updates](#in-app-updates). To update by hand instead, download and verify the new DMG as described in [Install](#install), open it, double-click `Ask Key.app` and choose **Update**.
 
 Credentials, permissions, settings and paired devices are kept without a Resume step. From 0.7.1 or earlier, empty groups are dropped once; groups with credentials are kept.
 
-0.9.0 updates the library format the first time it opens the library, even if you never turn on sync. 0.8.0 and earlier refuse to open an updated library and leave it unchanged. If you may want to go back, [export a backup](#backup) before you update. 0.6.0 has no backup: quit Ask Key and copy the folder `~/Library/Application Support/AskKey` in Finder instead.
+0.9.0 and later update the library format the first time they open an older library, even if you never turn on sync. 0.8.0 and earlier refuse to open an updated library and leave it unchanged. If you may want to go back, [export a backup](#backup) before you update. 0.6.0 has no backup: quit Ask Key and copy the folder `~/Library/Application Support/AskKey` in Finder instead.
 
 For upgrades from 0.5.0 or earlier, also read the migration and compatibility notes for the intervening versions in [CHANGELOG.md](CHANGELOG.md#060---2026-11-07).
 

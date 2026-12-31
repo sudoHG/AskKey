@@ -4,14 +4,18 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-31
+
 ### Added
 
-- Double-clicking Ask Key in the DMG offers to install or update it in Applications. If the installed copy is the same version or newer, Ask Key opens it directly.
+- **Install by double-clicking.** Opened from the DMG or anywhere else outside Applications, Ask Key offers to install itself there, or to update an older copy, and then opens the installed one. If the installed copy is as new or newer, it opens that one directly. A failed update leaves the installed copy as it was. See [Install](README.md#install).
 
 ### Changed
 
-- Agent access reads local settings files when it opens and groups clients by connection status, with each product's logo. Connect now starts the check immediately. Open a connected client and choose Check Again to verify the connection.
-- The DMG opens as a laid-out window: Ask Key, an arrow and Applications on the website's desk. The volume is named Ask Key, without the version, and carries the app's icon.
+- **Agent access shows where every client stands** as soon as it opens: clients that need attention, connected ones, those that are ready to connect, and those that are not on this Mac. It reads their local settings files and starts nothing. Each client has its product's mark, **Connect** goes straight to the change that you confirm, and **Check Again** in a connected client's details verifies the connection.
+- Agent access accepts settings that a client adds to Ask Key's entry without changing what runs, such as timeouts and tool approval modes, and keeps them. An entry that is turned off, or that changes the program, its environment or its tools, needs attention.
+- The DMG opens as a laid-out window with an arrow from Ask Key to Applications.
+- The website serves the downloads and the update feed, so that neither needs a connection to GitHub.
 
 ### Fixed
 
@@ -19,6 +23,7 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 - The system authentication prompt reads as one sentence for every action, in English and Simplified Chinese.
 - When management locks by itself, open backup windows close and an empty library returns to the welcome page.
 - A credential created from Agent access shows in the library right after it is saved.
+- Agent access no longer offers to set up Cursor or Grok CLI on a Mac without them, and reports a Codex reminder that Codex does not trust yet.
 
 ## [0.9.0] - 2026-12-28
 
