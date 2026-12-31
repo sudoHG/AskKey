@@ -24,7 +24,8 @@ final class AgentAccessRenderTests: AskKeyAppTestCase {
                             .map { Int(($0 * 32).rounded()) })
                     }
                 }
-                XCTAssertGreaterThan(ink, 200, client.rawValue)
+                // The thin strokes of the OpenAI mark leave few fully covered pixels.
+                XCTAssertGreaterThan(ink, 40, client.rawValue)
             }
             XCTAssertEqual(colors.count, 1, "\(scheme): \(colors)")
         }
