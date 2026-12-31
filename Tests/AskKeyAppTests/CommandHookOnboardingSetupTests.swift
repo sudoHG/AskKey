@@ -178,7 +178,7 @@ final class CursorCommandFixture {
             .deletingLastPathComponent()
             .appendingPathComponent("askkey")
         try FileManager.default.createDirectory(
-            at: home,
+            at: mcpURL.deletingLastPathComponent(),
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: NSNumber(value: 0o700)]
         )

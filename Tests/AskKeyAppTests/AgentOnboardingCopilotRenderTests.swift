@@ -93,7 +93,7 @@ final class AgentOnboardingCopilotRenderTests: AskKeyAppTestCase {
         let presentation = AgentAccessPresentation(client: .copilot, session: session)
         switch state {
         case .page:
-            XCTAssertEqual(presentation.status, .notChecked)
+            XCTAssertEqual(presentation.status, .notConnected)
         case .confirm:
             XCTAssertEqual(session.attempt.phase, .readyToConfirm)
             XCTAssertEqual(presentation.notes.count, 1)

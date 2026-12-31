@@ -235,7 +235,7 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
         ]
         for (client, second) in cases {
             let run = await connectedThenRecheckCancelled(client, second: second)
-            XCTAssertEqual(run.failed.status, .needsAttention, client.rawValue)
+            XCTAssertEqual(run.failed.status, .connected, client.rawValue)
             XCTAssertEqual(run.session.lastKnownResult, AgentLastKnownResult(
                 outcome: .verifiedConnected, checkedAt: connectedAt, targetSummary: client.rawValue,
                 discovery: readyDiscovery(client)
@@ -340,8 +340,8 @@ final class AgentOnboardingDefinitiveCheckTests: AskKeyAppTestCase {
         let cancelled: AgentAccessPresentation
     }
 
-    /// The sequence a user can take: Check this Mac (Connected), Check again
-    /// (`second`), then Check again and Cancel check while it runs. The
+    /// The sequence a user can take: Connect (Connected), Check Again
+    /// (`second`), then Check Again and Cancel check while it runs. The
     /// cancelled re-check answers Connected late; the row ignores it.
     private func connectedThenRecheckCancelled(
         _ client: AgentClient,

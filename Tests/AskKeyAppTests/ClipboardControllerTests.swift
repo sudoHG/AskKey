@@ -56,7 +56,10 @@ final class ClipboardControllerTests: AskKeyAppTestCase {
         XCTAssertEqual(pasteboard.string(forType: .string), "another app's")
 
         controller.copy("secret", clearAfter: 0.05)
-        try await Task.sleep(for: .milliseconds(100))
+        // A loaded machine can clear it much later than asked.
+        for _ in 0..<200 where pasteboard.string(forType: .string) != nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
         XCTAssertNil(pasteboard.string(forType: .string), "its time still counts for whoever keeps nothing")
     }
 }

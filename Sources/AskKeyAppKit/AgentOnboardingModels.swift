@@ -134,6 +134,7 @@ package struct AgentOnboardingPlan: Equatable, Sendable {
     var configurationPresent: Bool
     var verifiesOnly: Bool
     var preconditionSummary: String
+    var backsUpSettings = false
     var codexHookPlan: CodexDiscoveryHookPlan? = nil
     var commandHookPlan: CommandDiscoveryHookPlan? = nil
     /// The Antigravity MCP file as the check read it; `connect` writes only over that file.
@@ -185,6 +186,9 @@ struct AgentOnboardingAttempt: Equatable, Sendable {
 }
 
 struct AgentClientOnboardingSession: Equatable, Sendable {
+    var settings: AgentSettingsLook?
+    var checkedStatus: AgentAccessStatus?
+    var pendingSettings: AgentSettingsLook?
     var lastKnownResult: AgentLastKnownResult?
     var attempt: AgentOnboardingAttempt
     var operationID: UUID?
@@ -199,6 +203,7 @@ struct AgentClientOnboardingSession: Equatable, Sendable {
 }
 
 package struct AgentOnboardingOperations: Sendable {
+    var look: (@Sendable (AgentClient) async -> AgentSettingsLook)?
     var check: @Sendable (AgentClient, AgentCheckCancellation) async throws -> AgentCheckReport
     var apply: @Sendable (AgentClient, AgentOnboardingPlan, AgentCheckCancellation) async throws -> AgentApplyReport
     var authenticate: @MainActor @Sendable () async -> AgentAuthenticationOutcome

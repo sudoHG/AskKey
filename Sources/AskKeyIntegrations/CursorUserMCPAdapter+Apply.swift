@@ -25,7 +25,17 @@ extension CursorUserMCPAdapter {
             let existing = snapshot.existed
                 ? (snapshot.bytes.isEmpty ? [:] : try decodeObject(snapshot.bytes))
                 : nil
-            let merged = mergeAskKey(into: existing ?? [:])
+            if let existing, try acceptedEntry(in: existing) {
+                if FileManager.default.fileExists(atPath: backupURL.path) {
+                    // A previous apply may still own a rollback. Reconcile
+                    // its baseline with edits made since that attempt.
+                    _ = try prepareBackup(originalExisted: true, originalPermissions: snapshot.permissions,
+                                          originalBytes: snapshot.bytes, replacementBytes: snapshot.bytes)
+                }
+                try restoreInputSnapshot(snapshot)
+                return try makeDiff(existing: existing, merged: existing)
+            }
+            let merged = try mergeAskKey(into: existing ?? [:])
             let diff = try makeDiff(existing: existing, merged: merged)
             let bytes = try encode(merged)
             let backup = try prepareBackup(

@@ -38,7 +38,7 @@ final class CursorConfigSafetyTests: CursorUserMCPAdapterTests {
               "access_token": "access-secret",
               "clientSecret": "client-secret"
             },
-            "askkey": { "command": "/old/askkey", "args": ["mcp"] }
+            "other": { "command": "/other/server", "args": ["mcp"] }
           },
           "other": { "keep": true }
         }
@@ -62,7 +62,7 @@ final class CursorConfigSafetyTests: CursorUserMCPAdapterTests {
         let json = try harness.userJSON()
         XCTAssertEqual((json["other"] as? [String: Any])?["keep"] as? Bool, true)
         let servers = try XCTUnwrap(json["mcpServers"] as? [String: Any])
-        XCTAssertEqual(Set(servers.keys), ["askkey", "github"])
+        XCTAssertEqual(Set(servers.keys), ["askkey", "github", "other"])
         let github = try XCTUnwrap(servers["github"] as? [String: Any])
         XCTAssertEqual((github["env"] as? [String: Any])?["GITHUB_TOKEN"] as? String, "must-not-appear-in-diff")
         let askkey = try XCTUnwrap(servers["askkey"] as? [String: Any])
@@ -70,6 +70,15 @@ final class CursorConfigSafetyTests: CursorUserMCPAdapterTests {
         XCTAssertEqual(try harness.permissions(harness.userConfigURL), 0o644)
         XCTAssertEqual(try Data(contentsOf: harness.projectConfigURL), Data(#"{ "mcpServers": { "project-only": {} } }"#.utf8))
     }
+    func testExistingForeignEntryCannotBeReplaced() throws {
+        let harness = try makeHarness()
+        let bytes = Data(#"{"mcpServers":{"askkey":{"command":"/old/askkey","args":["mcp"]}}}"#.utf8)
+        try harness.writeUserConfig(bytes, permissions: 0o600)
+        XCTAssertThrowsError(try harness.adapter.preview())
+        XCTAssertThrowsError(try harness.adapter.apply())
+        XCTAssertEqual(try Data(contentsOf: harness.userConfigURL), bytes)
+    }
+
     func testInvalidJSONIsNotOverwritten() throws {
         let harness = try makeHarness()
         let invalid = Data("{ not json\n".utf8)

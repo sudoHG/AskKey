@@ -13,9 +13,10 @@ extension CursorUserMCPAdapter {
         return bytes.isEmpty ? [:] : try decodeObject(bytes)
     }
 
-    func mergeAskKey(into root: [String: Any]) -> [String: Any] {
+    func mergeAskKey(into root: [String: Any]) throws -> [String: Any] {
         var root = root
         var servers = root["mcpServers"] as? [String: Any] ?? [:]
+        if try acceptedEntry(in: root) { return root }
         servers["askkey"] = [
             "command": helperURL.path,
             "args": ["mcp"],
@@ -67,6 +68,7 @@ extension CursorUserMCPAdapter {
     func decodeObject(_ data: Data) throws -> [String: Any] {
         let json: Any
         do {
+            _ = try JSONCDocument(data, syntax: .json)
             json = try JSONSerialization.jsonObject(with: data)
         } catch {
             throw CursorMCPError.invalidJSON

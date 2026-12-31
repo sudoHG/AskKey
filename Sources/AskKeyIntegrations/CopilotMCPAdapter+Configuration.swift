@@ -58,6 +58,10 @@ extension CopilotMCPAdapter {
         let snapshot: ClientConfigFileWriter.Snapshot?
         do { snapshot = try writer.read() } catch { throw Self.mapped(error) }
         guard let snapshot else { return FileState(snapshot: nil, document: nil, entry: .absent) }
+        return try parseFile(snapshot)
+    }
+
+    func parseFile(_ snapshot: ClientConfigFileWriter.Snapshot) throws -> FileState {
         let document: JSONCDocument
         do { document = try JSONCDocument(snapshot.bytes, syntax: .jsonc) } catch {
             throw CopilotMCPError.invalidConfiguration
@@ -73,15 +77,12 @@ extension CopilotMCPAdapter {
         return isOwned(entry) ? .matching : .different
     }
 
-    /// Exactly Ask Key's member. `type` may use either name Copilot documents
-    /// for a local server; any other member, such as `env`, `cwd`, a tool
-    /// filter or `disabled`, makes it someone else's entry.
     func isOwned(_ entry: JSONCValue) -> Bool {
-        guard case .object(let members) = entry, members.count == 4,
-              entry["type"] == .string("local") || entry["type"] == .string("stdio") else { return false }
-        return entry["command"] == .string(helperURL.path)
-            && entry["args"] == .array([.string("mcp")])
-            && entry["tools"] == .array([.string("*")])
+        guard let type = entry["type"], type == .string("local") || type == .string("stdio") else { return false }
+        return entry.matchesServer(.object([
+            ("type", type), ("command", .string(helperURL.path)),
+            ("args", .array([.string("mcp")])), ("tools", .array([.string("*")]))
+        ]))
     }
 
     /// `copilot mcp disable` lists the name in `settings.json`; Copilot does
@@ -95,7 +96,11 @@ extension CopilotMCPAdapter {
         } catch {
             throw CopilotMCPError.unsafeConfiguration
         }
-        guard let document = try? JSONCDocument(file.bytes, syntax: .jsonc),
+        return try Self.isDisabled(in: file.bytes)
+    }
+
+    static func isDisabled(in bytes: Data) throws -> Bool {
+        guard let document = try? JSONCDocument(bytes, syntax: .jsonc),
               case .object = document.root.kind else { throw CopilotMCPError.invalidConfiguration }
         switch document.value(at: ["disabledMcpServers"]) {
         case nil, .null?:

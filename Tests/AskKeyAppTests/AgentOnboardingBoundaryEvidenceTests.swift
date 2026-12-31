@@ -149,7 +149,7 @@ final class AgentOnboardingBoundaryEvidenceTests: AskKeyAppTestCase {
             let url = bin.appendingPathComponent(name)
             let script = name == "codex"
                 ? "#!/bin/sh\necho '0.42.0'\nexit 0\n"
-                : "#!/bin/sh\nexit 0\n"
+                : "#!/bin/sh\necho '--scope user'\nexit 0\n"
             try Data(script.utf8).write(to: url)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
         }

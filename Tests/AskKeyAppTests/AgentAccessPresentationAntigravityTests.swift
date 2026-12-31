@@ -34,11 +34,11 @@ final class AgentAccessPresentationAntigravityTests: AskKeyAppTestCase {
     }
 
     func testEveryStatusOfTheAntigravityRow() {
-        let notChecked = AgentAccessPresentation(client: .antigravity, session: .idle)
-        XCTAssertEqual(notChecked.status, .notChecked)
-        XCTAssertEqual(notChecked.actionTitle(expanded: false), "Connect…")
-        XCTAssertEqual(notChecked.headline, "Check whether Antigravity is on this Mac")
-        XCTAssertEqual(notChecked.notes, [])
+        let ready = AgentAccessPresentation(client: .antigravity, session: .idle)
+        XCTAssertEqual(ready.status, .notConnected)
+        XCTAssertEqual(ready.actionTitle(expanded: false), "Connect")
+        XCTAssertEqual(ready.headline, "Check whether Antigravity is on this Mac")
+        XCTAssertEqual(ready.notes, [])
 
         let notFound = AgentAccessPresentation(
             client: .antigravity, session: session(phase: .needsAction, failure: .cliMissing)
@@ -66,7 +66,6 @@ final class AgentAccessPresentationAntigravityTests: AskKeyAppTestCase {
             client: .antigravity, session: session(phase: .completed, result: result(.verifiedConnected, .configured))
         )
         XCTAssertEqual(connected.status, .connected)
-        XCTAssertNil(connected.currentStep)
         XCTAssertTrue(connected.showsConnectedGuide)
         XCTAssertEqual(connected.headline, "Antigravity is connected")
         XCTAssertEqual(connected.detail, "Start a new Antigravity session to use it. Try this:")
@@ -151,8 +150,7 @@ final class AgentAccessPresentationAntigravityTests: AskKeyAppTestCase {
             preconditionSummary: "Synthetic precondition"
         )
         let presentation = AgentAccessPresentation(client: .antigravity, session: pending)
-        XCTAssertEqual(presentation.currentStep, .confirm)
-        XCTAssertEqual(presentation.headline, "Confirm the changes to Antigravity")
+        XCTAssertEqual(presentation.headline, "Ask Key will add itself to Antigravity's settings.")
         XCTAssertEqual(presentation.notes, ["Commands you approve run outside Antigravity's sandbox."])
         for client in [AgentClient.claudeCode, .codex, .cursor, .grok] {
             XCTAssertEqual(AgentAccessPresentation(client: client, session: pending).notes, [], client.rawValue)

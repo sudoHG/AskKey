@@ -11,6 +11,9 @@ extension GrokCLIAdapter {
         let original = try readOriginal()
         if let text = original.text {
             try validateUserTOML(text)
+            if try Self.acceptedEntry(in: text, helper: helperExecutable.path) {
+                return try verify(before: text)
+            }
         }
         try writeBackup(original)
         let result: GrokCLIConnectResult
@@ -169,12 +172,7 @@ extension GrokCLIAdapter {
     }
 
     private func addWithOfficialCLI() throws {
-        var arguments = ["mcp", "add", "--scope", "user"]
-        for (key, value) in helperEnvironment.sorted(by: { $0.key < $1.key }) {
-            arguments.append(contentsOf: ["-e", "\(key)=\(value)"])
-        }
-        arguments.append(contentsOf: [serverName, "--", helperExecutable.path, "mcp"])
-        let result = try runGrok(arguments)
+        let result = try runGrok(["mcp", "add", "--scope", "user", serverName, "--", helperExecutable.path, "mcp"])
         if result.status != 0 {
             throw GrokCLIAdapterError.verificationFailed("official_add")
         }
@@ -190,7 +188,7 @@ extension GrokCLIAdapter {
             serverName: serverName,
             command: helperExecutable.path,
             args: ["mcp"],
-            env: helperEnvironment
+            env: [:]
         )
         let replacement = Data(next.utf8)
         appliedDigest = Data(SHA256.hash(data: replacement))

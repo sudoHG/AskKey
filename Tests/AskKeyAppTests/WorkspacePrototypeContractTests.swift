@@ -15,6 +15,7 @@ final class WorkspacePrototypeContractTests: WorkspaceVisualContractTestSupport 
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let empty = makePreviewViewModel()
         let populated = makePreviewViewModel()
+        populated.onboarding = AgentOnboardingCoordinator()
         populated.credentials = [
             credential(id: "prod", name: "生产环境 API", group: "发布"),
             credential(id: "ssh", name: "部署服务器", group: nil),

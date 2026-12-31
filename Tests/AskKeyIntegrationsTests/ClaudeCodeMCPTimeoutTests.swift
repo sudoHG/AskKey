@@ -45,8 +45,10 @@ final class ClaudeCodeMCPTimeoutTests: XCTestCase {
         XCTAssertEqual(fixture.mutations, ["add"], file: file, line: line)
         XCTAssertEqual(try fixture.read("state"), state, file: file, line: line)
         let calls = try fixture.read("calls").split(whereSeparator: \.isNewline)
-        XCTAssertEqual(calls.filter { $0 == "mcp get askkey" }.count, 3, file: file, line: line)
-        XCTAssertEqual(calls.last, "mcp get askkey", file: file, line: line)
+        // A conflicting file settles the replacement without probing the other program.
+        let gets = calls.filter { $0 == "mcp get askkey" }
+        XCTAssertEqual(gets.count, state == "different" ? 2 : 3, file: file, line: line)
+        if state != "different" { XCTAssertEqual(calls.last, "mcp get askkey", file: file, line: line) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.home.appendingPathComponent("helper-calls").path))
         let configuration = fixture.home.appendingPathComponent(".claude.json")
         if state == "absent" {

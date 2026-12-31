@@ -6,6 +6,8 @@ import Observation
 final class AgentOnboardingCoordinator {
     private(set) var sessions: [AgentClient: AgentClientOnboardingSession]
     var expandedClient: AgentClient?
+    private var pinnedGroup: AgentAccessStatus?
+    @ObservationIgnored private var refreshID = UUID()
     var operations: AgentOnboardingOperations
     var writeSettledHandler: (() -> Void)?
 
@@ -37,17 +39,22 @@ final class AgentOnboardingCoordinator {
     }
 
     func appear() {
-        // Memory-only: show lastKnownResult already held. No CLI, network, or keychain.
+        refreshSettings()
     }
 
     func disappear() {
+        refreshID = UUID()
         for client in AgentClient.allCases {
             cancelCheck(client)
             cancelAuthentication(client)
         }
+        if let client = expandedClient, !session(for: client).blocksLook { collapse() }
     }
 
     func explain(_ client: AgentClient) {
+        if expandedClient != client {
+            pinnedGroup = group(for: client)
+        }
         expandedClient = client
         var session = session(for: client)
         if session.attempt.phase == .idle {
@@ -60,16 +67,23 @@ final class AgentOnboardingCoordinator {
         if let client = expandedClient {
             cancelCheck(client)
             cancelAuthentication(client)
+            if sessions[client]?.attempt.phase == .readyToConfirm {
+                sessions[client]?.plan = nil
+                sessions[client]?.attempt = .idle
+                refreshSettings()
+            }
+            if let pending = sessions[client]?.pendingSettings {
+                accept(pending, for: client)
+            }
         }
         expandedClient = nil
+        pinnedGroup = nil
     }
 
     func startCheck(_ client: AgentClient) async {
         var session = session(for: client)
         if session.attempt.phase.isInFlight { return }
-        if session.attempt.changeStatus == .restoreFailed {
-            // Ordinary write retry is blocked; a readonly check is still allowed.
-        }
+        if expandedClient != client { explain(client) }
         let operationID = UUID()
         let cancellation = AgentCheckCancellation()
         session.operationID = operationID
@@ -80,14 +94,35 @@ final class AgentOnboardingCoordinator {
         cancellations[client] = cancellation
         expandedClient = client
 
+        let before = await operations.look?(client)
+        guard sessions[client]?.operationID == operationID else { return }
+        let result: Result<AgentCheckReport, Error>
         do {
-            let report = try await operations.check(client, cancellation)
-            guard sessions[client]?.operationID == operationID else { return }
-            applyCheckReport(client, report, cancelled: cancellation.isCancelled)
+            result = .success(try await operations.check(client, cancellation))
         } catch {
-            guard sessions[client]?.operationID == operationID else { return }
+            result = .failure(error)
+        }
+        guard await captureSettings(client, operationID: operationID) else { return }
+        if let before, let after = sessions[client]?.settings, !before.sameFiles(as: after),
+           sessions[client]?.attempt.changeStatus != .restoreFailed {
+            cancellations[client] = nil
+            var fresh = AgentClientOnboardingSession.idle
+            fresh.settings = after
+            sessions[client] = fresh
+            if expandedClient == client { collapse() }
+            refreshSettings(excluding: client)
+            return
+        }
+        switch result {
+        case .success(var report):
+            if let settings = sessions[client]?.settings {
+                report.plan?.backsUpSettings = settings.backsUpSettings
+            }
+            applyCheckReport(client, report, cancelled: cancellation.isCancelled)
+        case .failure(let error):
             applyCheckFailure(client, error, cancelled: cancellation.isCancelled)
         }
+        finishedOperation(client)
     }
 
     func cancelCheck(_ client: AgentClient) {
@@ -170,9 +205,7 @@ final class AgentOnboardingCoordinator {
 
         switch auth {
         case .cancelled:
-            session.attempt.phase = .readyToConfirm
-            session.attempt.failure = nil
-            sessions[client] = session
+            dismissAuthentication(client)
             notifyWriteSettledIfNeeded()
             return
         case .failed:
@@ -205,25 +238,37 @@ final class AgentOnboardingCoordinator {
         sessions[client] = session
         do {
             let report = try await operations.apply(client, plan, AgentCheckCancellation())
-            guard sessions[client]?.operationID == operationID else {
+            guard await captureSettings(client, operationID: operationID) else {
                 notifyWriteSettledIfNeeded()
                 return
             }
             applyApplyReport(client, report)
         } catch {
-            guard sessions[client]?.operationID == operationID else {
+            guard await captureSettings(client, operationID: operationID) else {
                 notifyWriteSettledIfNeeded()
                 return
             }
             applyApplyFailure(client, error)
         }
+        finishedOperation(client)
         notifyWriteSettledIfNeeded()
     }
 
     func cancelAuthentication(_ client: AgentClient) {
         let session = session(for: client)
         guard session.attempt.phase == .authenticating else { return }
-        abandonOperation(for: client, returningTo: .readyToConfirm)
+        abandonOperation(for: client)
+        dismissAuthentication(client)
+    }
+
+    private func dismissAuthentication(_ client: AgentClient) {
+        sessions[client]?.attempt = .idle
+        sessions[client]?.plan = nil
+        if expandedClient == client {
+            expandedClient = nil
+            pinnedGroup = nil
+        }
+        refreshSettings()
     }
 
     func adoptRecovery(
@@ -413,5 +458,131 @@ final class AgentOnboardingCoordinator {
                 targetSummary: session(for: client).lastKnownResult?.targetSummary ?? ""
             )
         )
+    }
+}
+
+extension AgentOnboardingCoordinator {
+    func group(for client: AgentClient) -> AgentAccessStatus? {
+        let session = session(for: client)
+        if session.attempt.changeStatus == .restoreFailed { return .needsAttention }
+        if expandedClient == client, let pinnedGroup { return pinnedGroup }
+        if let status = session.checkedStatus ?? session.settings?.status { return status }
+        if operations.look != nil && session.attempt.phase == .idle { return nil }
+        return AgentAccessPresentation(client: client, session: session).status
+    }
+
+    func clients(in group: AgentAccessStatus) -> [AgentClient] {
+        AgentClient.allCases.filter { self.group(for: $0) == group }
+    }
+
+    func activate(_ client: AgentClient) async {
+        if expandedClient == client {
+            collapse()
+            return
+        }
+        collapse()
+        let status = group(for: client)
+        let attempt = session(for: client).attempt
+        if status == .connected || attempt.changeStatus == .restoreFailed
+            || (status == .needsAttention && attempt.failure != nil) {
+            explain(client)
+        } else {
+            await startCheck(client)
+        }
+    }
+
+    /// Bind the result to files observed at completion, before the next
+    /// activation can mistake a later edit for the checked configuration.
+    private func captureSettings(_ client: AgentClient, operationID: UUID) async -> Bool {
+        guard sessions[client]?.operationID == operationID else { return false }
+        guard let look = operations.look else { return true }
+        let settings = await look(client)
+        guard sessions[client]?.operationID == operationID else { return false }
+        if let old = sessions[client]?.settings, !old.sameFiles(as: settings) {
+            sessions[client]?.checkedStatus = nil
+            sessions[client]?.lastKnownResult = nil
+            if sessions[client]?.attempt.changeStatus != .restoreFailed {
+                sessions[client]?.attempt.changeStatus = .notWritten
+                sessions[client]?.plan = nil
+            }
+        }
+        sessions[client]?.settings = settings
+        sessions[client]?.pendingSettings = nil
+        return true
+    }
+
+    private func finishedOperation(_ client: AgentClient) {
+        var session = session(for: client)
+        let attempt = session.attempt
+        let connected = session.lastKnownResult.map { AgentOnboardingCopy.isConnected(client, result: $0) } == true
+        // A write can time out after the entry reached disk. Only a full
+        // check can establish that this setup succeeded.
+        let unverifiedWrite = attempt.changeStatus == .writtenUnverified || attempt.changeStatus == .uncertain
+        if unverifiedWrite || attempt.changeStatus == .restoreFailed || attempt.failure?.isDefinitiveCheckResult == true
+            || (attempt.failure != nil && session.lastKnownResult?.discovery?.isObservedGap == true)
+            || (attempt.phase == .completed && !connected)
+            || (attempt.changeStatus == .verifiedAndKept && !connected) {
+            session.checkedStatus = .needsAttention
+        } else if attempt.phase == .completed && connected {
+            session.checkedStatus = .connected
+        } else if attempt.phase == .readyToConfirm {
+            session.checkedStatus = session.plan?.configurationPresent == true ? .needsAttention : nil
+        }
+        if session.settings?.complete == false { session.checkedStatus = nil }
+        if expandedClient == client {
+            if let status = session.checkedStatus {
+                pinnedGroup = status
+            } else if attempt.phase == .readyToConfirm {
+                pinnedGroup = .notConnected
+            } else if let settings = session.settings {
+                pinnedGroup = settings.status
+            }
+        }
+        sessions[client] = session
+        refreshSettings(excluding: client)
+    }
+
+    private func accept(_ settings: AgentSettingsLook, for client: AgentClient) {
+        var session = session(for: client)
+        if let old = session.settings, !old.sameFiles(as: settings) {
+            session = .idle
+        }
+        session.pendingSettings = nil
+        session.settings = settings
+        if sessions[client] != session { sessions[client] = session }
+    }
+
+    /// Publish each finished read without waiting for the slowest file. A
+    /// later refresh supersedes all outstanding reads, even on re-entry.
+    @discardableResult
+    func refreshSettings(excluding completed: AgentClient? = nil) -> Task<Void, Never>? {
+        guard let look = operations.look else { return nil }
+        let id = UUID()
+        refreshID = id
+        let eligible = AgentClient.allCases.filter { $0 != completed && !session(for: $0).blocksLook }
+        return Task {
+            await withTaskGroup(of: (AgentClient, AgentSettingsLook).self) { group in
+                for client in eligible {
+                    group.addTask { (client, await look(client)) }
+                }
+                for await (client, settings) in group {
+                    guard id == refreshID else { group.cancelAll(); return }
+                    let session = session(for: client)
+                    guard !session.blocksLook else { continue }
+                    if expandedClient == client && session.settings != nil {
+                        let pending = settings == session.settings ? nil : settings
+                        if pending != session.pendingSettings { sessions[client]?.pendingSettings = pending }
+                    } else {
+                        accept(settings, for: client)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private extension AgentClientOnboardingSession {
+    var blocksLook: Bool {
+        attempt.phase.isInFlight || attempt.changeStatus == .restoreFailed || attempt.phase == .readyToConfirm
     }
 }

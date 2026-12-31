@@ -50,13 +50,17 @@ final class AgentOnboardingAuthenticationCancelTests: AskKeyAppTestCase {
             default: coordinator.abandonOperation(for: .codex, returningTo: .readyToConfirm)
             }
             await fulfillment(of: [cancelled], timeout: 2)
+            if action != "abandon" {
+                XCTAssertNil(coordinator.session(for: .codex).plan)
+                XCTAssertNil(coordinator.expandedClient)
+            }
             await coordinator.confirm(.codex)
-            XCTAssertEqual(calls, 2, "cancellation releases the authentication slot before a late callback")
+            XCTAssertEqual(calls, action == "abandon" ? 2 : 1)
             continuation?.resume(returning: .confirmed)
             await pending.value
             XCTAssertEqual(applies, 0)
             XCTAssertFalse(coordinator.hasInFlightWrite)
-            XCTAssertEqual(coordinator.session(for: .codex).attempt.phase, .readyToConfirm)
+            XCTAssertEqual(coordinator.session(for: .codex).attempt.phase, .idle)
         }
     }
 }

@@ -9,7 +9,9 @@ import Foundation
 /// `//` and `/* */` comments and trailing commas in objects and arrays. Both
 /// reject duplicate keys, invalid UTF-8, unpaired surrogate escapes and
 /// nesting deeper than `maximumDepth`. A leading UTF-8 byte order mark is
-/// accepted and kept.
+/// accepted and kept. A file that Ask Key only reads can allow unpaired
+/// surrogate escapes, which programs write when they cut a string in the
+/// middle of an emoji; each reads as U+FFFD.
 struct JSONCDocument {
     enum Syntax: Sendable { case json, jsonc }
 
@@ -32,9 +34,10 @@ struct JSONCDocument {
     let syntax: Syntax
     let root: Node
 
-    init(_ bytes: Data, syntax: Syntax) throws {
+    init(_ bytes: Data, syntax: Syntax, allowsUnpairedSurrogates: Bool = false) throws {
         guard String(data: bytes, encoding: .utf8) != nil else { throw Failure.invalid }
-        var parser = Parser(bytes: Array(bytes), allowsJSONC: syntax == .jsonc)
+        var parser = Parser(bytes: Array(bytes), allowsJSONC: syntax == .jsonc,
+                            allowsUnpairedSurrogates: allowsUnpairedSurrogates)
         self.bytes = bytes
         self.syntax = syntax
         self.root = try parser.document()
@@ -101,12 +104,14 @@ extension JSONCDocument {
 private struct Parser {
     let bytes: [UInt8]
     let allowsJSONC: Bool
+    let allowsUnpairedSurrogates: Bool
     var index = 0
     var depth = 0
 
-    init(bytes: [UInt8], allowsJSONC: Bool) {
+    init(bytes: [UInt8], allowsJSONC: Bool, allowsUnpairedSurrogates: Bool) {
         self.bytes = bytes
         self.allowsJSONC = allowsJSONC
+        self.allowsUnpairedSurrogates = allowsUnpairedSurrogates
     }
 
     typealias Failure = JSONCDocument.Failure
@@ -310,17 +315,26 @@ private struct Parser {
     private mutating func unicodeEscape() throws -> [UInt8] {
         var code = try hexQuad()
         if (0xD800...0xDBFF).contains(code) {
+            let next = index
             guard bytes.count - index >= 2, bytes[index] == UInt8(ascii: "\\"),
-                  bytes[index + 1] == UInt8(ascii: "u") else { throw Failure.invalid }
+                  bytes[index + 1] == UInt8(ascii: "u") else { return try unpairedSurrogate() }
             index += 2
             let low = try hexQuad()
-            guard (0xDC00...0xDFFF).contains(low) else { throw Failure.invalid }
+            guard (0xDC00...0xDFFF).contains(low) else {
+                index = next
+                return try unpairedSurrogate()
+            }
             code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
         } else if (0xDC00...0xDFFF).contains(code) {
-            throw Failure.invalid
+            return try unpairedSurrogate()
         }
         guard let scalar = Unicode.Scalar(code) else { throw Failure.invalid }
         return Array(String(Character(scalar)).utf8)
+    }
+
+    private func unpairedSurrogate() throws -> [UInt8] {
+        guard allowsUnpairedSurrogates else { throw Failure.invalid }
+        return Array("\u{FFFD}".utf8)
     }
 
     private mutating func hexQuad() throws -> UInt32 {

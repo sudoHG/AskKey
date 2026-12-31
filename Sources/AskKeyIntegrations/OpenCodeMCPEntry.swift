@@ -3,13 +3,6 @@ import Foundation
 /// Ask Key's entry in OpenCode's global configuration, read and edited as
 /// JSONC (ADR 0016). Ask Key writes the V2 shape `mcp.servers.askkey`; a V1
 /// `mcp.askkey` that the user wrote is inspected and removed the same way.
-///
-/// The entry is Ask Key's only when the whole member is
-/// `{"type": "local", "command": ["<helper>", "mcp"]}`. The defaults
-/// `"enabled": true` and `"disabled": false` are accepted in either shape, as
-/// OpenCode accepts both keys in both. `"enabled": false` or
-/// `"disabled": true` disable it; anything else (`environment`, `cwd`,
-/// `timeout`, another command) makes it someone else's entry.
 struct OpenCodeMCPEntry: Sendable {
     enum Shape: Equatable, Sendable {
         case v1, v2
@@ -50,13 +43,8 @@ struct OpenCodeMCPEntry: Sendable {
     }
 
     private func state(of entry: JSONCValue) -> OpenCodeMCPPlan.State {
-        guard case .object(let members) = entry else { return .different }
         if entry["enabled"] == .bool(false) || entry["disabled"] == .bool(true) { return .disabled }
-        let effective = members.filter { member in
-            !(JSONCValue.sameScalars(member.key, "enabled") && member.value == .bool(true))
-                && !(JSONCValue.sameScalars(member.key, "disabled") && member.value == .bool(false))
-        }
-        return .object(effective) == value ? .matching : .different
+        return entry.matchesServer(value) ? .matching : .different
     }
 
     /// Whether the file has an `mcp` member, which decides the file to edit

@@ -2,11 +2,6 @@ import Foundation
 
 /// Ask Key's member `mcpServers.askkey` of `~/.gemini/config/mcp_config.json`,
 /// read and edited as strict JSON because agy refuses comments (ADR 0016).
-///
-/// The entry is Ask Key's only when the whole member is
-/// `{"command": "<helper>", "args": ["mcp"]}`; `"disabled": false` is the
-/// default and is accepted. `"disabled": true` and any other member (`env`,
-/// `cwd`, `disabledTools`, `url`, …) make it someone else's entry.
 struct AntigravityMCPEntry: Sendable {
     static let path = ["mcpServers", "askkey"]
 
@@ -24,10 +19,8 @@ struct AntigravityMCPEntry: Sendable {
         guard let servers = document.value(at: ["mcpServers"]) else { return .absent }
         guard case .object = servers else { throw AntigravityMCPError.invalidConfiguration }
         guard let entry = servers["askkey"] else { return .absent }
-        guard case .object(let members) = entry else { return .different }
-        if entry["disabled"] == .bool(true) { return .disabled }
-        let effective = members.filter { !(JSONCValue.sameScalars($0.key, "disabled") && $0.value == .bool(false)) }
-        return .object(effective) == value ? .matching : .different
+        if entry["disabled"] == .bool(true) || entry["enabled"] == .bool(false) { return .disabled }
+        return entry.matchesServer(value) ? .matching : .different
     }
 
     /// The file with Ask Key's entry added; a new file when there is none.

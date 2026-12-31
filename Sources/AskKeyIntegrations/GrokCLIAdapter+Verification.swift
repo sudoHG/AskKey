@@ -26,23 +26,20 @@ extension GrokCLIAdapter {
     }
 
     func verify(before: String) throws -> GrokCLIConnectResult {
-        let after = (try? String(contentsOf: configURL, encoding: .utf8)) ?? ""
+        let after = try readOriginal().text ?? ""
         let diff = GrokUserTOML.redactedDiff(before: before, after: after)
         switch GrokUserTOML.askKeyTransport(in: after) {
         case .remote:
             return result(connected: false, reason: "remote_connector", diff: diff, listJSON: "", doctorJSON: "", version: "")
-        case .stdio(let command, let args) where command == helperExecutable.path && args == ["mcp"]:
+        case .stdio:
             break
-        case .stdio(let command, _) where command != helperExecutable.path:
-            // The table names another command.
-            return result(connected: false, reason: "command_mismatch", diff: diff, listJSON: "", doctorJSON: "", version: "")
-        case .stdio, .missing, .other:
-            // Ask Key's command with arguments this reader does not match (a
-            // quoted key, for example), no `[mcp_servers.askkey]` table with a
-            // command, or the file could not be read again.
+        case .missing, .other:
             return result(connected: false, reason: "not_configured", diff: diff, listJSON: "", doctorJSON: "", version: "")
         }
 
+        guard (try? Self.acceptedEntry(in: after, helper: helperExecutable.path)) == true else {
+            return result(connected: false, reason: "command_mismatch", diff: diff, listJSON: "", doctorJSON: "", version: "")
+        }
         guard canUseOfficialGrok() else {
             return result(connected: false, reason: "list_unavailable", diff: diff, listJSON: "", doctorJSON: "", version: "")
         }

@@ -284,7 +284,7 @@ final class GrokCLIConfigurationTests: GrokCLIAdapterTests {
             XCTAssertEqual(error as? GrokCLIAdapterError, .unsafeConfig)
         }
     }
-    func testRemoteConnectorIsNotConnectedAndConnectReplacesItWithStdio() throws {
+    func testRemoteConnectorBlocksPreviewAndConnect() throws {
         let fixture = try Fixture()
         let grok = try fixture.writeSupportedGrok()
         try fixture.startBroker()
@@ -301,12 +301,11 @@ final class GrokCLIConfigurationTests: GrokCLIAdapterTests {
         XCTAssertEqual(status.reason, "remote_connector")
         XCTAssertEqual(try String(contentsOf: fixture.configURL, encoding: .utf8).contains("https://mcp.grok.com/connector"), true)
 
-        let result = try fixture.adapter(grokExecutable: grok).connect()
-        XCTAssertTrue(result.connected, result.reason)
-        let text = try String(contentsOf: fixture.configURL, encoding: .utf8)
-        XCTAssertFalse(text.contains("https://mcp.grok.com/connector"))
-        XCTAssertTrue(text.contains("command = \"\(fixture.helperURL.path)\""))
-        XCTAssertFalse(result.listJSON.contains("mcp.grok.com"))
+        let before = try Data(contentsOf: fixture.configURL)
+        let adapter = fixture.adapter(grokExecutable: grok)
+        XCTAssertThrowsError(try adapter.preview())
+        XCTAssertThrowsError(try adapter.connect())
+        XCTAssertEqual(try Data(contentsOf: fixture.configURL), before)
     }
     func testVerificationFailureRestoresOriginalBytesPermissionsAndLeavesNoDuplicate() throws {
         let fixture = try Fixture()

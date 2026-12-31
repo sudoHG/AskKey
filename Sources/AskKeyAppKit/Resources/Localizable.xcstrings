@@ -2806,12 +2806,12 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Each configuration file is backed up before changes. A verified MCP connection is kept if hook setup needs another check. Start a new Codex task after setup.!!]" } }
       }
     },
-    "Check again": {
+    "Check Again": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Check again" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Check Again" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "重新检查" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Check again!!]" } }
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Check Again!!]" } }
       }
     },
     " (Optional)": {
@@ -7619,7 +7619,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "连接"
+            "value": "接入"
           }
         },
         "qps-ploc": {
@@ -17522,27 +17522,12 @@
         }
       }
     },
-    "Check this Mac": {
-      "extractionState": "extracted_with_value",
+    "Ready to connect": {
+      "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Check this Mac"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "检查本机"
-          }
-        },
-        "qps-ploc": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "[!!Check this Mac!!]"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Ready to connect" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "可以接入" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ready to connect!!]" } }
       }
     },
     "Confirm connection": {
@@ -17551,7 +17536,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm connection"
+            "value": "Confirm"
           }
         },
         "zh-Hans": {
@@ -17563,7 +17548,7 @@
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Confirm connection!!]"
+            "value": "[!!Confirm!!]"
           }
         }
       }
@@ -18281,27 +18266,12 @@
         }
       }
     },
-    "Confirm changes": {
-      "extractionState": "extracted_with_value",
+    "Not on this Mac": {
+      "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Confirm changes"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "确认改动"
-          }
-        },
-        "qps-ploc": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "[!!Confirm changes!!]"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Not on this Mac" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台 Mac 上没有" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Not on this Mac!!]" } }
       }
     },
     "Confirm it's you to let Ask Key change %@'s settings.": {
@@ -18327,27 +18297,68 @@
         }
       }
     },
-    "Confirm the changes to %@": {
-      "extractionState": "extracted_with_value",
+    "Expanded": {
+      "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Confirm the changes to %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "确认对 %@ 的改动"
-          }
-        },
-        "qps-ploc": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "[!!Confirm the changes to %@!!]"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Expanded" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已展开" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Expanded!!]" } }
+      }
+    },
+    "Collapsed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Collapsed" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已折叠" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Collapsed!!]" } }
+      }
+    },
+    "%@, expanded": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@, expanded" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@，已展开" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%@, expanded!!]" } }
+      }
+    },
+    "%@, collapsed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@, collapsed" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@，已折叠" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!%@, collapsed!!]" } }
+      }
+    },
+    "Could not verify the connection": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Could not verify the connection" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未能验证连接" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Could not verify the connection!!]" } }
+      }
+    },
+    "Ask Key will repair its reminder in %@'s settings and back up the current ones.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key will repair its reminder in %@'s settings and back up the current ones." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨会修复 %@ 设置里的提醒，并备份原来的设置。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key will repair its reminder in %@'s settings and back up the current ones.!!]" } }
+      }
+    },
+    "Ask Key will repair its reminder in %@'s settings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key will repair its reminder in %@'s settings." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨会修复 %@ 设置里的提醒。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key will repair its reminder in %@'s settings.!!]" } }
+      }
+    },
+    "Ask Key will add itself to %@'s settings and back up the current ones.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key will add itself to %@'s settings and back up the current ones." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨会在 %@ 的设置里添加自己，并备份原来的设置。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key will add itself to %@'s settings and back up the current ones.!!]" } }
       }
     },
     "Connecting %@…": {
@@ -18373,27 +18384,12 @@
         }
       }
     },
-    "Connect…": {
-      "extractionState": "extracted_with_value",
+    "Ask Key will add itself to %@'s settings.": {
+      "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connect…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "接入…"
-          }
-        },
-        "qps-ploc": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "[!!Connect…!!]"
-          }
-        }
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key will add itself to %@'s settings." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨会在 %@ 的设置里添加自己。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key will add itself to %@'s settings.!!]" } }
       }
     },
     "No credential available for Agents": {
@@ -18474,29 +18470,6 @@
         }
       }
     },
-    "Not checked": {
-      "extractionState": "extracted_with_value",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not checked"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未检查"
-          }
-        },
-        "qps-ploc": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "[!!Not checked!!]"
-          }
-        }
-      }
-    },
     "Not connected": {
       "extractionState": "extracted_with_value",
       "localizations": {
@@ -18562,6 +18535,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "[!!Report on GitHub Issues!!]"
+          }
+        }
+      }
+    },
+    "Repair reminder": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repair"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修复"
+          }
+        },
+        "qps-ploc": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[!!Repair!!]"
           }
         }
       }
@@ -18723,29 +18719,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "[!!Use %@ from Ask Key to run a command that checks its variables are set, without printing their values!!]"
-          }
-        }
-      }
-    },
-    "Verify connection": {
-      "extractionState": "extracted_with_value",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verify connection"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "验证连接"
-          }
-        },
-        "qps-ploc": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "[!!Verify connection!!]"
           }
         }
       }

@@ -7,6 +7,19 @@ import AskKeyBroker
 @testable import AskKeySystem
 
 final class CodexConnectionLifecycleTests: CodexUserMCPAdapterTests {
+    func testReapplyingKeepsTimeoutsAndApprovalSubtablesByteForByte() throws {
+        let harness = try makeHarness()
+        _ = try harness.adapter.apply()
+        let config = try harness.configText() + """
+        startup_timeout_sec = 15
+        [mcp_servers.askkey.tools.run]
+        approval_mode = "prompt"
+        """
+        try harness.writeConfig(config, mode: 0o600)
+        XCTAssertEqual(try harness.adapter.apply().status, .connected)
+        XCTAssertEqual(try harness.configText(), config)
+    }
+
     func testDisabledMCPDoesNotReportConnectedEvenWhenTheHelperWorks() throws {
         let harness = try makeHarness()
         _ = try harness.adapter.apply()

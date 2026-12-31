@@ -17,6 +17,12 @@ extension CodexUserMCPAdapter {
         try assertKnownCLI()
         try inspectConfigPath()
         let original = try readConfig()?.text ?? ""
+        if try CodexAskKeyTOML.hasServer(in: original, named: "askkey") {
+            guard try CodexAskKeyTOML.entryState(in: original, helper: helperURL.path) == .matching else {
+                throw CodexUserMCPError.illegalConfig
+            }
+            return CodexConfigDiff(before: original, after: original)
+        }
         let after = try CodexAskKeyTOML.upsert(
             original,
             command: helperURL.path,

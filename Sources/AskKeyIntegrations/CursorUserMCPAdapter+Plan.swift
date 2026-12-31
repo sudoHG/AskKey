@@ -12,6 +12,12 @@ extension CursorUserMCPAdapter {
         return (object?["mcpServers"] as? [String: Any])?["askkey"] != nil
     }
 
+    func acceptedEntry(in object: [String: Any]?) throws -> Bool {
+        guard let servers = object?["mcpServers"] as? [String: Any], servers["askkey"] != nil else { return false }
+        guard configuredAskKeyMatches(in: object) else { throw CursorMCPError.invalidJSON }
+        return true
+    }
+
     public func preview() throws -> CursorMCPDiff {
         let existing = try loadExistingObject()
         return try makeDiff(existing: existing, merged: mergeAskKey(into: existing ?? [:]))

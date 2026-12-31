@@ -13,8 +13,8 @@ func appLocalizedFormat(_ key: String, _ arguments: CVarArg...) -> String {
 
 // MARK: - Theme
 
-/// Design tokens for the v0.2 design language: three color roles (neutral,
-/// accent, warning red), a five-size type scale plus monospace, 4-pt spacing
+/// Design tokens for the v0.2 design language: semantic colors,
+/// a five-size type scale plus monospace, 4-pt spacing
 /// and three corner radii. Views take colors and fonts from here only.
 enum Theme {
     static let controlHeight: CGFloat = 30
@@ -39,6 +39,7 @@ enum Theme {
     /// links and positive states.
     static let accent = Color.accentColor
     static let accentSubtle = accent.opacity(0.12)
+    static let connected = dynamic(light: 0x2B8050, dark: 0x36945D)
     /// Text and glyphs drawn on a filled accent or warning background.
     static let onAccent = Color.white
 
