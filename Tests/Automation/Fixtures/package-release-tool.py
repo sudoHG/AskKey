@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,12 +31,26 @@ if name == "codesign":
         print(os.environ["ASKKEY_CODESIGN_IDENTITY"], file=sys.stderr)
         sys.exit(1 if failure == "dmg-sign" else 0)
 elif name == "hdiutil":
-    if failure == "dmg-create":
+    action = arguments[0]
+    if failure == "dmg-" + action:
         sys.exit(1)
-    staging = Path(arguments[arguments.index("-srcfolder") + 1])
-    assert {path.name for path in staging.iterdir()} == {"Ask Key.app", "Applications"}
-    assert (staging / "Applications").is_symlink()
-    Path(arguments[-1]).write_bytes(b"synthetic disk image")
+    # The synthetic writable image keeps its contents in a folder next to it.
+    if action == "create":
+        staging = Path(arguments[arguments.index("-srcfolder") + 1])
+        assert {path.name for path in staging.iterdir()} - {".VolumeIcon.icns"} == {
+            "Ask Key.app", "Applications", ".background"}
+        assert (staging / "Applications").is_symlink()
+        Path(arguments[-1]).write_bytes(b"synthetic writable image")
+        shutil.copytree(staging, arguments[-1] + ".contents", symlinks=True)
+    elif action == "attach":
+        volume = Path(arguments[arguments.index("-mountpoint") + 1])
+        for path in Path(arguments[-1] + ".contents").iterdir():
+            path.rename(volume / path.name)
+    elif action == "detach":
+        shutil.rmtree(arguments[-1])
+    else:
+        assert action == "convert" and arguments[arguments.index("-format") + 1] == "UDZO"
+        Path(arguments[arguments.index("-o") + 1]).write_bytes(b"synthetic disk image")
 elif name == "xcrun":
     if arguments[0] == "notarytool":
         # Poison every raw diagnostic with synthetic secrets to test redaction.

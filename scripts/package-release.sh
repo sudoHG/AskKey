@@ -155,7 +155,27 @@ if [[ "$NOTARIZE" == true ]]; then
 fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/askkey-package-release.XXXXXX")"
-trap 'rm -rf "$WORK_DIR"' EXIT
+VOLUME="$WORK_DIR/volume"
+VOLUME_ATTACHED=false
+# Spotlight can hold a volume that was just attached, so detaching gets a few tries.
+detach_volume() {
+  local attempt
+  for attempt in 1 2 3; do
+    if hdiutil detach "$VOLUME" >/dev/null 2>&1; then VOLUME_ATTACHED=false; return 0; fi
+    sleep 1
+  done
+  hdiutil detach -force "$VOLUME" >/dev/null 2>&1 || return 1
+  VOLUME_ATTACHED=false
+}
+clean_up() {
+  # Never delete through a volume that is still attached.
+  if [[ "$VOLUME_ATTACHED" == true ]] && ! detach_volume; then
+    printf 'Error: Cannot detach %s; detach it, then delete %s\n' "$VOLUME" "$WORK_DIR" >&2
+    return
+  fi
+  rm -rf "$WORK_DIR"
+}
+trap clean_up EXIT
 report_notary_ids() {
   if [[ -f "$WORK_DIR/notary-result.json" ]]; then
     python3 "$ROOT_DIR/scripts/notarize-release.py" --report-ids "$WORK_DIR/notary-result.json" >&2 || true
@@ -213,11 +233,26 @@ if [[ "$NOTARIZE" == true ]]; then
 fi
 
 ln -s /Applications "$STAGING/Applications"
+mkdir "$STAGING/.background"
+cp "$ROOT_DIR/assets/dmg/background.jpg" "$STAGING/.background/background.jpg" || fail "Cannot stage the DMG background"
+# The volume shows the app's icon on the desktop and in the window's title.
+if [[ -f "$STAGED_APP/Contents/Resources/AppIcon.icns" ]]; then
+  cp "$STAGED_APP/Contents/Resources/AppIcon.icns" "$STAGING/.VolumeIcon.icns" || fail "Cannot stage the DMG icon"
+fi
 DMG_NAME="AskKey-$VERSION.dmg"
 if [[ "$NOTARIZE" == false ]]; then DMG_NAME="AskKey-$VERSION-unnotarized.dmg"; fi
 DMG="$WORK_DIR/$DMG_NAME"
-hdiutil create -volname "Ask Key $VERSION" -srcfolder "$STAGING" -format UDZO \
-  -fs HFS+ -ov "$DMG" >/dev/null 2>&1 || fail "Cannot create the DMG"
+# The window layout names files by their number on the volume, so it is written
+# to a writable image, which is then compressed block by block.
+hdiutil create -volname "Ask Key" -srcfolder "$STAGING" -format UDRW \
+  -fs HFS+ -ov "$WORK_DIR/writable.dmg" >/dev/null 2>&1 || fail "Cannot create the DMG"
+mkdir "$VOLUME"
+VOLUME_ATTACHED=true
+hdiutil attach -nobrowse -noautoopen -mountpoint "$VOLUME" "$WORK_DIR/writable.dmg" >/dev/null 2>&1 \
+  || { VOLUME_ATTACHED=false; fail "Cannot open the DMG to lay out its window"; }
+python3 "$ROOT_DIR/scripts/dmg-window.py" "$VOLUME" "Ask Key" || fail "Cannot lay out the DMG window"
+detach_volume || fail "Cannot close the DMG after laying out its window"
+hdiutil convert "$WORK_DIR/writable.dmg" -format UDZO -o "$DMG" >/dev/null 2>&1 || fail "Cannot compress the DMG"
 
 if [[ "$NOTARIZE" == true ]]; then
   codesign --sign "$ASKKEY_CODESIGN_IDENTITY" --timestamp "$DMG" >/dev/null 2>&1 \
