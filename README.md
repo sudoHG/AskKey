@@ -42,8 +42,8 @@ With [Homebrew](https://brew.sh): `brew install --cask sudohg/tap/askkey`, then 
    ```
 
    Continue only if the check reports `OK`.
-3. Open the DMG and drag `Ask Key.app` into Applications.
-4. Launch Ask Key and follow the three steps below.
+3. Open the DMG, double-click `Ask Key.app` and choose **Install**. You can also drag it into Applications and open it there.
+4. With Ask Key open, follow the three steps below.
 
 To upgrade or remove it later, see [Upgrade](#upgrade) and [Uninstall](#uninstall).
 

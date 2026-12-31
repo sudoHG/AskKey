@@ -27,15 +27,17 @@ final class LibraryInstanceMessageTests: AppLanguageExperienceTestSupport {
         XCTAssertEqual(AppRuntimeState.normalRuntimeInitialized, initialized)
     }
 
-    func testStartupAppliesLanguageBeforeAcquiringLibraryInstance() throws {
+    func testStartupOffersInstallationAfterLanguageBeforeAcquiringLibraryInstance() throws {
         let source = try String(
             contentsOf: repoRoot().appendingPathComponent("Sources/AskKeyAppKit/App/AskKeyApp.swift"),
             encoding: .utf8
         )
         let language = try XCTUnwrap(source.range(of: "AppLanguage.applySavedPreferenceAtLaunch()"))
+        let install = try XCTUnwrap(source.range(of: "guard !InstallLaunch.handleIfNeeded() else { return }"))
         let instance = try XCTUnwrap(source.range(of: "AppRuntimeState.acquireLibraryInstance()"))
         let main = try XCTUnwrap(source.range(of: "Self.main()"))
-        XCTAssertLessThan(language.lowerBound, instance.lowerBound)
+        XCTAssertLessThan(language.lowerBound, install.lowerBound)
+        XCTAssertLessThan(install.lowerBound, instance.lowerBound)
         XCTAssertLessThan(instance.lowerBound, main.lowerBound)
     }
 

@@ -21,6 +21,15 @@ AskKey is a macOS 14+ App with a restricted helper and local Broker. [Issue #17]
 
 Current evidence includes the [Codex adapter](../../Sources/AskKeyIntegrations/CodexUserMCPAdapter.swift), [Cursor adapter](../../Sources/AskKeyIntegrations/CursorUserMCPAdapter.swift), [Grok CLI adapter](../../Sources/AskKeyIntegrations/GrokCLIAdapter.swift), [MCP verification contract](../../Sources/AskKeyIntegrations/MCPHelperContract.swift), [onboarding coordinator](../../Sources/AskKeyAppKit/AgentOnboardingCoordinator.swift), [production entry](../../Sources/AskKeyApp/AskKeyAppEntry.swift) and [E2E entry](../../Tests/AskKeyE2EApp/AskKeyE2EAppEntry.swift). Legacy ADR 0030 supplies the bundled-helper and adapter boundaries; current rules and #17/#46 supersede its removed client and release assumptions.
 
+## Opening a release outside Applications
+
+After applying the saved language, a relocated or renamed release handles installation before the library lock, Vault, keychain, Broker, updater or normal windows. A small AppKit delegate reads the open event at launch so a login item or background helper launch exits silently. Development builds and authentication subprocesses skip the installer.
+
+- Inspect the canonical path without following links. Offer **Install** if empty and **Update** for an older signed Ask Key from the same team. Both offers allow **Quit**. Compare numeric product version components. Open an equally new or newer copy directly. If the entry is a link, another app or otherwise unrecognized, ask the user to move it away and quit.
+- On confirmation, copy from `Bundle.main.bundleURL`, even when translocated, into a private directory on the Applications volume. Validate the entire signature, including nested code, against the running app's designated requirement. Require the production identifier, the running code's unique signing hash and the running product version in both version fields. Only then remove `com.apple.quarantine` throughout the staged copy without following links. Gatekeeper already admitted the running code, and leaving quarantine could cause another translocated launch.
+- For an update, request normal termination of the installed app and wait up to ten seconds. If it stays, ask the user to quit it and retry. Never force termination.
+- Recheck the copy and destination before publishing with one exclusive rename or atomic exchange. Keep the previous app until the installed copy opens so a launch failure can be rolled back. Clean up staging and quit. On failure, leave the destination unchanged and suggest dragging the app into Applications. Use no elevation, shell or helper. Leave the download and mounted image alone.
+
 ## Consequences
 
 Client setup is a reversible configuration transaction, not a new permission layer. Successful setup requires verified helper/Broker behavior, while unsupported versions, unsafe files or changed plans require explicit repair. The official path and trust boundary remain stable without claiming a public release, production install or completed real-client release gate.
