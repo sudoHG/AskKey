@@ -12,14 +12,24 @@ final class ManagementInteractionState {
     var deletingGroupName: String?
     var showingNewGroup = false
     var newGroupName = ""
+    var exportFlow: BackupExportFlow?
+    var importFlow: BackupImportFlow?
 
     var hasWorkInProgress: Bool {
         !searchText.isEmpty || deletingCredential != nil
             || permanentlyDeletingCredentialID != nil || deletingGroupName != nil
-            || showingNewGroup || !newGroupName.isEmpty
+            || showingNewGroup || !newGroupName.isEmpty || exportFlow != nil || importFlow != nil
+    }
+
+    func closeBackupSheets() {
+        exportFlow?.cancel()
+        importFlow?.cancel()
+        exportFlow = nil
+        importFlow = nil
     }
 
     func reset() {
+        closeBackupSheets()
         searchText = ""
         deletingCredential = nil
         permanentlyDeletingCredentialID = nil

@@ -29,6 +29,10 @@ final class ReviewLocalizationTests: AskKeyAppTestCase {
         AppLanguage.current = "zh-Hans"
         for (key, value) in translations { XCTAssertEqual(appLocalized(key), value, key) }
         AppLanguage.current = "en"
-        for key in translations.keys { XCTAssertEqual(appLocalized(key), key) }
+        let reasons = [
+            "Permanently delete recycled credential": "permanently delete a recycled credential",
+            "Replace credential with imported values": "replace a credential with imported values",
+        ]
+        for key in translations.keys { XCTAssertEqual(appLocalized(key), reasons[key] ?? key) }
     }
 }

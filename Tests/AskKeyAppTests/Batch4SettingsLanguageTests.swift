@@ -83,7 +83,7 @@ final class Batch4SettingsLanguageTests: AskKeyAppTestCase {
         let disable = ManagementAuthenticationAction.disableReadAuthentication.reasonKey
         XCTAssertEqual(
             ManagementAuthenticationPresentation(reasonKey: disable, language: "en").reason,
-            "Disable system authentication for read approvals"
+            "turn off system authentication for read approvals"
         )
         XCTAssertEqual(
             ManagementAuthenticationPresentation(reasonKey: disable, language: "zh-Hans").reason,

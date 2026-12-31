@@ -30,7 +30,7 @@ The Chinese UI column quotes labels or relevant phrases from [Localizable.xcstri
 | Runtime delivery | 交付方式 | Supplies only explicitly selected credentials to a selected target process through configured environment variables or temporary files, without returning stored plaintext in AskKey's agent responses. |
 | Environment variable mapping | 环境变量映射 | The variable name receiving a text value or temporary-file path in the target process. It does not imply selection of all stored credentials. |
 | Temporary file delivery | — | A random `0600` file inside a private `0700` directory. Its lifetime is bounded by file TTL, credential expiry and the original approval deadline; cleanup is retried visibly on failure. |
-| Management authentication | 请确认以管理凭证 | macOS owner authentication for sensitive App management. The management session, fresh reveal authentication and agent approval are separate boundaries. |
+| Management authentication | 管理凭证 | macOS owner authentication for sensitive App management. The management session, fresh reveal authentication and agent approval are separate boundaries. |
 | Agent access pause / resume | 暂停 Agent 访问; 恢复 Agent 访问 | Pause cancels pending approvals and allowances and cleans deliveries. Resume requires system authentication and does not unlock management. |
 | Access record | 访问记录 | Encrypted operation metadata, with no credential values, viewed and cleared through authenticated App management. It is not an agent log or proof of external behavior. |
 | Credential expiry | 到期时间 | A deadline beyond which runtime use and writes fail; related approvals and temporary deliveries are invalidated. |

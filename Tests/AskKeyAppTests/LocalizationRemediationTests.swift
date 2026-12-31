@@ -182,7 +182,7 @@ final class LocalizationRemediationTests: AskKeyAppTestCase {
         XCTAssertEqual(appLocalized("Pause Agent Access"), "Pause Agent Access")
         AppLanguage.apply(mode: "zh-Hans")
         XCTAssertEqual(appLocalized("Pause Agent Access"), "暂停 Agent 访问")
-        XCTAssertEqual(appLocalized("Pause Agent access"), "确认暂停 Agent 访问")
+        XCTAssertEqual(appLocalized("Pause Agent access"), "暂停 Agent 访问")
     }
 
     func testLockedCopyExplainsAuthenticationWithoutACredentialCount() {

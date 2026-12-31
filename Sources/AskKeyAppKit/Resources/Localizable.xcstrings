@@ -3726,24 +3726,24 @@
     "Export all credentials to a backup file": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Export all credentials to a backup file" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "确认将全部凭证导出为备份文件" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Export all credentials to a backup file!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "export all credentials to a backup file" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "将全部凭证导出为备份文件" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!export all credentials to a backup file!!]" } }
       }
     },
     "Import credentials from a backup file": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Import credentials from a backup file" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "确认从备份文件导入凭证" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Import credentials from a backup file!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "import credentials from a backup file" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "从备份文件导入凭证" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!import credentials from a backup file!!]" } }
       }
     },
     "merge this Mac's credentials": {
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "merge this Mac's credentials" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "确认合并这台 Mac 的凭证" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "合并这台 Mac 的凭证" } },
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!merge this Mac's credentials!!]" } }
       }
     },
@@ -5792,7 +5792,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approve this Agent credential change"
+            "value": "approve this Agent credential change"
           }
         },
         "zh-Hans": {
@@ -5804,7 +5804,7 @@
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Approve this Agent credential change!!]"
+            "value": "[!!approve this Agent credential change!!]"
           }
         }
       }
@@ -5815,7 +5815,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approve this Agent credential request"
+            "value": "approve this Agent credential request"
           }
         },
         "zh-Hans": {
@@ -5827,7 +5827,7 @@
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Approve this Agent credential request!!]"
+            "value": "[!!approve this Agent credential request!!]"
           }
         }
       }
@@ -7073,19 +7073,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Clear Ask Key access records"
+            "value": "clear access records"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认清除请旨访问记录"
+            "value": "清除访问记录"
           }
         },
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Clear Ask Key access records!!]"
+            "value": "[!!clear access records!!]"
           }
         }
       }
@@ -7487,19 +7487,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm credential management"
+            "value": "manage credentials"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请确认以管理凭证"
+            "value": "管理凭证"
           }
         },
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Confirm credential management!!]"
+            "value": "[!!manage credentials!!]"
           }
         }
       }
@@ -8542,9 +8542,9 @@
     "Change when timed allowances end": {
       "extractionState": "extracted_with_value",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Change when timed allowances end" } },
+        "en": { "stringUnit": { "state": "translated", "value": "change when timed allowances end" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "更改限时允许的结束条件" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Change when timed allowances end!!]" } }
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!change when timed allowances end!!]" } }
       }
     },
     "End Timed Allow on Lock": {
@@ -9213,7 +9213,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Disable system authentication for read approvals"
+            "value": "turn off system authentication for read approvals"
           }
         },
         "zh-Hans": {
@@ -9225,7 +9225,7 @@
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Disable system authentication for read approvals!!]"
+            "value": "[!!turn off system authentication for read approvals!!]"
           }
         }
       }
@@ -9297,9 +9297,9 @@
     "Pair an iPhone that can approve Agent requests": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Pair an iPhone that can approve Agent requests" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "确认配对一台可以审批 Agent 请求的 iPhone" } },
-        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Pair an iPhone that can approve Agent requests!!]" } }
+        "en": { "stringUnit": { "state": "translated", "value": "pair an iPhone that can approve Agent requests" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对一台可以审批 Agent 请求的 iPhone" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!pair an iPhone that can approve Agent requests!!]" } }
       }
     },
     "add a Mac to sync": {
@@ -9855,19 +9855,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Erase the local Ask Key vault"
+            "value": "erase the credential library on this Mac"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认抹除请旨本机凭证库"
+            "value": "抹除本机凭证库"
           }
         },
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Erase the local Ask Key vault!!]"
+            "value": "[!!erase the credential library on this Mac!!]"
           }
         }
       }
@@ -13329,19 +13329,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pause Agent access"
+            "value": "pause Agent access"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认暂停 Agent 访问"
+            "value": "暂停 Agent 访问"
           }
         },
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Pause Agent access!!]"
+            "value": "[!!pause Agent access!!]"
           }
         }
       },
@@ -13422,7 +13422,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Permanently delete recycled credential"
+            "value": "permanently delete a recycled credential"
           }
         },
         "zh-Hans": {
@@ -13434,7 +13434,7 @@
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Permanently delete recycled credential!!]"
+            "value": "[!!permanently delete a recycled credential!!]"
           }
         }
       }
@@ -13976,19 +13976,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Release %@ (%@) in project %@ to %@"
+            "value": "release %@ (%@) in project %@ to %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认允许 %@（%@）从项目 %@ 交给 %@"
+            "value": "允许 %@（%@）从项目 %@ 交给 %@"
           }
         },
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Release %@ (%@) in project %@ to %@!!]"
+            "value": "[!!release %@ (%@) in project %@ to %@!!]"
           }
         }
       }
@@ -14022,7 +14022,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Replace credential with imported values"
+            "value": "replace a credential with imported values"
           }
         },
         "zh-Hans": {
@@ -14034,7 +14034,7 @@
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Replace credential with imported values!!]"
+            "value": "[!!replace a credential with imported values!!]"
           }
         }
       }
@@ -14161,19 +14161,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Resume Agent access"
+            "value": "resume Agent access"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认恢复 Agent 访问"
+            "value": "恢复 Agent 访问"
           }
         },
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Resume Agent access!!]"
+            "value": "[!!resume Agent access!!]"
           }
         }
       },
@@ -14239,19 +14239,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Reveal credential value"
+            "value": "reveal a credential value"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认查看凭证值"
+            "value": "查看凭证值"
           }
         },
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Reveal credential value!!]"
+            "value": "[!!reveal a credential value!!]"
           }
         }
       }
@@ -16087,19 +16087,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unlock the Ask Key vault for %@"
+            "value": "unlock the credential library for %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "为 %@ 解锁请旨凭证库"
+            "value": "为 %@ 解锁凭证库"
           }
         },
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!Unlock the Ask Key vault for %@!!]"
+            "value": "[!!unlock the credential library for %@!!]"
           }
         }
       }
@@ -16501,19 +16501,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "View the frozen file submitted for approval"
+            "value": "view the file submitted for approval"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认查看待批准的冻结文件内容"
+            "value": "查看待批准文件的内容"
           }
         },
         "qps-ploc": {
           "stringUnit": {
             "state": "translated",
-            "value": "[!!View the frozen file submitted for approval!!]"
+            "value": "[!!view the file submitted for approval!!]"
           }
         }
       }

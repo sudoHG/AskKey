@@ -5,6 +5,7 @@ import AskKeyVault
 
 struct FrozenSettingsPage: View {
     @Environment(VaultViewModel.self) private var vault
+    private let interaction: ManagementInteractionState
     @State private var showingErase = false
     @State private var eraseWord = ""
     @State private var confirmingReadAuthenticationDisable = false
@@ -12,10 +13,12 @@ struct FrozenSettingsPage: View {
     @State private var confirmingAccessRecordClear = false
 
     init(
+        interaction: ManagementInteractionState? = nil,
         initialReadAuthenticationConfirmation: Bool = false,
         initialEraseConfirmation: Bool = false,
         initialAccessRecordClearConfirmation: Bool = false
     ) {
+        self.interaction = interaction ?? ManagementInteractionState()
         _confirmingReadAuthenticationDisable = State(
             initialValue: initialReadAuthenticationConfirmation
         )
@@ -34,7 +37,7 @@ struct FrozenSettingsPage: View {
                 PageHeader(title: appLocalized("Settings"))
                 agentAccessSection
                 generalSection
-                BackupSettingsSection()
+                BackupSettingsSection(interaction: interaction)
                 if #available(macOS 26, *) {
                     DevicesSettingsSection()
                     SyncSettingsGroup {
