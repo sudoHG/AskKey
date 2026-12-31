@@ -1,9 +1,12 @@
 import SwiftUI
 
-/// Product marks retain their original colors on a white tile in either appearance.
+/// A flat, single-color mark for each product, in the text color of its row,
+/// so that seven brands do not compete with the page (#545).
 struct AgentClientLogo: View {
     let client: AgentClient
     var compact = false
+
+    static let size: CGFloat = 26
 
     private static let marks: [AgentClient: NSImage] = {
         var result: [AgentClient: NSImage] = [:]
@@ -17,21 +20,14 @@ struct AgentClientLogo: View {
     }()
 
     var body: some View {
-        let size: CGFloat = compact ? 17 : 21
-        let image = Image(nsImage: Self.marks[client] ?? NSImage())
-            .renderingMode(compact ? .template : .original)
+        let size = compact ? 20 : Self.size
+        Image(nsImage: Self.marks[client] ?? NSImage())
+            .renderingMode(.template)
             .resizable()
             .scaledToFit()
             .frame(width: size, height: size)
+            .foregroundStyle(compact ? Theme.textTertiary : Theme.text)
             .accessibilityHidden(true)
-        if compact {
-            image.foregroundStyle(Theme.textTertiary)
-        } else {
-            let shape = RoundedRectangle(cornerRadius: 8)
-            image.frame(width: 34, height: 34)
-                .background(.white, in: shape)
-                .overlay(shape.strokeBorder(Color.black.opacity(0.12), lineWidth: 1))
-        }
     }
 }
 

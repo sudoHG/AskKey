@@ -48,13 +48,6 @@ enum OpenCodeResolution: Equatable, Sendable {
             self = .missing
             return
         }
-        guard entries.count == 1, case .object(let members) = entry else {
-            self = .overridden
-            return
-        }
-        let effective = members.filter {
-            !(JSONCValue.sameScalars($0.key, "enabled") && $0.value == .bool(true))
-        }
-        self = JSONCValue.object(effective) == expected ? .matching : .overridden
+        self = entries.count == 1 && entry.matchesServer(expected) ? .matching : .overridden
     }
 }

@@ -48,7 +48,15 @@ struct OpenCodeConfigFiles: Sendable {
     }
 
     func target() throws -> Target {
-        try target(jsonSnapshot: read(json), jsoncSnapshot: read(jsonc))
+        try checkLegacy(read(legacy))
+        return try target(jsonSnapshot: read(json), jsoncSnapshot: read(jsonc))
+    }
+
+    func checkLegacy(_ snapshot: ClientConfigFileWriter.Snapshot?) throws {
+        // Even an identical legacy entry can override the selected file.
+        guard try OpenCodeMCPEntry(helperPath: "").inspect(snapshot?.bytes).state == .absent else {
+            throw OpenCodeMCPError.conflictingEntry
+        }
     }
 
     func target(jsonSnapshot: ClientConfigFileWriter.Snapshot?,

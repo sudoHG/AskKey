@@ -7,16 +7,17 @@ The product, architecture and most of the code have since been rewritten,
 but portions derived from Lokalite remain under its original copyright,
 which is retained in LICENSE.
 
-Agent access uses the Claude, Codex, Cursor, Grok, Antigravity and OpenCode
-marks from https://github.com/gilbarbara/logos (CC0 1.0) and the Copilot
-mark from GitHub's Octicons (https://github.com/primer/octicons, MIT).
-The names and logos belong to their respective owners. They are used only
-to identify the products and imply no affiliation or endorsement.
+Agent access shows a mark for each supported product. The Claude, OpenAI,
+Cursor, Grok, Antigravity and OpenCode marks come from Lobe Icons
+(https://github.com/lobehub/lobe-icons), and the Copilot mark comes from
+GitHub's Octicons (https://github.com/primer/octicons). The names and logos
+belong to their respective owners. They are used only to identify the
+products and imply no affiliation or endorsement.
 
-Octicons
-MIT License
+Both icon sets are under the MIT License:
 
-Copyright (c) 2012-2023 GitHub Inc.
+Copyright (c) 2023 LobeHub
+Copyright (c) 2026 GitHub Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

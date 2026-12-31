@@ -234,6 +234,19 @@ final class CursorBackupRollbackTests: CursorUserMCPAdapterTests {
         XCTAssertEqual(try Data(contentsOf: harness.userConfigURL), concurrent)
         XCTAssertTrue(FileManager.default.fileExists(atPath: harness.backupURL.path))
     }
+    func testAcceptedOptionsSurvivePreviewAndApplyWithoutReformatting() throws {
+        let harness = try makeHarness()
+        let data = Data("""
+        {"mcpServers": {"askkey": {"type":"stdio","command":"\(harness.helperURL.path)",
+         "args":["mcp"],"disabled":false, "timeout":5000}}}
+        """.utf8)
+        try harness.writeUserConfig(data, permissions: 0o600)
+        _ = try harness.adapter.preview()
+        _ = try harness.adapter.apply()
+        XCTAssertEqual(try Data(contentsOf: harness.userConfigURL), data)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: harness.backupURL.path))
+    }
+
     func testRepeatedApplyKeepsThePreAskKeyBackup() throws {
         let harness = try makeHarness()
         let original = Data(#"{ "mcpServers": { "keep": { "command": "true" } } }"#.utf8)

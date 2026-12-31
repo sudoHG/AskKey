@@ -48,6 +48,7 @@ final class AgentOnboardingCoordinator {
             cancelCheck(client)
             cancelAuthentication(client)
         }
+        if let client = expandedClient, !session(for: client).blocksLook { collapse() }
     }
 
     func explain(_ client: AgentClient) {
@@ -64,13 +65,11 @@ final class AgentOnboardingCoordinator {
 
     func collapse() {
         if let client = expandedClient {
-            let dismissPlan = sessions[client]?.attempt.phase == .readyToConfirm
             cancelCheck(client)
             cancelAuthentication(client)
-            if dismissPlan {
+            if sessions[client]?.attempt.phase == .readyToConfirm {
                 sessions[client]?.plan = nil
                 sessions[client]?.attempt = .idle
-                sessions[client]?.checkedStatus = nil
                 refreshSettings()
             }
             if let pending = sessions[client]?.pendingSettings {
@@ -95,6 +94,8 @@ final class AgentOnboardingCoordinator {
         cancellations[client] = cancellation
         expandedClient = client
 
+        let before = await operations.look?(client)
+        guard sessions[client]?.operationID == operationID else { return }
         let result: Result<AgentCheckReport, Error>
         do {
             result = .success(try await operations.check(client, cancellation))
@@ -102,6 +103,16 @@ final class AgentOnboardingCoordinator {
             result = .failure(error)
         }
         guard await captureSettings(client, operationID: operationID) else { return }
+        if let before, let after = sessions[client]?.settings, !before.sameFiles(as: after),
+           sessions[client]?.attempt.changeStatus != .restoreFailed {
+            cancellations[client] = nil
+            var fresh = AgentClientOnboardingSession.idle
+            fresh.settings = after
+            sessions[client] = fresh
+            if expandedClient == client { collapse() }
+            refreshSettings(excluding: client)
+            return
+        }
         switch result {
         case .success(var report):
             if let settings = sessions[client]?.settings {
@@ -194,9 +205,7 @@ final class AgentOnboardingCoordinator {
 
         switch auth {
         case .cancelled:
-            session.attempt.phase = .readyToConfirm
-            session.attempt.failure = nil
-            sessions[client] = session
+            dismissAuthentication(client)
             notifyWriteSettledIfNeeded()
             return
         case .failed:
@@ -248,7 +257,18 @@ final class AgentOnboardingCoordinator {
     func cancelAuthentication(_ client: AgentClient) {
         let session = session(for: client)
         guard session.attempt.phase == .authenticating else { return }
-        abandonOperation(for: client, returningTo: .readyToConfirm)
+        abandonOperation(for: client)
+        dismissAuthentication(client)
+    }
+
+    private func dismissAuthentication(_ client: AgentClient) {
+        sessions[client]?.attempt = .idle
+        sessions[client]?.plan = nil
+        if expandedClient == client {
+            expandedClient = nil
+            pinnedGroup = nil
+        }
+        refreshSettings()
     }
 
     func adoptRecovery(
@@ -478,8 +498,13 @@ extension AgentOnboardingCoordinator {
         guard let look = operations.look else { return true }
         let settings = await look(client)
         guard sessions[client]?.operationID == operationID else { return false }
-        if let old = sessions[client]?.settings, old.fingerprints != settings.fingerprints {
+        if let old = sessions[client]?.settings, !old.sameFiles(as: settings) {
             sessions[client]?.checkedStatus = nil
+            sessions[client]?.lastKnownResult = nil
+            if sessions[client]?.attempt.changeStatus != .restoreFailed {
+                sessions[client]?.attempt.changeStatus = .notWritten
+                sessions[client]?.plan = nil
+            }
         }
         sessions[client]?.settings = settings
         sessions[client]?.pendingSettings = nil
@@ -501,13 +526,16 @@ extension AgentOnboardingCoordinator {
         } else if attempt.phase == .completed && connected {
             session.checkedStatus = .connected
         } else if attempt.phase == .readyToConfirm {
-            session.checkedStatus = nil
+            session.checkedStatus = session.plan?.configurationPresent == true ? .needsAttention : nil
         }
+        if session.settings?.complete == false { session.checkedStatus = nil }
         if expandedClient == client {
             if let status = session.checkedStatus {
                 pinnedGroup = status
-            } else if attempt.phase == .readyToConfirm && pinnedGroup == .notFound {
+            } else if attempt.phase == .readyToConfirm {
                 pinnedGroup = .notConnected
+            } else if let settings = session.settings {
+                pinnedGroup = settings.status
             }
         }
         sessions[client] = session
@@ -516,7 +544,7 @@ extension AgentOnboardingCoordinator {
 
     private func accept(_ settings: AgentSettingsLook, for client: AgentClient) {
         var session = session(for: client)
-        if let old = session.settings, old.fingerprints != settings.fingerprints {
+        if let old = session.settings, !old.sameFiles(as: settings) {
             session = .idle
         }
         session.pendingSettings = nil

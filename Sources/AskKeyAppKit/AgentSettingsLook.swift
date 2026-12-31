@@ -5,11 +5,16 @@ struct AgentSettingsLook: Equatable, Sendable {
     let status: AgentAccessStatus
     var fingerprints: [Data?] = []
     var backsUpSettings = false
+    var complete = true
+
+    func sameFiles(as other: Self) -> Bool {
+        complete && other.complete && fingerprints == other.fingerprints
+    }
 }
 
 extension AgentClientConnector {
     func look(_ client: AgentClient) -> AgentSettingsLook {
-        guard let helper = try? resolvedHelperURL() else { return .init(status: .needsAttention) }
+        guard let helper = try? resolvedHelperURL() else { return .init(status: .needsAttention, complete: false) }
         var reader = ClientSettingsReader(home: home, helper: helper)
         do {
             let matches: Bool
@@ -28,11 +33,11 @@ extension AgentClientConnector {
             )
         } catch {
             return AgentSettingsLook(status: .needsAttention, fingerprints: reader.fingerprints,
-                                     backsUpSettings: reader.backsUpSettings)
+                                     backsUpSettings: reader.backsUpSettings, complete: reader.complete)
         }
     }
 
-    private func isInstalled(_ client: AgentClient) -> Bool {
+    func isInstalled(_ client: AgentClient) -> Bool {
         let folder: String
         let command: String
         let apps: [String]

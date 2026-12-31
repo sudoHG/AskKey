@@ -15,6 +15,12 @@ final class GrokCLIConnectionTests: GrokCLIAdapterTests {
         let connected = try fixture.adapter(grokExecutable: grok).connect()
         XCTAssertTrue(connected.connected, connected.reason)
 
+        let text = try String(contentsOf: fixture.configURL, encoding: .utf8)
+        XCTAssertFalse(text.contains("env ="))
+        let customized = text + "tool_timeout_sec = 10\n"
+        try Data(customized.utf8).write(to: fixture.configURL)
+        XCTAssertTrue(try fixture.adapter(grokExecutable: grok).connect().connected)
+        XCTAssertEqual(try String(contentsOf: fixture.configURL, encoding: .utf8), customized)
         fixture.stopBroker()
         let withoutBroker = try fixture.adapter(grokExecutable: grok).status()
         XCTAssertFalse(withoutBroker.connected)
@@ -30,10 +36,10 @@ final class GrokCLIConnectionTests: GrokCLIAdapterTests {
             // TOML literal strings are Ask Key's entry; without the CLI the check stops at `list`.
             ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\nargs = ['mcp']\n", "list_unavailable"),
             ("[mcp_servers.askkey]\ncommand = '\(helper)'\nargs = [\"mcp\"]\n", "list_unavailable"),
-            // Ask Key's command with arguments the reader does not match proves nothing.
-            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\nargs = [\"serve\"]\n", "not_configured"),
-            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\n\"args\" = [\"mcp\"]\n", "not_configured"),
-            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\n", "not_configured"),
+            // An explicit argument change conflicts with the approved invocation.
+            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\nargs = [\"serve\"]\n", "command_mismatch"),
+            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\n\"args\" = [\"mcp\"]\n", "command_mismatch"),
+            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\n", "command_mismatch"),
             // Ask Key's reader parses only a `[mcp_servers.askkey]` table with a command.
             ("[mcp_servers]\naskkey = { command = \"\(helper)\", args = [\"mcp\"] }\n", "not_configured"),
             ("[mcp_servers.askkey]\nenabled = true\n", "not_configured"),

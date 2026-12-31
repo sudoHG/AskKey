@@ -129,7 +129,7 @@ struct AgentOnboardingView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(name), \(title)")
-        .accessibilityValue(group.title)
+        .accessibilityValue(presentation.accessibilityValue(expanded: expanded))
         .accessibilityIdentifier(identifier)
         .onboardingActivateWithKeyboard(activate)
         .registerAction(identifier, action: activate)
@@ -188,7 +188,7 @@ struct AgentOnboardingView: View {
 
     @ViewBuilder
     private func headlineBlock(_ client: AgentClient, presentation: AgentAccessPresentation) -> some View {
-        if presentation.showsConnectedGuide {
+        if presentation.showsConnectedGuide && presentation.status == .connected && onboarding.session(for: client).attempt.failure == nil {
             // One element so the completion reads as a single announcement.
             HStack(alignment: .top, spacing: 0) {
                 headlineTexts(presentation)
@@ -303,7 +303,7 @@ struct AgentOnboardingView: View {
     ) -> some View {
         HStack(spacing: Theme.Spacing.sm) {
             if session.attempt.phase == .readyToConfirm {
-                Button(appLocalized("Confirm connection")) {
+                Button(appLocalized(session.plan?.configurationPresent == true ? "Repair reminder" : "Confirm connection")) {
                     Task { await onboarding.confirm(client) }
                 }
                 .buttonStyle(AgentAccessButtonStyle(prominent: true))
@@ -400,7 +400,7 @@ struct AgentOnboardingView: View {
         copiedPromptClient = client
     }
 
-    private static let detailInset = Theme.Spacing.lg + 34 + Theme.Spacing.md
+    private static let detailInset = Theme.Spacing.lg + AgentClientLogo.size + Theme.Spacing.md
     private static let recoveryNotesWidth: CGFloat = 320
 }
 
@@ -417,6 +417,7 @@ private struct AgentPlanDetails: View {
             }
             .buttonStyle(.plain)
             .onboardingActivateWithKeyboard { expanded.toggle() }
+            .accessibilityValue(expanded ? appLocalized("Expanded") : appLocalized("Collapsed"))
             .accessibilityIdentifier("onboarding-details-\(plan.client.proofID)")
             if expanded {
                 Text(plan.scopeSummary)

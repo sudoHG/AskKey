@@ -40,11 +40,9 @@ extension CursorUserMCPAdapter {
     func configuredAskKeyMatches(in object: [String: Any]?) -> Bool {
         guard let servers = object?["mcpServers"] as? [String: Any],
               let askkey = servers["askkey"] as? [String: Any],
-              askkey["command"] as? String == helperURL.path,
-              stringArray(askkey["args"]) == ["mcp"] else {
-            return false
-        }
-        return true
+              let bytes = try? JSONSerialization.data(withJSONObject: askkey),
+              let entry = try? JSONCDocument(bytes, syntax: .json).value(at: []) else { return false }
+        return entry.matchesServer(.stdioServer(helperURL.path), optionalStdio: true)
     }
 
     func readBack(expectedMode: mode_t) throws {

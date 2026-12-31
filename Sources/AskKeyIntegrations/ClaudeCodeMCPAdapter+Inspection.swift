@@ -18,6 +18,17 @@ extension ClaudeCodeMCPAdapter {
     }
 
     func inspectEntry(cleanup: Bool = false) throws -> Entry {
+        let file = homeDirectory.appendingPathComponent(".claude.json")
+        let present: Bool
+        do {
+            let bytes = try ClientSettingsReader.read(file, maximumBytes: ClientSettingsReader.claudeLimit)
+            present = try bytes.map {
+                try ClientSettingsReader.claudeEntry(JSONCDocument($0, syntax: .json, allowsUnpairedSurrogates: true),
+                                                     home: homeDirectory, helper: helperURL)
+            } ?? false
+        } catch ClaudeCodeMCPError.conflictingEntry { return Entry(state: .different) }
+        catch ClaudeCodeMCPError.conflictingScope { return Entry(state: .scopeConflict) }
+        catch { throw ClaudeCodeMCPError.unreadableConfiguration }
         let response = try runClaude(["mcp", "get", "askkey"], cleanup: cleanup)
         let output = String(decoding: response.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         let diagnostic = String(decoding: response.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -26,7 +37,7 @@ extension ClaudeCodeMCPAdapter {
            output.isEmpty || diagnostic.isEmpty {
             // get is authoritative for this name. list would health-check every
             // unrelated server and connector, whose labels are not identifiers.
-            return Entry(state: .absent)
+            return Entry(state: present ? .different : .absent)
         }
         guard response.status == 0, output.hasPrefix("askkey:\n") else {
             throw ClaudeCodeMCPError.unreadableConfiguration

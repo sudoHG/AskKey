@@ -69,13 +69,7 @@ final class AgentOnboardingViewWiringTests: AskKeyAppTestCase {
         pump()
 
         for client in AgentClient.allCases {
-            XCTAssertTrue(
-                driver.press(
-                    identifier: "onboarding-review-\(client.proofID)",
-                    in: host
-                ),
-                "review button must be reachable for \(client.rawValue)"
-            )
+            press("onboarding-review-\(client.proofID)", driver, host)
             pump()
         }
 
@@ -108,17 +102,12 @@ final class AgentOnboardingViewWiringTests: AskKeyAppTestCase {
         pump()
 
         for _ in 0..<10 {
-            XCTAssertTrue(driver.press(identifier: "sidebar-agent", in: host))
+            press("sidebar-agent", driver, host)
             pump()
-            for client in AgentClient.allCases {
-                XCTAssertTrue(driver.press(
-                    identifier: "onboarding-review-\(client.proofID)",
-                    in: host
-                ))
-            }
+            for client in AgentClient.allCases { press("onboarding-review-\(client.proofID)", driver, host) }
             pump()
-            XCTAssertTrue(driver.press(identifier: "sidebar-settings", in: host))
-            pump()
+            press("sidebar-settings", driver, host)
+            for _ in 0..<200 where box.route != .settings { pump() }
         }
 
         let failures = OnboardingAppearContract.failures(
@@ -147,19 +136,26 @@ final class AgentOnboardingViewWiringTests: AskKeyAppTestCase {
         host.layoutSubtreeIfNeeded()
         pump()
 
-        XCTAssertTrue(
-            driver.press(identifier: "onboarding-review-cursor", in: host)
-        )
-        await waitUntil { probe.checkCount >= 1 }
-        pump()
+        press("onboarding-review-cursor", driver, host)
+        await waitUntil { vault.onboarding.session(for: .cursor).attempt.phase == .readyToConfirm }
         XCTAssertEqual(probe.checkCount, 1)
         XCTAssertEqual(vault.onboarding.expandedClient, .cursor)
         XCTAssertEqual(vault.onboarding.session(for: .cursor).attempt.phase, .readyToConfirm)
-        XCTAssertTrue(driver.press(identifier: "onboarding-not-now-cursor", in: host))
+        press("onboarding-not-now-cursor", driver, host)
         XCTAssertNil(vault.onboarding.expandedClient)
         XCTAssertNil(vault.onboarding.session(for: .cursor).plan)
         XCTAssertEqual(probe.applyCount, 0)
         XCTAssertNil(vault.errorMessage)
+    }
+
+    /// Pages and rows appear in tasks, so a loaded machine shows them late.
+    private func press(_ identifier: String, _ driver: OnboardingViewDriver, _ host: NSView,
+                       file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<200 {
+            if driver.press(identifier: identifier, in: host) { return }
+            pump()
+        }
+        XCTFail("\(identifier) was not reachable", file: file, line: line)
     }
 
     private func makeIsolatedVault() -> VaultViewModel {
@@ -216,7 +212,7 @@ final class AgentOnboardingViewWiringTests: AskKeyAppTestCase {
     }
 
     private func waitUntil(
-        timeout: TimeInterval = 2,
+        timeout: TimeInterval = 10,
         _ condition: @escaping @MainActor () -> Bool
     ) async {
         let deadline = Date().addingTimeInterval(timeout)

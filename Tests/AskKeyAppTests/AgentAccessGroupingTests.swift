@@ -146,6 +146,7 @@ final class AgentAccessGroupingTests: AskKeyAppTestCase {
         XCTAssertEqual(coordinator.session(for: .grok).attempt.phase, .checking)
         XCTAssertEqual(coordinator.group(for: .grok), .notConnected)
         XCTAssertEqual(coordinator.group(for: .cursor), .connected)
+        coordinator.operations.look = { _ in .init(status: .notConnected) }
         await checking.release()
         await check.value
         let confirmation = coordinator.session(for: .grok)
@@ -188,6 +189,118 @@ final class AgentAccessGroupingTests: AskKeyAppTestCase {
         await gate.release()
         await older?.value
         XCTAssertEqual(coordinator.clients(in: .connected), AgentClient.allCases)
+    }
+
+    func testChangedFilesDiscardAResultEvenIfTheCheckSucceeded() async {
+        let gate = Gate()
+        var operations = AgentOnboardingOperations.inactive
+        operations.look = { _ in .init(status: .connected, fingerprints: [Data([1])]) }
+        operations.check = { client, _ in
+            await gate.wait()
+            return .init(outcome: .verifiedConnected, targetSummary: client.rawValue, plan: nil,
+                         failure: nil, discovery: .configured)
+        }
+        let coordinator = AgentOnboardingCoordinator(operations: operations)
+        await coordinator.refreshSettings()?.value
+        let check = Task { await coordinator.startCheck(.cursor) }
+        await gate.started()
+        coordinator.operations.look = { _ in .init(status: .notConnected, fingerprints: [nil]) }
+        await gate.release()
+        await check.value
+        XCTAssertNil(coordinator.session(for: .cursor).checkedStatus)
+        XCTAssertNil(coordinator.session(for: .cursor).lastKnownResult)
+        XCTAssertEqual(coordinator.group(for: .cursor), .notConnected)
+    }
+
+    func testRepairStaysInAttentionAfterCancelUntilEdited() async {
+        var operations = AgentOnboardingOperations.inactive
+        operations.look = { _ in .init(status: .connected, fingerprints: [Data([1])], backsUpSettings: true) }
+        operations.check = { client, _ in
+            var plan = AgentClientConnector().localPlan(for: client)
+            plan.configurationPresent = true
+            return .init(outcome: .configuredUnverified, targetSummary: client.rawValue, plan: plan,
+                         failure: nil, discovery: .untrusted)
+        }
+        let coordinator = AgentOnboardingCoordinator(operations: operations)
+        await coordinator.refreshSettings()?.value
+        await coordinator.startCheck(.codex)
+        coordinator.disappear()
+        XCTAssertEqual(coordinator.expandedClient, .codex)
+        XCTAssertEqual(coordinator.group(for: .codex), .needsAttention)
+        let view = AgentAccessPresentation(client: .codex, session: coordinator.session(for: .codex))
+        XCTAssertEqual(view.headline, appLocalizedFormat(
+            "Ask Key will repair its reminder in %@'s settings and back up the current ones.", "Codex"))
+        coordinator.collapse()
+        await coordinator.refreshSettings()?.value
+        XCTAssertEqual(coordinator.group(for: .codex), .needsAttention)
+        coordinator.operations.look = { _ in .init(status: .connected, fingerprints: [Data([2])]) }
+        await coordinator.refreshSettings()?.value
+        XCTAssertEqual(coordinator.group(for: .codex), .connected)
+    }
+
+    func testInconclusiveFailureKeepsGuideAndLeavingClosesDetails() async {
+        var operations = AgentOnboardingOperations.inactive
+        operations.look = { _ in .init(status: .connected) }
+        operations.check = { _, _ in throw AgentOnboardingFailure.timedOut }
+        let coordinator = AgentOnboardingCoordinator(operations: operations)
+        await coordinator.refreshSettings()?.value
+        await coordinator.startCheck(.cursor)
+        let view = AgentAccessPresentation(client: .cursor, session: coordinator.session(for: .cursor))
+        XCTAssertTrue(view.showsConnectedGuide)
+        XCTAssertEqual(view.accessibilityValue(expanded: true), appLocalizedFormat("%@, expanded", view.status.title))
+        XCTAssertEqual(view.accessibilityValue(expanded: false), appLocalizedFormat("%@, collapsed", view.status.title))
+        XCTAssertFalse(view.headline.contains("needs attention"))
+        XCTAssertFalse(view.detail.isEmpty)
+        coordinator.disappear()
+        XCTAssertNil(coordinator.expandedClient)
+    }
+
+    func testCancelledSystemPromptReleasesPlanAndRefreshes() async {
+        var operations = AgentOnboardingOperations.inactive
+        operations.look = { _ in .init(status: .notConnected, fingerprints: [nil]) }
+        operations.check = { client, _ in
+            .init(outcome: .notConfigured, targetSummary: client.rawValue,
+                  plan: AgentClientConnector().localPlan(for: client), failure: nil)
+        }
+        operations.authenticate = { .cancelled }
+        let coordinator = AgentOnboardingCoordinator(operations: operations)
+        await coordinator.refreshSettings()?.value
+        await coordinator.activate(.cursor)
+        coordinator.operations.look = { _ in .init(status: .connected, fingerprints: [Data([1])]) }
+        await coordinator.confirm(.cursor)
+        for _ in 0..<100 where coordinator.group(for: .cursor) != .connected {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertNil(coordinator.session(for: .cursor).plan)
+        XCTAssertNil(coordinator.expandedClient)
+        XCTAssertEqual(coordinator.group(for: .cursor), .connected)
+    }
+
+    func testIncompleteReadClearsCheckedConnectionEvenWithSameFingerprint() async {
+        var operations = AgentOnboardingOperations.inactive
+        operations.look = { _ in .init(status: .connected, fingerprints: [nil]) }
+        operations.check = { client, _ in
+            .init(outcome: .verifiedConnected, targetSummary: client.rawValue, plan: nil, failure: nil,
+                  discovery: .configured)
+        }
+        let coordinator = AgentOnboardingCoordinator(operations: operations)
+        await coordinator.startCheck(.cursor)
+        coordinator.disappear()
+        coordinator.operations.look = { _ in .init(status: .needsAttention, fingerprints: [nil], complete: false) }
+        await coordinator.refreshSettings()?.value
+        let session = coordinator.session(for: .cursor)
+        XCTAssertNil(session.checkedStatus)
+        XCTAssertNil(session.lastKnownResult)
+        XCTAssertEqual(coordinator.group(for: .cursor), .needsAttention)
+    }
+
+    func testRepairWithoutBackupUsesShortSentence() {
+        var session = AgentClientOnboardingSession.idle
+        session.attempt.phase = .readyToConfirm
+        session.plan = AgentClientConnector().localPlan(for: .cursor)
+        session.plan?.configurationPresent = true
+        XCTAssertEqual(AgentAccessPresentation(client: .cursor, session: session).headline,
+                       appLocalizedFormat("Ask Key will repair its reminder in %@'s settings.", "Cursor"))
     }
 
     private actor Gate {

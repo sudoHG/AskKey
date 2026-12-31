@@ -26,7 +26,7 @@ final class OpenCodeResolutionTests: XCTestCase {
 
     func testAnyOtherResolvedEntryIsAnOverride() {
         for extra in [", \"enabled\": false", ", \"environment\": {\"TOKEN\": \"***\"}, \"enabled\": true",
-                      ", \"cwd\": \"/tmp\"", ", \"timeout\": 5000", ", \"disabled\": false"] {
+                      ", \"cwd\": \"/tmp\"", ", \"disabled\": true"] {
             XCTAssertEqual(resolution("{\"mcp\": {\"askkey\": \(entry(extra))}}"), .overridden, extra)
         }
         XCTAssertEqual(resolution("{\"mcp\": {\"askkey\": {\"type\": \"local\", \"command\": [\"/synthetic/other\", \"mcp\"]}}}"), .overridden)

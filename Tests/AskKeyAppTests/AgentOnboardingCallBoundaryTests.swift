@@ -317,7 +317,9 @@ final class AgentOnboardingCallBoundaryTests: AskKeyAppTestCase {
         await coordinator.startCheck(.codex)
         await coordinator.confirm(.codex)
         XCTAssertEqual(probe.applyCount, 0)
-        XCTAssertEqual(coordinator.session(for: .codex).attempt.phase, .readyToConfirm)
+        XCTAssertEqual(coordinator.session(for: .codex).attempt.phase, .idle)
+        XCTAssertNil(coordinator.session(for: .codex).plan)
+        XCTAssertNil(coordinator.expandedClient)
         XCTAssertNil(coordinator.session(for: .codex).attempt.failure)
     }
 

@@ -264,6 +264,7 @@ package struct AgentClientConnector: Sendable {
     }
 
     static func connectCursor(_ adapter: CursorUserMCPAdapter) throws -> Bool {
+        if try adapter.hasConfiguration() { return try adapter.status().connected }
         _ = try adapter.apply()
         guard try adapter.verify().connected else {
             try adapter.rollback()
@@ -284,7 +285,7 @@ package struct AgentClientConnector: Sendable {
 
     static func previewCursor(_ adapter: CursorUserMCPAdapter) throws -> AgentClientPreview {
         let configurationPresent = try adapter.hasConfiguration()
-        _ = try adapter.preview()
+        if !configurationPresent { _ = try adapter.preview() }
         return AgentClientPreview(
             summary: AgentClient.cursor.connectionPreviewSummary,
             connected: try adapter.status().connected,
@@ -310,7 +311,7 @@ package struct AgentClientConnector: Sendable {
     static func previewGrok(_ adapter: GrokCLIAdapter) throws -> AgentClientPreview {
         let configurationPresent = try adapter.hasConfiguration()
         let status = try adapter.status()
-        _ = try adapter.preview()
+        if !configurationPresent { _ = try adapter.preview() }
         return AgentClientPreview(
             summary: AgentClient.grok.connectionPreviewSummary,
             connected: status.connected,
@@ -438,11 +439,9 @@ package struct AgentClientConnector: Sendable {
             grokHome: home.appendingPathComponent(".grok", isDirectory: true),
             isolatedHome: supportDirectory.appendingPathComponent("grok-home", isDirectory: true),
             helperExecutable: try resolvedHelperURL(),
-            grokExecutable: firstExecutable([
-                home.appendingPathComponent(".local/bin/grok").path,
-                "/opt/homebrew/bin/grok",
-                "/usr/local/bin/grok",
-            ]),
+            grokExecutable: firstExecutable([installationHome.appendingPathComponent(".local/bin/grok").path]
+                + (installationHome.standardizedFileURL == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+                    ? ["/opt/homebrew/bin/grok", "/usr/local/bin/grok"] : [])),
             backupDirectory: supportDirectory
                 .appendingPathComponent("client-backups/grok", isDirectory: true),
             brokerSocketPath: BrokerConfiguration.socketURL.path,

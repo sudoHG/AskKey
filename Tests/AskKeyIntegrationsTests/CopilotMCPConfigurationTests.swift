@@ -87,7 +87,7 @@ final class CopilotMCPConfigurationTests: XCTestCase {
             #"{\#(base), "env": {}}"#,
             #"{\#(base), "cwd": "/synthetic"}"#,
             #"{\#(base), "disabled": true}"#,
-            #"{\#(base), "timeout": 5000}"#,
+            #"{\#(base), "enabled": false}"#,
             #"{"type": "local", "command": "\#(helper)", "args": ["mcp"], "tools": ["list_credentials", "run"]}"#,
             #"{"type": "local", "command": "\#(helper)", "args": ["mcp"]}"#,
             #"{"command": "\#(helper)", "args": ["mcp"], "tools": ["*"]}"#,

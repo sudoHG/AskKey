@@ -71,14 +71,10 @@ extension CopilotMCPAdapter {
         guard case .string(let source)? = entry["source"] else { return .different }
         if !JSONCValue.sameScalars(source, "user") { return .overridden }
         if entry["enabled"] == .bool(false) { return .disabled }
-        let reportedMembers: Set<String> = ["tools", "source", "command", "args", "enabled", "type"]
-        guard members.allSatisfy({ reportedMembers.contains($0.key) }),
-              entry["enabled"] == .bool(true),
-              entry["type"] == nil || entry["type"] == .string("local") || entry["type"] == .string("stdio"),
-              entry["command"] == .string(helperURL.path),
-              entry["args"] == .array([.string("mcp")]),
-              entry["tools"] == .array([.string("*")]) else { return .different }
-        return .matching
+        guard entry["enabled"] == .bool(true) else { return .different }
+        var configuration = members.filter { !JSONCValue.sameScalars($0.key, "source") }
+        if entry["type"] == nil { configuration.append(("type", .string("local"))) }
+        return isOwned(.object(configuration)) ? .matching : .different
     }
 
     /// A fixed environment: no inherited tokens and no `COPILOT_HOME`.

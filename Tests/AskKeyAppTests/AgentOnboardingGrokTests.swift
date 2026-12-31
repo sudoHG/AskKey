@@ -14,9 +14,9 @@ final class AgentOnboardingGrokTests: AskKeyAppTestCase {
             ("[mcp_servers.askkey]\nurl = \"https://mcp.example.invalid/askkey\"\n", .nameConflict),
             // `command_mismatch`
             ("[mcp_servers.askkey]\ncommand = \"/usr/bin/true\"\nargs = [\"mcp\"]\nenabled = true\n", .nameConflict),
-            // `not_configured`: Ask Key's command with arguments the reader does not match.
-            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\nargs = [\"serve\"]\nenabled = true\n", .verificationFailed),
-            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\n\"args\" = [\"mcp\"]\n", .verificationFailed),
+            // An explicit argument change is a conflict.
+            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\nargs = [\"serve\"]\nenabled = true\n", .nameConflict),
+            ("[mcp_servers.askkey]\ncommand = \"\(helper)\"\n\"args\" = [\"mcp\"]\n", .nameConflict),
             // `not_configured`: Ask Key's reader does not parse an inline entry.
             ("[mcp_servers]\naskkey = { command = \"\(helper)\", args = [\"mcp\"] }\n", .verificationFailed),
             // `list_unavailable`: Ask Key's own entry, also with literal strings, while Grok CLI does not answer.

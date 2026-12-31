@@ -47,9 +47,11 @@ enum CodexOnboardingSetup {
             try mcp.verifyCommandDiscoveryHelper()
         } catch {
             if RestrictedProcessCancellation.current?() == true { throw AgentOnboardingFailure.cancelled }
+            let entryFailure = present && !connected ? failure(for: mcp.askKeyEntryState()) : nil
             return AgentCheckReport(
                 outcome: connected ? .configuredUnverified : (present ? .existingConfigUnverified : .notConfigured),
-                targetSummary: "Codex", plan: nil, failure: .from(error),
+                targetSummary: "Codex", plan: nil,
+                failure: entryFailure?.isDefinitiveCheckResult == true ? entryFailure : .from(error),
                 discovery: .unavailable
             )
         }

@@ -209,6 +209,7 @@ extension AgentClientConnector {
     }
 
     private func checkCursor() throws -> AgentCheckReport {
+        guard isInstalled(.cursor) else { throw AgentOnboardingFailure.cliMissing }
         let adapter = try cursorAdapter()
         let context = try commandDiscoveryContext(for: .cursor)
         return try CommandHookOnboardingSetup.check(
@@ -233,7 +234,9 @@ extension AgentClientConnector {
     }
 
     private func checkGrok() throws -> AgentCheckReport {
+        guard isInstalled(.grok) else { throw AgentOnboardingFailure.cliMissing }
         let adapter = try grokAdapter()
+        if try !adapter.hasConfiguration() && !adapter.usableCLI() { throw AgentOnboardingFailure.cliMissing }
         let context = try commandDiscoveryContext(for: .grok)
         return try CommandHookOnboardingSetup.check(
             client: .grok,
@@ -248,9 +251,7 @@ extension AgentClientConnector {
 
     /// Grok CLI's check of an existing entry. A `[mcp_servers.askkey]` table
     /// with a `url` or with another command is read from the user file.
-    /// `not_configured` stays an unverified connection: it also covers Ask
-    /// Key's command with arguments the reader does not match, an entry the
-    /// reader does not parse, and a failed re-read of the file.
+    /// A failed read or unsupported table spelling remains inconclusive.
     static func grokConnected(_ status: GrokCLIConnectResult) throws -> Bool {
         if status.reason == "remote_connector" || status.reason == "command_mismatch" {
             throw CommandHookOnboardingSetup.ProvenEntryProblem(failure: .nameConflict)
@@ -297,6 +298,7 @@ extension AgentClientConnector {
         try Self.performExclusive(client: .grok) {
             do {
                 let adapter = try grokAdapter()
+                guard try adapter.usableCLI() else { throw AgentOnboardingFailure.cliMissing }
                 let context = try commandDiscoveryContext(for: .grok)
                 return try CommandHookOnboardingSetup.apply(
                     client: .grok,

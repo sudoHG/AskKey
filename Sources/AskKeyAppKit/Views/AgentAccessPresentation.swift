@@ -77,12 +77,23 @@ struct AgentAccessPresentation: Equatable {
             detail = AgentOnboardingCopy.restoreFailedDetail(for: client, files: attempt.recoveryFiles,
                                                              change: attempt.changeStatus)
         case .readyToConfirm:
-            headline = session.plan?.backsUpSettings == true
-                ? appLocalizedFormat("Ask Key will add itself to %@'s settings and back up the current ones.", name)
-                : appLocalizedFormat("Ask Key will add itself to %@'s settings.", name)
+            let backup = session.plan?.backsUpSettings == true
+            if session.plan?.configurationPresent == true {
+                headline = backup
+                    ? appLocalizedFormat("Ask Key will repair its reminder in %@'s settings and back up the current ones.", name)
+                    : appLocalizedFormat("Ask Key will repair its reminder in %@'s settings.", name)
+            } else {
+                headline = backup
+                    ? appLocalizedFormat("Ask Key will add itself to %@'s settings and back up the current ones.", name)
+                    : appLocalizedFormat("Ask Key will add itself to %@'s settings.", name)
+            }
             detail = ""
         default:
-            if failure == .cliMissing {
+            if let failure, status == .connected && !failure.isDefinitiveCheckResult {
+                headline = appLocalized("Could not verify the connection")
+                detail = AgentOnboardingCopy.message(for: client, failure: failure, change: attempt.changeStatus)
+                showsConnectedGuide = true
+            } else if failure == .cliMissing {
                 headline = appLocalizedFormat("%@ was not found on this Mac", name)
                 detail = AgentOnboardingCopy.notFoundDetail(for: client)
             } else if let completion = AgentOnboardingCopy.completion(
@@ -119,6 +130,12 @@ struct AgentAccessPresentation: Equatable {
         self.headlineIsDiscoveryStatus = headlineIsDiscoveryStatus
         self.showsConnectedGuide = showsConnectedGuide
         notes = attempt.phase == .readyToConfirm ? AgentOnboardingCopy.confirmationNotes(for: client) : []
+    }
+
+    func accessibilityValue(expanded: Bool) -> String {
+        guard status == .connected else { return status.title }
+        return expanded ? appLocalizedFormat("%@, expanded", status.title)
+            : appLocalizedFormat("%@, collapsed", status.title)
     }
 
     /// The row's one action. Its title says what pressing it does.

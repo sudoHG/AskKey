@@ -6,6 +6,18 @@ import XCTest
 final class OpenCodeMCPConfigurationTests: XCTestCase {
     private typealias Failure = OpenCodeMCPError
 
+    func testLegacyEntryBlocksPlanningRevalidationAndVerification() throws {
+        let fixture = try OpenCodeMCPFixture()
+        let adapter = fixture.adapter()
+        let plan = try adapter.plan()
+        try fixture.write(#"{"mcp":{"askkey":{"type":"local","command":["other"]}}}"#, to: "config.json")
+        XCTAssertThrowsError(try adapter.plan()) { XCTAssertEqual($0 as? Failure, .conflictingEntry) }
+        XCTAssertThrowsError(try adapter.connect(plan)) { XCTAssertEqual($0 as? Failure, .conflictingEntry) }
+        XCTAssertThrowsError(try adapter.verify()) { XCTAssertEqual($0 as? Failure, .conflictingEntry) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.jsonURL.path))
+        XCTAssertTrue(fixture.backupFiles.isEmpty)
+    }
+
     func testFileChoiceFollowsWhichFilesExistAndWhichHasMCP() throws {
         let onlyJSONC = try OpenCodeMCPFixture()
         try onlyJSONC.write("{}", to: "opencode.jsonc")
@@ -57,7 +69,7 @@ final class OpenCodeMCPConfigurationTests: XCTestCase {
             ("{\"askkey\": {\"type\": \"local\", \(command), \"disabled\": false}}", .matching),
             ("{\"servers\": {\"askkey\": {\"type\": \"local\", \(command), \"environment\": {}}}}", .different),
             ("{\"servers\": {\"askkey\": {\"type\": \"local\", \(command), \"cwd\": \"/tmp\"}}}", .different),
-            ("{\"askkey\": {\"type\": \"local\", \(command), \"timeout\": 5000}}", .different),
+            ("{\"askkey\": {\"type\": \"local\", \(command), \"timeout\": 5000}}", .matching),
             ("{\"askkey\": {\"type\": \"local\", \"command\": [\"\(fixture.helper.path)\", \"mcp\", \"--extra\"]}}", .different),
             ("{\"askkey\": {\"type\": \"local\", \"command\": [\"/synthetic/askkey\", \"mcp\"]}}", .different),
             ("{\"askkey\": {\"type\": \"remote\", \"url\": \"https://example.invalid/mcp\"}}", .different),

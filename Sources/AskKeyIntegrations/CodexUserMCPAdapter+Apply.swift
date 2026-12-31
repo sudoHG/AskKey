@@ -14,6 +14,11 @@ extension CodexUserMCPAdapter {
         try assertTrustedHelper()
         let original = try readConfig()
         let diff = try preview()
+        if let original, try CodexAskKeyTOML.hasServer(in: original.text, named: "askkey") {
+            try readBackAskKey()
+            try verifyConnection()
+            return CodexApplyResult(status: .connected, diff: diff)
+        }
         try prepareBackup(original)
         var replacementDigest: Data?
         do {
