@@ -44,7 +44,7 @@ package final class VaultViewModel {
     package var isLocked = true
     var onboarding = AgentOnboardingCoordinator()
     var errorMessage: String?
-    @ObservationIgnored private var isUnlocking = false
+    @ObservationIgnored private(set) var isUnlocking = false
     @ObservationIgnored var managementAuthentications: [UUID: ManagementAuthenticationCancellation] = [:]
     let authenticationRunner: ManagementAuthenticationRunner
     /// Set by the popover to hand the "new credential" action over to the manager
@@ -176,12 +176,15 @@ package final class VaultViewModel {
     }
 
     package var showsLockedWorkbench = false
+    var showsWelcomeDuringManagement = false
 
     var settingsEntryState: SettingsEntryState {
         if localEraseReviewMode != nil { return .eraseReview }
         if showsLockedWorkbench { return .locked }
-        if !hasCompletedOnboarding { return .onboarding }
-        if onboardingCredentialCount == 0 && !hasManagementSession { return .empty }
+        if !hasManagementSession || showsWelcomeDuringManagement {
+            if !hasCompletedOnboarding { return .onboarding }
+            if onboardingCredentialCount == 0 { return .empty }
+        }
         if isLocked || !hasManagementSession { return .locked }
         return .management
     }
@@ -344,6 +347,7 @@ package final class VaultViewModel {
         isUnlocking = true
         defer { isUnlocking = false }
         renewManagementSession()
+        showsWelcomeDuringManagement = false
         if hasManagementSession { return renewSession() }
         guard let authenticator = await confirmDeviceOwner(
             reason: CredentialManagementCopy.manageReason

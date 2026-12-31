@@ -50,7 +50,7 @@ struct CredentialWorkspaceSidebar: View {
                         .contextMenu {
                             if allowsCredentialChanges {
                                 Button(appLocalized("Delete group"), role: .destructive) {
-                                    select(.named(name))
+                                    selectLibrary(.named(name))
                                     deleteGroup(name)
                                 }
                             }
@@ -126,7 +126,11 @@ struct CredentialWorkspaceSidebar: View {
     ) -> some View {
         let selected = selectedSection == section && route.sidebarSelection == sidebarSelection(for: section)
         return Button {
-            select(section)
+            if section == .recycleBin {
+                Task { await activateRoute(.recycleBin, in: vault) }
+            } else {
+                selectGroup(section, in: vault)
+            }
         } label: {
             sidebarRow(
                 title: title,
@@ -151,7 +155,7 @@ struct CredentialWorkspaceSidebar: View {
     ) -> some View {
         let selected = route.sidebarSelection == destination.sidebarSelection
         return Button {
-            activateRoute(destination)
+            Task { await activateRoute(destination, in: vault) }
         } label: {
             sidebarRow(
                 title: title,
@@ -164,7 +168,7 @@ struct CredentialWorkspaceSidebar: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier(identifier)
         .accessibilityValue(selected ? "selected" : "")
-        .registerAction(identifier, action: { activateRoute(destination) })
+        .registerAction(identifier, action: { Task { await activateRoute(destination, in: vault) } })
     }
 
     /// One row style for every sidebar destination. Counters share one
@@ -209,37 +213,45 @@ struct CredentialWorkspaceSidebar: View {
         .contentShape(Rectangle())
     }
 
-    private func activateRoute(_ destination: CredentialWorkspaceRoute) {
+    func activateRoute(_ destination: CredentialWorkspaceRoute, in vault: VaultViewModel) async {
+        let entry = vault.settingsEntryState
+        let fromWelcome = entry == .onboarding || entry == .empty
+        guard !fromWelcome || !vault.isUnlocking else { return }
         selectRoute(destination)
+        if fromWelcome {
+            await vault.unlockForManagement()
+            if !vault.hasManagementSession && route == destination {
+                selectLibrary(.all)
+            }
+            return
+        }
         if destination == .accessRecords, vault.hasManagementSession {
             vault.reloadCredentialAccessRecords()
         }
     }
 
-    func selectRoute(_ destination: CredentialWorkspaceRoute) {
+    private func selectRoute(_ destination: CredentialWorkspaceRoute) {
         route = destination
         switch destination {
         case .accessRecords: selectedSection = .accessRecords
         case .agentAccess: selectedSection = .agentAccess
+        case .recycleBin: selectedSection = .recycleBin
         default: break
         }
         clearCredentialSelection()
     }
 
-    private func select(_ section: CredentialWorkspaceSection) {
+    func selectGroup(_ section: CredentialWorkspaceSection, in vault: VaultViewModel) {
+        selectLibrary(section)
+        if vault.onboardingCredentialCount == 0 || !vault.hasCompletedOnboarding {
+            vault.showsWelcomeDuringManagement = true
+        }
+    }
+
+    private func selectLibrary(_ section: CredentialWorkspaceSection) {
         selectedSection = section
         clearCredentialSelection()
-        switch section {
-        case .accessRecords:
-            route = .accessRecords
-            if vault.hasManagementSession { vault.reloadCredentialAccessRecords() }
-        case .recycleBin:
-            route = .recycleBin
-        case .agentAccess:
-            route = .agentAccess
-        default:
-            route = .library
-        }
+        route = .library
     }
 
     private func sidebarSelection(for section: CredentialWorkspaceSection) -> CredentialSidebarSelection {

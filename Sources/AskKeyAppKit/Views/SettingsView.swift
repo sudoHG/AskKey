@@ -88,29 +88,38 @@ struct SettingsView: View {
             )
             .environment(vault)
         default:
-            FirstRunOnboardingView(
-                onCreateCredential: {
-                    if vault.hasManagementSession || vault.beginOnboardingManagement() {
-                        onboardingRoute = .templateChooser
-                    }
-                },
-                onImportCredential: {
-                    if vault.hasManagementSession || vault.beginOnboardingManagement() {
-                        onboardingRoute = .fileImport
-                    }
-                },
-                onConnectAgent: {
-                    // Agent access sits behind the management lock; unlocking
-                    // lands on it, and a cancelled prompt leaves the locked page.
-                    navigation.section = .agentAccess
-                    navigation.route = .agentAccess
-                    vault.unlock()
-                },
+            Self.welcomePage(
+                in: vault, navigation: navigation, onboardingRoute: $onboardingRoute,
                 onJoinLibrary: joinLibrary,
                 onRestoreFromICloud: restoreFromICloud
             )
             .environment(vault)
         }
+    }
+
+    static func welcomePage(
+        in vault: VaultViewModel,
+        navigation: ManagementNavigation,
+        onboardingRoute: Binding<CredentialWorkspaceRoute?>,
+        onJoinLibrary: (() -> Void)? = nil,
+        onRestoreFromICloud: (() -> Void)? = nil
+    ) -> FirstRunOnboardingView {
+        func begin(_ destination: CredentialWorkspaceRoute) {
+            if vault.hasManagementSession || vault.beginOnboardingManagement() {
+                onboardingRoute.wrappedValue = destination
+            }
+        }
+        return FirstRunOnboardingView(
+            onCreateCredential: { begin(.templateChooser) },
+            onImportCredential: { begin(.fileImport) },
+            onConnectAgent: {
+                navigation.section = .agentAccess
+                navigation.route = .agentAccess
+                vault.unlock()
+            },
+            onJoinLibrary: onJoinLibrary,
+            onRestoreFromICloud: onRestoreFromICloud
+        )
     }
 
     /// Only where the page has the sync group, and nobody is in a library.
@@ -138,7 +147,8 @@ struct SettingsView: View {
         CredentialWorkspaceSidebar(
             selectedSection: $navigation.section,
             route: $navigation.route,
-            allowsCredentialChanges: false
+            allowsCredentialChanges: false,
+            clearCredentialSelection: { onboardingRoute = nil }
         )
     }
 

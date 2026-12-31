@@ -10,6 +10,7 @@ final class ManagementWorkspaceNavigationTests: AskKeyAppTestCase {
         for destination in [
             CredentialWorkspaceRoute.accessRecords,
             .agentAccess,
+            .pendingRequests,
             .settings,
         ] {
             var authenticationAttempts = 0
@@ -17,6 +18,8 @@ final class ManagementWorkspaceNavigationTests: AskKeyAppTestCase {
                 authenticationAttempts += 1
                 return .allow
             }
+            viewModel.showsLockedWorkbench = true
+            XCTAssertEqual(viewModel.settingsEntryState, .locked)
             var section = CredentialWorkspaceSection.all
             var route = CredentialWorkspaceRoute.library
             let sidebar = CredentialWorkspaceSidebar(
@@ -25,7 +28,7 @@ final class ManagementWorkspaceNavigationTests: AskKeyAppTestCase {
                 allowsCredentialChanges: false
             )
 
-            sidebar.selectRoute(destination)
+            await sidebar.activateRoute(destination, in: viewModel)
             XCTAssertEqual(route, destination)
             XCTAssertEqual(route.sidebarSelection, destination.sidebarSelection)
             XCTAssertEqual(authenticationAttempts, 0)

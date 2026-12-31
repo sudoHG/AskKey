@@ -91,15 +91,51 @@ final class WelcomeStepsTests: AppLanguageExperienceTestSupport {
         XCTAssertNil(viewModel.onboardingSavedCredential)
     }
 
-    func testConnectAgentOpensAgentAccessBehindTheManagementLock() throws {
-        let settings = try String(
-            contentsOf: repoRoot().appendingPathComponent("Sources/AskKeyAppKit/Views/SettingsView.swift"),
-            encoding: .utf8
-        )
-        let wiring = try XCTUnwrap(settings.range(of: "onConnectAgent: {"))
-        let body = String(settings[wiring.upperBound...].prefix(400))
-        XCTAssertTrue(body.contains("navigation.route = .agentAccess"))
-        XCTAssertTrue(body.contains("vault.unlock()"))
+    func testWelcomeCreateAndImportUseTheFirstRunAllowance() {
+        for completed in [false, true] {
+            for destination in [CredentialWorkspaceRoute.templateChooser, .fileImport] {
+                let preferences = AppPreferences(defaults: defaults)
+                preferences.hasCompletedOnboarding = completed
+                var starts = 0
+                let model = makeViewModel(
+                    preferences: preferences, login: LoginItemProbe(),
+                    beginOnboardingManagementSession: { starts += 1 },
+                    authenticateDeviceOwner: { _ in XCTFail("Unexpected prompt"); return .cancelled }
+                )
+                var route: CredentialWorkspaceRoute?
+                let page = SettingsView.welcomePage(
+                    in: model, navigation: ManagementNavigation(),
+                    onboardingRoute: Binding(get: { route }, set: { route = $0 })
+                )
+                if destination == .templateChooser { page.onCreateCredential() } else { page.onImportCredential() }
+                XCTAssertEqual(starts, 1)
+                XCTAssertEqual(route, destination)
+                XCTAssertEqual(model.settingsEntryState, completed ? .empty : .onboarding)
+                XCTAssertFalse(model.hasManagementSession)
+            }
+        }
+    }
+
+    func testConnectAgentOpensAgentAccessBehindTheManagementLock() async {
+        for accepted in [false, true] {
+            let navigation = ManagementNavigation()
+            let prompt = expectation(description: "Connect asks for management access")
+            let model = makeViewModel(
+                preferences: AppPreferences(defaults: defaults), login: LoginItemProbe(),
+                storedCredentialCount: { 1 },
+                authenticateDeviceOwner: { _ in
+                    prompt.fulfill()
+                    return accepted ? .authenticated(.allow) : .cancelled
+                }
+            )
+            let page = SettingsView.welcomePage(in: model, navigation: navigation, onboardingRoute: .constant(nil))
+            model.completeOnboarding(enableLaunchAtLogin: false)
+            page.onConnectAgent()
+            await fulfillment(of: [prompt], timeout: 2)
+            XCTAssertEqual(navigation.section, .agentAccess)
+            XCTAssertEqual(navigation.route, .agentAccess)
+            XCTAssertEqual(model.settingsEntryState, accepted ? .management : .locked)
+        }
     }
 
     func testBothWelcomeStatesRenderInBothLanguages() throws {

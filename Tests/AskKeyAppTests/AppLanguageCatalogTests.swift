@@ -22,14 +22,28 @@ final class AppLanguageCatalogTests: AppLanguageExperienceTestSupport {
         XCTAssertEqual(AppLanguage.localized("Quit Ask Key", language: "zh-Hans"), "退出请旨")
     }
 
+    func testEveryAuthenticationReasonFitsTheSystemSentence() throws {
+        let english = AppLanguage.table(language: "en")
+        let chinese = AppLanguage.table(language: "zh-Hans")
+        for action in ManagementAuthenticationAction.allCases {
+            let key = action.reasonKey
+            let en = try XCTUnwrap(english[key], key)
+            let zh = try XCTUnwrap(chinese[key], key)
+            XCTAssertTrue(en.first?.isLowercase == true, key)
+            XCTAssertFalse(en.hasSuffix("."), key)
+            XCTAssertFalse(zh.isEmpty || zh.hasPrefix("确认") || zh.hasPrefix("请"), key)
+            XCTAssertFalse(zh.hasSuffix("。"), key)
+        }
+    }
+
     func testManagementAuthenticationCopyMatchesTheSelectedLanguage() {
         XCTAssertEqual(
             AppLanguage.localized(CredentialManagementCopy.manageReason, language: "en"),
-            "Confirm credential management"
+            "manage credentials"
         )
         XCTAssertEqual(
             AppLanguage.localized(CredentialManagementCopy.manageReason, language: "zh-Hans"),
-            "请确认以管理凭证"
+            "管理凭证"
         )
         XCTAssertEqual(
             AppLanguage.localized(
@@ -46,29 +60,31 @@ final class AppLanguageCatalogTests: AppLanguageExperienceTestSupport {
             "系统验证失败。"
         )
         let chineseReasons = [
-            CredentialManagementCopy.revealReason: "确认查看凭证值",
-            CredentialManagementCopy.pauseReason: "确认暂停 Agent 访问",
-            CredentialManagementCopy.resumeReason: "确认恢复 Agent 访问",
-            "Clear Ask Key access records": "确认清除请旨访问记录",
-            "Erase the local Ask Key vault": "确认抹除请旨本机凭证库",
-            "View the frozen file submitted for approval": "确认查看待批准的冻结文件内容",
+            CredentialManagementCopy.revealReason: "查看凭证值",
+            CredentialManagementCopy.pauseReason: "暂停 Agent 访问",
+            CredentialManagementCopy.resumeReason: "恢复 Agent 访问",
+            "Clear Ask Key access records": "清除访问记录",
+            "Erase the local Ask Key vault": "抹除本机凭证库",
+            "View the frozen file submitted for approval": "查看待批准文件的内容",
             "Disable system authentication for read approvals": "关闭批准读取的系统验证",
         ]
         for (reason, expected) in chineseReasons {
             XCTAssertEqual(AppLanguage.localized(reason, language: "zh-Hans"), expected)
         }
 
-        let approvalReasons: [(String, String)] = [
+        let approvalReasons: [(String, String, String)] = [
             (
                 ManagementAuthenticationAction.approveRead.reasonKey,
+                "approve this Agent credential request",
                 "授权 AI 助手使用所选凭证"
             ),
             (
                 ManagementAuthenticationAction.approveWrite.reasonKey,
+                "approve this Agent credential change",
                 "授权 AI 助手修改所选凭证"
             ),
         ]
-        for (reasonKey, chineseReason) in approvalReasons {
+        for (reasonKey, englishReason, chineseReason) in approvalReasons {
             XCTAssertEqual(
                 AppLanguage.table(language: "zh-Hans")[reasonKey],
                 chineseReason
@@ -85,7 +101,7 @@ final class AppLanguageCatalogTests: AppLanguageExperienceTestSupport {
                     reasonKey: reasonKey,
                     language: "en"
                 ).reason,
-                reasonKey
+                englishReason
             )
         }
     }
@@ -135,17 +151,17 @@ final class AppLanguageCatalogTests: AppLanguageExperienceTestSupport {
     }
 
     func testBackupPromptsAndRenameSuffixFollowTheSelectedLanguage() {
-        let prompts: [(ManagementAuthenticationAction, String)] = [
-            (.exportBackup, "确认将全部凭证导出为备份文件"),
-            (.importBackup, "确认从备份文件导入凭证"),
-            (.mergeCredentials, "确认合并这台 Mac 的凭证"),
+        let prompts: [(ManagementAuthenticationAction, String, String)] = [
+            (.exportBackup, "export all credentials to a backup file", "将全部凭证导出为备份文件"),
+            (.importBackup, "import credentials from a backup file", "从备份文件导入凭证"),
+            (.mergeCredentials, "merge this Mac's credentials", "合并这台 Mac 的凭证"),
         ]
-        for (action, chinese) in prompts {
+        for (action, english, chinese) in prompts {
             XCTAssertTrue(ManagementAuthenticationSubprocess.accepts(reasonKey: action.reasonKey, argumentCount: 0))
             XCTAssertEqual(ManagementAuthenticationPresentation(reasonKey: action.reasonKey, language: "zh-Hans").reason,
                            chinese)
             XCTAssertEqual(ManagementAuthenticationPresentation(reasonKey: action.reasonKey, language: "en").reason,
-                           action.reasonKey)
+                           english)
         }
         XCTAssertEqual(ManagementAuthenticationAction.exportBackup.reasonKey, CredentialManagementCopy.exportBackupReason)
         XCTAssertEqual(ManagementAuthenticationAction.importBackup.reasonKey, CredentialManagementCopy.importBackupReason)
@@ -265,7 +281,6 @@ final class AppLanguageCatalogTests: AppLanguageExperienceTestSupport {
             contentsOf: root.appendingPathComponent("Sources/AskKeyAppKit/Views/SettingsView.swift"),
             encoding: .utf8
         )
-        XCTAssertTrue(manager.contains("onboardingRoute = .fileImport"))
         XCTAssertTrue(manager.contains("FrozenTemplateChooserPage"))
     }
 

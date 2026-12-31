@@ -20,7 +20,7 @@ final class ManagementAuthenticationProcessTests: AskKeyAppTestCase {
             )
         )
         XCTAssertEqual(chinese.title, "请旨")
-        XCTAssertEqual(chinese.reason, "请确认以管理凭证")
+        XCTAssertEqual(chinese.reason, "管理凭证")
         XCTAssertFalse(chinese.normalRuntimeInitialized)
 
         let english = try describePackagedAuthentication(
@@ -30,7 +30,7 @@ final class ManagementAuthenticationProcessTests: AskKeyAppTestCase {
             )
         )
         XCTAssertEqual(english.title, "Ask Key")
-        XCTAssertEqual(english.reason, "Confirm credential management")
+        XCTAssertEqual(english.reason, "manage credentials")
         XCTAssertFalse(english.normalRuntimeInitialized)
         XCTAssertFalse(ManagementAuthenticationSubprocess.parentExecutableMatches())
         XCTAssertTrue(ManagementAuthenticationSubprocess.parentExecutableMatches(
@@ -48,18 +48,20 @@ final class ManagementAuthenticationProcessTests: AskKeyAppTestCase {
     }
 
     func testPackagedApprovalDescribeUsesTheLocalizedReadAndWriteReasons() throws {
-        let reasons: [(ManagementAuthenticationAction, String)] = [
+        let reasons: [(ManagementAuthenticationAction, String, String)] = [
             (
                 .approveRead,
+                "approve this Agent credential request",
                 "授权 AI 助手使用所选凭证"
             ),
             (
                 .approveWrite,
+                "approve this Agent credential change",
                 "授权 AI 助手修改所选凭证"
             ),
         ]
 
-        for (action, chineseReason) in reasons {
+        for (action, englishReason, chineseReason) in reasons {
             XCTAssertTrue(
                 ManagementAuthenticationSubprocess.accepts(
                     reasonKey: action.reasonKey,
@@ -80,7 +82,7 @@ final class ManagementAuthenticationProcessTests: AskKeyAppTestCase {
                     language: "en"
                 )
             )
-            XCTAssertEqual(english.reason, action.reasonKey)
+            XCTAssertEqual(english.reason, englishReason)
         }
     }
 
@@ -97,11 +99,11 @@ final class ManagementAuthenticationProcessTests: AskKeyAppTestCase {
             presentation: ManagementAuthenticationPresentation(reasonKey: action.reasonKey, language: "zh-Hans")
         )
         XCTAssertEqual(chinese.title, "请旨")
-        XCTAssertEqual(chinese.reason, "确认配对一台可以审批 Agent 请求的 iPhone")
+        XCTAssertEqual(chinese.reason, "配对一台可以审批 Agent 请求的 iPhone")
         let english = try describePackagedAuthentication(
             presentation: ManagementAuthenticationPresentation(reasonKey: action.reasonKey, language: "en")
         )
-        XCTAssertEqual(english.reason, "Pair an iPhone that can approve Agent requests")
+        XCTAssertEqual(english.reason, "pair an iPhone that can approve Agent requests")
     }
 
     /// Everything that changes who is in a synced library asks with a reason of its own.

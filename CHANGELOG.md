@@ -8,6 +8,11 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 
 - The DMG opens as a laid-out window: Ask Key, an arrow and Applications on the website's desk. The volume is named Ask Key, without the version, and carries the app's icon.
 
+### Fixed
+
+- Settings, Agent access, Pending requests, Access records and the Recycle Bin open from the sidebar while no credential is saved. Before, the page stayed on the welcome page.
+- The system authentication prompt reads as one sentence for every action, in English and Simplified Chinese.
+
 ## [0.9.0] - 2026-12-28
 
 ### Added
