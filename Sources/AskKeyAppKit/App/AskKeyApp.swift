@@ -12,6 +12,7 @@ package struct AskKeyApp: App {
         // Before anything is localized: the process reads its language order
         // once, and AppKit builds the main menu from it.
         AppLanguage.applySavedPreferenceAtLaunch()
+        guard !InstallLaunch.handleIfNeeded() else { return }
         guard AppRuntimeState.acquireLibraryInstance() else { return }
         Self.main()
     }

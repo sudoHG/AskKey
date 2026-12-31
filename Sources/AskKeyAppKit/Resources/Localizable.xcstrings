@@ -1,6 +1,86 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Install Ask Key in Applications?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Install Ask Key in Applications?" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "将请旨安装到“应用程序”？" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Install Ask Key in Applications?!!]" } }
+      }
+    },
+    "Update Ask Key in Applications?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Update Ask Key in Applications?" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更新“应用程序”中的请旨？" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Update Ask Key in Applications?!!]" } }
+      }
+    },
+    "\"Ask Key.app\" in Applications is a different app. Move it away, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "\"Ask Key.app\" in Applications is a different app. Move it away, then try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "“应用程序”中的“Ask Key.app”不是请旨。请先移走它，再试一次。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!\"Ask Key.app\" in Applications is a different app. Move it away, then try again.!!]" } }
+      }
+    },
+    "Open Ask Key from Applications.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open Ask Key from Applications." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请从“应用程序”打开请旨。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Open Ask Key from Applications.!!]" } }
+      }
+    },
+    "Ask Key will quit first. Requests in progress will end.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key will quit first. Requests in progress will end." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨会先退出，正在处理的请求会中断。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key will quit first. Requests in progress will end.!!]" } }
+      }
+    },
+    "Ask Key could not be installed. Drag it to Applications instead.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key could not be installed. Drag it to Applications instead." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法安装。请把请旨拖到“应用程序”。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key could not be installed. Drag it to Applications instead.!!]" } }
+      }
+    },
+    "Quit Ask Key, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Quit Ask Key, then try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请先退出请旨，再试一次。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Quit Ask Key, then try again.!!]" } }
+      }
+    },
+    "Install": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Install" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "安装" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Install!!]" } }
+      }
+    },
+    "Update": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Update" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更新" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Update!!]" } }
+      }
+    },
+    "Quit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Quit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "退出" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Quit!!]" } }
+      }
+    },
     "Change the mapping %@ to use this credential.": {
       "extractionState": "manual",
       "localizations": {

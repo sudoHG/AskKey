@@ -4,6 +4,10 @@ Notable changes to AskKey are documented here, grouped by release and change typ
 
 ## [Unreleased]
 
+### Added
+
+- Double-clicking Ask Key in the DMG offers to install or update it in Applications. If the installed copy is the same version or newer, Ask Key opens it directly.
+
 ### Changed
 
 - The DMG opens as a laid-out window: Ask Key, an arrow and Applications on the website's desk. The volume is named Ask Key, without the version, and carries the app's icon.
