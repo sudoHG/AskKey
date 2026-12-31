@@ -13,7 +13,8 @@ final class InstallOfferTests: XCTestCase {
     private var destination: URL { applications.appendingPathComponent("Ask Key.app", isDirectory: true) }
     private var alerts: [InstallOffer.Alert] = []
     private var opened: [URL] = []
-    private var quitRequests: [URL] = []
+    private var running = false
+    private var quitRequests: [Duration] = []
     private var offer: InstallOffer!
 
     override func setUp() async throws {
@@ -25,16 +26,18 @@ final class InstallOfferTests: XCTestCase {
                 XCTAssertEqual(policy, url == destination ? .sameApp : .exactCopy)
                 return (try? Data(contentsOf: payload(url))) == Data("signed".utf8)
             },
-            quit: { [unowned self] url, timeout in
-                XCTAssertEqual(timeout, .seconds(10))
-                quitRequests.append(url)
-                return true
+            isRunning: { [unowned self] in running },
+            quit: { [unowned self] timeout in
+                quitRequests.append(timeout)
+                running = false
+                return .quit
             },
             open: { [unowned self] url in opened.append(url) }
         )
     }
 
     override func tearDown() async throws {
+        offer = nil
         try files.removeItem(at: root)
     }
 
@@ -54,8 +57,8 @@ final class InstallOfferTests: XCTestCase {
         try data.write(to: url.appendingPathComponent("Contents/Info.plist"))
     }
 
-    private func runOffer(accept: Bool = true) async {
-        await offer.run { alert in
+    private func runOffer(accept: Bool = true, openedByInstaller: Bool = false) async {
+        await offer.run(openedByInstaller: openedByInstaller) { alert in
             alerts.append(alert)
             return accept
         }
@@ -111,7 +114,7 @@ final class InstallOfferTests: XCTestCase {
         try makeApp(destination, version: "0.9.9")
         await runOffer()
         XCTAssertEqual(alerts, [.update])
-        XCTAssertEqual(quitRequests, [destination])
+        XCTAssertTrue(quitRequests.isEmpty)
         XCTAssertEqual(opened, [destination])
         try checkFiles(version: "0.10.0")
     }
@@ -129,6 +132,44 @@ final class InstallOfferTests: XCTestCase {
         }
     }
 
+    func testMarkedLaunchReinstallsSameVersionOnlyAfterConfirmation() async throws {
+        try makeApp(destination, version: "0.10.0")
+        let key = "com.apple.quarantine"
+        XCTAssertEqual(setxattr(destination.path, key, "0081", 4, 0, 0), 0)
+        await runOffer(accept: false, openedByInstaller: true)
+        XCTAssertEqual(alerts, [.install])
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertEqual(getxattr(destination.path, key, nil, 0, 0, 0), 4)
+        await runOffer(openedByInstaller: true)
+        XCTAssertEqual(alerts, [.install, .install])
+        XCTAssertEqual(opened, [destination])
+        XCTAssertEqual(getxattr(destination.path, key, nil, 0, 0, 0), -1)
+        XCTAssertEqual(errno, ENOATTR)
+        try checkFiles(version: "0.10.0")
+    }
+
+    func testMarkedLaunchNeverReopensOrReplacesANewerVersion() async throws {
+        try makeApp(destination, version: "1.0.0")
+        offer.copy = { _, _ in XCTFail("Unexpected copy") }
+        await runOffer(openedByInstaller: true)
+        XCTAssertEqual(alerts, [.openFromApplications])
+        XCTAssertTrue(opened.isEmpty)
+        try checkFiles(version: "1.0.0")
+    }
+
+    func testUpdateWarnsBeforeQuittingARunningCopy() async throws {
+        try makeApp(destination, version: "0.9.0")
+        running = true
+        await runOffer(accept: false)
+        XCTAssertEqual(alerts, [.updateRunning])
+        XCTAssertTrue(quitRequests.isEmpty)
+        await runOffer()
+        XCTAssertEqual(alerts, [.updateRunning, .updateRunning])
+        XCTAssertEqual(quitRequests, [.seconds(10)])
+        XCTAssertEqual(opened, [destination])
+        try checkFiles(version: "0.10.0")
+    }
+
     func testQuitDeclinesInstallAndUpdate() async throws {
         await runOffer(accept: false)
         try checkFiles(version: nil)
@@ -138,6 +179,27 @@ final class InstallOfferTests: XCTestCase {
         XCTAssertTrue(quitRequests.isEmpty)
         XCTAssertTrue(opened.isEmpty)
         try checkFiles(version: "0.9.0")
+    }
+
+    func testFailedOpenOfEqualOrNewerCopyNeverSuggestsReplacingIt() async throws {
+        offer.open = { _ in throw CocoaError(.fileReadUnknown) }
+        for version in ["0.10.0", "1.0.0"] {
+            try makeApp(destination, version: version)
+            alerts = []
+            await runOffer()
+            XCTAssertEqual(alerts, [.openFromApplications])
+            XCTAssertTrue(quitRequests.isEmpty)
+            try checkFiles(version: version)
+        }
+    }
+
+    func testRejectsDifferentNestedHelperEvenWhenBothSignaturesPass() async throws {
+        offer.validSignature = { _, _ in true }
+        offer.copy = { [self] from, to in
+            try files.copyItem(at: from, to: to)
+            try Data("another signed helper".utf8).write(to: payload(to))
+        }
+        try await checkFailedUpdate()
     }
 
     func testRejectsOtherIdentifierTeamNonAppAndInvalidVersion() async throws {
@@ -208,17 +270,24 @@ final class InstallOfferTests: XCTestCase {
     }
 
     func testRejectsCopyTamperedWithWhileWaitingForQuit() async throws {
+        running = true
+        try makeApp(destination, version: "0.9.0")
+        offer.validSignature = { _, _ in true }
         var staged: URL?
         offer.copy = { [self] from, to in
             try files.copyItem(at: from, to: to)
             staged = to
         }
-        offer.quit = { [self] _, _ in
-            guard let staged else { XCTFail("Expected a staged copy"); return false }
+        offer.quit = { [self] _ in
+            guard let staged else { XCTFail("Expected a staged copy"); return .stillRunning }
             try? Data("modified".utf8).write(to: payload(staged))
-            return true
+            running = false
+            return .quit
         }
-        try await checkFailedUpdate()
+        await runOffer()
+        XCTAssertEqual(alerts, [.updateRunning, .failed])
+        XCTAssertEqual(opened, [destination])
+        try checkFiles(version: "0.9.0")
     }
 
     func testFailedSwapLeavesInstalledVersionIntact() async throws {
@@ -233,15 +302,96 @@ final class InstallOfferTests: XCTestCase {
 
     func testRunningCopyThatStaysPreventsSwap() async throws {
         try makeApp(destination, version: "0.9.0")
-        offer.quit = { [self] url, timeout in
-            XCTAssertEqual(url, destination)
+        running = true
+        offer.quit = { timeout in
             XCTAssertEqual(timeout, .seconds(10))
-            return false
+            return .stillRunning
+        }
+        await runOffer()
+        XCTAssertEqual(alerts, [.updateRunning, .stillRunning])
+        XCTAssertTrue(opened.isEmpty)
+        try checkFiles(version: "0.9.0")
+    }
+
+    func testCopyStartingAfterPromptBlocksSwapWithoutUnannouncedQuit() async throws {
+        try makeApp(destination, version: "0.9.0")
+        offer.copy = { [self] from, to in
+            try files.copyItem(at: from, to: to)
+            running = true
         }
         await runOffer()
         XCTAssertEqual(alerts, [.update, .stillRunning])
+        XCTAssertTrue(quitRequests.isEmpty)
         XCTAssertTrue(opened.isEmpty)
         try checkFiles(version: "0.9.0")
+    }
+
+    func testRelaunchAfterQuitBlocksSwap() async throws {
+        try makeApp(destination, version: "0.9.0")
+        running = true
+        offer.quit = { _ in .quit }
+        offer.swap = { _, _, _ in XCTFail("Another process is running") }
+        await runOffer()
+        XCTAssertEqual(alerts, [.updateRunning, .stillRunning])
+        try checkFiles(version: "0.9.0")
+    }
+
+    func testSwapFailureReopensOnlyAnAppTheInstallerQuit() async throws {
+        try makeApp(destination, version: "0.9.0")
+        offer.swap = { _, _, _ in throw CocoaError(.fileWriteNoPermission) }
+        running = true
+        await runOffer()
+        XCTAssertEqual(opened, [destination])
+        opened = []
+        running = true
+        offer.quit = { [self] _ in
+            running = false
+            return .notRunning
+        }
+        await runOffer()
+        XCTAssertEqual(alerts, [.updateRunning, .failed, .updateRunning, .failed])
+        XCTAssertTrue(opened.isEmpty)
+        try checkFiles(version: "0.9.0")
+    }
+
+    func testLaunchFailureReopensOriginalAfterRollback() async throws {
+        try makeApp(destination, version: "0.9.0")
+        running = true
+        var attempts: [NSNumber] = []
+        let original = try XCTUnwrap(files.attributesOfItem(atPath: destination.path)[.systemFileNumber] as? NSNumber)
+        offer.open = { [self] url in
+            attempts.append(try XCTUnwrap(files.attributesOfItem(atPath: url.path)[.systemFileNumber] as? NSNumber))
+            if attempts.count == 1 { throw CocoaError(.fileReadUnknown) }
+        }
+        await runOffer()
+        XCTAssertEqual(alerts, [.updateRunning, .failed])
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertNotEqual(attempts.first, original)
+        XCTAssertEqual(attempts.last, original)
+        try checkFiles(version: "0.9.0")
+    }
+
+    func testRollbackFailureKeepsBothAppsAndDoesNotReopenReplacement() async throws {
+        try makeApp(destination, version: "0.9.0")
+        running = true
+        let swap = offer.swap
+        offer.swap = { [self] from, to, replacing in
+            if from == destination { throw CocoaError(.fileWriteNoPermission) }
+            try swap(from, to, replacing)
+        }
+        offer.open = { [self] url in
+            opened.append(url)
+            throw CocoaError(.fileReadUnknown)
+        }
+        await runOffer()
+        XCTAssertEqual(alerts, [.updateRunning, .failed])
+        XCTAssertEqual(opened, [destination])
+        let entries = try files.contentsOfDirectory(at: applications, includingPropertiesForKeys: nil)
+        let folder = try XCTUnwrap(entries.first { $0.lastPathComponent.hasPrefix(".askkey-install-") })
+        let saved = folder.appendingPathComponent("Ask Key.app/Contents/Info.plist")
+        let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: saved), format: nil) as? [String: String]
+        XCTAssertEqual(info?["CFBundleShortVersionString"], "0.9.0")
+        XCTAssertTrue(files.contentsEqual(atPath: source.path, andPath: destination.path))
     }
 
     func testFailedOpenRollsBackInstallAndUpdate() async throws {

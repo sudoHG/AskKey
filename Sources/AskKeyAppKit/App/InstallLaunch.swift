@@ -4,6 +4,8 @@ import AskKeyVault
 
 @MainActor
 final class InstallLaunch: NSObject, NSApplicationDelegate {
+    nonisolated static let argument = "--opened-by-installer"
+
     static func handleIfNeeded() -> Bool {
         let topology = OfficialInstallTopology.decide(
             bundleURL: Bundle.main.bundleURL, isDevelopmentBuild: VaultConfiguration.isDevelopmentBuild
@@ -36,9 +38,11 @@ final class InstallLaunch: NSObject, NSApplicationDelegate {
                     applications: destination.deletingLastPathComponent(),
                     runningBundle: Bundle.main.bundleURL,
                     runningVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
-                    validSignature: InstallSignature.isValid, quit: Self.quit, open: Self.open
+                    validSignature: InstallSignature.isValid, isRunning: { !Self.running().isEmpty },
+                    quit: Self.quit, open: { try await Self.open($0) }
                 )
-                await offer.run { alert in
+                let openedByInstaller = CommandLine.arguments.dropFirst().contains(Self.argument)
+                await offer.run(openedByInstaller: openedByInstaller) { alert in
                     NSApp.activate(ignoringOtherApps: true)
                     return alert.makeAlert().runModal() == .alertFirstButtonReturn
                 }
@@ -51,35 +55,40 @@ final class InstallLaunch: NSObject, NSApplicationDelegate {
         if source == .active { await offer() }
     }
 
-    private static func running(at url: URL) -> [NSRunningApplication] {
-        NSRunningApplication.runningApplications(withBundleIdentifier: OfficialInstallTopology.productionBundleIdentifier)
-            .filter {
-                !$0.isTerminated && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
-                    && $0.bundleURL?.standardizedFileURL.path == url.path
-            }
+    static func running(
+        excluding ownPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        applications: (String) -> [NSRunningApplication] = NSRunningApplication.runningApplications(withBundleIdentifier:)
+    ) -> [NSRunningApplication] {
+        // Translocated copies have different paths but share the library lock.
+        applications(OfficialInstallTopology.productionBundleIdentifier)
+            .filter { !$0.isTerminated && $0.processIdentifier != ownPID }
     }
 
-    private static func quit(_ url: URL, timeout: Duration) async -> Bool {
+    private static func quit(timeout: Duration) async -> InstallOffer.QuitResult {
+        let copies = running()
+        guard !copies.isEmpty else { return .notRunning }
         let deadline = ContinuousClock.now + timeout
-        for app in running(at: url) { app.terminate() }
-        while !running(at: url).isEmpty {
+        for app in copies { app.terminate() }
+        while copies.contains(where: { !$0.isTerminated }) {
             let remaining = ContinuousClock.now.duration(to: deadline)
-            guard remaining > .zero else { return false }
+            guard remaining > .zero else { return .stillRunning }
             do { try await Task.sleep(for: min(.milliseconds(100), remaining)) }
-            catch { return false }
+            catch { return .stillRunning }
         }
-        return true
+        return .quit
     }
 
-    private static func open(_ url: URL) async throws {
+    static func open(
+        _ url: URL,
+        launch: (URL, NSWorkspace.OpenConfiguration) async throws -> NSRunningApplication = {
+            try await NSWorkspace.shared.openApplication(at: $0, configuration: $1)
+        }
+    ) async throws {
         let configuration = NSWorkspace.OpenConfiguration()
         // Do not let Launch Services reopen this process with the same bundle ID.
         configuration.allowsRunningApplicationSubstitution = false
-        configuration.promptsUserIfNeeded = false
-        let opened = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
-        guard opened.bundleURL?.standardizedFileURL.path == url.path else {
-            throw CocoaError(.fileReadUnknown)
-        }
+        configuration.arguments = [argument]
+        _ = try await launch(url, configuration)
     }
 }
 
@@ -90,9 +99,14 @@ extension InstallOffer.Alert {
         case .install:
             alert.messageText = appLocalized("Install Ask Key in Applications?")
             alert.addButton(withTitle: appLocalized("Install"))
-        case .update:
+        case .update, .updateRunning:
             alert.messageText = appLocalized("Update Ask Key in Applications?")
+            if self == .updateRunning {
+                alert.informativeText = appLocalized("Ask Key will quit first. Requests in progress will end.")
+            }
             alert.addButton(withTitle: appLocalized("Update"))
+        case .openFromApplications:
+            alert.messageText = appLocalized("Open Ask Key from Applications.")
         case .differentApp:
             alert.messageText = appLocalized("\"Ask Key.app\" in Applications is a different app. Move it away, then try again.")
         case .stillRunning:

@@ -43,7 +43,7 @@ With [Homebrew](https://brew.sh): `brew install --cask sudohg/tap/askkey`, then 
 
    Continue only if the check reports `OK`.
 3. Open the DMG, double-click `Ask Key.app` and choose **Install**. You can also drag it into Applications and open it there.
-4. With Ask Key open, follow the three steps below.
+4. Open Ask Key and follow the three steps below.
 
 To upgrade or remove it later, see [Upgrade](#upgrade) and [Uninstall](#uninstall).
 
@@ -206,7 +206,7 @@ Sync is no substitute for a [backup](#backup). A bad edit syncs too.
 
 ## Upgrade
 
-Ask Key 0.6.0 and later update to 0.9.0 through [in-app updates](#in-app-updates). To update by hand instead, quit Ask Key, download and verify the new DMG as described in [Install](#install), replace `/Applications/Ask Key.app` with the app from the new DMG, then open Ask Key from Applications.
+Ask Key 0.6.0 and later update to 0.9.0 through [in-app updates](#in-app-updates). To update by hand instead, download and verify the new DMG as described in [Install](#install), open it, double-click `Ask Key.app` and choose **Update**.
 
 Credentials, permissions, settings and paired devices are kept without a Resume step. From 0.7.1 or earlier, empty groups are dropped once; groups with credentials are kept.
 

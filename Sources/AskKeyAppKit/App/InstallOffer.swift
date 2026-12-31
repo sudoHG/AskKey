@@ -5,16 +5,18 @@ import Foundation
 @MainActor
 struct InstallOffer {
     enum Alert {
-        case install, update, differentApp, stillRunning, failed
+        case install, update, updateRunning, differentApp, stillRunning, openFromApplications, failed
     }
 
     enum SignaturePolicy { case sameApp, exactCopy }
+    enum QuitResult { case notRunning, quit, stillRunning }
 
     let applications: URL
     let runningBundle: URL
     let runningVersion: String
     var validSignature: (URL, SignaturePolicy) -> Bool
-    var quit: @MainActor (URL, Duration) async -> Bool
+    var isRunning: () -> Bool
+    var quit: @MainActor (Duration) async -> QuitResult
     var open: @MainActor (URL) async throws -> Void
     var copy: (URL, URL) throws -> Void = FileManager.default.copyItem(at:to:)
     var swap: (URL, URL, Bool) throws -> Void = { from, to, replacing in
@@ -22,28 +24,47 @@ struct InstallOffer {
         guard renamex_np(from.path, to.path, flags) == 0 else { throw Failure.install }
     }
 
-    private enum Failure: Error { case install, stillRunning }
+    private enum Failure: Error { case install, stillRunning, differentApp }
+
+    private struct Installed: Equatable {
+        let entry: Entry
+        let version: [UInt]
+    }
 
     private var destination: URL {
         applications.appendingPathComponent("Ask Key.app", isDirectory: true)
     }
 
-    func run(present: (Alert) -> Bool) async {
+    private func installedApp() throws -> Installed? {
+        guard let entry = try Entry(at: destination) else { return nil }
+        guard entry.isDirectory, let version = verifiedVersion(at: destination, policy: .sameApp) else {
+            throw Failure.differentApp
+        }
+        return Installed(entry: entry, version: version)
+    }
+
+    func run(openedByInstaller: Bool = false, present: (Alert) -> Bool) async {
         do {
             guard let version = Self.version(runningVersion) else { throw Failure.install }
-            let existing = try Entry(at: destination)
+            let existing = try installedApp()
+            var prompt = Alert.install
             if let existing {
-                guard existing.isDirectory, let installed = verifiedVersion(at: destination, policy: .sameApp) else {
-                    _ = present(.differentApp)
+                if existing.version.lexicographicallyPrecedes(version) {
+                    prompt = isRunning() ? .updateRunning : .update
+                } else if !openedByInstaller {
+                    do { try await open(destination) }
+                    catch { _ = present(.openFromApplications) }
+                    return
+                } else if existing.version != version {
+                    _ = present(.openFromApplications)
                     return
                 }
-                if !installed.lexicographicallyPrecedes(version) {
-                    try await open(destination)
-                    return
-                }
+                // A marked, translocated launch can reinstall its own version with consent.
             }
-            guard present(existing == nil ? .install : .update) else { return }
-            try await install(version, replacing: existing)
+            guard present(prompt) else { return }
+            try await install(version, replacing: existing, mayQuit: prompt == .updateRunning)
+        } catch Failure.differentApp {
+            _ = present(.differentApp)
         } catch Failure.stillRunning {
             _ = present(.stillRunning)
         } catch {
@@ -51,7 +72,7 @@ struct InstallOffer {
         }
     }
 
-    private func install(_ version: [UInt], replacing existing: Entry?) async throws {
+    private func install(_ version: [UInt], replacing existing: Installed?, mayQuit: Bool) async throws {
         let folder = applications.appendingPathComponent(".askkey-install-\(UUID().uuidString)", isDirectory: true)
         guard mkdir(folder.path, 0o700) == 0 else { throw Failure.install }
         var cleanUp = true
@@ -60,33 +81,46 @@ struct InstallOffer {
         let staged = folder.appendingPathComponent(destination.lastPathComponent, isDirectory: true)
         try copy(runningBundle, staged)
         guard let replacement = try Entry(at: staged), replacement.isDirectory,
-              verifiedVersion(at: staged, policy: .exactCopy) == version else { throw Failure.install }
+              verifiedCopy(staged, version: version) else { throw Failure.install }
         try removeQuarantine(at: staged)
-        if existing != nil {
-            guard try Entry(at: destination) == existing else { throw Failure.install }
-            guard await quit(destination, .seconds(10)) else { throw Failure.stillRunning }
+        var didQuit = false
+        if mayQuit {
+            guard try installedApp() == existing else { throw Failure.install }
+            switch await quit(.seconds(10)) {
+            case .notRunning: break
+            case .quit: didQuit = true
+            case .stillRunning: throw Failure.stillRunning
+            }
         }
 
-        // The prompt and graceful quit both give another writer time to intervene.
-        guard try Entry(at: staged) == replacement,
-              verifiedVersion(at: staged, policy: .exactCopy) == version,
-              try Entry(at: destination) == existing else { throw Failure.install }
-        if existing != nil {
-            guard let installed = verifiedVersion(at: destination, policy: .sameApp),
-                  installed.lexicographicallyPrecedes(version) else { throw Failure.install }
-        }
-        try swap(staged, destination, existing != nil)
         do {
-            guard try Entry(at: staged) == existing else { throw Failure.install }
-            try await open(destination)
+            // A copy that started after the alert has no consent to quit.
+            guard try Entry(at: staged) == replacement, verifiedCopy(staged, version: version),
+                  try installedApp() == existing else { throw Failure.install }
+            guard !isRunning() else { throw Failure.stillRunning }
+            try swap(staged, destination, existing != nil)
+            do {
+                guard try Entry(at: staged) == existing?.entry else { throw Failure.install }
+                try await open(destination)
+            } catch {
+                // Keep both apps if the exchange cannot safely be undone.
+                cleanUp = existing == nil
+                guard try Entry(at: destination) == replacement else { throw Failure.install }
+                try swap(destination, staged, existing != nil)
+                cleanUp = try Entry(at: staged) == replacement
+                throw error
+            }
         } catch {
-            // Never discard a displaced app if a concurrent change prevents rollback.
-            cleanUp = existing == nil
-            guard try Entry(at: destination) == replacement else { throw Failure.install }
-            try swap(destination, staged, existing != nil)
-            cleanUp = try Entry(at: staged) == replacement
+            if didQuit, let existing, (try? installedApp()) == existing {
+                try? await open(destination)
+            }
             throw error
         }
+    }
+
+    private func verifiedCopy(_ url: URL, version: [UInt]) -> Bool {
+        verifiedVersion(at: url, policy: .exactCopy) == version
+            && FileManager.default.contentsEqual(atPath: runningBundle.path, andPath: url.path)
     }
 
     private func verifiedVersion(at url: URL, policy: SignaturePolicy) -> [UInt]? {

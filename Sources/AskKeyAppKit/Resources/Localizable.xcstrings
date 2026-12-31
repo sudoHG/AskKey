@@ -25,6 +25,22 @@
         "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!\"Ask Key.app\" in Applications is a different app. Move it away, then try again.!!]" } }
       }
     },
+    "Open Ask Key from Applications.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open Ask Key from Applications." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请从“应用程序”打开请旨。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Open Ask Key from Applications.!!]" } }
+      }
+    },
+    "Ask Key will quit first. Requests in progress will end.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ask Key will quit first. Requests in progress will end." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请旨会先退出，正在处理的请求会中断。" } },
+        "qps-ploc": { "stringUnit": { "state": "translated", "value": "[!!Ask Key will quit first. Requests in progress will end.!!]" } }
+      }
+    },
     "Ask Key could not be installed. Drag it to Applications instead.": {
       "extractionState": "manual",
       "localizations": {
